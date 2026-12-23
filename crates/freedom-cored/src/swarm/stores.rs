@@ -282,15 +282,13 @@ impl Files {
         ))
     }
 
-    /// Its `.bak` copy's bytes, where the file can't be read.
-    pub fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        match read_file(
+    /// Its `.bak` copy, where the file doesn't read as a store
+    /// ([`backup_read`]).
+    pub fn read_manifests_backup(&mut self) -> FileRead {
+        backup_read(read_file(
             &self.root.join(manifests::BACKUP_NAME),
             manifests::MAX_JOURNAL_FILE_BYTES + 1,
-        ) {
-            Read::Bytes(bytes) => Some(bytes),
-            Read::Missing | Read::Unreadable | Read::Failed(_) => None,
-        }
+        ))
     }
 
     /// A query's rows, as SQLite answers them: `swarm.history`'s reads.
@@ -621,20 +619,24 @@ fn load_feeds_with(
 }
 
 /// `loadStore()` over `root`'s `swarm-manifest-grants.json`, its `.bak` where
-/// it isn't readable. Neither readable: the store stays unloaded, and each
-/// operation fails as the reference's throws (the codec's `Unreadable`).
+/// it isn't readable, each read patiently. Neither readable: the store stays
+/// unloaded, and each operation fails as the reference's throws (the
+/// codec's `Unreadable`). A read the OS failed, of the file or of the backup
+/// it needs, leaves the store unread, read again at each store op.
 pub fn load_manifests(root: &Path) -> ManifestStore {
     let mut store = ManifestStore::new();
     let bound = manifests::MAX_JOURNAL_FILE_BYTES + 1;
     let file = manifests_read(read_file_patiently(&root.join(manifests::FILE_NAME), bound));
-    let backup = || match read_file(&root.join(manifests::BACKUP_NAME), bound) {
-        Read::Bytes(bytes) => Some(bytes),
-        Read::Missing | Read::Unreadable | Read::Failed(_) => None,
+    let backup = || {
+        backup_read(read_file_patiently(
+            &root.join(manifests::BACKUP_NAME),
+            bound,
+        ))
     };
     match store.load(&file, backup) {
         Ok(()) => {}
         Err(manifests::Unreadable::Failed) => crate::log::error(
-            "swarm: swarm-manifest-grants.json can't be read: left as it is, its backup unread; each store op reads it again",
+            "swarm: swarm-manifest-grants.json, or the backup it needs, can't be read: left as they are; each store op reads them again",
             serde_json::json!({}),
         ),
         Err(manifests::Unreadable::Damaged) => crate::log::error(
@@ -643,6 +645,20 @@ pub fn load_manifests(root: &Path) -> ManifestStore {
         ),
     }
     store
+}
+
+/// `swarm-manifest-grants.json.bak` as the store loads it, where the file
+/// doesn't read as a store: one `read_file` refuses (not a regular file the
+/// user owns, past the bound) as one that doesn't parse; a read the OS
+/// failed as that, which leaves the store unread, not damaged: the backup
+/// may hold it.
+fn backup_read(read: Read) -> FileRead {
+    match read {
+        Read::Missing => FileRead::Missing,
+        Read::Bytes(bytes) => FileRead::Bytes(bytes),
+        Read::Unreadable => FileRead::Bytes(Vec::new()),
+        Read::Failed(_) => FileRead::Failed,
+    }
 }
 
 /// `swarm-manifest-grants.json` as the store loads it: a file `read_file`

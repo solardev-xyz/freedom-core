@@ -90,6 +90,23 @@ pub enum Op {
 }
 
 impl Op {
+    /// Whether it is a user's change of a site's Swarm permissions through
+    /// the manifest store, which reads the store first: the chrome's
+    /// `disconnect` and `use-individual` (Ask each time), and a `decide`
+    /// that is live and whose consent `live_token` says still stands. A
+    /// `check`, `get`, `release`, a decide that isn't live, and one whose
+    /// consent is gone aren't: they keep their own answers (the consent
+    /// checks read no file).
+    pub fn user_change(&self, live_token: impl FnOnce(&JsString, &JsString) -> bool) -> bool {
+        match self {
+            Op::Disconnect { .. } | Op::UseIndividual { .. } => true,
+            Op::Decide {
+                key, token, live, ..
+            } => *live && live_token(token, key),
+            Op::Check { .. } | Op::Release { .. } | Op::Get { .. } => false,
+        }
+    }
+
     /// Whether it only reads (freedom-core #697): `get`. A check may
     /// project a manifest's grants; the rest write the manifest store.
     pub fn reads(&self) -> bool {
@@ -281,6 +298,17 @@ impl Run {
         }
     }
 
+    /// Whether it is the chrome's `disconnect` or `use-individual`, or a
+    /// live `decide`: a user's change of the site's permissions. (A decide
+    /// whose consent is gone ends at its start, reading no file.)
+    pub(crate) fn changes_grants(&self) -> bool {
+        match &self.op {
+            Op::Disconnect { .. } | Op::UseIndividual { .. } => true,
+            Op::Decide { live, .. } => *live,
+            Op::Check { .. } | Op::Release { .. } | Op::Get { .. } => false,
+        }
+    }
+
     /// Whether it is the chrome's `disconnect`, which only takes access
     /// away.
     pub(crate) fn disconnects(&self) -> bool {
@@ -428,6 +456,39 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
         .manifests
         .load(&file, || io.read_manifests_backup())
         .map_err(|unreadable| Thrown::error(unreadable.to_string()))
+}
+
+/// How an older journal fared before a user's feed change ([`settle`]).
+pub(crate) enum Settled {
+    /// None pending, or replayed and committed; or none can be read (a
+    /// damaged store, as on main; the caller refuses an unread one first),
+    /// or its replay waits for the grants to move, which the caller refuses.
+    Done,
+    /// SW-1's hold would defer a feed-store change of its replay.
+    Held,
+    /// Its replay or commit failed: the change isn't made.
+    Failed(Thrown),
+}
+
+/// A pending manifest journal, replayed and committed before a user's
+/// change of the feed store ([`Settled`]).
+pub(crate) fn settle(stores: &mut Stores<'_>) -> Settled {
+    if ensure_loaded(stores).is_err()
+        || !stores.manifests.pending_journal()
+        || !stores.grants.ready()
+    {
+        return Settled::Done;
+    }
+    if held(stores, |store, probe| {
+        let _ = store.recover_pending(probe);
+    }) {
+        return Settled::Held;
+    }
+    let (store, mut world) = split(stores);
+    match store.recover_pending(&mut world) {
+        Ok(()) => Settled::Done,
+        Err(error) => Settled::Failed(thrown(error)),
+    }
 }
 
 /// [`super::detach_ready`].

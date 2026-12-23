@@ -409,23 +409,36 @@ pub enum Unreadable {
     Damaged,
     /// The OS failed the file's read (no permission, another program's
     /// hold, a disk error): the file may be whole, so its backup isn't read
-    /// in its place, and the next operation reads the file again.
+    /// in its place, and the next operation reads the file again. Or the
+    /// file doesn't read as a store and the OS failed the read of the
+    /// backup it then needs, which may be whole too.
     #[error("swarm-manifest-grants.json could not be read")]
     Failed,
 }
 
-/// What reading `swarm-manifest-grants.json` gave: the daemon's read, which
-/// [`ManifestStore::load`] takes.
+/// What reading `swarm-manifest-grants.json`, or its backup, gave: the
+/// daemon's read, which [`ManifestStore::load`] takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileRead {
-    /// There is none: the empty store, its backup unread.
+    /// There is none: for the file, the empty store, its backup unread; for
+    /// the backup, no backup.
     Missing,
     /// Its bytes. A file the daemon reads but can't use (past its bound,
     /// not a regular file the user owns) is read as one that doesn't parse:
-    /// empty bytes, so its backup is read.
+    /// empty bytes, so its backup is read (and a backup so read is none
+    /// that reads as a store).
     Bytes(Vec<u8>),
-    /// The OS failed the read: [`Unreadable::Failed`], the backup unread.
+    /// The OS failed the read: [`Unreadable::Failed`]. The file's backup
+    /// isn't read in its place; a backup the file needed isn't taken for
+    /// missing or damaged.
     Failed,
+}
+
+impl FileRead {
+    /// A file's bytes as found: `None` is missing.
+    pub fn found(bytes: Option<Vec<u8>>) -> FileRead {
+        bytes.map_or(FileRead::Missing, FileRead::Bytes)
+    }
 }
 
 /// Whose consent a check issues.
@@ -778,14 +791,18 @@ impl ManifestStore {
     }
 
     /// `loadStore()`: the file (missing: an empty store, its backup unread),
-    /// or where it doesn't read as a store its backup, which `backup` reads
-    /// (`None` when there is none). A read the OS failed loads nothing and
-    /// reads no backup: the file may be whole, and a store loaded from an
-    /// older backup would be saved over it ([`Unreadable::Failed`]).
+    /// or where it doesn't read as a store its backup, which `backup` reads.
+    /// A read the OS failed loads nothing and reads no backup: the file may
+    /// be whole, and a store loaded from an older backup would be saved
+    /// over it ([`Unreadable::Failed`]). A backup the file needs whose read
+    /// the OS fails loads nothing either: it may hold the store, a pending
+    /// journal included, so the store is unread, not damaged
+    /// ([`Unreadable::Failed`]); a missing backup, or one that doesn't read
+    /// as a store, is [`Unreadable::Damaged`].
     pub fn load(
         &mut self,
         file: &FileRead,
-        backup: impl FnOnce() -> Option<Vec<u8>>,
+        backup: impl FnOnce() -> FileRead,
     ) -> Result<(), Unreadable> {
         self.read_failed = false;
         let bytes = match file {
@@ -803,7 +820,15 @@ impl ManifestStore {
             self.doc = Some(doc);
             return Ok(());
         }
-        match backup().and_then(|bytes| read_doc(&bytes)) {
+        let bytes = match backup() {
+            FileRead::Bytes(bytes) => bytes,
+            FileRead::Missing => return Err(Unreadable::Damaged),
+            FileRead::Failed => {
+                self.read_failed = true;
+                return Err(Unreadable::Failed);
+            }
+        };
+        match read_doc(&bytes) {
             Some(doc) => {
                 self.doc = Some(doc);
                 self.loaded_from_backup = true;
@@ -2316,7 +2341,7 @@ mod tests {
         };
         let backup = world.files.get(BACKUP_NAME).cloned();
         store
-            .load(&file, || backup.map(String::into_bytes))
+            .load(&file, || FileRead::found(backup.map(String::into_bytes)))
             .unwrap();
         store
     }
@@ -2703,8 +2728,11 @@ mod tests {
     /// Sixth look: the bound counts the store as the core writes it. A
     /// compact file within the bound that passes it once written, and a
     /// journal another writer made whose commit would pass it, are read as
-    /// files that don't parse: the backup, else unreadable. A journal past
-    /// the bound whose commit fits reads.
+    /// files that don't parse: the backup, else unreadable. The journal's
+    /// excess sits wholly in its valid replacement record, the store beside
+    /// it small (seventh look), so measuring without the journal, or
+    /// dropping it, would let it pass. A journal past the bound whose commit
+    /// fits reads.
     #[test]
     fn a_store_the_core_could_not_write_reads_as_damaged() {
         // 200,000 zeros: two bytes each compact, seven written.
@@ -2715,9 +2743,11 @@ mod tests {
         assert!(doc.stringify_pretty().len() > MAX_FILE_BYTES);
         assert!(read_doc(compact.as_bytes()).is_none());
         let journal = format!(
-            r#"{{"version":1,"records":{{}},"pad":[{zeros}],"pending":{{"origin":"{SITE}","record":null,"operations":[]}}}}"#
+            r#"{{"version":1,"records":{{}},"pending":{{"origin":"{SITE}","record":{{"acknowledged":{{}},"revision":1,"receipts":[{zeros}]}},"operations":[]}}}}"#
         );
         assert!(journal.len() <= MAX_FILE_BYTES);
+        let small = r#"{"version":1,"records":{}}"#;
+        assert!(read_doc(small.as_bytes()).is_some(), "the store beside it");
         assert!(read_doc(journal.as_bytes()).is_none());
         // The backup, read in its place.
         let mut world = TestWorld::default();
@@ -2732,7 +2762,7 @@ mod tests {
         world.files.remove(BACKUP_NAME);
         let file = FileRead::Bytes(world.files[FILE_NAME].clone().into_bytes());
         assert_eq!(
-            ManifestStore::new().load(&file, || None),
+            ManifestStore::new().load(&file, || FileRead::Missing),
             Err(Unreadable::Damaged)
         );
         // Past the bound by its journal alone, its commit within it: read.
@@ -2796,14 +2826,30 @@ mod tests {
         ] {
             let bad = FileRead::Bytes(bad.as_bytes().to_vec());
             let mut store = ManifestStore::new();
-            store.load(&bad, || Some(good.clone())).unwrap();
+            store.load(&bad, || FileRead::Bytes(good.clone())).unwrap();
             assert!(store.loaded_from_backup, "{bad:?}");
             let mut store = ManifestStore::new();
             assert_eq!(
-                store.load(&bad, || None),
+                store.load(&bad, || FileRead::Missing),
                 Err(Unreadable::Damaged),
                 "{bad:?}"
             );
+            let mut store = ManifestStore::new();
+            assert_eq!(
+                store.load(&bad, || FileRead::Bytes(b"{".to_vec())),
+                Err(Unreadable::Damaged),
+                "{bad:?}"
+            );
+            assert!(!store.read_failed());
+            // The backup it needs, whose read the OS fails: unread, not
+            // damaged, as the backup may hold the store.
+            let mut store = ManifestStore::new();
+            assert_eq!(
+                store.load(&bad, || FileRead::Failed),
+                Err(Unreadable::Failed),
+                "{bad:?}"
+            );
+            assert!(store.read_failed() && !store.is_loaded());
         }
         // Missing: empty, the backup unread.
         let mut store = ManifestStore::new();

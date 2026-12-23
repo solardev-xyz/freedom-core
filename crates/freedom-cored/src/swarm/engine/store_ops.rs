@@ -221,6 +221,21 @@ impl Engine {
             io.answer(id, answer);
             return Ok(());
         }
+        // A user's change through the manifest store (a Disconnect, Ask each
+        // time, a live decide) reads the store first: while that read fails,
+        // read again first, it is refused before it could wait behind
+        // anything (a detach of the site's that waits for the same read),
+        // nothing made. A read, a release and a decide whose consent is
+        // gone keep their own answers.
+        let wall = io.wall_ms();
+        if call
+            .as_ref()
+            .is_ok_and(|call| call.changes_manifests(&mut self.shared.manifests, wall))
+            && !self.manifests_readable(io)
+        {
+            io.answer(id, super::manifests_unread());
+            return Ok(());
+        }
         let call = match call {
             Ok(call) => {
                 if call.reads() {
@@ -330,8 +345,7 @@ impl Engine {
 
     /// Runs the op as far as it goes, whatever waits before it.
     fn op_run(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
-        let Engine { ops, shared, .. } = self;
-        let Some(op) = ops.get_mut(&id) else {
+        let Some(op) = self.ops.get(&id) else {
             return Ok(());
         };
         if !matches!(
@@ -340,6 +354,17 @@ impl Engine {
         ) {
             return Ok(());
         }
+        // Admitted, it may have waited (its place, a detach before it): a
+        // user's change is checked again as it runs, and refused while a
+        // store it needs can't be read by then (design 0015).
+        if let Err(answer) = self.change_ready(io, id) {
+            self.op_cancel(io, id, answer);
+            return Ok(());
+        }
+        let Engine { ops, shared, .. } = self;
+        let Some(op) = ops.get_mut(&id) else {
+            return Ok(());
+        };
         op.phase = OpPhase::Running;
         let OpSlot {
             op,
@@ -799,10 +824,20 @@ impl Engine {
             return Ok(());
         };
         let (narrows, waiting, ticket) = (op.op.narrows(), op.waiting, op.op.ticket());
+        let manifest = op.op.manifest_key().is_some();
         match waiting {
             Some(Waiting::Change) => {
                 self.tickets.remove(&ticket);
                 let change = self.shared.keeper.take_deferred(ticket);
+                // Made now, it is checked again: refused, not made, while
+                // its detach can't run (design 0015).
+                if change.is_some()
+                    && narrows
+                    && let Err(answer) = self.change_ready(io, id)
+                {
+                    self.op_cancel(io, id, answer);
+                    return Ok(());
+                }
                 if let Some(change) = change.filter(|_| narrows) {
                     let wall = io.wall_ms();
                     let mut durable = |text: &str| io.write_feeds(text);
@@ -814,7 +849,10 @@ impl Engine {
                 }
                 self.op_cancel(io, id, protocol_busy());
             }
-            Some(Waiting::Hold) if narrows => {
+            // A manifest `disconnect` is made through the hold; a feed
+            // revoke still waiting for its older journal ends `busy` below,
+            // nothing made.
+            Some(Waiting::Hold) if narrows && manifest => {
                 let Engine { ops, shared, .. } = self;
                 let Some(op) = ops.get_mut(&id) else {
                     return Ok(());
@@ -903,10 +941,56 @@ impl Engine {
         readable
     }
 
-    /// Whether the manifest store is loaded, read again first where it
-    /// isn't.
+    /// Whether the manifest store's file reads, read again first where the
+    /// store isn't loaded: loaded, or damaged (which doesn't hold a change,
+    /// as on main), but not a read the OS failed.
     pub(super) fn manifests_readable(&mut self, io: &mut impl Io) -> bool {
         self.detach_unready(io) != Err(ops::Unready::Unread)
+    }
+
+    /// Before a hold's end makes the changes it deferred: a user's feed
+    /// change among them is checked again as it would be made, and while
+    /// its detach can't run (design 0015) it is taken back and refused, not
+    /// made.
+    pub(super) fn refuse_deferred(&mut self, io: &mut impl Io) {
+        let deferred: Vec<(Ticket, u64)> = self
+            .tickets
+            .iter()
+            .filter_map(|(ticket, asker)| match asker {
+                Asker::Op(id) if self.ops.get(id).is_some_and(|op| op.op.detaches()) => {
+                    Some((*ticket, *id))
+                }
+                _ => None,
+            })
+            .collect();
+        if deferred.is_empty() {
+            return;
+        }
+        if let Err(answer) = self.detach_ready(io) {
+            for (ticket, id) in deferred {
+                if self.shared.keeper.take_deferred(ticket).is_some() {
+                    self.tickets.remove(&ticket);
+                    self.op_cancel(io, id, answer.clone());
+                }
+            }
+        }
+    }
+
+    /// Whether op `id`, a user's change, may run now: a feed change's
+    /// detach ready ([`Engine::detach_ready`]), a change through the
+    /// manifest store's file read. Anything else may.
+    fn change_ready(&mut self, io: &mut impl Io, id: u64) -> Result<(), Answer> {
+        let Some(op) = self.ops.get(&id) else {
+            return Ok(());
+        };
+        let (detaches, manifests) = (op.op.detaches(), op.op.changes_manifests());
+        if detaches {
+            return self.detach_ready(io);
+        }
+        if manifests && !self.manifests_readable(io) {
+            return Err(super::manifests_unread());
+        }
+        Ok(())
     }
 
     /// Whether a user's change the manifest store detaches could have it
@@ -1500,7 +1584,7 @@ impl<I: Io> ops::Io for OpIo<'_, I> {
         self.io.read_manifests()
     }
 
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
+    fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
         self.io.read_manifests_backup()
     }
 

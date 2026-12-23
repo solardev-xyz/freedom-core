@@ -4112,6 +4112,81 @@ mod tests {
         assert!(approvals.grants.view::<SwarmStore>(0).entry(site).is_none());
     }
 
+    /// Seventh look: a page's messaging and storage grants, each alone,
+    /// while the swarm thread finds the manifest store unread, are refused
+    /// (`storage`, `swarm_manifests`) with `swarm-permissions.json`'s bytes
+    /// unchanged; and before the thread's first load has said how the
+    /// stores read, a revoke is refused too (the stores pending). Once
+    /// published and read, the grant is made and reported.
+    #[test]
+    fn swarm_grants_wait_for_the_stores_and_their_first_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut approvals = Approvals::new();
+        approvals.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Swarm],
+            CLOCKS.wall_ms,
+        );
+        let site = "https://app.example";
+        let page = Context {
+            caller: CallerKind::Page,
+            page: Some(PageContext {
+                origin: site.into(),
+                top_origin: site.into(),
+                frame: 1,
+                navigation: 1,
+                agent: Some(false),
+                transport_key: None,
+            }),
+        };
+        let grant = |op: &str| json!({ "store": "swarm", "change": { "op": op } });
+        approvals
+            .request(1, "approval.grant", &grant("connect"), &page, CLOCKS)
+            .unwrap();
+        let file = dir.path().join("swarm-permissions.json");
+        let bytes = std::fs::read(&file).unwrap();
+        let flags = approvals.grants.swarm_stores_unread().clone();
+        flags.set_manifests(true);
+        for op in ["messaging", "storage"] {
+            let error = approvals
+                .request(1, "approval.grant", &grant(op), &page, CLOCKS)
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Storage, "{op}");
+            assert_eq!(
+                error.data,
+                Some(json!({ "store": "swarm_manifests" })),
+                "{op}"
+            );
+            assert_eq!(std::fs::read(&file).unwrap(), bytes, "{op}");
+            assert!(approvals.take_swarm_changes().is_empty());
+            assert!(approvals.take_swarm_reread());
+        }
+        flags.set_manifests(false);
+        flags.set_pending();
+        let revoke = json!({ "store": "swarm", "key": site, "what": "grant" });
+        let error = approvals
+            .request(1, "approval.revoke", &revoke, &Context::chrome(), CLOCKS)
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Storage);
+        assert_eq!(error.message, crate::grants::STORES_PENDING);
+        assert_eq!(error.data, Some(json!({ "store": "swarm_feeds" })));
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        flags.published();
+        approvals
+            .request(1, "approval.grant", &grant("messaging"), &page, CLOCKS)
+            .unwrap();
+        assert_eq!(
+            approvals.take_swarm_changes(),
+            [SwarmChange {
+                key: site.to_owned(),
+                projection: Projection::MessagingGrant,
+                since: 1,
+                narrowed: false,
+            }]
+        );
+        assert_ne!(std::fs::read(&file).unwrap(), bytes);
+    }
+
     /// D17: the Swarm grant writes that report a user's change to the swarm
     /// thread, as `swarm-permissions.js` notifies `onManifestMutation`: a
     /// page's rule and messaging grant, the chrome's (or a page's) revoke,

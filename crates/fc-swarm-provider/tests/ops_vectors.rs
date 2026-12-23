@@ -560,10 +560,12 @@ impl Io for Disk {
         }
     }
 
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        self.dir
-            .get(manifests::BACKUP_NAME)
-            .map(|t| t.clone().into_bytes())
+    fn read_manifests_backup(&mut self) -> manifests::FileRead {
+        manifests::FileRead::found(
+            self.dir
+                .get(manifests::BACKUP_NAME)
+                .map(|t| t.clone().into_bytes()),
+        )
     }
 
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
@@ -3062,7 +3064,7 @@ fn main_s_history_ops_refuse_and_fail() {
         fn read_manifests(&mut self) -> manifests::FileRead {
             unreachable!()
         }
-        fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
+        fn read_manifests_backup(&mut self) -> manifests::FileRead {
             unreachable!()
         }
         fn save_manifests(&mut self, _: &Save) -> Result<(), JsString> {

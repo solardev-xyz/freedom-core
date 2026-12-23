@@ -281,6 +281,50 @@ fn a_manifest_file_the_os_wont_read_reads_no_backup() {
     assert_eq!(read(&bak), older);
 }
 
+/// Seventh look: a primary that doesn't read as a store, and a backup the
+/// OS won't read. The backup may hold the store (a journal its last commit
+/// copied there), so the store is unread, not damaged: nothing loaded, at
+/// the hello's load and at a store op's reads alike, and the files left as
+/// they are. Once the backup reads, the store is the backup's.
+#[test]
+fn a_backup_the_os_wont_read_leaves_the_store_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(manifests::FILE_NAME);
+    let bak = root.join(manifests::BACKUP_NAME);
+    let pending = r#"{"version":1,"records":{},"pending":{"origin":"https://a.example","record":null,"operations":[{"projection":"feedGrant","enabled":true}]}}"#;
+    std::fs::write(&file, "{").unwrap();
+    std::fs::write(&bak, pending).unwrap();
+    let Some(held) = crate::unreadable::Unreadable::make(&bak) else {
+        return;
+    };
+    let store = load_manifests(root);
+    assert!(!store.is_loaded() && store.read_failed());
+    let Loaded {
+        manifests: store,
+        mut files,
+        ..
+    } = Files::load(place(root), NOW);
+    assert!(!store.is_loaded() && store.read_failed());
+    assert_eq!(files.read_manifests_backup(), FileRead::Failed);
+    let mut again = ManifestStore::new();
+    let primary = files.read_manifests();
+    assert_eq!(
+        again.load(&primary, || files.read_manifests_backup()),
+        Err(manifests::Unreadable::Failed)
+    );
+    drop(held);
+    assert_eq!(read(&file), "{");
+    assert_eq!(read(&bak), pending);
+    let mut again = ManifestStore::new();
+    again
+        .load(&primary, || files.read_manifests_backup())
+        .unwrap();
+    assert!(again.pending_journal() && !again.read_failed());
+    let reloaded = load_manifests(root);
+    assert!(reloaded.is_loaded() && reloaded.pending_journal());
+}
+
 #[test]
 fn the_manifest_store_reads_its_backup_and_saves_one() {
     let dir = tempfile::tempdir().unwrap();

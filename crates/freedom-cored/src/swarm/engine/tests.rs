@@ -76,6 +76,8 @@ struct Fake {
     fail_reads: u32,
     /// The OS fails every read of `swarm-manifest-grants.json`.
     os_fails_reads: bool,
+    /// The OS fails every read of `swarm-manifest-grants.json.bak`.
+    os_fails_backup: bool,
     /// `swarm-manifest-grants.json` is missing.
     primary_missing: bool,
     /// What `swarm-manifest-grants.json.bak` holds, if there is one.
@@ -203,8 +205,12 @@ impl Io for Fake {
                 FileRead::Bytes(text.clone().into_bytes())
             })
     }
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        self.backup.clone().map(String::into_bytes)
+    fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        use fc_swarm_provider::stores::manifests::FileRead;
+        if self.os_fails_backup {
+            return FileRead::Failed;
+        }
+        FileRead::found(self.backup.clone().map(String::into_bytes))
     }
     fn reread_feeds(&mut self) -> Option<FeedStore> {
         self.rereads += 1;

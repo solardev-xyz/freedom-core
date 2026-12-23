@@ -3869,6 +3869,25 @@ fn a_feed_file_the_os_wont_read_is_never_an_empty_store() {
     drop(held);
     assert_eq!(names(), ["swarm-feeds.json"]);
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    // The hold ended: the flag is still up, so the next Disconnect is
+    // refused too, and its refusal asks the swarm thread to read the file
+    // again. Past that read (a world call, which reads no store, behind
+    // it), the flag is down, and the Disconnect is made: nothing but the
+    // loop's request read the file.
+    let revoke = |main: &mut Main| {
+        let id = main.id();
+        main.core.send(&json!({
+            "type": "request", "id": id, "method": "approval.revoke",
+            "params": { "store": "swarm", "key": APP, "what": "grant" },
+            "context": { "caller": "chrome" },
+        }));
+        main.core.response(id)
+    };
+    let reply = revoke(&mut main);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    main.world(json!({}));
+    let reply = revoke(&mut main);
+    assert!(reply["result"].is_object(), "{reply}");
 
     let answer = main.play_own(&mut own, "swarm.identities", &ensure, "shell");
     let Got::Value(entry) = got(&answer) else {

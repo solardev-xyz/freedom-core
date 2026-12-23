@@ -333,12 +333,23 @@ impl Op {
         }
     }
 
-    /// The change it makes, if it makes one.
-    /// Whether it makes a change of the feed store (the user's).
+    /// Whether it makes a change of the feed store (the user's): the ops
+    /// [`Op::change`] builds one for.
     pub(crate) fn changes(&self) -> bool {
-        self.change().is_some()
+        matches!(
+            self,
+            Op::CreateAppScopedIdentity { .. }
+                | Op::EnsureAntWalletIdentity { .. }
+                | Op::ActivateFeedIdentity { .. }
+                | Op::RevokeFeedAccess { .. }
+                | Op::CreateAt { .. }
+                | Op::Ensure { .. }
+                | Op::Activate { .. }
+                | Op::GrantFeedAccess { .. }
+        )
     }
 
+    /// The change it makes, if it makes one ([`Op::changes`]).
     fn change(&self) -> Option<FeedChange> {
         let user = Source::User;
         Some(match self {
@@ -486,6 +497,9 @@ pub(crate) struct Run {
 #[derive(Debug, Clone)]
 enum Phase {
     Start,
+    /// Its change waits for an older manifest journal to settle, whose
+    /// replay SW-1's hold defers.
+    Settle,
     /// Its change waits for SW-1's hold.
     Change,
     /// The owners asked and answered so far.
@@ -501,6 +515,11 @@ impl Run {
             op,
             phase: Phase::Start,
         }
+    }
+
+    /// Whether it makes a user's change of the feed store.
+    pub(crate) fn changes(&self) -> bool {
+        self.op.changes()
     }
 
     /// Whether it only takes access away: the chrome's `revoke-feed-access`.
@@ -519,6 +538,21 @@ impl Run {
             });
         }
         if let Some(change) = self.op.change() {
+            // An older manifest journal is replayed and committed first, as
+            // the reference replays one as the manifest store loads: so
+            // nothing it gives back (a pending enable) comes after the
+            // user's change, which its replay inside the change's detach
+            // would otherwise do.
+            match super::manifest::settle(stores) {
+                super::manifest::Settled::Done => {}
+                super::manifest::Settled::Held => {
+                    self.phase = Phase::Settle;
+                    return Step::Wait(Waiting::Hold);
+                }
+                super::manifest::Settled::Failed(thrown) => {
+                    return Step::Done(Outcome::Thrown(thrown));
+                }
+            }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
             return match stores
@@ -535,10 +569,15 @@ impl Run {
         self.owners(cx, stores)
     }
 
-    /// What it waits for: a hold's end doesn't move it (its change, if
-    /// deferred, comes back through [`Run::changed`]).
-    pub(crate) fn waiting(&self) -> Step {
+    /// A hold ended: a change waiting for its older journal tries again;
+    /// nothing else moves (a deferred change comes back through
+    /// [`Run::changed`]).
+    pub(crate) fn retry(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
         match self.phase {
+            Phase::Settle => {
+                self.phase = Phase::Start;
+                self.start(cx, stores)
+            }
             Phase::Start => Step::Ended,
             Phase::Change => Step::Wait(Waiting::Change),
             Phase::Owners { .. } => Step::Wait(Waiting::Answers),

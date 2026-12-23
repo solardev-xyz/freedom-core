@@ -351,6 +351,12 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
     } = start;
     let watchdog = Watchdog::new(Arc::clone(&link), stall);
     let grants_moved = grants_file.is_some();
+    // Until the thread's load says how the stores read, a user's Swarm
+    // permission change waits for it (design 0015): set before the thread
+    // starts, so the event loop never reads a flag the load hasn't set.
+    if let (Some(file), true) = (grants_file.as_ref(), stores.is_some()) {
+        file.stores_unread.set_pending();
+    }
     std::thread::Builder::new()
         .name("swarm".into())
         .spawn(move || {
@@ -1566,8 +1572,11 @@ impl Io for Wire {
         self.files.as_mut()?.reread_feeds(now)
     }
 
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        self.files.as_mut()?.read_manifests_backup()
+    fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        match self.files.as_mut() {
+            Some(files) => files.read_manifests_backup(),
+            None => fc_swarm_provider::stores::manifests::FileRead::Missing,
+        }
     }
 
     fn random(&mut self) -> Option<[u8; 24]> {

@@ -831,7 +831,9 @@ fn managed() -> Engine {
     let file = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
     shared
         .manifests
-        .load(&FileRead::Bytes(file.as_bytes().to_vec()), || None)
+        .load(&FileRead::Bytes(file.as_bytes().to_vec()), || {
+            FileRead::Missing
+        })
         .unwrap();
     let mut grants = shared.grants.lock().unwrap();
     let _ = grants.connect(SITE_BZZ, 1);
@@ -2111,7 +2113,9 @@ fn a_detach_leaves_a_connect_the_loop_made_after_the_change() {
     let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
     shared
         .manifests
-        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || None)
+        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || {
+            FileRead::Missing
+        })
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();
@@ -2170,7 +2174,7 @@ fn the_loops_numbers_go_with_the_entries_a_disconnect_takes() {
         .manifests
         .load(
             &FileRead::Bytes(br#"{"version":1,"records":{}}"#.to_vec()),
-            || None,
+            || FileRead::Missing,
         )
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
@@ -2285,7 +2289,7 @@ fn stack_race(
         .manifests
         .load(
             &FileRead::Bytes(br#"{"version":1,"records":{}}"#.to_vec()),
-            || None,
+            || FileRead::Missing,
         )
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
@@ -2751,7 +2755,9 @@ fn a_crash_before_the_detach_commits_leaves_the_record_beside_narrowed_grants() 
     shared.grants_writer = Some(Box::new(MemoryWriter));
     shared
         .manifests
-        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || None)
+        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || {
+            FileRead::Missing
+        })
         .unwrap();
     let mut restarted = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();
@@ -2809,7 +2815,7 @@ fn a_later_connect_stands_without_what_an_older_decision_projected_into_it() {
         .manifests
         .load(
             &FileRead::Bytes(br#"{"version":1,"records":{}}"#.to_vec()),
-            || None,
+            || FileRead::Missing,
         )
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
@@ -2873,7 +2879,7 @@ fn a_later_connect_stands_without_the_storage_an_older_decision_projected_into_i
         .manifests
         .load(
             &FileRead::Bytes(br#"{"version":1,"records":{}}"#.to_vec()),
-            || None,
+            || FileRead::Missing,
         )
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
@@ -2941,7 +2947,9 @@ fn a_narrowing_made_sure_of_leaves_a_later_connect_but_not_an_older_decisions_ru
     let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
     shared
         .manifests
-        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || None)
+        .load(&FileRead::Bytes(records.as_bytes().to_vec()), || {
+            FileRead::Missing
+        })
         .unwrap();
     let mut engine = Engine::new(Bounds::default(), shared, true);
     let mut io = Fake::default();
@@ -3508,7 +3516,10 @@ fn a_disconnect_on_a_manifest_store_at_its_bound_settles() {
 /// flag the event loop reads before a user's Swarm permission change goes
 /// up with the failed read. Once the file reads, the store loads at the
 /// event loop's request to read it again, the flag goes down, and the same
-/// revoke is made with its detach.
+/// revoke is made with its detach. The file holds a pending journal that
+/// enables the feed grant (seventh look): it is replayed and committed
+/// before the revoke, so the revoke stands, in memory, in the feed file's
+/// bytes, and in the record, which lets the feed grant go.
 #[test]
 fn a_feed_revoke_is_refused_while_the_manifest_store_cant_be_read() {
     use fc_swarm_provider::machine::keeper::Keeper;
@@ -3516,9 +3527,7 @@ fn a_feed_revoke_is_refused_while_the_manifest_store_cant_be_read() {
     engine.shared_mut().keeper = Keeper::new(site_feeds());
     let mut io = Fake {
         reads_saves: true,
-        manifest_saves: vec![format!(
-            r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#
-        )],
+        manifest_saves: vec![journal_enabling_the_feed_grant()],
         os_fails_reads: true,
         ..Fake::default()
     };
@@ -3570,6 +3579,13 @@ fn a_feed_revoke_is_refused_while_the_manifest_store_cant_be_read() {
         r#"{"result_typed":{"boolean":true}}"#
     );
     assert!(!feed_granted(&mut engine));
+    let feeds: serde_json::Value = serde_json::from_str(io.feed_texts.last().unwrap()).unwrap();
+    assert_eq!(feeds["origins"][SITE_BZZ]["feedGranted"], false, "{feeds}");
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert!(file.get("pending").is_none(), "{file}");
+    let record = &file["records"][SITE_BZZ];
+    assert!(record["managed"].get("feedGrant").is_none(), "{record}");
+    assert_eq!(record["detached"]["feedGrant"], true, "{record}");
 }
 
 /// Design 0015: the event loop's request to read the unread Swarm stores
@@ -3663,4 +3679,261 @@ fn a_feed_revoke_waits_for_unread_grants() {
     assert!(feed_granted(&mut engine));
     assert!(io.feed_texts.is_empty());
     assert!(engine.detaches.is_empty());
+}
+
+/// Seventh look: a primary that doesn't read as a store, and a backup the
+/// OS won't read, holding a pending enable of the feed grant. The store is
+/// unread, not damaged: a user's feed revoke is refused (`storage`, the
+/// manifest store named), nothing written to the feeds or the grants, no
+/// detach queued, and the event loop's flag goes up. Once the backup reads,
+/// the store is the backup's, its journal replayed before the revoke, which
+/// stands.
+#[test]
+fn a_backup_the_os_wont_read_holds_a_feed_revoke() {
+    use fc_swarm_provider::machine::keeper::Keeper;
+    let mut engine = moved(Bounds::default());
+    engine.shared_mut().keeper = Keeper::new(site_feeds());
+    let grants_before = engine.shared().grants.lock().unwrap().clone();
+    let mut io = Fake {
+        reads_saves: true,
+        manifest_saves: vec!["{".to_owned()],
+        backup: Some(journal_enabling_the_feed_grant()),
+        os_fails_backup: true,
+        ..Fake::default()
+    };
+    let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::IDENTITIES,
+            Some(&revoke),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    let error = error_of(io.answer_of(1));
+    assert_eq!(error.code, ErrorCode::Storage);
+    assert_eq!(
+        error.data,
+        Some(serde_json::json!({ "store": "swarm_manifests" }))
+    );
+    assert!(feed_granted(&mut engine));
+    assert!(io.feed_texts.is_empty());
+    assert_eq!(*engine.shared().grants.lock().unwrap(), grants_before);
+    assert!(engine.detaches.is_empty() && engine.ops.is_empty());
+    assert!(engine.shared().stores_unread.manifests());
+    // The backup reads.
+    io.os_fails_backup = false;
+    engine.reread_stores(&mut io, 0).unwrap();
+    assert!(engine.shared().manifests.is_loaded());
+    assert!(!engine.shared().stores_unread.manifests());
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::IDENTITIES,
+            Some(&revoke),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert_eq!(
+        result_of(io.answer_of(2)),
+        r#"{"result_typed":{"boolean":true}}"#
+    );
+    assert!(!feed_granted(&mut engine));
+    let feeds: serde_json::Value = serde_json::from_str(io.feed_texts.last().unwrap()).unwrap();
+    assert_eq!(feeds["origins"][SITE_BZZ]["feedGranted"], false, "{feeds}");
+}
+
+/// Seventh look: a user's rule-off whose detach meets a manifest store the
+/// OS won't read waits in D17's queue. A new Disconnect, and a new Ask each
+/// time, for the same site are then refused at once (`storage`, the
+/// manifest store named), taking no slot, rather than waiting behind that
+/// detach; once the file reads and the detach runs, neither is made.
+#[test]
+fn new_manifest_changes_behind_an_unread_store_are_refused() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let mut engine = moved(Bounds::default());
+    let _ = engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .connect(SITE_BZZ, 1);
+    let mut io = Fake {
+        reads_saves: true,
+        manifest_saves: vec![format!(
+            r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#
+        )],
+        os_fails_reads: true,
+        ..Fake::default()
+    };
+    let rule = Projection::AutoApprove(Capability::Publish);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "the detach waits");
+    assert!(engine.shared().stores_unread.manifests());
+    let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    let individual = format!(
+        r#"{{"op":"use-individual","origin":{{"string":"{SITE_BZZ}"}},"capability":{{"string":"publish"}}}}"#
+    );
+    for (id, params) in [(1, &disconnect), (2, &individual)] {
+        engine
+            .op(
+                &mut io,
+                0,
+                id,
+                ops::MANIFEST,
+                Some(params),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        let error = error_of(io.answer_of(id));
+        assert_eq!(error.code, ErrorCode::Storage, "{id}");
+        assert_eq!(
+            error.data,
+            Some(serde_json::json!({ "store": "swarm_manifests" })),
+            "{id}"
+        );
+    }
+    assert!(engine.ops.is_empty(), "no slot taken");
+    // A read keeps its own answer: the store's failure, thrown.
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(&get_params("https://b.example")),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(3)).contains("could not be read"));
+    // The file reads: the detach runs, and nothing else.
+    io.os_fails_reads = false;
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(engine.detaches.is_empty(), "the detach ran");
+    let record: serde_json::Value =
+        serde_json::from_str(&saved_record(&io, SITE_BZZ).expect("the record stays")).unwrap();
+    assert_eq!(record["detached"]["autoApprove.publish"], true, "{record}");
+    assert!(record["managed"].get("connection").is_some(), "{record}");
+    assert!(connected(&mut engine), "no disconnect made");
+    assert!(io.answers.is_empty(), "nothing else answered");
+}
+
+/// Seventh look: a user's feed revoke SW-1's hold defers, admitted while
+/// the manifest store read. The store is unloaded meanwhile (a failed
+/// save) and its read then fails: at the hold's end the revoke is checked
+/// again, refused (`storage`), taken back from the keeper and not made. The
+/// same at its wait's bound, where a revoke is otherwise made through the
+/// hold.
+#[test]
+fn a_deferred_feed_revoke_is_checked_again_as_it_would_be_made() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::ManifestStore;
+    for timed_out in [false, true] {
+        let mut engine = moved(Bounds::default());
+        let shared = engine.shared_mut();
+        shared.keeper = Keeper::new(site_feeds());
+        shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+        let mut io = Fake {
+            reads_saves: true,
+            manifest_saves: vec![format!(
+                r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#
+            )],
+            ..Fake::default()
+        };
+        let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                1,
+                ops::IDENTITIES,
+                Some(&revoke),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        assert!(io.answers.is_empty(), "deferred");
+        assert_eq!(engine.shared().keeper.deferred(), 1);
+        engine.shared_mut().manifests = ManifestStore::new();
+        io.os_fails_reads = true;
+        if timed_out {
+            engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+        } else {
+            engine.release_hold(&mut io, HoldId(7));
+        }
+        let error = error_of(io.answer_of(1));
+        assert_eq!(error.code, ErrorCode::Storage, "{timed_out}");
+        assert_eq!(
+            error.data,
+            Some(serde_json::json!({ "store": "swarm_manifests" })),
+            "{timed_out}"
+        );
+        assert_eq!(engine.shared().keeper.deferred(), 0, "{timed_out}");
+        assert!(feed_granted(&mut engine), "{timed_out}");
+        assert!(io.feed_texts.is_empty(), "{timed_out}");
+    }
+}
+
+/// Seventh look: a pending journal whose replay SW-1's hold defers (an
+/// off of a held site's feed grant) holds a user's feed change of that site
+/// (main's grant): it waits for the hold, nothing deferred or made, and at
+/// its end the journal is replayed and committed first, then the grant
+/// made, which stands: the older off doesn't undo it later.
+#[test]
+fn a_feed_change_waits_for_a_held_older_journal() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    let mut engine = moved(Bounds::default());
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let record = r#"{"managed":{},"acknowledged":{"feeds":{"decision":"individual","source":"sheet","decidedAt":1}},"revision":2}"#;
+    let off = format!(
+        r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}},"pending":{{"origin":"{SITE_BZZ}","record":{record},"operations":[{{"projection":"feedGrant","enabled":false}}]}}}}"#
+    );
+    let mut io = Fake {
+        reads_saves: true,
+        manifest_saves: vec![off],
+        ..Fake::default()
+    };
+    let grant = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::IDENTITIES,
+            Some(&grant),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "the grant waits for the journal");
+    assert_eq!(engine.shared().keeper.deferred(), 0, "nothing deferred");
+    assert!(io.feed_texts.is_empty(), "nothing made");
+    assert_eq!(io.manifest_saves.len(), 1, "the journal still pending");
+    engine.release_hold(&mut io, HoldId(7));
+    engine.tick(&mut io, 1).unwrap();
+    assert!(!result_of(io.answer_of(1)).contains("error"));
+    assert!(feed_granted(&mut engine), "the grant stands");
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert!(file.get("pending").is_none(), "{file}");
+    let feeds: serde_json::Value = serde_json::from_str(io.feed_texts.last().unwrap()).unwrap();
+    assert_eq!(feeds["origins"][SITE_BZZ]["feedGranted"], true, "{feeds}");
+}
+
+/// Seventh look: the stores pending until the thread's first load says how
+/// they read: the flags it publishes then take the pending state away.
+#[test]
+fn the_stores_load_publishes_past_the_pending_state() {
+    let mut engine = moved(Bounds::default());
+    let shared = engine.shared_mut();
+    shared.stores_unread.set_pending();
+    assert!(shared.stores_unread.ready().is_err());
+    shared.publish_stores();
+    assert!(!shared.stores_unread.pending());
+    assert!(shared.stores_unread.ready().is_ok());
 }

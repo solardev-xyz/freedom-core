@@ -493,21 +493,45 @@ pub const MANIFESTS_STORE: &str = "swarm_manifests";
 /// Its message.
 pub const MANIFESTS_UNREAD: &str = "The Swarm manifest store could not be read";
 
+/// The message while the swarm thread hasn't yet said whether the Swarm
+/// stores read ([`StoresUnread::set_pending`]).
+pub const STORES_PENDING: &str = "The Swarm stores aren't read yet";
+
 /// The Swarm stores' readability, as the swarm thread last found it, which
 /// the event loop reads before it writes a user's Swarm permission change
 /// (design 0015): while the feed store or the manifest store can't be read,
-/// the change's detach couldn't run, so the change is refused (`storage`,
-/// the store named) rather than written with a detach owed. The feed store
-/// is unread only from the hello until a read again succeeds; the manifest
+/// or the thread hasn't yet said whether they do, the change's detach
+/// couldn't be known to run, so the change is refused (`storage`, the store
+/// named) rather than written with a detach owed. The stores are pending
+/// from the thread's start until its first load says how they read; the
+/// feed store is then unread until a read again succeeds; the manifest
 /// store also after a failed write unloads it and its next load fails, a
 /// change written before that then meeting it at its detach (D17's queue).
 #[derive(Debug, Clone, Default)]
 pub struct StoresUnread {
+    pending: Arc<AtomicBool>,
     feeds: Arc<AtomicBool>,
     manifests: Arc<AtomicBool>,
 }
 
 impl StoresUnread {
+    /// The swarm thread that loads the stores starts: until its first
+    /// load says how they read ([`StoresUnread::published`]), they are
+    /// pending.
+    pub fn set_pending(&self) {
+        self.pending.store(true, Ordering::SeqCst);
+    }
+
+    /// The thread's load has said how the stores read.
+    pub fn published(&self) {
+        self.pending.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the thread hasn't yet said how the stores read.
+    pub fn pending(&self) -> bool {
+        self.pending.load(Ordering::SeqCst)
+    }
+
     /// Whether the feed store can't be read.
     pub fn feeds(&self) -> bool {
         self.feeds.load(Ordering::SeqCst)
@@ -535,6 +559,9 @@ impl StoresUnread {
             ErrorBody::new(ErrorCode::Storage, message)
                 .with_data(serde_json::json!({ "store": store }))
         };
+        if self.pending() {
+            return Err(refused(STORES_PENDING, FEEDS_STORE));
+        }
         if self.feeds() {
             return Err(refused(crate::swarm::stores::FEEDS_UNREAD, FEEDS_STORE));
         }

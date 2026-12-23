@@ -136,6 +136,19 @@ impl Call {
         }
     }
 
+    /// Whether the call is a user's change of a site's Swarm permissions
+    /// through the manifest store ([`manifest::Op::user_change`], a
+    /// `decide`'s consent read from `manifests`): its caller refuses it
+    /// while the store can't be read, before it can wait behind anything
+    /// (design 0015).
+    pub fn changes_manifests(&self, manifests: &mut ManifestStore, now_ms: u64) -> bool {
+        match self {
+            Call::Manifest(op) => op
+                .user_change(|token, key| manifests.page_token_is_for(token.as_str(), key, now_ms)),
+            Call::Identities(_) | Call::History(_) => false,
+        }
+    }
+
     /// Whether the call takes a place among the swarm thread's running
     /// requests (design 0015, Budgets): it asks main or the vault.
     pub fn gated(&self) -> bool {
@@ -204,8 +217,10 @@ pub trait Io {
     /// `swarm-manifest-grants.json` as read: its bytes, none there, or a
     /// read the OS failed, which loads nothing (its backup isn't read).
     fn read_manifests(&mut self) -> crate::stores::manifests::FileRead;
-    /// Its `.bak` copy's, read only when the file can't be.
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>>;
+    /// Its `.bak` copy as its read found it, read only when the file
+    /// doesn't read as a store: missing, its bytes, or a read the OS
+    /// failed (the store then unread, not damaged).
+    fn read_manifests_backup(&mut self) -> crate::stores::manifests::FileRead;
     /// One write of `swarm-manifest-grants.json` (the `.bak` copy first
     /// where [`Save::backup`] says).
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString>;
@@ -347,6 +362,24 @@ impl Op {
         self.ticket
     }
 
+    /// Whether it is a user's change of the feed store, which a manifest
+    /// record may let go of after it ([`Call::detaches`]).
+    pub fn detaches(&self) -> bool {
+        match &self.run {
+            Run::Identities(run) => run.changes(),
+            Run::Manifest(_) | Run::History(_) => false,
+        }
+    }
+
+    /// Whether it is a user's change through the manifest store
+    /// ([`Call::changes_manifests`]), as it was admitted.
+    pub fn changes_manifests(&self) -> bool {
+        match &self.run {
+            Run::Manifest(run) => run.changes_grants(),
+            Run::Identities(_) | Run::History(_) => false,
+        }
+    }
+
     /// Whether it only takes access away: the chrome's
     /// `revoke-feed-access`, and its manifest `disconnect`. Once its wait
     /// for SW-1's hold has run out, it is made through the hold
@@ -448,7 +481,7 @@ impl Op {
         };
         let step = match &mut self.run {
             Run::Manifest(run) => run.retry(&mut cx, stores),
-            Run::Identities(run) => run.waiting(),
+            Run::Identities(run) => run.retry(&mut cx, stores),
             Run::History(_) => Step::Ended,
         };
         self.settle(step)

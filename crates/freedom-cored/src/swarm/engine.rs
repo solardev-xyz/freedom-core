@@ -364,8 +364,9 @@ pub trait Io {
     /// ([`Shared::feeds_unread`]): its store once it reads, `None` while it
     /// is still unread.
     fn reread_feeds(&mut self) -> Option<FeedStore>;
-    /// Its `.bak` copy's, read where the file can't be.
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>>;
+    /// Its `.bak` copy as its read found it, read where the file doesn't
+    /// read as a store.
+    fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead;
     /// `crypto.randomBytes(24)`, for a manifest consent's token: `None`
     /// when the system's randomness fails.
     fn random(&mut self) -> Option<[u8; 24]>;
@@ -1790,6 +1791,7 @@ impl Engine {
     /// SW-1's hold `hold` ends: the changes it deferred, which no other
     /// hold blocks, apply in their order, and each caller is answered.
     fn release_hold(&mut self, io: &mut impl Io, hold: HoldId) {
+        self.refuse_deferred(io);
         let wall = io.wall_ms();
         let mut durable = |text: &str| io.write_feeds(text);
         let answers = self.shared.keeper.release(hold, wall, &mut durable);
@@ -3364,6 +3366,7 @@ impl Shared {
             .set_feeds(self.stores_moved && self.feeds_unread);
         self.stores_unread
             .set_manifests(self.stores_moved && self.manifests.read_failed());
+        self.stores_unread.published();
     }
 }
 
@@ -3379,6 +3382,7 @@ impl Engine {
         }
         let _ = self.feeds_readable(io);
         if !self.shared.manifests.is_loaded() {
+            // The load publishes what it found ([`Shared::stores_unread`]).
             let _ = self.manifests_readable(io);
         }
         Ok(())

@@ -779,7 +779,9 @@ fn play_manifests(case: &JsValue) {
         None => manifests::FileRead::Missing,
     };
     let backup = world.dir.get(manifests::BACKUP_NAME).cloned();
-    let loaded = store.load(&file, || backup.map(String::into_bytes));
+    let loaded = store.load(&file, || {
+        manifests::FileRead::found(backup.map(String::into_bytes))
+    });
     // store-shapes: the core's answers, grants and files (read from the
     // .bak copy), or a store it can't read at all.
     let core = core_of(case);
