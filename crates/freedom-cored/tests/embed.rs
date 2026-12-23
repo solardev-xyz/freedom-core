@@ -7,6 +7,7 @@
 mod common;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -185,6 +186,15 @@ fn in_child(name: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
         "in its own process:\n{stdout}\n{stderr}"
     );
     false
+}
+
+#[cfg(feature = "testhooks")]
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let until = Instant::now() + READ_TIMEOUT;
+    while !done() {
+        assert!(Instant::now() < until, "{what} never came");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Opens engines on `root` until one gets the gate.
@@ -565,11 +575,13 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
 #[test]
 fn stop_lets_a_sender_go() {
     struct Stuck {
+        called: Mutex<Sender<()>>,
         go: Mutex<Receiver<()>>,
         ended: Mutex<Sender<End>>,
     }
     impl App for Stuck {
         fn frame(&self, _kind: u8, _payload: &[u8]) {
+            let _ = self.called.lock().unwrap().send(());
             let _ = self.go.lock().unwrap().recv();
         }
         fn log(&self, _line: &str) {}
@@ -581,7 +593,9 @@ fn stop_lets_a_sender_go() {
     let (root, ..) = dirs();
     let (go, wait) = mpsc::channel();
     let (said, ended) = mpsc::channel();
+    let (call, called) = mpsc::channel();
     let app = Arc::new(Stuck {
+        called: Mutex::new(call),
         go: Mutex::new(wait),
         ended: Mutex::new(said),
     });
@@ -595,24 +609,42 @@ fn stop_lets_a_sender_go() {
     engine
         .send(0x01, &serde_json::to_vec(&hello).unwrap())
         .unwrap();
+    // In the call with the hello's answer from here on: every frame made
+    // waits behind it.
+    called.recv_timeout(READ_TIMEOUT).unwrap();
+    let sent = AtomicU64::new(1);
     std::thread::scope(|scope| {
-        let sent = scope.spawn(|| {
+        let (done, stopped) = mpsc::channel();
+        let (engine, sent) = (&engine, &sent);
+        scope.spawn(move || {
+            // The answers that fit the writer's share, then requests large
+            // enough to use up the reader's.
             let pad = "x".repeat(512 * 1024);
-            let mut id = 1;
             loop {
-                id += 1;
+                let id = sent.load(Ordering::SeqCst) + 1;
+                let pad = if id > 300 { &pad } else { "" };
                 let message = common::request(id, "vault.status", json!({ "pad": pad }));
                 if let Err(error) = engine.send(0x01, &serde_json::to_vec(&message).unwrap()) {
-                    return (id, error);
+                    let _ = done.send(error);
+                    return;
                 }
+                sent.store(id, Ordering::SeqCst);
             }
         });
-        std::thread::sleep(Duration::from_millis(500));
-        assert!(!sent.is_finished(), "the queue never filled");
+        // Stuck: it sent the last one a while ago.
+        let until = Instant::now() + READ_TIMEOUT;
+        let mut last = 0;
+        while last <= 300 || sent.load(Ordering::SeqCst) != last {
+            assert!(Instant::now() < until, "the queue never filled");
+            last = sent.load(Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(stopped.try_recv().is_err());
         engine.stop();
-        let (sent, error) = sent.join().unwrap();
-        assert_eq!(error, SendError::Ended);
-        assert!(sent > 2);
+        assert_eq!(
+            stopped.recv_timeout(READ_TIMEOUT).unwrap(),
+            SendError::Ended
+        );
     });
     assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
     drop(go);
@@ -635,31 +667,47 @@ fn a_large_reply_comes_in_fragments() {
     let (root, ..) = dirs();
     let mut shell = Shell::open(root.path());
     shell.hello();
-    for bytes in [3 << 20, 2 << 20] {
-        let id = shell.begin("chrome", "test.large", json!({ "bytes": bytes }));
-        let status = shell.begin("chrome", "vault.status", json!({}));
-        let (mut parts, mut answered) = (Vec::new(), false);
+    let first = shell.begin("chrome", "test.large", json!({ "bytes": 3 << 20 }));
+    let second = shell.begin("chrome", "test.large", json!({ "bytes": 2 << 20 }));
+    let status = shell.begin("chrome", "vault.status", json!({}));
+    // The whole one comes when it likes, before, between or after.
+    let mut answered = false;
+    for id in [first, second] {
+        let mut parts: Option<Vec<u8>> = None;
         loop {
             match shell.calls.recv_timeout(READ_TIMEOUT).unwrap() {
                 Call::Frame(0x01, payload) => {
                     let message: Value = serde_json::from_slice(&payload).unwrap();
                     answered |= message["id"] == status;
                 }
-                Call::Frame(0x12, _) => assert!(parts.is_empty()),
-                Call::Frame(0x10, payload) => parts.extend_from_slice(&payload),
+                Call::Frame(0x12, payload) => {
+                    let begin: Value = serde_json::from_slice(&payload).unwrap();
+                    assert_eq!(begin["id"], id);
+                    assert!(parts.replace(Vec::new()).is_none());
+                }
+                Call::Frame(0x10, payload) => parts.as_mut().unwrap().extend(payload),
                 Call::Frame(0x11, payload) => {
-                    parts.extend_from_slice(&payload);
+                    parts.as_mut().unwrap().extend(payload);
                     break;
                 }
                 Call::Frame(kind, _) => panic!("{kind:#04x}"),
                 Call::Ended(end) => panic!("{end:?}"),
             }
         }
-        assert!(answered);
-        let message: Value = serde_json::from_slice(&parts).unwrap();
+        let message: Value = serde_json::from_slice(&parts.unwrap()).unwrap();
         assert_eq!(message["id"], id);
-        // The credit goes back, or the next large reply never begins.
+        // The next one begins only once the credit is back.
+        while let Ok(call) = shell.calls.recv_timeout(Duration::from_millis(200)) {
+            let Call::Frame(0x01, payload) = call else {
+                panic!("begun without the credit");
+            };
+            let message: Value = serde_json::from_slice(&payload).unwrap();
+            answered |= message["id"] == status;
+        }
         shell.engine.as_ref().unwrap().send(0x13, b"").unwrap();
+    }
+    if !answered {
+        assert!(shell.answer(status).is_some());
     }
     assert_eq!(shell.close(), End::Closed);
 }
@@ -689,11 +737,7 @@ fn a_committed_job_keeps_the_gate_past_the_end() {
     let mut shell = Shell::open(root.path());
     shell.hello();
     shell.begin("chrome", "vault.import", import());
-    let until = Instant::now() + READ_TIMEOUT;
-    while !claimed.exists() {
-        assert!(Instant::now() < until);
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    wait_for("the commit", || claimed.exists());
     // The engine's 2 s for it pass, and it ends.
     assert_eq!(shell.close(), End::Closed);
     let refused = Shell::open(root.path());
@@ -706,6 +750,10 @@ fn a_committed_job_keeps_the_gate_past_the_end() {
     let unlocked = shell.call("chrome", "vault.unlock", unlock());
     assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
     assert_eq!(shell.close(), End::Closed);
+    let mut process = spawn("serve", &data, &locks, &[]);
+    process.hello();
+    let unlocked = process.call(2, "vault.unlock", unlock());
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
 }
 
 /// A panic on the loop's thread ends the engine and nothing else: the job
@@ -715,12 +763,13 @@ fn a_committed_job_keeps_the_gate_past_the_end() {
 #[test]
 fn a_panic_ends_the_engine_and_not_the_app() {
     let on = std::ffi::OsStr::new("1");
-    let delay = std::ffi::OsStr::new("1500");
+    let hold = tempfile::tempdir().unwrap();
+    let release = hold.path().join("job");
     if !in_child(
         "a_panic_ends_the_engine_and_not_the_app",
         &[
             ("FREEDOM_CORED_TEST_METHODS", on),
-            ("FREEDOM_CORED_TEST_JOB_DELAY_MS", delay),
+            ("FREEDOM_CORED_TEST_JOB_HOLD", release.as_os_str()),
         ],
     ) {
         return;
@@ -729,16 +778,21 @@ fn a_panic_ends_the_engine_and_not_the_app() {
     let mut shell = Shell::open(root.path());
     shell.hello();
     shell.begin("chrome", "vault.import", import());
+    let release =
+        std::path::PathBuf::from(std::env::var_os("FREEDOM_CORED_TEST_JOB_HOLD").unwrap());
+    wait_for("the job", || release.with_extension("held").exists());
     shell.begin("shell", "test.panic", json!({}));
     assert_eq!(shell.ended(), End::Internal);
     assert_eq!(shell.engine.take().unwrap().close(), Some(End::Internal));
     let app = Arc::downgrade(&shell.app);
     drop(shell);
+    // The job goes on, after the engine that revoked it.
+    std::fs::write(&release, b"").unwrap();
 
     let mut shell = open_when_free(root.path());
     let status = shell.call("chrome", "vault.status", json!({}));
     assert_eq!(status["result"]["exists"], false, "{status}");
-    assert_eq!(app.strong_count(), 0);
+    wait_for("the app let go", || app.strong_count() == 0);
     let imported = shell.call("chrome", "vault.import", import());
     assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
     assert_eq!(shell.close(), End::Closed);
@@ -761,9 +815,65 @@ fn a_thread_that_does_not_start_ends_it() {
     assert_eq!(shell.ended(), End::Internal);
     let app = Arc::downgrade(&shell.app);
     drop(shell);
-    let until = Instant::now() + READ_TIMEOUT;
-    while app.strong_count() > 0 {
-        assert!(Instant::now() < until, "a thread keeps the app");
-        std::thread::sleep(Duration::from_millis(10));
+    wait_for("the app let go", || app.strong_count() == 0);
+}
+
+/// A panic in the app's own `frame` ends the engine: as an error while it
+/// runs, and as what it was asked for once it is on its way out, since the
+/// first reason stands.
+#[test]
+fn a_panic_in_a_frame_ends_the_engine() {
+    struct Panics {
+        at: &'static str,
+        ended: Mutex<Sender<End>>,
+        seen: Mutex<Sender<()>>,
+    }
+    impl App for Panics {
+        fn frame(&self, _kind: u8, payload: &[u8]) {
+            let text = String::from_utf8_lossy(payload);
+            assert!(!text.contains(self.at), "the app's own");
+            if text.contains(r#""type":"response""#) {
+                let _ = self.seen.lock().unwrap().send(());
+            }
+        }
+        fn log(&self, _line: &str) {}
+        fn ended(&self, end: End) {
+            let _ = self.ended.lock().unwrap().send(end);
+        }
+    }
+    let _alone = alone();
+    for (at, expected) in [
+        (r#""protocol""#, End::Internal),
+        ("vault.locked", End::Closed),
+    ] {
+        let (root, ..) = dirs();
+        let (ended, end) = mpsc::channel();
+        let (seen, answered) = mpsc::channel();
+        let app = Arc::new(Panics {
+            at,
+            ended: Mutex::new(ended),
+            seen: Mutex::new(seen),
+        });
+        let engine = Engine::open(profile(root.path()), app).unwrap();
+        let hello = json!({
+            "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+            "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
+            "grant_moved": [], "store_moved": [],
+        });
+        let hello = common::shell_request(1, "core.hello", hello);
+        engine
+            .send(0x01, &serde_json::to_vec(&hello).unwrap())
+            .unwrap();
+        if expected == End::Closed {
+            answered.recv_timeout(READ_TIMEOUT).unwrap();
+            let import = common::request(2, "vault.import", import());
+            engine
+                .send(0x01, &serde_json::to_vec(&import).unwrap())
+                .unwrap();
+            answered.recv_timeout(READ_TIMEOUT).unwrap();
+            engine.stop();
+        }
+        assert_eq!(end.recv_timeout(READ_TIMEOUT).unwrap(), expected, "{at}");
+        assert_eq!(engine.close(), Some(expected), "{at}");
     }
 }

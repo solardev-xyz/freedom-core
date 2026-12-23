@@ -150,33 +150,42 @@ fn a_call_that_panics_has_returned() {
 /// when the app lets go of its handle.
 #[test]
 fn what_an_ended_engine_never_read_is_gone() {
-    struct Ended(Mutex<mpsc::Sender<End>>);
-    impl App for Ended {
-        fn frame(&self, _kind: u8, _payload: &[u8]) {}
-        fn log(&self, _line: &str) {}
-        fn ended(&self, end: End) {
-            self.0.lock().unwrap().send(end).unwrap();
-        }
-    }
     let root = tempfile::tempdir().unwrap();
     let root = root.path().canonicalize().unwrap();
     std::fs::write(root.join("identity"), b"a file").unwrap();
-    let (said, ended) = mpsc::channel();
-    let engine = Engine::open(
-        Profile {
-            identity_dir: root.join("identity"),
-            lock_dir: root.join("locks"),
-            freedom_root: root.join("userData"),
-            bee_root: None,
-            radicle_root: None,
-        },
-        Arc::new(Ended(Mutex::new(said))),
-    )
-    .unwrap();
-    while engine.send(0x01, b"a secret").is_ok() {}
-    assert_eq!(ended.recv_timeout(LONG), Ok(End::Storage));
-    let queue = engine.inlet.queue();
+    let options = serve::Options {
+        data_dir: root.join("identity"),
+        lock_dir: root.join("locks"),
+        hello_timeout: HELLO,
+        started: Instant::now(),
+        grant_root: root.join("userData"),
+        user_data_dir: None,
+        node_roots: nodes::NodeRootArgs::default(),
+    };
+    let inlet = Arc::new(Inlet::default());
+    inlet.send(0x01, b"a secret").unwrap();
+    let calls = Arc::new(Calls::new(Arc::new(Seen::default())));
+    assert_eq!(run(&options, &inlet, &calls), End::Storage);
+    let queue = inlet.queue();
     assert!(queue.closed && queue.frames.is_empty() && queue.bytes == 0);
+}
+
+/// The end wipes and closes in one step: of the senders beside it, none
+/// leaves a frame behind.
+#[test]
+fn no_frame_slips_in_at_the_end() {
+    for _ in 0..200 {
+        let inlet = Inlet::default();
+        inlet.send(0x01, &vec![0; MAX_PAYLOAD]).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| while inlet.send(0x01, b"{}").is_ok() {});
+            }
+            inlet.end();
+        });
+        let queue = inlet.queue();
+        assert!(queue.frames.is_empty() && queue.bytes == 0);
+    }
 }
 
 fn input(inlet: &Arc<Inlet>) -> Input {

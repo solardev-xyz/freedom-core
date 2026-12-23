@@ -21,7 +21,9 @@
 
 **Goals**
 - One dispatcher, one vault loop, one set of rules, on desktop and on phones.
-- Nothing changes on desktop: the same program, arguments, exit codes and log.
+- Nothing changes on desktop: the same program, arguments, exit codes and log. Two details of a core on its way out do:
+  - a hand-off at work for Bee is answered `cancelled`, or waited for within the 2 s where it has claimed its answer; before, it got no answer;
+  - a panic of the start-up recovery ends the core at once with 70, not with 76 once `core.hello`'s time has passed.
 - An app survives every end of the engine, and can start it again.
 
 **Non-goals**
@@ -46,7 +48,7 @@ That is no worse than today's app, which keeps the unlocked seed in the same pro
 | Web content in Electron's renderer processes | WebKit's content processes |
 | Main's death ends the core (`--parent-pid`, EOF) | One process: both end together |
 
-**Panics.** An app must be built with `panic = "unwind"`, Cargo's default. With `abort`, a panic in the engine would end the app. The panic hook is process-wide, so the engine sets none. What a panic does depends on its thread:
+**Panics.** An app must be built with `panic = "unwind"`, Cargo's default. With `abort`, a panic in the engine would end the app. The panic hook is process-wide, so the engine sets none. What a panic does depends on its thread, and only on an engine that isn't ending already: the first reason to end stands.
 
 | Thread | What a panic does |
 |---|---|
@@ -83,11 +85,11 @@ Engine::close(self) -> Option<End>
 ```
 
 - **`Profile`** carries `serve`'s arguments: the identity directory, the lock directory, the Freedom root, and the Bee and Radicle directories, each absolute and normalized (0017, C1). `--user-data-dir` isn't there: it is for the desktop's old receipts and publish history.
-  - **The gate is a file in the lock directory, named after the identity directory.** Two users of one profile that name different lock directories, or give one identity directory other stores, are not kept apart. So an app has one place that makes its `Profile`, always the same.
+  - **The gate is a file in the lock directory, named after the identity directory.** Two that work on the same stores (the Freedom root, a node's directory) with another identity directory or another lock directory are not kept apart. So an app has one place that makes its `Profile`, always the same.
 - **`open` returns at once.** What `serve` finds out at its start (a gate held elsewhere, unusable storage) comes through `ended`.
 - **Frames keep 0001's rules:** the kinds, the 1 MiB limit, fragments, streams and credit. The engine's own reader decodes what `send` queued, so a frame main may not send ends the engine in an app too.
 - **`send` waits** once a mebibyte is queued and unread, as a write to a full pipe does. So it is never called on the thread that draws the screen, nor in one of the engine's calls.
-- **A call to the app copies and returns.** It never waits for another thread that may be using the engine. While `frame` runs, the engine writes nothing. Where replies have waited 30 s for it, the engine takes the app for a main that stopped reading, and ends once the call returns.
+- **A call to the app copies and returns.** It never waits for another thread that may be using the engine. While `frame` runs, the engine writes nothing. Where the engine's replies have waited for room for 30 s and the app took none in that time, the engine takes it for a main that stopped reading, and ends once the call returns. A call with nothing waiting behind it isn't timed.
 
   *Not promised:* an end while a call never returns. A thread can't be killed, and an `ended` beside a running call would free what that call uses.
 - **`ended` is the last call.** It comes once every other call has returned, and none begins after it. So the app frees what its calls use in it, or after it. The profile is another matter: a job past its commit point may still hold the gate ([One writer](#one-writer)).
@@ -153,7 +155,8 @@ iOS stops the app's threads soon after it leaves the screen, and lets them run o
   - import a wallet, close, open again: locked, and the same wallet after unlock;
   - the engine and the program take turns on one profile, with a wallet the engine made, and each is refused while the other holds it;
   - a committed job held past its engine's end: the next engine and the program are refused, and then find what it wrote;
-  - a panic of the loop with a job at work: nothing is written, every thread lets go of the app, and the next engine works. The same for a thread that doesn't start;
+  - a panic of the loop with a job at work: nothing is written, every thread lets go of the app, and the next engine works;
+  - a thread that doesn't start, and a panic in the app's `frame`: the engine ends, and none of its threads keeps the app;
   - each frame that breaks the protocol ends the engine and nothing else;
   - closing while a password is being checked, at several points: the next engine waits for the gate and works;
   - closed in each of its own calls, and opened again in `ended`; a `send` stuck on a full queue let go by `stop`;

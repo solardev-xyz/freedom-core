@@ -55,9 +55,9 @@ pub struct Profile {
     /// The vault and what lies beside it (`--data-dir`).
     pub identity_dir: PathBuf,
     /// The locks, outside `identity_dir` (`--lock-dir`). The gate is a file
-    /// in here named after `identity_dir`: whoever opens this profile must
-    /// name the same two directories, always, or nothing keeps two of them
-    /// apart.
+    /// in here named after `identity_dir`: whoever works on the stores below
+    /// must name the same two directories, always, or nothing keeps two of
+    /// them apart.
     pub lock_dir: PathBuf,
     /// The Freedom root (`--grant-root`), which `core.hello` must name.
     pub freedom_root: PathBuf,
@@ -76,9 +76,9 @@ pub struct Profile {
 pub trait App: Send + Sync + 'static {
     /// One frame from the engine, in order: its kind and its payload, which
     /// may hold a secret (a recovery phrase on its way to the screen) and is
-    /// wiped when this returns. Where replies wait for 30 s while a call
-    /// runs, the engine takes the app for one that stopped reading, and ends
-    /// once the call returns.
+    /// wiped when this returns. Where the engine's replies have waited for
+    /// room behind this for 30 s with none taken, it takes the app for one
+    /// that stopped reading, and ends once the call returns.
     fn frame(&self, kind: u8, payload: &[u8]);
 
     /// One log line: a JSON object, without its newline.
@@ -444,18 +444,25 @@ impl Inlet {
     /// The app's end: what was sent is still read, and nothing more is
     /// taken.
     fn close(&self) {
-        self.queue().closed = true;
-        self.readable.notify_all();
-        self.room.notify_all();
+        self.shut(false);
     }
 
-    /// The engine's end: what nothing will read is wiped as well.
+    /// The engine's end: what nothing will read is wiped as well, and at
+    /// once, or a sender would find room before it finds the end.
     fn end(&self) {
+        self.shut(true);
+    }
+
+    fn shut(&self, wipe: bool) {
         let mut queue = self.queue();
-        queue.frames.clear();
-        queue.bytes = 0;
+        queue.closed = true;
+        if wipe {
+            queue.frames.clear();
+            queue.bytes = 0;
+        }
         drop(queue);
-        self.close();
+        self.readable.notify_all();
+        self.room.notify_all();
     }
 }
 

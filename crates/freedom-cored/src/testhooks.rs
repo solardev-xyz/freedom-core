@@ -20,6 +20,11 @@
 //! - `FREEDOM_CORED_TEST_COMMIT_HOLD_ON` names a file: a job past its commit
 //!   point waits for it, the exit begun or not (at most 120 s). So a job
 //!   outlives an engine in an app (design 0018).
+//! - `FREEDOM_CORED_TEST_JOB_HOLD` names a file: each vault job, before it
+//!   does anything, creates `<file>.held` and waits for the file, the exit
+//!   begun or not (at most 120 s).
+//! - `FREEDOM_CORED_TEST_SNAPSHOT_PANICS`: the startup snapshot's thread
+//!   panics.
 //! - `FREEDOM_CORED_TEST_START_FAILS`: a thread `serve` needs doesn't start,
 //!   after its writer has.
 //! - `FREEDOM_CORED_TEST_REFUSED_CLAIM_HOLD` names a file: a job whose claim
@@ -386,7 +391,7 @@
 //! - **The hooks' files, confined** (design 0017): `serve`, `hold-lock` and
 //!   `recover` add to their read-write grant the directory of each file a
 //!   hook above names (`COMMIT_MARKER`, `COMMIT_HOLD`, `COMMIT_HOLD_ON`,
-//!   `REFUSED_CLAIM_HOLD`,
+//!   `JOB_HOLD`, `REFUSED_CLAIM_HOLD`,
 //!   `STEP_HOLD`, `DWEB_WRITER_MARKER`, `NAMING_MARKER`, `X402_SIGN_MARKER`,
 //!   `EIP1193_RETAINED_MARKER`, `SWARM_SIGN_MARKER`, `GRANT_WRITE_FAIL`,
 //!   `INTENT_IDS`, `INTENT_LIMITS`, `APPROVAL_CLOCK`, `WALL_CLOCK`,
@@ -435,6 +440,10 @@ fn millis(name: &str) -> Option<u64> {
 pub fn snapshot_delay() {
     if let Some(ms) = millis("FREEDOM_CORED_TEST_SNAPSHOT_DELAY_MS") {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+    #[allow(clippy::panic)]
+    if std::env::var_os("FREEDOM_CORED_TEST_SNAPSHOT_PANICS").is_some() {
+        panic!("FREEDOM_CORED_TEST_SNAPSHOT_PANICS");
     }
 }
 
@@ -500,6 +509,12 @@ pub fn eip1193_read_ms(left: u64) -> u64 {
 pub fn job_delay() {
     if let Some(ms) = millis("FREEDOM_CORED_TEST_JOB_DELAY_MS") {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+    if let Some(release) = std::env::var_os("FREEDOM_CORED_TEST_JOB_HOLD") {
+        let mut held = release.clone();
+        held.push(".held");
+        let _ = std::fs::write(&held, b"");
+        hold(&release, || false);
     }
 }
 
@@ -1288,6 +1303,7 @@ const CORE_HOOK_FILES: &[&str] = &[
     "FREEDOM_CORED_TEST_COMMIT_MARKER",
     "FREEDOM_CORED_TEST_COMMIT_HOLD",
     "FREEDOM_CORED_TEST_COMMIT_HOLD_ON",
+    "FREEDOM_CORED_TEST_JOB_HOLD",
     "FREEDOM_CORED_TEST_REFUSED_CLAIM_HOLD",
     "FREEDOM_CORED_TEST_STEP_HOLD",
     "FREEDOM_CORED_TEST_DWEB_WRITER_MARKER",
