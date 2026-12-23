@@ -52,7 +52,7 @@ pub use crate::machine::AskId;
 use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Keeper, STORE_FULL_MESSAGE, Ticket};
 use crate::stores::history::{Row, Statement};
-use crate::stores::manifests::{Capability, Effect, ManifestStore, Projection, Save};
+use crate::stores::manifests::{Capability, Effect, Journal, ManifestStore, Projection, Save};
 use crate::stores::{StoreError, Thrown};
 use crate::value::Value;
 
@@ -177,6 +177,22 @@ pub trait Grants {
     fn settle(&mut self) -> Result<(), JsString> {
         Ok(())
     }
+    /// The value the user last gave `projection` of site `key` since the
+    /// manifest store's journal was decided, if they changed it since
+    /// ([`crate::stores::manifests::Reads::later`]): a projection a
+    /// manifest change makes leaves it so (design 0015, D17). `None` by
+    /// default.
+    fn later(&self, _key: &JsString, _projection: Projection) -> Option<bool> {
+        None
+    }
+    /// The manifest store's journal decided, read or gone
+    /// ([`crate::stores::manifests::World::journal`]). Nothing by default.
+    fn journal(&mut self, _journal: Journal<'_>) {}
+    /// A user's own change of `projection` of site `key` to `value`, made
+    /// on the swarm thread (the feed grant, through `swarm.identities`),
+    /// noted as the event loop notes its own changes of the grants, for a
+    /// journal decided before it ([`Grants::later`]). Nothing by default.
+    fn wrote(&mut self, _key: &JsString, _projection: Projection, _value: bool) {}
 }
 
 /// The stores' files, their randomness and the history's database: the
@@ -473,7 +489,8 @@ impl Cx<'_> {
 /// D17: a change of the Swarm grants, which the event loop writes):
 /// `detachManaged(key, projection)`, as the reference's
 /// `detachManagedLater` runs it. A connection changed by hand disconnects
-/// (the record removed, the feed grant and the connection revoked); any
+/// (the record removed and the feed grant revoked; the connection is the
+/// user's own revoke's, which [`close`] makes sure of); any
 /// other projection is marked detached in the site's record, dropped from
 /// what it manages, the revision moved on and the store saved, and a site
 /// with no record keeps nothing to change. A store that can't be read or

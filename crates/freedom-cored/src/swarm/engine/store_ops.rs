@@ -54,6 +54,11 @@
 //!   leave alone a site the loop connected after the change (a page's
 //!   connect that came next), as the reference's detach, run inside the
 //!   change, comes before it ([`crate::grants::LoopConnects`]).
+//! - **A manifest journal** (D17): its operations, whoever applies them
+//!   (its transaction, a replay by any op or detach), leave every Swarm
+//!   projection the user changed since it was decided, which the loop
+//!   notes under the grants' lock ([`crate::grants::JournalWatch`]); a rule
+//!   a grant's revoke turns off with it is put back.
 
 use super::*;
 use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
@@ -780,7 +785,9 @@ impl Engine {
     /// signature the hold covers was authorized before it and may finish,
     /// and the upload's guard then refuses the upload, as it refuses one
     /// signed just before a revoke. Anything else ends `busy`, its deferred
-    /// change taken back, so nothing of it is made.
+    /// change taken back, so nothing of it is made. Either way the changes
+    /// that waited behind it (each site's are made in their order) go now
+    /// if no hold blocks them, the site's later ones after it.
     fn op_held_out(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
         let Some(op) = self.ops.get(&id) else {
             return Ok(());
@@ -788,18 +795,26 @@ impl Engine {
         let (narrows, waiting, ticket) = (op.op.narrows(), op.waiting, op.op.ticket());
         match waiting {
             Some(Waiting::Change) => {
+                let wall = io.wall_ms();
+                let mut durable = |text: &str| io.write_feeds(text);
+                let keeper = &mut self.shared.keeper;
+                let taken = if narrows {
+                    keeper.take_through(ticket, wall, &mut durable).map(Some)
+                } else {
+                    keeper.take_deferred(ticket).map(|_| None)
+                };
+                // Made already, as another op's bound let it go: its answer
+                // is on its way.
+                let Some(made) = taken else {
+                    return Ok(());
+                };
+                let behind = keeper.drain(wall, &mut durable);
                 self.tickets.remove(&ticket);
-                let change = self.shared.keeper.take_deferred(ticket);
-                if let Some(change) = change.filter(|_| narrows) {
-                    let wall = io.wall_ms();
-                    let mut durable = |text: &str| io.write_feeds(text);
-                    let made = self
-                        .shared
-                        .keeper
-                        .apply_through(&change, wall, &mut durable);
-                    return self.op_input(io, now, id, OpInput::Changed(made));
+                self.changes_made(io, behind);
+                match made {
+                    Some(made) => return self.op_input(io, now, id, OpInput::Changed(made)),
+                    None => self.op_cancel(io, id, protocol_busy()),
                 }
-                self.op_cancel(io, id, protocol_busy());
             }
             Some(Waiting::Hold) if narrows => {
                 let Engine { ops, shared, .. } = self;
@@ -891,6 +906,10 @@ impl Engine {
         self.deadlines(io, now)?;
         if self.shared.stores_moved {
             let key = JsString::from(key);
+            // A revoked connection only takes access away: its detach takes
+            // back what a manifest made again since (its transaction leaves
+            // the connection to the user's own revoke).
+            let narrowed = narrowed || projection == Projection::Connection;
             // One pending detach per site and projection: a later change of
             // the same projection is folded into it, the latest change's
             // number and direction kept, so repeated changes while it waits
@@ -1153,6 +1172,7 @@ fn with_stores<R>(
         changed,
         now_ms,
         connects: &shared.connects,
+        watch: &shared.watch,
         detach,
     };
     let mut files = OpIo { io, inserted };
@@ -1242,6 +1262,9 @@ struct GrantsWorld<'a> {
     /// The loop's numbered connects (D17): a disconnect here forgets the
     /// site's number with its entry.
     connects: &'a crate::grants::LoopConnects,
+    /// The user's changes since the manifest store's journal was decided
+    /// (D17), which a projection leaves.
+    watch: &'a crate::grants::JournalWatch,
     /// In a user's change's detach (D17): the number of the loop's last
     /// connect when the change stood.
     detach: Option<u64>,
@@ -1312,7 +1335,12 @@ impl ops::Grants for GrantsWorld<'_> {
                 Projected::FeedGrant(_) | Projected::CreateIdentity => GrantEffect::Unchanged,
             }
         };
+        let watch = self.watch;
         let mut change = |store: &mut SwarmStore| -> Applied<()> {
+            let unchanged = Applied {
+                value: (),
+                effect: GrantEffect::Unchanged,
+            };
             // D17: the reference's detach runs inside the user's change, so
             // a site the loop connected after it (a page's connect that
             // came next) keeps that connection, and nothing is widened on
@@ -1321,31 +1349,33 @@ impl ops::Grants for GrantsWorld<'_> {
             // on but the connection, so in the reference's order (the
             // change, then the connect) what a manifest op that came
             // before the change projected since is gone (#689).
-            if detach.is_some_and(|since| connects.after(site, since)) {
-                if matches!(effect, Projected::Disconnect) {
-                    return Applied {
-                        value: (),
-                        effect: GrantEffect::Unchanged,
-                    };
-                }
-                // Only a narrowing, as the store itself classes the change.
-                let mut next = store.clone();
-                let made = project(&mut next);
-                if made != GrantEffect::Narrowing {
-                    return Applied {
-                        value: (),
-                        effect: GrantEffect::Unchanged,
-                    };
-                }
-                *store = next;
+            let fresh = detach.is_some_and(|since| connects.after(site, since));
+            if fresh && matches!(effect, Projected::Disconnect) {
+                return unchanged;
+            }
+            // D17: what the user changed since the manifest store's journal
+            // was decided, which the journal's operations leave; read under
+            // the store's lock, as the loop notes it.
+            let noted = watch.noted(site);
+            if !fresh && noted.is_empty() {
                 return Applied {
                     value: (),
-                    effect: made,
+                    effect: project(store),
                 };
             }
+            let mut next = store.clone();
+            let made = project(&mut next);
+            // Only a narrowing, as the store itself classes the change.
+            if fresh && made != GrantEffect::Narrowing {
+                return unchanged;
+            }
+            if !keep_noted(store, &mut next, site, effect, &noted) {
+                return unchanged;
+            }
+            *store = next;
             Applied {
                 value: (),
-                effect: project(store),
+                effect: made,
             }
         };
         let written = writer.write(self.grants, &mut change);
@@ -1370,6 +1400,75 @@ impl ops::Grants for GrantsWorld<'_> {
             Some(text) => Err(text),
             None => Ok(()),
         }
+    }
+
+    fn later(&self, key: &JsString, projection: Projection) -> Option<bool> {
+        let _locked = self.store();
+        self.watch.later(key.as_str(), projection)
+    }
+
+    fn journal(&mut self, journal: fc_swarm_provider::stores::manifests::Journal<'_>) {
+        let _locked = self.store();
+        self.watch.journal(journal);
+    }
+
+    fn wrote(&mut self, key: &JsString, projection: Projection, value: bool) {
+        let _locked = self.store();
+        self.watch.note(key.as_str(), &[(projection, value)]);
+    }
+}
+
+/// `effect`'s change of site `site`'s entry (`before` into `after`), kept
+/// from taking any projection the user changed since the manifest store's
+/// journal was decided (`noted`, each with the value the user gave it) from
+/// that value (D17, [`crate::grants::JournalWatch`]): in the reference's
+/// order the user's change comes after the journal. A rule the effect turns
+/// off with what it changes (a grant's revoke turns its rule off) is put
+/// back; an effect that would undo the user's change of what it changes
+/// itself is left undone (`false`). A projection the effect takes with the
+/// entry (a disconnect) goes, as the user's change would have found no
+/// entry.
+fn keep_noted(
+    before: &SwarmStore,
+    after: &mut SwarmStore,
+    site: &str,
+    effect: Projected,
+    noted: &[(Projection, bool)],
+) -> bool {
+    let own = match effect {
+        Projected::Connect | Projected::Disconnect => Some(Projection::Connection),
+        Projected::Flag { capability, .. } => Some(Projection::AutoApprove(capability)),
+        Projected::Messaging(_) => Some(Projection::MessagingGrant),
+        Projected::Storage(_) => Some(Projection::StorageGrant),
+        Projected::FeedGrant(_) | Projected::CreateIdentity => None,
+    };
+    for &(projection, value) in noted {
+        let undone = projected(before, site, projection) == Some(value)
+            && projected(after, site, projection) != Some(value);
+        if !undone {
+            continue;
+        }
+        if Some(projection) == own {
+            return false;
+        }
+        if let Projection::AutoApprove(capability) = projection
+            && after.entry(site).is_some()
+        {
+            let _ = after.set_flag(site, flag_of(capability), value);
+        }
+    }
+    true
+}
+
+/// Whether `projection` of site `site` grants in `store`; `None` for the
+/// feed store's.
+fn projected(store: &SwarmStore, site: &str, projection: Projection) -> Option<bool> {
+    match projection {
+        Projection::Connection => Some(store.entry(site).is_some()),
+        Projection::AutoApprove(capability) => Some(store.flag(site, flag_of(capability))),
+        Projection::MessagingGrant => Some(store.has_messaging(site)),
+        Projection::StorageGrant => Some(store.has_storage(site)),
+        Projection::FeedGrant | Projection::Identity => None,
     }
 }
 

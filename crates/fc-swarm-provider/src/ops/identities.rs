@@ -66,6 +66,7 @@ use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Ran};
 use crate::site_keys::SiteKey;
 use crate::stores::feeds::{FeedChange, FeedStore, Owners, Source};
+use crate::stores::manifests::Projection;
 use crate::stores::{Thrown, spread};
 use crate::value::Value;
 
@@ -564,6 +565,13 @@ impl Run {
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
+            // The user's feed grant, as it stands, noted before the detach
+            // replays a journal decided before it, which then leaves it
+            // (design 0015, D17).
+            if projection == Projection::FeedGrant {
+                let granted = stores.keeper.store().has_feed_grant(key);
+                stores.grants.wrote(key, projection, granted);
+            }
             super::manifest::detach(stores, key, projection);
         }
         match &self.op {

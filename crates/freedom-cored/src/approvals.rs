@@ -768,6 +768,15 @@ fn rule_projection(flag: SwarmFlag) -> Option<Projection> {
     }))
 }
 
+/// What a rule's change leaves of the site's projections: the rule, at
+/// `enabled` (D17's notes, [`crate::grants::JournalWatch`]).
+fn rule_changes(flag: SwarmFlag, enabled: bool) -> Vec<(Projection, bool)> {
+    rule_projection(flag)
+        .map(|rule| (rule, enabled))
+        .into_iter()
+        .collect()
+}
+
 impl Approvals {
     pub fn new() -> Self {
         Approvals {
@@ -2252,11 +2261,26 @@ impl Approvals {
             effect = applied.effect;
             applied
         });
+        self.after_write(S::KIND, key, effect, result, then)
+    }
+
+    /// A write's outcome, `effect` being what its change reported: one
+    /// `approval.changed` for `key` when a widening or narrowing took
+    /// effect, saved or not, and `then` once the change is active in
+    /// memory.
+    fn after_write<T>(
+        &mut self,
+        kind: StoreKind,
+        key: &str,
+        effect: Effect,
+        result: Result<Written<T>, WriteFailure>,
+        then: impl FnOnce(&mut Self),
+    ) -> Result<Written<T>, ErrorBody> {
         let grants = |effect: Effect| matches!(effect, Effect::Widening | Effect::Narrowing);
         match result {
             Ok(written) => {
                 if grants(written.effect) {
-                    self.changed(S::KIND, key);
+                    self.changed(kind, key);
                 }
                 then(self);
                 Ok(written)
@@ -2266,11 +2290,11 @@ impl Approvals {
                     // The effect the change reported, as the write's own
                     // result isn't returned on a failure.
                     if grants(effect) {
-                        self.changed(S::KIND, key);
+                        self.changed(kind, key);
                     }
                     then(self);
                 }
-                Err(write_error(S::KIND, failure))
+                Err(write_error(kind, failure))
             }
         }
     }
@@ -2282,34 +2306,45 @@ impl Approvals {
     /// reported to the swarm thread as `projection`, as
     /// `swarm-permissions.js` notifies after the grant store's write
     /// resolved. A widening whose write failed reports nothing: the
-    /// reference's write rejected.
+    /// reference's write rejected. Whoever made it, the projections a
+    /// change that found its entry leaves (`changes`, each with its value)
+    /// are noted, under the store's lock as it stands, for the manifest
+    /// store's journal, whose operations leave them so (D17,
+    /// [`crate::grants::JournalWatch`]).
     fn write_swarm(
         &mut self,
         key: &str,
         report: Option<Projection>,
+        changes: &[(Projection, bool)],
         change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
     ) -> Result<Written<bool>, ErrorBody> {
         let found = std::cell::Cell::new(false);
-        let narrowed = std::cell::Cell::new(false);
-        self.write_then::<SwarmStore, _>(
-            key,
+        let mut effect = Effect::Unchanged;
+        let watch = self.grants.swarm_watch().clone();
+        let result = self.grants.write_in_place::<SwarmStore, _>(
             |store| {
                 let applied = change(store);
                 found.set(applied.value);
-                narrowed.set(applied.effect == Effect::Narrowing);
+                effect = applied.effect;
                 applied
             },
-            |this| {
-                if let Some(projection) = report.filter(|_| found.get()) {
-                    this.swarm_changes.push(SwarmChange {
-                        key: key.to_owned(),
-                        projection,
-                        since: this.grants.swarm_connected(),
-                        narrowed: narrowed.get(),
-                    });
+            || {
+                if found.get() {
+                    watch.note(key, changes);
                 }
             },
-        )
+        );
+        let narrowed = effect == Effect::Narrowing;
+        self.after_write(StoreKind::Swarm, key, effect, result, |this| {
+            if let Some(projection) = report.filter(|_| found.get()) {
+                this.swarm_changes.push(SwarmChange {
+                    key: key.to_owned(),
+                    projection,
+                    since: this.grants.swarm_connected(),
+                    narrowed,
+                });
+            }
+        })
     }
 
     /// Site `key`'s connect in the Swarm store, written as [`Self::write`]
@@ -2734,15 +2769,19 @@ impl Approvals {
                 let flag = SwarmFlag::from_name(string(change, "flag")?)
                     .ok_or_else(|| invalid("flag: unknown"))?;
                 let report = user.then(|| rule_projection(flag)).flatten();
-                let written =
-                    self.write_swarm(&key, report, |store| store.set_flag(&key, flag, true))?;
+                let changes = rule_changes(flag, true);
+                let written = self.write_swarm(&key, report, &changes, |store| {
+                    store.set_flag(&key, flag, true)
+                })?;
                 (written.value, written.durable)
             }
             (StoreKind::Swarm, "messaging") => {
                 object(&fields["change"], &with(&[]), keyed)?;
                 let report = user.then_some(Projection::MessagingGrant);
-                let written =
-                    self.write_swarm(&key, report, |store| store.grant_messaging(&key, now))?;
+                let changes = [(Projection::MessagingGrant, true)];
+                let written = self.write_swarm(&key, report, &changes, |store| {
+                    store.grant_messaging(&key, now)
+                })?;
                 (written.value, written.durable)
             }
             // One publisher's ACT shares (#1187), named in any spelling
@@ -2751,8 +2790,9 @@ impl Approvals {
             (StoreKind::Swarm, "act") => {
                 object(&fields["change"], &with(&["publisher"]), keyed)?;
                 let publisher = act_publisher_of(change, "publisher")?;
-                let written =
-                    self.write_swarm(&key, None, |store| store.grant_act(&key, publisher, now))?;
+                let written = self.write_swarm(&key, None, &[], |store| {
+                    store.grant_act(&key, publisher, now)
+                })?;
                 (written.value, written.durable)
             }
             // The storage tier (#1416), for a connected site: its batch
@@ -2762,8 +2802,10 @@ impl Approvals {
             (StoreKind::Swarm, "storage") => {
                 object(&fields["change"], &with(&[]), keyed)?;
                 let report = user.then_some(Projection::StorageGrant);
-                let written =
-                    self.write_swarm(&key, report, |store| store.grant_storage(&key, now))?;
+                let changes = [(Projection::StorageGrant, true)];
+                let written = self.write_swarm(&key, report, &changes, |store| {
+                    store.grant_storage(&key, now)
+                })?;
                 (written.value, written.durable)
             }
             (StoreKind::Radicle, "connect") => {
@@ -2891,7 +2933,8 @@ impl Approvals {
                 // The site's number goes with its entry, under the store's
                 // lock (D17, [`crate::grants::LoopConnects`]).
                 let connects = self.grants.swarm_connects().clone();
-                self.write_swarm(&key, report, |store| {
+                let changes = crate::grants::revoke_changes();
+                self.write_swarm(&key, report, &changes, |store| {
                     let applied = store.revoke(&key);
                     if applied.value {
                         connects.forget(&key);
@@ -2901,7 +2944,11 @@ impl Approvals {
             }
             (StoreKind::Swarm, Some("messaging")) => {
                 let report = user.then_some(Projection::MessagingGrant);
-                self.write_swarm(&key, report, |store| store.revoke_messaging(&key))?
+                let changes = [
+                    (Projection::MessagingGrant, false),
+                    (Projection::AutoApprove(Capability::Messaging), false),
+                ];
+                self.write_swarm(&key, report, &changes, |store| store.revoke_messaging(&key))?
             }
             // The storage grant and its rule; the batch claims stay (#1416).
             // The chrome's and a page's are the user's (D17), as for
@@ -2909,19 +2956,26 @@ impl Approvals {
             // reports it.
             (StoreKind::Swarm, Some("storage")) => {
                 let report = user.then_some(Projection::StorageGrant);
-                self.write_swarm(&key, report, |store| store.revoke_storage(&key))?
+                let changes = [
+                    (Projection::StorageGrant, false),
+                    (Projection::AutoApprove(Capability::Storage), false),
+                ];
+                self.write_swarm(&key, report, &changes, |store| store.revoke_storage(&key))?
             }
             (StoreKind::Swarm, None) if what.get("act").is_some() => {
                 let what = object(what, &["act"], &[])?;
                 let publisher = act_publisher_of(what, "act")?;
-                self.write_swarm(&key, None, |store| store.revoke_act(&key, publisher))?
+                self.write_swarm(&key, None, &[], |store| store.revoke_act(&key, publisher))?
             }
             (StoreKind::Swarm, None) if flag.is_some() => {
                 object(what, &["flag"], &[])?;
                 let flag = SwarmFlag::from_name(flag.unwrap_or(""))
                     .ok_or_else(|| invalid("flag: unknown"))?;
                 let report = user.then(|| rule_projection(flag)).flatten();
-                self.write_swarm(&key, report, |store| store.set_flag(&key, flag, false))?
+                let changes = rule_changes(flag, false);
+                self.write_swarm(&key, report, &changes, |store| {
+                    store.set_flag(&key, flag, false)
+                })?
             }
             (StoreKind::Radicle, Some("grant")) => self.write_then::<RadicleStore, _>(
                 &key,

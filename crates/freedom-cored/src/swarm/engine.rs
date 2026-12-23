@@ -595,6 +595,10 @@ pub struct Shared {
     /// leaves alone (D17): the loop's own once the grants have moved, read,
     /// and forgotten with a site's entry, under the grants' lock.
     pub connects: crate::grants::LoopConnects,
+    /// The user's Swarm changes since the manifest store's journal was
+    /// decided, which its operations leave (D17): the loop's own once the
+    /// grants have moved, read and set under the grants' lock.
+    pub watch: crate::grants::JournalWatch,
 }
 
 impl Shared {
@@ -611,6 +615,26 @@ impl Shared {
             tags: TagOwners::new(),
             grants_writer: None,
             connects: crate::grants::LoopConnects::default(),
+            watch: crate::grants::JournalWatch::default(),
+        }
+    }
+
+    /// The manifest store just read (as the thread starts, or read
+    /// again): the user's changes noted for the journal it holds, or for
+    /// none, when it holds none or there is no store to replay one (D17).
+    /// While it can't be read, every change stays noted.
+    pub fn manifests_read(&mut self) {
+        use fc_swarm_provider::stores::manifests::Journal;
+        let _locked = self
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match self.manifests.journal_origin() {
+            Some(origin) => self.watch.journal(Journal::Read(origin)),
+            None if self.manifests.is_loaded() || !self.stores_moved => {
+                self.watch.journal(Journal::None);
+            }
+            None => {}
         }
     }
 }
@@ -1748,6 +1772,21 @@ impl Engine {
         let wall = io.wall_ms();
         let mut durable = |text: &str| io.write_feeds(text);
         let answers = self.shared.keeper.release(hold, wall, &mut durable);
+        self.changes_made(io, answers);
+    }
+
+    /// The keeper's deferred changes, made: each answered to its caller
+    /// (none for a narrowing made again). An op that waited for a hold's
+    /// end (a manifest transaction that would revoke a held site's feed
+    /// grant), and a detach (D17), try again.
+    pub(super) fn changes_made(
+        &mut self,
+        io: &mut impl Io,
+        answers: Vec<(Ticket, Result<ChangeAnswer, ChangeError>)>,
+    ) {
+        // Only a test's change is answered through it.
+        #[cfg(not(feature = "testhooks"))]
+        let _ = io;
         for (ticket, result) in answers {
             match self.tickets.remove(&ticket) {
                 Some(Asker::Ask(id, ask_id)) => {
@@ -1760,9 +1799,6 @@ impl Engine {
                 None => {}
             }
         }
-        // A hold's end moves an op that waited for one (a manifest
-        // transaction that would revoke a held site's feed grant), and a
-        // detach (D17).
         self.retry_ops();
         self.detach_due |= !self.detaches.is_empty();
     }

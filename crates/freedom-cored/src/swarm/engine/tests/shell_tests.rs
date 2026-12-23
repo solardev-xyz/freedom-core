@@ -10,6 +10,11 @@ use fc_swarm_provider::machine::shell::{MEMORY_WAIT_MS, WHOLE_REPLY_MS};
 /// A read's kept charge beside the pool's other waits (PR #559's round 2).
 mod kept_reads;
 
+/// D17's order of a user's change against the swarm thread's queued work:
+/// a manifest journal, a check whose fetch is out, a crash between a
+/// detach's journal and its commit.
+mod ordering;
+
 /// The Swarm grants' writer, in memory: the change made, never failing.
 struct MemoryWriter;
 
@@ -1246,6 +1251,74 @@ fn a_feed_revoke_waiting_on_a_hold_is_made_at_its_bound() {
     assert_eq!(io.feed_texts.len(), texts, "nothing deferred is left");
     engine.written(&mut io, HOLD_WAIT_MS, 1).unwrap();
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// The chrome's `revoke-feed-access`, deferred by a feed signature's hold
+/// on its site, then main's `grantFeedAccess` for the site (the user's own
+/// prompt): no hold defers a grant, but each site's feed changes are made
+/// in their order, so the grant waits behind the revoke and the revoke
+/// can't undo it, whether the hold ends or the revoke's wait runs out and
+/// it is made through the hold. Either way both are answered, and the
+/// file's last text holds the grant.
+#[test]
+fn a_feed_grant_after_a_deferred_revoke_is_made_after_it() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    for released in [true, false] {
+        let mut engine = moved(Bounds::default());
+        let mut io = Fake::default();
+        let shared = engine.shared_mut();
+        shared.keeper = Keeper::new(site_feeds());
+        shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+        let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                1,
+                ops::IDENTITIES,
+                Some(&revoke),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        let grant = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{SITE_BZZ}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                2,
+                ops::IDENTITIES,
+                Some(&grant),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+        let case = format!("the hold released: {released}");
+        assert!(io.answers.is_empty(), "both wait: {case}");
+        assert!(io.feed_texts.is_empty(), "{case}");
+        if released {
+            engine.release_hold(&mut io, HoldId(7));
+            engine.room(&mut io, 0).unwrap();
+        } else {
+            engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+        }
+        let now = if released { 0 } else { HOLD_WAIT_MS };
+        assert_eq!(
+            result_of(io.answer_of(1)),
+            r#"{"result_typed":{"boolean":true}}"#,
+            "{case}"
+        );
+        assert!(result_of(io.answer_of(2)).contains("result"), "{case}");
+        assert!(feed_granted(&mut engine), "the later grant stands: {case}");
+        let file: serde_json::Value = serde_json::from_str(io.feed_texts.last().unwrap()).unwrap();
+        assert_eq!(file["origins"][SITE_BZZ]["feedGranted"], true, "{case}");
+        if !released {
+            let texts = io.feed_texts.len();
+            engine.release_hold(&mut io, HoldId(7));
+            assert_eq!(io.feed_texts.len(), texts, "nothing deferred is left");
+        }
+        engine.written(&mut io, now, 1).unwrap();
+        engine.written(&mut io, now, 2).unwrap();
+        assert_eq!((engine.memory_used(), engine.requests()), (0, 0), "{case}");
+    }
 }
 
 /// The same for the chrome's manifest `disconnect`, which waits for the

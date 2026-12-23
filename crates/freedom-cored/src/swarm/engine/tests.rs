@@ -50,6 +50,9 @@ struct Fake {
     feed_texts: Vec<String>,
     /// Every feed store write fails while set.
     fail_feeds: bool,
+    /// The feed store's writes from this many made on fail, until
+    /// cleared.
+    fail_feeds_from: Option<usize>,
     /// The history's statements run, in order.
     statements: Vec<Statement>,
     /// The vault's asks, by tag.
@@ -135,7 +138,10 @@ impl Io for Fake {
         self.batches.push((lane, batch));
     }
     fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
-        if self.fail_feeds {
+        let from = self
+            .fail_feeds_from
+            .is_some_and(|from| self.feed_texts.len() >= from);
+        if self.fail_feeds || from {
             return Err(JsString::from("disk full"));
         }
         self.feed_texts.push(text.to_owned());

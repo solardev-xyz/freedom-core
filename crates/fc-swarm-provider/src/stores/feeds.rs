@@ -1308,6 +1308,23 @@ pub enum FeedChange {
 }
 
 impl FeedChange {
+    /// The site whose entry it changes; `None` for an allocation, which
+    /// changes only the counter.
+    pub fn key(&self) -> Option<&JsString> {
+        match self {
+            FeedChange::SetOriginEntry { key, .. }
+            | FeedChange::CreateAppScopedIdentity { key, .. }
+            | FeedChange::CreateAppScopedIdentityAt { key, .. }
+            | FeedChange::EnsureAntWalletIdentity { key, .. }
+            | FeedChange::ActivateIdentity { key, .. }
+            | FeedChange::SetFeed { key, .. }
+            | FeedChange::UpdateFeedReference { key, .. }
+            | FeedChange::GrantFeedAccess { key, .. }
+            | FeedChange::RevokeFeedAccess { key, .. } => Some(key),
+            FeedChange::AllocatePublisherKeyIndex => None,
+        }
+    }
+
     /// The change, made on `store` at `now_ms`: its answer as a JSON value
     /// (`undefined` for one that answers nothing), the text to write and
     /// what a manifest lets go of. A refused change leaves `store` as it was.

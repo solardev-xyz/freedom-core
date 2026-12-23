@@ -378,6 +378,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             let mut shared = Shared::new(grants, bindings);
             if let Some(file) = grants_file {
                 shared.connects = file.connects.clone();
+                shared.watch = file.watch.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
@@ -388,6 +389,9 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 shared.stores_moved = true;
                 wire.files = Some(loaded.files);
             }
+            // The user's changes since the hello, noted for a journal the
+            // manifest store holds, or for none (D17).
+            shared.manifests_read();
             let thread = Thread {
                 engine: Engine::new(
                     crate::testhooks::swarm_bounds(Bounds::default()),
@@ -976,6 +980,7 @@ impl Thread {
             let (feeds, manifests) = files.reload(wall);
             shared.keeper = Keeper::new(feeds);
             shared.manifests = manifests;
+            shared.manifests_read();
         }
         // What fell due as the clock moved, before the answer.
         let now = self.now();
@@ -1603,8 +1608,8 @@ impl Io for Wire {
 /// write from the swarm thread (D2), under the shared store's lock; while
 /// the event loop's failed narrowing left it behind memory, every write
 /// writes it (D17).
-struct GrantsFile {
-    file: crate::grants::SwarmFile,
+pub(crate) struct GrantsFile {
+    pub(crate) file: crate::grants::SwarmFile,
 }
 
 /// What a caller reads when the Swarm grants' write fails: a fixed text,

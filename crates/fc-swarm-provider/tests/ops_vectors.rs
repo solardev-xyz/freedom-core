@@ -1481,8 +1481,10 @@ fn finish(world: &mut World, op: &mut Op, mut step: Step, vault: Vault<'_>) -> O
 
 /// SW-1's hold (design 0015, "SW-1 in the core"): from the re-check until
 /// the vault answers, the site's activations and its revoke wait; every
-/// other change goes on. Once the hold ends they are made in order, and
-/// each op answers then.
+/// other change goes on, while none of the site's waits. Once one does,
+/// the site's later changes wait behind it, whatever their kind (main's
+/// grant, which no hold defers), so they are made in their order. Once the
+/// hold ends they are made in order, and each op answers then.
 #[test]
 fn sw1_holds_the_identity_changes_it_covers() {
     let keys = vault_keys();
@@ -1492,47 +1494,6 @@ fn sw1_holds_the_identity_changes_it_covers() {
     };
     let mut world = feeds_world(HELD_FEEDS, "{}", None);
     world.keeper.hold(HoldId(1), key("a"));
-    let written = world.disk.dir[feeds::FILE_NAME].clone();
-    let mut held = Vec::new();
-    for (caller, op) in [
-        // The chrome's switch, main's prompt switch, an ensure that
-        // activates, the chrome's revoke.
-        (
-            Caller::Chrome,
-            params(
-                "activate-feed-identity",
-                &[("origin", s("a")), ("identity_id", s("app-scoped:1"))],
-            ),
-        ),
-        (
-            Caller::Shell,
-            params(
-                "activateIdentity",
-                &[("key", s("a")), ("identity_id", s("bee-wallet"))],
-            ),
-        ),
-        (
-            Caller::Shell,
-            params(
-                "ensureAntWalletIdentity",
-                &[("key", s("a")), ("options", js(r#"{"activate":true}"#))],
-            ),
-        ),
-        (
-            Caller::Chrome,
-            params("revoke-feed-access", &[("origin", s("a"))]),
-        ),
-    ] {
-        let mut op = world.op(ops::IDENTITIES, &op, caller);
-        let step = op.start(&mut world.stores(T0));
-        assert_eq!(step, Step::Wait(Waiting::Change));
-        // Another hold's end doesn't move it: the keeper answers it.
-        assert_eq!(op.retry(&mut world.stores(T0)), Step::Wait(Waiting::Change));
-        held.push(op);
-    }
-    assert_eq!(world.keeper.deferred(), 4);
-    assert_eq!(world.disk.dir[feeds::FILE_NAME], written, "nothing written");
-    assert_eq!(active_id(&world, "a"), s("app-scoped:0"));
     // These go on: an ensure that doesn't activate, a create that doesn't,
     // a grant, and another site's revoke.
     for (caller, op) in [
@@ -1558,12 +1519,65 @@ fn sw1_holds_the_identity_changes_it_covers() {
     }
     assert_eq!(active_id(&world, "a"), s("app-scoped:0"));
     assert!(!world.keeper.store().has_feed_grant(&key("b")));
-    // The hold ends: the four, in order, each answered under its ticket.
+    let written = world.disk.dir[feeds::FILE_NAME].clone();
+    let mut held = Vec::new();
+    for (caller, op) in [
+        // The chrome's switch, main's prompt switch, an ensure that
+        // activates, the chrome's revoke; then main's grant, which waits
+        // behind them.
+        (
+            Caller::Chrome,
+            params(
+                "activate-feed-identity",
+                &[("origin", s("a")), ("identity_id", s("app-scoped:1"))],
+            ),
+        ),
+        (
+            Caller::Shell,
+            params(
+                "activateIdentity",
+                &[("key", s("a")), ("identity_id", s("bee-wallet"))],
+            ),
+        ),
+        (
+            Caller::Shell,
+            params(
+                "ensureAntWalletIdentity",
+                &[("key", s("a")), ("options", js(r#"{"activate":true}"#))],
+            ),
+        ),
+        (
+            Caller::Chrome,
+            params("revoke-feed-access", &[("origin", s("a"))]),
+        ),
+        (Caller::Shell, params("grantFeedAccess", &[("key", s("a"))])),
+    ] {
+        let mut op = world.op(ops::IDENTITIES, &op, caller);
+        let step = op.start(&mut world.stores(T0));
+        assert_eq!(step, Step::Wait(Waiting::Change));
+        // Another hold's end doesn't move it: the keeper answers it.
+        assert_eq!(op.retry(&mut world.stores(T0)), Step::Wait(Waiting::Change));
+        held.push(op);
+    }
+    assert_eq!(world.keeper.deferred(), 5);
+    assert_eq!(world.disk.dir[feeds::FILE_NAME], written, "nothing written");
+    assert_eq!(active_id(&world, "a"), s("app-scoped:0"));
+    // Another site's change still goes on.
+    let outcome = world.play(
+        ops::IDENTITIES,
+        &params("grantFeedAccess", &[("key", s("b"))]),
+        Caller::Shell,
+        vault,
+        no_fetch,
+    );
+    assert!(matches!(outcome, Outcome::Result(_)), "{outcome:?}");
+    assert!(world.keeper.store().has_feed_grant(&key("b")));
+    // The hold ends: the five, in order, each answered under its ticket.
     let disk = &mut world.disk;
     let answers = world
         .keeper
         .release(HoldId(1), T0, &mut |t: &str| disk.write_feeds(t));
-    assert_eq!(answers.len(), 4);
+    assert_eq!(answers.len(), 5);
     let mut outcomes = Vec::new();
     for (ticket, answer) in answers {
         let at = held.iter().position(|op| op.ticket() == ticket).unwrap();
@@ -1572,16 +1586,16 @@ fn sw1_holds_the_identity_changes_it_covers() {
         outcomes.push(finish(&mut world, &mut op, step, vault));
     }
     // The chrome's switch answers the state with owners as it stands when
-    // its owners arrive: after all four, which the hold's end made at
+    // its owners arrive: after all five, which the hold's end made at
     // once. Main's switch and the ensure answer their entries as each was
-    // made; the revoke `true`.
+    // made; the revoke `true`; the grant, made last, stands.
     let state = outcome_answer(outcomes.remove(0)).unwrap();
     assert_eq!(state.get("activeIdentityId"), Some(&s("bee-wallet")));
-    assert_eq!(state.get("feedGranted"), Some(&JsValue::Bool(false)));
+    assert_eq!(state.get("feedGranted"), Some(&JsValue::Bool(true)));
     assert_eq!(
         state.get("identities").unwrap().as_array().unwrap().len(),
         4,
-        "the identity made while it waited is listed"
+        "the identity made before it waited is listed"
     );
     let entry = outcome_answer(outcomes.remove(0)).unwrap();
     assert_eq!(entry.get("activeIdentityId"), Some(&s("bee-wallet")));
@@ -1589,8 +1603,9 @@ fn sw1_holds_the_identity_changes_it_covers() {
     let entry = outcome_answer(outcomes.remove(0)).unwrap();
     assert_eq!(entry.get("identityMode"), Some(&s("bee-wallet")));
     assert_eq!(outcome_answer(outcomes.remove(0)), Ok(JsValue::Bool(true)));
+    assert!(matches!(outcomes.remove(0), Outcome::Result(_)));
     assert_eq!(active_id(&world, "a"), s("bee-wallet"));
-    assert!(!world.keeper.store().has_feed_grant(&key("a")));
+    assert!(world.keeper.store().has_feed_grant(&key("a")));
     assert_eq!(
         world.disk.dir[feeds::FILE_NAME],
         world.keeper.store().text().unwrap()
@@ -1832,7 +1847,9 @@ fn a_users_change_detaches_what_a_manifest_managed() {
 /// the others stay managed, the revision moves on and the store is saved;
 /// a site with no record changes nothing; a connection changed by hand
 /// disconnects, waiting while SW-1's hold would defer its revoke of the
-/// site's feed grant.
+/// site's feed grant: the record goes and the feed grant with it, the
+/// connection left to the user's own revoke (the daemon's take-back,
+/// `ops::close`, makes it sure).
 #[test]
 fn a_users_grant_change_detaches_as_detach_managed_does() {
     use fc_swarm_provider::stores::manifests::Projection;
@@ -1891,6 +1908,8 @@ fn a_users_grant_change_detaches_as_detach_managed_does() {
     );
     assert_eq!(record(&world), None);
     assert!(!world.keeper.store().has_feed_grant(&key("a")));
+    assert!(world.grants.connected(&key("a")), "the user's revoke's");
+    ops::close(&mut world.stores(T0), &key("a"), Projection::Connection);
     assert!(!world.grants.connected(&key("a")));
 }
 

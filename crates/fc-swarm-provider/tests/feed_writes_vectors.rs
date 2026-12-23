@@ -1912,9 +1912,16 @@ fn gate_the_change_waits() {
         assert_eq!(ran, Ran::Deferred, "{change:?}");
         assert!(!wrote, "{change:?}: nothing written");
         assert_eq!(*thread.world.keeper.store(), before, "{change:?}");
-        // Other store writes go on.
+        // Another site's store writes go on; the change's own site's wait
+        // behind it (each site's changes are made in their order), so
+        // none is tried here.
+        let other = if change.key().map(JsString::as_str) == Some(B) {
+            A
+        } else {
+            B
+        };
         let other = FeedChange::GrantFeedAccess {
-            key: JsString::from(B),
+            key: JsString::from(other),
             source: Source::User,
         };
         assert!(matches!(thread.change(other), Ran::Applied(Ok(_))));

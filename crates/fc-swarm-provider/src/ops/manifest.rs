@@ -47,10 +47,10 @@ use super::{
     Cx, Event, Fetch, Grants, Io, Members, Need, Outcome, Refused, STORE_FULL, Step, Stores,
     Waiting, invalid,
 };
-use crate::machine::keeper::{ChangeError, Keeper, Ran, STORE_FULL_MESSAGE, Ticket};
+use crate::machine::keeper::{ChangeError, Keeper, NO_CALLER, Ran, STORE_FULL_MESSAGE};
 use crate::stores::feeds::{FeedChange, FeedStore, Source};
 use crate::stores::manifests::{
-    self, CheckStep, Effect, Fetched, ManifestError, ManifestFetch, ManifestStore, Owner,
+    self, CheckStep, Effect, Fetched, Journal, ManifestError, ManifestFetch, ManifestStore, Owner,
     Projection, Unreadable,
 };
 use crate::stores::{StoreError, Thrown};
@@ -417,7 +417,8 @@ fn done(answer: Result<JsValue, Thrown>) -> Step {
 }
 
 /// The store loaded, as `loadStore()` loads it at each operation while
-/// nothing is: the file, or where it isn't readable its `.bak` copy.
+/// nothing is: the file, or where it isn't readable its `.bak` copy. The
+/// grants are told of the journal it holds, or that it holds none (D17).
 fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
     if stores.manifests.is_loaded() {
         return Ok(());
@@ -427,7 +428,14 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
     stores
         .manifests
         .load(file.as_deref(), || io.read_manifests_backup())
-        .map_err(|Unreadable| Thrown::error(Unreadable.to_string()))
+        .map_err(|Unreadable| Thrown::error(Unreadable.to_string()))?;
+    stores
+        .grants
+        .journal(match stores.manifests.journal_origin() {
+            Some(origin) => Journal::Read(origin),
+            None => Journal::None,
+        });
+    Ok(())
 }
 
 /// The user changed a projection a manifest manages (the feed store's
@@ -585,12 +593,19 @@ impl manifests::Reads for World<'_> {
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
     }
+
+    fn later(&self, key: &JsString, projection: Projection) -> Option<bool> {
+        self.grants.later(key, projection)
+    }
 }
 
 impl manifests::World for World<'_> {
     type Error = WorldError;
 
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
+        if undoes_user(self, key, effect) {
+            return Ok(());
+        }
         let Some(change) = feed_change(key, effect) else {
             return self
                 .grants
@@ -619,7 +634,7 @@ impl manifests::World for World<'_> {
         // Not deferred, so made now: the ticket names no caller.
         match self
             .keeper
-            .change(Ticket(u64::MAX), change, self.now_ms, &mut write)
+            .change(NO_CALLER, change, self.now_ms, &mut write)
         {
             Ran::Applied(Ok(_)) => Ok(()),
             Ran::Applied(Err(ChangeError::Store(StoreError::Thrown(thrown)))) => {
@@ -647,6 +662,24 @@ impl manifests::World for World<'_> {
             .map_err(|error| WorldError::Write(JsString::from(error.to_string())))?;
         self.io.save_manifests(save).map_err(WorldError::Write)
     }
+
+    fn journal(&mut self, journal: Journal<'_>) {
+        self.grants.journal(journal);
+    }
+}
+
+/// Whether `effect`, a feed-store change, would take the site's feed grant
+/// from the value the user gave it since the store's journal was decided
+/// ([`manifests::Reads::later`]): a change decided before the user's, left
+/// undone, as in the reference's order the user's comes after it (D17).
+/// The grants' own effects are the daemon's to keep so, under their lock.
+fn undoes_user(reads: &impl manifests::Reads, key: &JsString, effect: Effect) -> bool {
+    let Effect::FeedGrant(enabled) = effect else {
+        return false;
+    };
+    reads
+        .later(key, Projection::FeedGrant)
+        .is_some_and(|value| value != enabled && reads.feeds().has_feed_grant(key) == value)
 }
 
 /// Whether SW-1's hold would defer a feed-store change `run` makes: `run`
@@ -694,12 +727,19 @@ impl manifests::Reads for Probe<'_> {
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
     }
+
+    fn later(&self, key: &JsString, projection: Projection) -> Option<bool> {
+        self.grants.later(key, projection)
+    }
 }
 
 impl manifests::World for Probe<'_> {
     type Error = WorldError;
 
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
+        if undoes_user(self, key, effect) {
+            return Ok(());
+        }
         if feed_change(key, effect).is_some_and(|change| self.keeper.defers(&change)) {
             self.held = true;
             return Err(ManifestError::World(WorldError::Held));
