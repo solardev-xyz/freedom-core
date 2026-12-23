@@ -2258,12 +2258,12 @@ impl Vault {
             // Design 0018, "Suspension". Locks here where it has to: the
             // word that the app left can come after its five minutes.
             "host.lifecycle" => params::<LifecycleParams>(raw).map(|p| {
-                let now = self.now_ms();
                 let locked = match p {
                     LifecycleParams::Background { left_at_ms } => {
-                        self.state.away(Clock::ago(left_at_ms), now)
+                        let (now, gone) = self.clock.now_and_ago(left_at_ms);
+                        self.state.away(gone, now)
                     }
-                    LifecycleParams::Active {} => self.state.back(now),
+                    LifecycleParams::Active {} => self.state.back(self.now_ms()),
                 };
                 if let Some(locked) = locked {
                     out.push(Out::Send(locked_event(locked)));

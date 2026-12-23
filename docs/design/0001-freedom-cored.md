@@ -221,7 +221,7 @@ Electron main (profile P) ──spawn──▶ freedom-cored serve --data-dir <i
 
 - **Epochs:** the vault state machine has an **epoch** counter. Unlock moves it to a new epoch. Lock, auto-lock, delete and shutdown **revoke** it immediately.
 - **Lock is control traffic.** `vault.lock`, the auto-lock timer and `core.shutdown` run on the control path. They never wait behind KDF work or a write. Their acknowledgement means the epoch is revoked and the resident secrets are wiped.
-- **The auto-lock counts time asleep** (#80). The monotonic clocks Rust's `Instant` reads on Linux and macOS stop while the machine sleeps, so a vault left unlocked with 14 minutes to go would still have 14 minutes after days asleep. The vault's clock therefore advances, at each reading, by the larger of what a monotonic clock and the wall clock say has passed since the previous one. On Unix the monotonic clock is the system's other one, which counts sleep (`CLOCK_BOOTTIME`; `CLOCK_MONOTONIC` on Apple's systems):
+- **The auto-lock counts time asleep** (#80). The monotonic clocks Rust's `Instant` reads on Linux and macOS stop while the machine sleeps, so a vault left unlocked with 14 minutes to go would still have 14 minutes after days asleep. The vault's clock therefore advances, at each reading, by the larger of what a monotonic clock and the wall clock say has passed since the previous one. The monotonic clock is the system's other one, which counts sleep (Linux and Android: `CLOCK_BOOTTIME`; Apple's systems: `CLOCK_MONOTONIC`; Windows' `Instant` does already):
   - a wall clock set back holds nothing back, since the monotonic reading carries the clock;
   - a wall clock set forward only locks early.
 

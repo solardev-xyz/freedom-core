@@ -136,11 +136,13 @@ iOS stops the app's threads soon after it leaves the screen, and lets them run o
 - **`host.lifecycle`** (new; `shell` only; answered `{}`) says where the app is:
   - `{ "state": "background", "left_at_ms": … }`: it left the screen at that time, in Unix milliseconds. The vault locks 5 minutes after it, and at once if they have passed. Saying it again doesn't move that.
   - `{ "state": "active" }`: it is back. That locks the vault if the time has passed, and ends the deadline.
-  - It locks as the idle timer does, with the same `vault.locked` event. `vault.touch` moves only the idle deadline. An unlock that ends while the app is away gets no more time.
+  - It locks as the idle timer does, with the same `vault.locked` event. `vault.touch` moves only the idle deadline. An unlock that ends while the app is away gets no more time, and after the five minutes it is refused (`vault_locked`).
 - **A word that comes late counts from when the app left.** iOS can suspend the app with `background` still on its way, and the engine then takes it only on the return. So the app doesn't have to wait for its answer. It has to:
-  - note the time when the scene leaves, not when it sends;
-  - send `background`, then `active`, then what the user asks for after the return, in that order, from one place for all its scenes. With several scenes it has left when the last one has.
-  - An `active` that comes late only locks early.
+  - note the time when it leaves, not when it sends, and whether or not its screen shows the wallet as unlocked. With several scenes it leaves when the last one does.
+  - send everything through one queue: `background`, then `active`, then what the user asks for after the return. An `active` that comes late only locks early.
+  - tell a new engine too. One that is opened while the app is away hears `background` with the same time, right after its `core.hello`.
+  - treat a refused or unanswered word as a bug, and end the engine. A new one is locked.
+- **What the time is measured by.** Until the word arrives, the wall clock, which someone with the phone unlocked can set. From then on the vault's clock, which nobody can set back.
 
   *Weighed:* the app waiting for `background`'s answer before it lets iOS suspend it, with the time counted from when the engine took the word. Then a word that didn't get through in the seconds iOS gives has to end the engine, or the time away isn't counted.
 

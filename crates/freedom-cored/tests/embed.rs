@@ -400,9 +400,23 @@ fn the_app_says_when_it_leaves_and_comes_back() {
     for params in [&leaves, &leaves, &active, &active] {
         assert!(say(&mut shell, params), "{params}");
     }
-    // Suspended before the core took the word: it comes an hour late.
-    assert!(!say(&mut shell, &left(Duration::from_secs(60 * 60))));
+    // Suspended before the core took the word: it comes an hour late, with
+    // what the app sent on its return right behind it.
+    let hour = left(Duration::from_secs(60 * 60));
+    let late = [
+        shell.begin("shell", "host.lifecycle", hour.clone()),
+        shell.begin("shell", "host.lifecycle", active.clone()),
+        shell.begin("chrome", "vault.status", json!({})),
+    ];
+    let [_, _, status] = late.map(|id| shell.answer(id).unwrap());
+    assert_eq!(status["result"]["unlocked"], false);
+    // An unlock that ends too late is none.
+    assert!(!say(&mut shell, &hour));
+    let reply = shell.call("chrome", "vault.unlock", unlock());
+    assert_eq!(reply["error"]["code"], "vault_locked", "{reply}");
     assert!(!say(&mut shell, &active));
+    let reply = shell.call("chrome", "vault.unlock", unlock());
+    assert!(reply["result"]["addresses"].is_object(), "{reply}");
     for params in [
         json!({}),
         json!({ "state": "suspended" }),

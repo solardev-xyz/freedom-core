@@ -129,8 +129,9 @@ impl VaultState {
 
     /// Step 3 of an unlock: installs `prepared` if nothing locked or
     /// unlocked since `ticket` was taken, and starts the auto-lock timer
-    /// (`auto_lock_ms == 0` disables it). On [`Error::Revoked`], `prepared`
-    /// has been wiped.
+    /// (`auto_lock_ms == 0` disables it). An app gone for too long
+    /// ([`VaultState::away`]) gets no unlock either. On [`Error::Revoked`],
+    /// `prepared` has been wiped.
     pub fn install(
         &mut self,
         ticket: Ticket,
@@ -138,7 +139,7 @@ impl VaultState {
         auto_lock_ms: u64,
         now_ms: u64,
     ) -> Result<Epoch, Error> {
-        if ticket.0 != self.generation {
+        if ticket.0 != self.generation || self.away_deadline_ms.is_some_and(|at| now_ms >= at) {
             return Err(Error::Revoked);
         }
         let generation = self.generation.checked_add(1).ok_or(Error::Exhausted)?;
@@ -450,10 +451,16 @@ mod tests {
         unlock(&mut state, 0, 5000);
         assert_eq!(state.auto_lock_deadline(), Some(1000 + AWAY_LOCK_MS));
         state.lock(LockReason::Manual);
-        unlock(&mut state, 0, 2 * AWAY_LOCK_MS);
-        assert!(state.tick(2 * AWAY_LOCK_MS).is_some());
-        assert_eq!(state.back(2 * AWAY_LOCK_MS), None);
-        unlock(&mut state, 0, 2 * AWAY_LOCK_MS);
+        // Too late: it isn't one, and nothing is installed.
+        let late = 1000 + AWAY_LOCK_MS;
+        let ticket = state.ticket();
+        assert_eq!(
+            state.install(ticket, prepared(), 0, late),
+            Err(Error::Revoked)
+        );
+        assert!(!state.is_unlocked());
+        assert_eq!(state.back(late), None);
+        unlock(&mut state, 0, late);
         assert_eq!(state.auto_lock_deadline(), None);
     }
 
