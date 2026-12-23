@@ -1028,6 +1028,18 @@ impl Engine {
         })
     }
 
+    /// The sites whose user's narrowing waits to replay their journal
+    /// itself (its recovery failed, and it waits for its retry): no other
+    /// change replays that journal meanwhile ([`Shared::held_replays`]).
+    fn hold_replays(&mut self) {
+        self.shared.held_replays = self
+            .detaches
+            .iter()
+            .filter(|detach| detach.narrowed && detach.unread)
+            .map(|detach| detach.key.clone())
+            .collect();
+    }
+
     /// The Swarm grants a change outside any op's own run made, one
     /// `approval.changed` per site whichever way (its keys collapsed first):
     /// added to op `owner`'s, told after its answer, where that is still to
@@ -1135,6 +1147,7 @@ impl Engine {
             }
             self.detach_due = true;
         }
+        self.hold_replays();
         self.drive(io, now)
     }
 
@@ -1196,7 +1209,7 @@ impl Engine {
                     io,
                     &mut changed,
                     &mut None,
-                    Some(detach.since),
+                    Some((detach.since, &detach.key)),
                     |stores| detach_step(stores, &detach),
                 )
             } else {
@@ -1282,6 +1295,7 @@ impl Engine {
             self.detaches.remove(at);
             moved = true;
         }
+        self.hold_replays();
         let mut blocked: Vec<(u64, u64)> = self
             .ops
             .iter()
@@ -1376,7 +1390,7 @@ fn with_stores<R>(
     io: &mut impl Io,
     changed: &mut Vec<JsString>,
     inserted: &mut Option<i64>,
-    detach: Option<u64>,
+    detach: Option<(u64, &JsString)>,
     f: impl FnOnce(&mut ops::Stores<'_>) -> R,
 ) -> R {
     let now_ms = io.wall_ms();
@@ -1386,7 +1400,10 @@ fn with_stores<R>(
         changed,
         now_ms,
         connects: &shared.connects,
-        detach,
+        detach: detach.map(|(since, _)| since),
+        own: detach.map(|(_, key)| key.clone()),
+        held: &shared.held_replays,
+        refused: &shared.replay_refused,
     };
     let mut files = OpIo {
         io,
@@ -1498,6 +1515,13 @@ struct GrantsWorld<'a> {
     /// In a user's change's detach (D17): the number of the loop's last
     /// connect when the change stood.
     detach: Option<u64>,
+    /// In a user's change's detach: its site, whose own journal it may
+    /// replay though it is held ([`Shared::held_replays`]).
+    own: Option<JsString>,
+    /// The sites whose journal is held for their narrowing's replay.
+    held: &'a [JsString],
+    /// Set where a change found such a journal ([`Shared::replay_refused`]).
+    refused: &'a std::cell::Cell<bool>,
 }
 
 impl GrantsWorld<'_> {
@@ -1617,6 +1641,17 @@ impl ops::Grants for GrantsWorld<'_> {
     /// The grants are the core's once they have moved: there is a writer.
     fn ready(&self) -> bool {
         self.writer.is_some()
+    }
+
+    /// Held where a user's narrowing of `origin` waits to replay its
+    /// journal itself, unless this is that narrowing's own detach; noted,
+    /// so the narrowing goes at once.
+    fn replay_held(&self, origin: &JsString) -> bool {
+        if self.own.as_ref() == Some(origin) || !self.held.contains(origin) {
+            return false;
+        }
+        self.refused.set(true);
+        true
     }
 
     fn settle(&mut self) -> Result<(), JsString> {

@@ -207,6 +207,12 @@ pub trait Grants {
     fn ready(&self) -> bool {
         true
     }
+    /// Whether `origin`'s journal is held for its own narrowing's replay
+    /// ([`crate::stores::manifests::Reads::replay_held`]). No by default.
+    fn replay_held(&self, origin: &JsString) -> bool {
+        let _ = origin;
+        false
+    }
 }
 
 /// The stores' files, their randomness and the history's database: the

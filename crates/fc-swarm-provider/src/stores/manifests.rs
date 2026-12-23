@@ -349,7 +349,20 @@ pub trait Reads {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// The feed store, as it stands.
     fn feeds(&self) -> &FeedStore;
+    /// Whether the journal of `origin` is held for that site's own
+    /// replay: a user's narrowing of it waits to replay the journal and
+    /// take the narrowing again after it, so no other change replays it
+    /// first (which would give back, until that narrowing runs, what the
+    /// user took away). No by default.
+    fn replay_held(&self, origin: &JsString) -> bool {
+        let _ = origin;
+        false
+    }
 }
+
+/// What a change throws whose replay of another site's journal is held for
+/// that site's own ([`Reads::replay_held`]): nothing made, the journal kept.
+pub const REPLAY_HELD: &str = "A Swarm permission change is being settled; try again";
 
 /// Where a manifest change's effects go: the store's file, and each
 /// projection's grant. The daemon writes the file with 0001's durable write
@@ -969,6 +982,11 @@ impl ManifestStore {
             Some(JsValue::String(origin)) => origin.clone(),
             _ => return Ok(()),
         };
+        // The site's own narrowing replays it first, then takes the
+        // narrowing again: no other change gives back what it took away.
+        if world.replay_held(&origin) {
+            return Err(ManifestError::Thrown(Thrown::error(REPLAY_HELD)));
+        }
         let mut record = pending
             .get("record")
             .filter(|record| record.truthy())
@@ -2626,6 +2644,33 @@ mod tests {
         }
         assert_eq!(retries, [2_000, 10_000, 30_000, 60_000, 60_000]);
         assert!(world.saves.is_empty(), "nothing written");
+    }
+
+    /// Eleventh look, the transaction's own guard: a transaction for
+    /// another site on a store holding a journal replays that journal
+    /// first, its effects made and its record committed, and never writes
+    /// its own over it.
+    #[test]
+    fn a_transaction_replays_a_waiting_journal_before_its_own() {
+        let mut world = TestWorld::default();
+        world.files.insert(
+            FILE_NAME,
+            format!(
+                "{{\"version\":1,\"records\":{{\"bzz://6b6b\":{{\"acknowledged\":{{}},\"revision\":1}}}},\"pending\":{{\"origin\":\"{SITE}\",\"record\":{{\"managed\":{{\"connection\":[\"publish\"]}},\"acknowledged\":{{}},\"revision\":2}},\"operations\":[{{\"projection\":\"connection\",\"enabled\":true}}]}}}}"
+            ),
+        );
+        let mut store = loaded(&world);
+        assert!(store.pending_journal());
+        let other = JsString::from("bzz://6b6b");
+        store
+            .run_transaction(&mut world, &other, None, &[])
+            .unwrap();
+        assert_eq!(world.effects, [Effect::Connect], "the journal's, first");
+        assert!(!store.pending_journal());
+        let record = store.record::<()>(&site()).unwrap().cloned().unwrap();
+        assert_eq!(record.get("revision"), Some(&JsValue::Number(2.0)));
+        assert!(store.record::<()>(&other).unwrap().is_none(), "its own");
+        assert!(!world.files[FILE_NAME].contains("pending"));
     }
 
     #[test]

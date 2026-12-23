@@ -610,6 +610,13 @@ pub struct Shared {
     /// writes a user's Swarm permission change (design 0015): set while the
     /// feed store, or the manifest store, couldn't be read.
     pub stores_unread: crate::grants::StoresUnread,
+    /// The sites whose user's narrowing waits to replay their manifest
+    /// journal itself ([`Detach`]'s unread): no other change replays it
+    /// meanwhile ([`ops::Grants::replay_held`]).
+    pub held_replays: Vec<JsString>,
+    /// A change found a journal held so: the narrowing is tried again at
+    /// once.
+    pub replay_refused: std::cell::Cell<bool>,
     pub budgets: ReadBudgets,
     pub tags: TagOwners,
     /// The Swarm grants' writer for a manifest's projections, once they
@@ -633,6 +640,8 @@ impl Shared {
             stores_moved: false,
             feeds_unread: false,
             stores_unread: crate::grants::StoresUnread::default(),
+            held_replays: Vec::new(),
+            replay_refused: std::cell::Cell::new(false),
             budgets: ReadBudgets::new(),
             tags: TagOwners::new(),
             grants_writer: None,
@@ -2055,6 +2064,12 @@ impl Engine {
             if let Some((id, input)) = self.op_ready.pop_front() {
                 self.op_input(io, now, id, input)?;
                 continue;
+            }
+            // A change refused a journal held for its site's narrowing: that
+            // narrowing goes now, not at its retry's time.
+            if self.shared.replay_refused.replace(false) {
+                self.reread = None;
+                self.detach_due = true;
             }
             if std::mem::take(&mut self.detach_due) && self.pump_detaches(io, now)? {
                 continue;

@@ -725,6 +725,10 @@ impl manifests::Reads for World<'_> {
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
     }
+
+    fn replay_held(&self, origin: &JsString) -> bool {
+        self.grants.replay_held(origin)
+    }
 }
 
 impl manifests::World for World<'_> {
@@ -833,6 +837,10 @@ impl manifests::Reads for Probe<'_> {
 
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
+    }
+
+    fn replay_held(&self, origin: &JsString) -> bool {
+        self.grants.replay_held(origin)
     }
 }
 
