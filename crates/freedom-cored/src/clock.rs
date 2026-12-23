@@ -24,6 +24,10 @@
 //!
 //! The clock never runs backwards, and never stops while the monotonic clock
 //! runs.
+//!
+//! A pause between the reads of the two clocks would count twice: by the one
+//! read after it now, and by the other one at the next reading. [`read`]
+//! notices it, and reads both again.
 
 use std::cell::Cell;
 use std::time::{Duration, SystemTime};
@@ -42,7 +46,8 @@ struct Reading {
 
 impl Clock {
     pub fn new() -> Self {
-        Self::starting_at(monotonic(), SystemTime::now())
+        let (mono, wall) = read(monotonic, SystemTime::now);
+        Self::starting_at(mono, wall)
     }
 
     fn starting_at(mono: Duration, wall: SystemTime) -> Self {
@@ -57,14 +62,15 @@ impl Clock {
 
     /// Milliseconds since the clock started, sleep included.
     pub fn now_ms(&self) -> u64 {
-        self.at(monotonic(), SystemTime::now())
+        let (mono, wall) = read(monotonic, SystemTime::now);
+        self.at(mono, wall)
     }
 
     /// [`Clock::now_ms`], and how long before it `unix_ms` was by the wall
     /// clock (0 for a time that hasn't come). Both from one reading, so that
     /// a pause between the two can't count twice.
     pub fn now_and_ago(&self, unix_ms: u64) -> (u64, u64) {
-        let (mono, wall) = (monotonic(), SystemTime::now());
+        let (mono, wall) = read(monotonic, SystemTime::now);
         (self.at(mono, wall), ago(wall, unix_ms))
     }
 
@@ -90,6 +96,27 @@ impl Clock {
         let mut last = self.last.get();
         last.wall = last.wall.checked_sub(asleep).unwrap_or(last.wall);
         self.last.set(last);
+    }
+}
+
+/// Both clocks at one moment: the wall clock between two readings of the
+/// monotonic one that are close together. Where they aren't, the machine
+/// slept or the process stood still in between, and they are read again. A
+/// process that never gets both in one go takes the last pair: a clock that
+/// runs ahead, never one that stops.
+fn read(
+    mut monotonic: impl FnMut() -> Duration,
+    mut wall: impl FnMut() -> SystemTime,
+) -> (Duration, SystemTime) {
+    const CLOSE: Duration = Duration::from_millis(50);
+    let mut tries = 0;
+    loop {
+        let mono = monotonic();
+        let now = wall();
+        tries += 1;
+        if tries == 5 || monotonic().saturating_sub(mono) <= CLOSE {
+            return (mono, now);
+        }
     }
 }
 
@@ -182,6 +209,41 @@ mod tests {
         let first = real.now_ms();
         std::thread::sleep(Duration::from_millis(20));
         assert!(real.now_ms() >= first + 20);
+    }
+
+    /// Three minutes asleep between the reads of the two clocks: they count
+    /// once, and an app that left just before has been away for three.
+    #[test]
+    fn a_pause_between_the_clocks_counts_once() {
+        let pause = 3 * MINUTE;
+        let start = SystemTime::UNIX_EPOCH + 20_000 * DAY;
+        // A read is the monotonic clock, the wall clock, the monotonic one
+        // again. The machine sleeps before the second or before the third.
+        for before in [2, 3] {
+            let clock = Clock::starting_at(DAY, start);
+            let reads = Cell::new(0);
+            let passed = || {
+                reads.set(reads.get() + 1);
+                if reads.get() < before {
+                    Duration::ZERO
+                } else {
+                    pause
+                }
+            };
+            let (mono, wall) = read(|| DAY + passed(), || start + passed());
+            assert_eq!(reads.get(), 6, "read again");
+            assert_eq!(clock.at(mono, wall), ms(pause));
+            assert_eq!(ago(wall, ms(20_000 * DAY)), ms(pause));
+            assert_eq!(clock.at(DAY + pause, start + pause), ms(pause));
+        }
+        // Never both in one go: there is still a time.
+        let passed = Cell::new(Duration::ZERO);
+        let slow = || {
+            passed.set(passed.get() + pause);
+            passed.get()
+        };
+        let (mono, wall) = read(slow, || start + slow());
+        assert!(mono >= pause && wall > start + mono);
     }
 
     #[test]
