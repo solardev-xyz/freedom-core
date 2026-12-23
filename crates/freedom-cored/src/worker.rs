@@ -4,6 +4,7 @@
 
 use std::sync::mpsc::{self, Sender, SyncSender};
 
+use crate::gate::{Held, holding};
 use crate::serve::Event;
 use crate::vault::Finished;
 
@@ -15,12 +16,14 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn spawn(events: Sender<Event>) -> std::io::Result<Worker> {
+    /// Its jobs write the vault's files, so the thread keeps `gate` until it
+    /// ends.
+    pub fn spawn(events: Sender<Event>, gate: Held) -> std::io::Result<Worker> {
         // The vault serializes its jobs, so one slot is enough.
         let (jobs, queue) = mpsc::sync_channel::<(u64, Job)>(1);
         std::thread::Builder::new()
             .name("vault".into())
-            .spawn(move || {
+            .spawn(holding(gate, move || {
                 let _notice = crate::transport::DeathNotice::new(events.clone(), "vault");
                 for (id, job) in queue {
                     crate::testhooks::job_delay();
@@ -29,7 +32,7 @@ impl Worker {
                         return;
                     }
                 }
-            })?;
+            }))?;
         Ok(Worker { jobs })
     }
 

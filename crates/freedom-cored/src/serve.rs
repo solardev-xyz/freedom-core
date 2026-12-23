@@ -68,13 +68,14 @@ use zeroize::Zeroizing;
 use crate::dweb::thread as dweb;
 use crate::eip1193::Connects;
 use crate::exit::Exit;
+use crate::gate::{Held, holding};
 use crate::keystore::client::DesktopKeyStore;
 use crate::ledger::lane::{Ended, Lane, Turn};
 use crate::ledger::methods::{self as ledger, Finish, Then};
 use crate::requests::{self, Owner, Requests};
 use crate::secrets::Secrets;
 use crate::swarm::thread as swarm;
-use crate::transport::{self, Allowance, Credits, Link, Pending, Route, StreamKey, Watchdog};
+use crate::transport::{self, Allowance, Credits, Link, Pending, Pipe, Route, StreamKey, Watchdog};
 use crate::vault::{FileSnapshot, Finished, NodeRecovery, Out, Vault};
 use crate::worker::Worker;
 use crate::{chain, gate, hardening, journal, log, naming};
@@ -102,10 +103,23 @@ const COMMIT_DRAIN: Duration = Duration::from_secs(2);
 ///   keeps it waiting no longer than main would wait for a KDF reply.
 const STALL: Duration = Duration::from_secs(30);
 
+/// Who runs the engine.
+pub enum Host {
+    /// `freedom-cored serve`: a process of its own, over its stdin and
+    /// stdout. It hardens and confines itself, and watches `--parent-pid`.
+    Process { parent_pid: Option<u32> },
+    /// An app, in the app's own process ([`crate::embed`], design 0018):
+    /// over what the app gave. Nothing that would change the whole process
+    /// is done, and the log is the app's already.
+    App {
+        input: Box<dyn std::io::Read + Send>,
+        output: Box<dyn std::io::Write + Send>,
+    },
+}
+
 pub struct Options {
     pub data_dir: PathBuf,
     pub lock_dir: PathBuf,
-    pub parent_pid: Option<u32>,
     pub hello_timeout: Duration,
     /// When the process started: the hello deadline counts from here, not
     /// from after the gate is taken.
@@ -434,12 +448,17 @@ const FEATURES: &[&str] = &[
 /// `serve`, in 0017's order ("The order in serve"), from step 3: the
 /// entry's `clean_entry` and the arguments are `main`'s. Until `confine`
 /// the process is one thread, and its log lines are written directly.
-pub fn run(options: &Options) -> Exit {
+///
+/// In an app ([`Host::App`], design 0018) steps 3 and 6 are left out: they
+/// change the whole process, which is the app's.
+pub fn run(options: &Options, host: Host) -> Exit {
     // 3. Hardening (0001), then the parent's death signal and its check.
-    hardening::harden();
-    if !hardening::request_parent_death_signal(options.parent_pid) {
-        log::error("parent is already gone", serde_json::json!({}));
-        return Exit::Ok;
+    if let Host::Process { parent_pid } = &host {
+        hardening::harden();
+        if !hardening::request_parent_death_signal(*parent_pid) {
+            log::error("parent is already gone", serde_json::json!({}));
+            return Exit::Ok;
+        }
     }
     // The Freedom root, made durably if missing, before the gate: main's
     // identity directory is inside it, and the gate makes a missing one
@@ -459,7 +478,7 @@ pub fn run(options: &Options) -> Exit {
                 "gate taken",
                 serde_json::json!({ "lock": gate.lock_path.display().to_string() }),
             );
-            gate
+            Held::new(gate)
         }
         Err(e) => {
             log::error(
@@ -486,17 +505,28 @@ pub fn run(options: &Options) -> Exit {
         Ok(setup) => setup,
         Err(exit) => return exit,
     };
-    // 6. Confined, while this is the only thread (C2).
-    let mut descriptors = gate.descriptors();
-    descriptors.extend(setup.prepared.gates.descriptors());
-    let policy = crate::confine::policy(setup.read_write, descriptors);
-    let report = match crate::confine::apply(&policy, "serve confined") {
-        Ok(report) => report,
-        Err(exit) => return exit,
-    };
-    // 7. The logging thread, then everything else.
-    log::init();
     let prepared = setup.prepared;
+    let (input, output, parent_pid, confinement) = match host {
+        Host::Process { parent_pid } => {
+            // 6. Confined, while this is the only thread (C2).
+            let mut descriptors = gate.descriptors();
+            descriptors.extend(prepared.gates.descriptors());
+            let policy = crate::confine::policy(setup.read_write, descriptors);
+            let report = match crate::confine::apply(&policy, "serve confined") {
+                Ok(report) => report,
+                Err(exit) => return exit,
+            };
+            // 7. The logging thread, then everything else.
+            log::init();
+            (Pipe::Std, Pipe::Std, parent_pid, report.to_json())
+        }
+        Host::App { input, output } => (
+            Pipe::Given(input),
+            Pipe::Given(output),
+            None,
+            serde_json::Value::Null,
+        ),
+    };
 
     let (events_tx, events) = mpsc::channel();
     let credits = Arc::new(Credits::default());
@@ -511,7 +541,7 @@ pub fn run(options: &Options) -> Exit {
     requests.on_cancel(move || {
         let _ = watch.send(Event::Watch);
     });
-    let writer = match transport::spawn_writer(events_tx.clone(), Arc::clone(&link)) {
+    let writer = match transport::spawn_writer(output, events_tx.clone(), Arc::clone(&link)) {
         Ok(writer) => writer,
         Err(_) => return Exit::Internal,
     };
@@ -522,12 +552,12 @@ pub fn run(options: &Options) -> Exit {
     allowance.on_room(move || {
         let _ = room.send(Event::Room);
     });
-    let Ok(worker) = Worker::spawn(events_tx.clone()) else {
+    let Ok(worker) = Worker::spawn(events_tx.clone(), Held::clone(&gate)) else {
         return Exit::Internal;
     };
     // Bee's hand-offs run on a thread of their own, off the vault's worker
     // (design 0013, T5).
-    let Ok(bee_worker) = crate::bee::Worker::spawn(events_tx.clone()) else {
+    let Ok(bee_worker) = crate::bee::Worker::spawn(events_tx.clone(), Held::clone(&gate)) else {
         return Exit::Internal;
     };
     // Naming runs on its own thread and writes its own frames (design 0004,
@@ -579,6 +609,7 @@ pub fn run(options: &Options) -> Exit {
     // storage can't hold up the loop (deadline, EOF, parent exit). core.hello
     // is answered once the snapshot is ready.
     if transport::spawn_reader(
+        input,
         events_tx.clone(),
         Arc::clone(&credits),
         Arc::clone(&link),
@@ -591,8 +622,9 @@ pub fn run(options: &Options) -> Exit {
             prepared.gates.clone(),
             Arc::clone(&secrets),
             events_tx.clone(),
+            Held::clone(&gate),
         )
-        || !spawn_parent_watch(options.parent_pid, events_tx.clone())
+        || !spawn_parent_watch(parent_pid, events_tx.clone())
     {
         log::error("cannot start a thread", serde_json::json!({}));
         return Exit::Internal;
@@ -651,7 +683,8 @@ pub fn run(options: &Options) -> Exit {
         user_data_dir_arg: options.user_data_dir.clone(),
         handover: setup.handover,
         history_handover: setup.history_handover,
-        confinement: report.to_json(),
+        confinement,
+        gate: Held::clone(&gate),
         secrets,
         worker,
         bee_worker,
@@ -1158,10 +1191,11 @@ fn spawn_snapshot(
     radicle_gates: journal::RadicleGates,
     secrets: Arc<Secrets>,
     events: Sender<Event>,
+    gate: Held,
 ) -> bool {
     std::thread::Builder::new()
         .name("snapshot".into())
-        .spawn(move || {
+        .spawn(holding(gate, move || {
             crate::testhooks::snapshot_delay();
             let (snapshot, recovery) =
                 crate::vault::startup_snapshot(&identity_dir, &lock_dir, &radicle_gates);
@@ -1174,7 +1208,7 @@ fn spawn_snapshot(
                     .map_err(|_| ()),
             );
             let _ = events.send(Event::Snapshot(snapshot, recovery));
-        })
+        }))
         .is_ok()
 }
 
@@ -1235,7 +1269,10 @@ struct Core {
     /// 0015, D10): where the publish history's import reads.
     history_handover: Option<crate::payments_store::Handover>,
     /// What `confine` reported (design 0017): the hello's `confinement`.
+    /// `null` in an app's process (design 0018).
     confinement: serde_json::Value,
+    /// The gate, for the threads the hello starts.
+    gate: Held,
     worker: Worker,
     /// The Bee thread: `nodes.bee_handoff`'s and `nodes.adopt_bee_password`'s
     /// jobs (design 0013, 5.4c).
@@ -1464,13 +1501,13 @@ impl NodeRoots {
 /// storage can't hold up the handshake or the loop. Main starts nodes only
 /// after the handshake, and a node reading its files meanwhile is
 /// unaffected by a mode change.
-fn spawn_adoption(roots: Vec<(&'static str, PathBuf)>) {
+fn spawn_adoption(roots: Vec<(&'static str, PathBuf)>, gate: Held) {
     if roots.is_empty() {
         return;
     }
     let spawned = std::thread::Builder::new()
         .name("adopt".into())
-        .spawn(move || {
+        .spawn(holding(gate, move || {
             for (node, root) in roots {
                 let changed = crate::nodes::tighten_existing(node, &root);
                 if changed > 0 {
@@ -1480,7 +1517,7 @@ fn spawn_adoption(roots: Vec<(&'static str, PathBuf)>) {
                     );
                 }
             }
-        });
+        }));
     if spawned.is_err() {
         log::warn(
             "cannot start the thread that tightens node identity files",
@@ -1503,7 +1540,8 @@ struct HelloResult<'a> {
     /// each once (design 0013, "One writer per store").
     store_moved: &'a [&'static str],
     /// The confinement `serve` got (design 0017): `fc_service`'s report,
-    /// as the services' ready lines carry it. Main logs it.
+    /// as the services' ready lines carry it. Main logs it. `null` in an
+    /// app's process, which the engine doesn't confine (design 0018).
     confinement: &'a serde_json::Value,
     /// The hello's `safe3`, taken (design 0016, C1); left out without it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -2564,6 +2602,7 @@ impl Core {
                 grants_file,
                 bindings: self.connects.bindings(),
                 stores: swarm_stores,
+                gate: Held::clone(&self.gate),
             }
         };
         match dweb::spawn(start.out, start.events, Arc::clone(&self.requests)) {
@@ -2585,7 +2624,10 @@ impl Core {
         }
         self.link.enable_streams();
         self.vault.set_auto_lock_ms(params.auto_lock_ms);
-        spawn_adoption(params.node_roots.map(NodeRoots::valid).unwrap_or_default());
+        spawn_adoption(
+            params.node_roots.map(NodeRoots::valid).unwrap_or_default(),
+            Held::clone(&self.gate),
+        );
         // Granted with the handshake: main holds the core's credit from now
         // on, and the core main's if main takes fragments.
         if params.frames.iter().any(|kind| kind == "fragment") {
@@ -2620,7 +2662,7 @@ impl Core {
         };
         // Main runs `shell.keystore` from now on: the records the start
         // left are forgotten (design 0013, "Forgetting an item").
-        if self.secrets.start_drain().is_err() {
+        if self.secrets.start_drain(Held::clone(&self.gate)).is_err() {
             log::error("cannot start a thread", serde_json::json!({}));
             return Flow::Exit(Exit::Internal);
         }

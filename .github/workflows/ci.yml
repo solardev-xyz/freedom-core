@@ -67,8 +67,8 @@ jobs:
       - run: cargo clippy --locked -p fc-sys -p fc-service -p fc-store --all-targets --all-features -- -D warnings
       # The key-store helper's Keychain backend (design 0013), as the
       # release builds it and with its tests' hooks.
-      - run: cargo clippy --locked -p freedom-cored --bin freedom-cored -- -D warnings
-      - run: cargo clippy --locked -p freedom-cored --bin freedom-cored --test keystore --all-features -- -D warnings
+      - run: cargo clippy --locked -p freedom-cored --lib --bin freedom-cored -- -D warnings
+      - run: cargo clippy --locked -p freedom-cored --lib --bin freedom-cored --test keystore --test embed --all-features -- -D warnings
 
   keychain-macos:
     # The key store's macOS backend (design 0013, PRF-1): the helper and the
@@ -195,7 +195,7 @@ jobs:
       - run: cargo check --locked -p freedom-cored --target x86_64-unknown-linux-musl
       # SQLite as Zig builds it for musl, linked and run: the sqlite module's
       # tests on the target this runner can run.
-      - run: cargo test --locked -p freedom-cored --bin freedom-cored --target x86_64-unknown-linux-musl sqlite::tests
+      - run: cargo test --locked -p freedom-cored --lib --target x86_64-unknown-linux-musl sqlite::tests
 
   test:
     name: test (${{ matrix.os }})
@@ -328,8 +328,10 @@ jobs:
           rustup toolchain install
           rustup target add aarch64-apple-ios aarch64-linux-android
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo check --locked --workspace --lib --target aarch64-apple-ios
-      - run: cargo check --locked --workspace --lib --target aarch64-linux-android
+      # Without the engine, which isn't a logic crate: its SQLite is compiled
+      # from source, for iOS only with Apple's SDK (design 0018).
+      - run: cargo check --locked --workspace --exclude freedom-cored --lib --target aarch64-apple-ios
+      - run: cargo check --locked --workspace --exclude freedom-cored --lib --target aarch64-linux-android
 
   vectors:
     name: vectors (pinned JS reference)
