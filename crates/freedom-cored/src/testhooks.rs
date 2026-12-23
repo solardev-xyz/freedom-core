@@ -23,6 +23,8 @@
 //! - `FREEDOM_CORED_TEST_JOB_HOLD` names a file: each vault job, before it
 //!   does anything, creates `<file>.held` and waits for the file, the exit
 //!   begun or not (at most 120 s).
+//! - `FREEDOM_CORED_TEST_SEND_WAITS` names a file created when a frame an app
+//!   sends finds no room and waits (design 0018).
 //! - `FREEDOM_CORED_TEST_SNAPSHOT_PANICS`: the startup snapshot's thread
 //!   panics.
 //! - `FREEDOM_CORED_TEST_START_FAILS`: a thread `serve` needs doesn't start,
@@ -542,6 +544,16 @@ pub fn commit_delay() {
         hold(&release, || false);
     }
 }
+
+#[cfg(feature = "testhooks")]
+pub fn send_waits() {
+    if let Some(marker) = std::env::var_os("FREEDOM_CORED_TEST_SEND_WAITS") {
+        let _ = std::fs::write(marker, b"");
+    }
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn send_waits() {}
 
 #[cfg(feature = "testhooks")]
 pub fn start_fails() -> bool {

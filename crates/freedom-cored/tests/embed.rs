@@ -7,7 +7,6 @@
 mod common;
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -188,7 +187,6 @@ fn in_child(name: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
     false
 }
 
-#[cfg(feature = "testhooks")]
 fn wait_for(what: &str, done: impl Fn() -> bool) {
     let until = Instant::now() + READ_TIMEOUT;
     while !done() {
@@ -572,8 +570,16 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
 /// An app that takes no frame until it is let go, with the thread that
 /// sends stuck on a full queue: `stop` lets that thread go at once, and the
 /// engine ends when the app's call returns.
+#[cfg(feature = "testhooks")]
 #[test]
 fn stop_lets_a_sender_go() {
+    const WAITS: &str = "FREEDOM_CORED_TEST_SEND_WAITS";
+    let dir = tempfile::tempdir().unwrap();
+    let waits = dir.path().join("waits");
+    if !in_child("stop_lets_a_sender_go", &[(WAITS, waits.as_os_str())]) {
+        return;
+    }
+    let waits = std::path::PathBuf::from(std::env::var_os(WAITS).unwrap());
     struct Stuck {
         called: Mutex<Sender<()>>,
         go: Mutex<Receiver<()>>,
@@ -612,39 +618,31 @@ fn stop_lets_a_sender_go() {
     // In the call with the hello's answer from here on: every frame made
     // waits behind it.
     called.recv_timeout(READ_TIMEOUT).unwrap();
-    let sent = AtomicU64::new(1);
     std::thread::scope(|scope| {
         let (done, stopped) = mpsc::channel();
-        let (engine, sent) = (&engine, &sent);
+        let sender = &engine;
         scope.spawn(move || {
             // The answers that fit the writer's share, then requests large
             // enough to use up the reader's.
             let pad = "x".repeat(512 * 1024);
-            loop {
-                let id = sent.load(Ordering::SeqCst) + 1;
+            for id in 2.. {
                 let pad = if id > 300 { &pad } else { "" };
                 let message = common::request(id, "vault.status", json!({ "pad": pad }));
-                if let Err(error) = engine.send(0x01, &serde_json::to_vec(&message).unwrap()) {
+                if let Err(error) = sender.send(0x01, &serde_json::to_vec(&message).unwrap()) {
                     let _ = done.send(error);
                     return;
                 }
-                sent.store(id, Ordering::SeqCst);
             }
         });
-        // Stuck: it sent the last one a while ago.
-        let until = Instant::now() + READ_TIMEOUT;
-        let mut last = 0;
-        while last <= 300 || sent.load(Ordering::SeqCst) != last {
-            assert!(Instant::now() < until, "the queue never filled");
-            last = sent.load(Ordering::SeqCst);
-            std::thread::sleep(Duration::from_millis(500));
-        }
+        wait_for("a sender that waits", || waits.exists());
         assert!(stopped.try_recv().is_err());
         engine.stop();
-        assert_eq!(
-            stopped.recv_timeout(READ_TIMEOUT).unwrap(),
-            SendError::Ended
-        );
+        let let_go = stopped.recv_timeout(READ_TIMEOUT);
+        if let_go.is_err() {
+            // Let the engine end, which wakes it, or this never returns.
+            let _ = go.send(());
+        }
+        assert_eq!(let_go, Ok(SendError::Ended));
     });
     assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
     drop(go);
@@ -669,26 +667,29 @@ fn a_large_reply_comes_in_fragments() {
     shell.hello();
     let first = shell.begin("chrome", "test.large", json!({ "bytes": 3 << 20 }));
     let second = shell.begin("chrome", "test.large", json!({ "bytes": 2 << 20 }));
-    let status = shell.begin("chrome", "vault.status", json!({}));
-    // The whole one comes when it likes, before, between or after.
+    // Whole, and made after the second: once it is here, the second waits
+    // for nothing but the credit.
+    let small = shell.begin("chrome", "test.large", json!({ "bytes": 10 }));
     let mut answered = false;
     for id in [first, second] {
         let mut parts: Option<Vec<u8>> = None;
-        loop {
+        let mut whole = false;
+        while !whole || !answered {
             match shell.calls.recv_timeout(READ_TIMEOUT).unwrap() {
                 Call::Frame(0x01, payload) => {
                     let message: Value = serde_json::from_slice(&payload).unwrap();
-                    answered |= message["id"] == status;
+                    answered |= message["id"] == small;
                 }
                 Call::Frame(0x12, payload) => {
                     let begin: Value = serde_json::from_slice(&payload).unwrap();
+                    // The second only once the credit is back.
                     assert_eq!(begin["id"], id);
                     assert!(parts.replace(Vec::new()).is_none());
                 }
                 Call::Frame(0x10, payload) => parts.as_mut().unwrap().extend(payload),
                 Call::Frame(0x11, payload) => {
                     parts.as_mut().unwrap().extend(payload);
-                    break;
+                    whole = true;
                 }
                 Call::Frame(kind, _) => panic!("{kind:#04x}"),
                 Call::Ended(end) => panic!("{end:?}"),
@@ -696,18 +697,7 @@ fn a_large_reply_comes_in_fragments() {
         }
         let message: Value = serde_json::from_slice(&parts.unwrap()).unwrap();
         assert_eq!(message["id"], id);
-        // The next one begins only once the credit is back.
-        while let Ok(call) = shell.calls.recv_timeout(Duration::from_millis(200)) {
-            let Call::Frame(0x01, payload) = call else {
-                panic!("begun without the credit");
-            };
-            let message: Value = serde_json::from_slice(&payload).unwrap();
-            answered |= message["id"] == status;
-        }
         shell.engine.as_ref().unwrap().send(0x13, b"").unwrap();
-    }
-    if !answered {
-        assert!(shell.answer(status).is_some());
     }
     assert_eq!(shell.close(), End::Closed);
 }
@@ -825,13 +815,17 @@ fn a_thread_that_does_not_start_ends_it() {
 fn a_panic_in_a_frame_ends_the_engine() {
     struct Panics {
         at: &'static str,
+        panics: Mutex<Sender<()>>,
         ended: Mutex<Sender<End>>,
         seen: Mutex<Sender<()>>,
     }
     impl App for Panics {
         fn frame(&self, _kind: u8, payload: &[u8]) {
             let text = String::from_utf8_lossy(payload);
-            assert!(!text.contains(self.at), "the app's own");
+            if text.contains(self.at) {
+                let _ = self.panics.lock().unwrap().send(());
+                panic!("the app's own");
+            }
             if text.contains(r#""type":"response""#) {
                 let _ = self.seen.lock().unwrap().send(());
             }
@@ -849,11 +843,14 @@ fn a_panic_in_a_frame_ends_the_engine() {
         let (root, ..) = dirs();
         let (ended, end) = mpsc::channel();
         let (seen, answered) = mpsc::channel();
+        let (panics, panicked) = mpsc::channel();
         let app = Arc::new(Panics {
             at,
+            panics: Mutex::new(panics),
             ended: Mutex::new(ended),
             seen: Mutex::new(seen),
         });
+        let held = Arc::downgrade(&app);
         let engine = Engine::open(profile(root.path()), app).unwrap();
         let hello = json!({
             "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
@@ -875,5 +872,7 @@ fn a_panic_in_a_frame_ends_the_engine() {
         }
         assert_eq!(end.recv_timeout(READ_TIMEOUT).unwrap(), expected, "{at}");
         assert_eq!(engine.close(), Some(expected), "{at}");
+        assert!(panicked.try_recv().is_ok(), "{at}: no such frame");
+        wait_for("the app let go", || held.strong_count() == 0);
     }
 }

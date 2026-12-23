@@ -423,6 +423,7 @@ impl Inlet {
         let header = header(kind, payload.len()).ok_or(SendError::Size)?;
         let mut queue = self.queue();
         while !queue.closed && queue.bytes >= QUEUED {
+            crate::testhooks::send_waits();
             queue = self
                 .room
                 .wait(queue)

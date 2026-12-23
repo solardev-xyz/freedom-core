@@ -1044,8 +1044,9 @@ pub fn run(options: &Options, host: Host) -> Exit {
     // what's queued, but never wait on a peer that stopped reading: exiting
     // releases the gate. Requests still waiting their turn are dropped with
     // the loop: none of them ran.
-    crate::testhooks::exiting();
     let outs = core.vault.shutdown();
+    // Work held by a test goes on: revoked first, so none claims now.
+    crate::testhooks::exiting();
     let _ = core.dispatch(outs);
     let draining = Instant::now();
     let until = draining + COMMIT_DRAIN;
