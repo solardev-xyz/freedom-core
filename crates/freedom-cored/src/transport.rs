@@ -660,6 +660,13 @@ impl Link {
         }
     }
 
+    /// Detaches it once the guard is dropped, so that the writer ends
+    /// whatever ends the loop: a return, a thread that didn't start, or a
+    /// panic.
+    pub fn detach_at_the_end(self: &Arc<Self>) -> Detaching {
+        Detaching(Arc::clone(self))
+    }
+
     fn attach(&self, writer: Sender<Out>) {
         if let Ok(mut slot) = self.writer.lock() {
             *slot = Some(writer);
@@ -1206,6 +1213,15 @@ impl StreamRoutes {
     }
 }
 
+/// See [`Link::detach_at_the_end`].
+pub struct Detaching(Arc<Link>);
+
+impl Drop for Detaching {
+    fn drop(&mut self) {
+        self.0.detach();
+    }
+}
+
 /// Reports a thread that ends by panicking.
 pub struct DeathNotice {
     events: Sender<Event>,
@@ -1236,8 +1252,17 @@ struct Reader {
     reassembler: Reassembler,
 }
 
-/// Reads stdin until EOF or a framing error.
+/// Where the reader reads and the writer writes.
+pub enum Pipe<T: ?Sized> {
+    /// The process's own stdin or stdout.
+    Std,
+    /// What an app gave the engine (design 0018).
+    Given(Box<T>),
+}
+
+/// Reads `input` until EOF or a framing error.
 pub fn spawn_reader(
+    input: Pipe<dyn Read + Send>,
     events: Sender<Event>,
     credits: Arc<Credits>,
     link: Arc<Link>,
@@ -1250,12 +1275,18 @@ pub fn spawn_reader(
                 events: events.clone(),
                 name: "stdin",
             };
-            let Ok(mut stdin) = unbuffered_stdin() else {
-                let _ = events.send(Event::Eof {
-                    at_boundary: false,
-                    in_response: false,
-                });
-                return;
+            let mut input = match input {
+                Pipe::Given(input) => input,
+                Pipe::Std => match unbuffered_stdin() {
+                    Ok(stdin) => Box::new(stdin),
+                    Err(_) => {
+                        let _ = events.send(Event::Eof {
+                            at_boundary: false,
+                            in_response: false,
+                        });
+                        return;
+                    }
+                },
             };
             let mut buffer = Zeroizing::new(vec![0u8; READ_CHUNK]);
             let mut reader = Reader {
@@ -1271,7 +1302,7 @@ pub fn spawn_reader(
                 // before then.
                 reassembler: Reassembler::new(),
             };
-            while reader.read_once(&mut stdin, &mut buffer) {}
+            while reader.read_once(&mut input, &mut buffer) {}
         })
 }
 
@@ -1490,8 +1521,12 @@ pub struct Writer {
     pub done: Receiver<()>,
 }
 
-/// Writes framed messages to stdout until the queue closes.
-pub fn spawn_writer(events: Sender<Event>, link: Arc<Link>) -> std::io::Result<Writer> {
+/// Writes framed messages to `output` until the queue closes.
+pub fn spawn_writer(
+    output: Pipe<dyn Write + Send>,
+    events: Sender<Event>,
+    link: Arc<Link>,
+) -> std::io::Result<Writer> {
     let (queue, frames) = mpsc::channel::<Out>();
     let (done_tx, done) = mpsc::channel();
     link.attach(queue.clone());
@@ -1502,11 +1537,17 @@ pub fn spawn_writer(events: Sender<Event>, link: Arc<Link>) -> std::io::Result<W
                 events: events.clone(),
                 name: "stdout",
             };
-            let Ok(mut stdout) = unbuffered_stdout() else {
-                let _ = events.send(Event::WriterFailed);
-                return;
+            let mut output = match output {
+                Pipe::Given(output) => output,
+                Pipe::Std => match unbuffered_stdout() {
+                    Ok(stdout) => Box::new(stdout),
+                    Err(_) => {
+                        let _ = events.send(Event::WriterFailed);
+                        return;
+                    }
+                },
             };
-            if write_frames(&mut stdout, &frames, &link).is_err() {
+            if write_frames(&mut output, &frames, &link).is_err() {
                 let _ = events.send(Event::WriterFailed);
                 return;
             }

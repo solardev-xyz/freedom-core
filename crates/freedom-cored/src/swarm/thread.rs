@@ -318,6 +318,9 @@ pub struct Spawn {
     /// Where the Swarm stores are, once the hello named `swarm_stores` in
     /// `store_moved` (D3); `None` before.
     pub stores: Option<Place>,
+    /// The thread writes the Swarm stores, so it keeps the gate until it
+    /// ends.
+    pub gate: crate::gate::Held,
 }
 
 /// Starts the swarm thread. It writes to `out`, sends its requests through
@@ -344,12 +347,13 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
         grants_file,
         bindings,
         stores,
+        gate,
     } = start;
     let watchdog = Watchdog::new(Arc::clone(&link), stall);
     let grants_moved = grants_file.is_some();
     std::thread::Builder::new()
         .name("swarm".into())
-        .spawn(move || {
+        .spawn(crate::gate::holding(gate, move || {
             let _notice = transport::DeathNotice::new(events.clone(), "swarm");
             let mut wire = Wire {
                 routes: Arc::clone(requests.routes()),
@@ -414,7 +418,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 Stop::Gone => return,
             };
             let _ = events.send(event);
-        })?;
+        }))?;
     Ok(Handle { tx })
 }
 

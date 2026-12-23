@@ -736,12 +736,17 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn spawn(events: std::sync::mpsc::Sender<crate::serve::Event>) -> std::io::Result<Worker> {
+    /// Its jobs write the hand-off's and the Bee node's files, so the thread
+    /// keeps `gate` until it ends.
+    pub fn spawn(
+        events: std::sync::mpsc::Sender<crate::serve::Event>,
+        gate: crate::gate::Held,
+    ) -> std::io::Result<Worker> {
         // The vault holds at most MAX_BEE_JOBS at once.
         let (jobs, queue) = std::sync::mpsc::sync_channel::<(u64, Job)>(16);
         std::thread::Builder::new()
             .name("bee".into())
-            .spawn(move || {
+            .spawn(crate::gate::holding(gate, move || {
                 let _notice = crate::transport::DeathNotice::new(events.clone(), "bee");
                 for (id, job) in queue {
                     let reply = job();
@@ -752,7 +757,7 @@ impl Worker {
                         return;
                     }
                 }
-            })?;
+            }))?;
         Ok(Worker { jobs })
     }
 

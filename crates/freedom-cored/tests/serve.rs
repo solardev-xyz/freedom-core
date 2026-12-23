@@ -801,6 +801,16 @@ fn a_hello_differing_from_the_arguments_is_refused() {
     assert_eq!(core.exit_code(Duration::from_secs(5)), 76);
 }
 
+/// The start-up snapshot's thread panics: the core ends at once with 70, as
+/// for any thread of its, and main needn't wait for the hello's deadline.
+#[test]
+fn a_panic_at_the_start_ends_the_core() {
+    let (_root, data, locks) = dirs();
+    let env = [("FREEDOM_CORED_TEST_SNAPSHOT_PANICS", "1")];
+    let mut core = common::spawn_env("serve", &data, &locks, &[], &env);
+    assert_eq!(core.exit_code(Duration::from_secs(5)), 70);
+}
+
 const SLOW_SNAPSHOT: (&str, &str) = ("FREEDOM_CORED_TEST_SNAPSHOT_DELAY_MS", "30000");
 
 #[test]

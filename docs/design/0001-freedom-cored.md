@@ -43,7 +43,7 @@
 - Signing in Rust (Phase 2).
 - Naming (Phase 3), transports (Phase 4), profiles, stores and `vault-meta.json` (Phase 5).
 - Format or UI changes.
-- Mobile bindings.
+- Mobile bindings. ([0018](0018-engine-in-an-app.md) brings them: the same engine in an app's own process.)
 - An IPFS identity. Desktop deliberately runs IPFS with an ephemeral identity (`identity-manager.js:609`), and Phase 1 keeps that.
 
 ## Threat model
@@ -90,6 +90,7 @@ Electron main (profile P) ──spawn──▶ freedom-cored serve --data-dir <i
   - **The grant's arguments** ([0017](0017-core-confinement.md) C1): `--grant-root <dir>` (required: without it `serve` exits 64), and optionally `--user-data-dir <dir>` and `--node-root bee=<dir>` / `--node-root radicle=<dir>`, each absolute and normalized, each node kind at most once. The hello must then name the same `grant_root`, and the same `user_data_dir` (both absent, or both equal), and `nodes.write_identity` the same node directory.
   - **The core confines itself** ([0017](0017-core-confinement.md)) before it reads a byte from the pipe: it drops inherited descriptors (one re-exec on Linux and macOS), takes its gate, makes a missing Freedom root or `--node-root`, plans a pending node record's roots, hands the profile's legacy receipts over, and confines itself to the identity directory, the Freedom root and the node roots, offline, with no process of its own; only then does its logging thread start. `core.hello`'s answer carries the report under `confinement`, and main logs it. `hold-lock` and `recover` confine themselves the same way.
   - Main spawns the core at startup and serves no `identity:*` request until the handshake has succeeded.
+- **On a phone there is no process** ([0018](0018-engine-in-an-app.md)): the app links the engine and runs it on its own threads, with the same protocol and without the hardening, the parent watch and the confinement.
 - **Handshake:** `core.hello` must complete within 10 s of spawn. Both sides enforce this. Main kills the core and treats it as a startup failure. The core exits by itself if no `core.hello` has arrived 10 s after start.
 - **Startup recovery:** before answering `core.hello`, the core finishes any interrupted node-identity journal (see [Multi-file writes](#multi-file-writes)). Main starts no node before the handshake has succeeded.
 
@@ -102,6 +103,7 @@ Electron main (profile P) ──spawn──▶ freedom-cored serve --data-dir <i
 - **Taking the lock:**
   - The core opens the file for read and write, creating it if needed, never truncating it, and with close-on-exec, which is Rust's default.
   - It then takes `File::try_lock` (`flock` on Unix, `LockFileEx` on Windows).
+  - Every thread that writes the profile's files holds it with the loop ([0018](0018-engine-in-an-app.md#one-writer)), so in an app it outlives an engine whose last write hasn't ended.
 - **The gate is private to the user (Unix).** `flock` works on a read-only handle, so anyone who can open the lock file can hold the gate, and every core start would exit 75 (#84). So:
   - the lock directory and the identity directory are created `0700`, and existing ones lose their group and other permission bits;
   - the lock file is created `0600` and never opened through a symlink, and an existing one is tightened to `0600`;
@@ -525,7 +527,7 @@ The password crosses the pipe, which is no worse than today, where it is used in
 | `fc-keys` | logic | BIP-39 (`@scure/bip39` rules), BIP-32 on `k256` (every intermediate secret zeroized), SLIP-10 Ed25519, the path registry. Encoders: EIP-55, Web3 keystore v3 (scrypt; password NFKC, as ethers does), OpenSSH v1 with an injectable check integer, did:key. One deviation (`openssh-padding`, #77): the reference pads an OpenSSH private section that is already aligned with a full 8 bytes. OpenSSH's reader accepts that, but ssh-key, which Radicle reads keys with, refuses it, so a Radicle alias whose length is 5 mod 8 gave a key radicle-node can't load. The core pads it with none, as OpenSSH's writer does. The IPFS encoder is kept for the vectors only. |
 | `fc-vault` | logic | The passworder v6 format (PBKDF2-SHA-256, iterations from `keyMetadata` or the legacy 10,000; AES-256-GCM, 16-byte IV, 32-byte salt), the vault envelope, the lock state machine with epochs, the throttle policy. Everything is a pure function of (state, event, now), returning the bytes to write. |
 | `fc-protocol` | logic | Message types, error codes, the method table, a sans-I/O frame codec, schema generation, base64/hex secret field types decoding into `Zeroizing`. |
-| `freedom-cored` | binary | Stdio transport and writer, control path, vault task, KDF pool, timers, durable writes, the node journal, the lifetime lock with storage qualification, logging, process hardening, and the `hold-lock` subcommand. |
+| `freedom-cored` | library and binary ([0018](0018-engine-in-an-app.md)) | Stdio transport and writer, control path, vault task, KDF pool, timers, durable writes, the node journal, the lifetime lock with storage qualification, logging, process hardening, and the `hold-lock` subcommand. |
 
 ## Secrets in memory
 

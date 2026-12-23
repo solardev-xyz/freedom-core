@@ -17,6 +17,18 @@
 //!   waits until the file exists or the core begins to exit (at most 120 s).
 //!   So a test holds a committed job as long as it needs, or until the
 //!   exit drain, without racing the core's clock.
+//! - `FREEDOM_CORED_TEST_COMMIT_HOLD_ON` names a file: a job past its commit
+//!   point waits for it, the exit begun or not (at most 120 s). So a job
+//!   outlives an engine in an app (design 0018).
+//! - `FREEDOM_CORED_TEST_JOB_HOLD` names a file: each vault job, before it
+//!   does anything, creates `<file>.held` and waits for the file, the exit
+//!   begun or not (at most 120 s).
+//! - `FREEDOM_CORED_TEST_SEND_WAITS` names a file created when a frame an app
+//!   sends finds no room and waits (design 0018).
+//! - `FREEDOM_CORED_TEST_SNAPSHOT_PANICS`: the startup snapshot's thread
+//!   panics.
+//! - `FREEDOM_CORED_TEST_START_FAILS`: a thread `serve` needs doesn't start,
+//!   after its writer has.
 //! - `FREEDOM_CORED_TEST_REFUSED_CLAIM_HOLD` names a file: a job whose claim
 //!   was refused waits, before it cleans up, until that file exists (at
 //!   most 120 s). It stands for a slow disk under that cleanup, held for as
@@ -380,7 +392,8 @@
 //!   itself, before its logging thread starts.
 //! - **The hooks' files, confined** (design 0017): `serve`, `hold-lock` and
 //!   `recover` add to their read-write grant the directory of each file a
-//!   hook above names (`COMMIT_MARKER`, `COMMIT_HOLD`, `REFUSED_CLAIM_HOLD`,
+//!   hook above names (`COMMIT_MARKER`, `COMMIT_HOLD`, `COMMIT_HOLD_ON`,
+//!   `JOB_HOLD`, `REFUSED_CLAIM_HOLD`,
 //!   `STEP_HOLD`, `DWEB_WRITER_MARKER`, `NAMING_MARKER`, `X402_SIGN_MARKER`,
 //!   `EIP1193_RETAINED_MARKER`, `SWARM_SIGN_MARKER`, `GRANT_WRITE_FAIL`,
 //!   `INTENT_IDS`, `INTENT_LIMITS`, `APPROVAL_CLOCK`, `WALL_CLOCK`,
@@ -430,6 +443,10 @@ pub fn snapshot_delay() {
     if let Some(ms) = millis("FREEDOM_CORED_TEST_SNAPSHOT_DELAY_MS") {
         std::thread::sleep(Duration::from_millis(ms));
     }
+    #[allow(clippy::panic)]
+    if std::env::var_os("FREEDOM_CORED_TEST_SNAPSHOT_PANICS").is_some() {
+        panic!("FREEDOM_CORED_TEST_SNAPSHOT_PANICS");
+    }
 }
 
 #[cfg(feature = "testhooks")]
@@ -457,6 +474,11 @@ pub fn eip1193_retained(_live: usize, _handles: usize, _ended: usize) {}
 #[cfg(feature = "testhooks")]
 pub fn eip1193_names_uncached() -> bool {
     std::env::var_os("FREEDOM_CORED_TEST_EIP1193_NAMES_UNCACHED").is_some()
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn start_fails() -> bool {
+    false
 }
 
 #[cfg(not(feature = "testhooks"))]
@@ -490,6 +512,12 @@ pub fn job_delay() {
     if let Some(ms) = millis("FREEDOM_CORED_TEST_JOB_DELAY_MS") {
         std::thread::sleep(Duration::from_millis(ms));
     }
+    if let Some(release) = std::env::var_os("FREEDOM_CORED_TEST_JOB_HOLD") {
+        let mut held = release.clone();
+        held.push(".held");
+        let _ = std::fs::write(&held, b"");
+        hold(&release, || false);
+    }
 }
 
 #[cfg(feature = "testhooks")]
@@ -512,6 +540,24 @@ pub fn commit_delay() {
             EXITING.load(std::sync::atomic::Ordering::SeqCst)
         });
     }
+    if let Some(release) = std::env::var_os("FREEDOM_CORED_TEST_COMMIT_HOLD_ON") {
+        hold(&release, || false);
+    }
+}
+
+#[cfg(feature = "testhooks")]
+pub fn send_waits() {
+    if let Some(marker) = std::env::var_os("FREEDOM_CORED_TEST_SEND_WAITS") {
+        let _ = std::fs::write(marker, b"");
+    }
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn send_waits() {}
+
+#[cfg(feature = "testhooks")]
+pub fn start_fails() -> bool {
+    std::env::var_os("FREEDOM_CORED_TEST_START_FAILS").is_some()
 }
 
 #[cfg(feature = "testhooks")]
@@ -1268,6 +1314,8 @@ fn confined_reads(variable: &str, report: &fc_service::confine::Report) {
 const CORE_HOOK_FILES: &[&str] = &[
     "FREEDOM_CORED_TEST_COMMIT_MARKER",
     "FREEDOM_CORED_TEST_COMMIT_HOLD",
+    "FREEDOM_CORED_TEST_COMMIT_HOLD_ON",
+    "FREEDOM_CORED_TEST_JOB_HOLD",
     "FREEDOM_CORED_TEST_REFUSED_CLAIM_HOLD",
     "FREEDOM_CORED_TEST_STEP_HOLD",
     "FREEDOM_CORED_TEST_DWEB_WRITER_MARKER",

@@ -486,8 +486,8 @@ Older builds and cores read none of these names: an older core runs no recovery,
 ### Where SQLite lives
 
 **Proposed: `rusqlite`, with its bundled SQLite, in the `freedom-cored` binary, not in `fc-store`. The payments codec (rows, checks, the import's mapping) stays pure in `fc-wallet-state`.**
-- **Why there:** CI's `mobile-targets` job runs `cargo check --workspace --lib` for iOS and Android, with no Apple SDK or NDK. Bundled SQLite compiles C in a build script, which that job exists to catch, so a SQLite library crate under `crates/` would break it. `freedom-cored` has no library target, so the job stays unchanged.
-- **Rule 7** already lists `rusqlite`, which `freedom-mobile-ffi` links. Mobile writes its own glue around the same pure codec.
+- **Why there:** CI's `mobile-targets` job runs `cargo check --workspace --lib` for iOS and Android, with no Apple SDK or NDK. Bundled SQLite compiles C in a build script, which that job exists to catch, so a SQLite library crate under `crates/` would break it. `freedom-cored` had no library target, so the job stayed unchanged. **Amended by [0018](0018-engine-in-an-app.md):** it has one now, and the job leaves it out by name.
+- **Rule 7** already lists `rusqlite`, which `freedom-mobile-ffi` links. Mobile was to write its own glue around the same pure codec. **Amended by [0018](0018-engine-in-an-app.md):** a phone app links the engine, this glue included. Cargo links one SQLite per program, so `freedom-mobile-ffi`'s other libraries must take the same version.
 - **What it costs:**
   - SQLite enters the core's graph, which `freedom-ipfsd` was split off to keep out (its `Cargo.toml`: SQLite and libp2p "never" enter the core's graph, so an advisory can't block a vault fix). A SQLite advisory can now hold a core release at `cargo deny`. Accepted: the store is set A.
   - The core compiles C for the first time (`Cargo.lock` has no `cc` today).

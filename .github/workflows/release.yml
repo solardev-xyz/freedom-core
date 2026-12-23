@@ -135,7 +135,7 @@ jobs:
       - name: Smoke test (SQLite)
         if: matrix.native
         shell: bash
-        run: cargo test --locked --release -p freedom-cored --bin freedom-cored --target ${{ matrix.target }} sqlite::tests
+        run: cargo test --locked --release -p freedom-cored --lib --target ${{ matrix.target }} sqlite::tests
       - name: Package
         shell: bash
         run: |
