@@ -3803,8 +3803,10 @@ fn a_history_hint_names_the_exact_row() {
 /// program's hold on Windows) isn't an empty store. Read again as at a
 /// start (`test.swarm_world`'s `reload`), it is left as it is: never
 /// renamed, copied or written over. `swarm.identities` answers `storage`,
-/// a change as well as a read, each trying the read again first; once the
-/// file reads, the store is the file's, and the change is made on it.
+/// a change as well as a read, each trying the read again first, and the
+/// event loop refuses a user's Swarm revoke, whose detach would need the
+/// store (design 0015); once the file reads, the store is the file's, and
+/// the change is made on it.
 #[test]
 fn a_feed_file_the_os_wont_read_is_never_an_empty_store() {
     const APP: &str = "https://app.example";
@@ -3851,8 +3853,19 @@ fn a_feed_file_the_os_wont_read_is_never_an_empty_store() {
             answer["error"]["message"],
             "The Swarm feed store could not be read"
         );
-        assert_eq!(answer["error"]["data"], json!({ "store": "swarm_stores" }));
+        assert_eq!(answer["error"]["data"], json!({ "store": "swarm_feeds" }));
     }
+    // The chrome's Disconnect waits for the file too: `storage`, the feed
+    // store named, through the flag the swarm thread set at its read.
+    let id = main.id();
+    main.core.send(&json!({
+        "type": "request", "id": id, "method": "approval.revoke",
+        "params": { "store": "swarm", "key": APP, "what": "grant" },
+        "context": { "caller": "chrome" },
+    }));
+    let reply = main.core.response(id);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(reply["error"]["data"], json!({ "store": "swarm_feeds" }));
     drop(held);
     assert_eq!(names(), ["swarm-feeds.json"]);
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
