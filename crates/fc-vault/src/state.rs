@@ -93,8 +93,6 @@ struct Unlocked {
     /// Zero disables auto-lock.
     auto_lock_ms: u64,
     deadline_ms: Option<u64>,
-    /// While the app is away, when that locks the vault.
-    away_deadline_ms: Option<u64>,
 }
 
 /// The vault's lock state. Dropping it, or locking, wipes the secrets it
@@ -104,8 +102,9 @@ pub struct VaultState {
     /// from it, so none ever repeats.
     generation: u64,
     unlocked: Option<Unlocked>,
-    /// Whether the app is in the background ([`VaultState::away`]).
-    away: bool,
+    /// While the app is in the background, when that locks the vault
+    /// ([`VaultState::away`]).
+    away_deadline_ms: Option<u64>,
 }
 
 impl Default for VaultState {
@@ -119,7 +118,7 @@ impl VaultState {
         VaultState {
             generation: 0,
             unlocked: None,
-            away: false,
+            away_deadline_ms: None,
         }
     }
 
@@ -150,7 +149,6 @@ impl VaultState {
             prepared,
             auto_lock_ms,
             deadline_ms: deadline(now_ms, auto_lock_ms),
-            away_deadline_ms: self.away.then(|| now_ms.saturating_add(AWAY_LOCK_MS)),
         });
         Ok(epoch)
     }
@@ -190,36 +188,31 @@ impl VaultState {
         }
     }
 
-    /// The app went to the background: the vault locks [`AWAY_LOCK_MS`]
-    /// from now, or from its next unlock, unless the app is
-    /// [back](VaultState::back) before. Said again while away, it moves
-    /// nothing. [`VaultState::touch`] doesn't move it either, and it runs
-    /// where the auto-lock is disabled.
-    pub fn away(&mut self, now_ms: u64) {
-        self.away = true;
-        if let Some(unlocked) = &mut self.unlocked {
-            unlocked
-                .away_deadline_ms
-                .get_or_insert(now_ms.saturating_add(AWAY_LOCK_MS));
-        }
+    /// The app went to the background `gone_ms` ago: the vault locks
+    /// [`AWAY_LOCK_MS`] after it left, unless the app is
+    /// [back](VaultState::back) before; at once, if that has passed already.
+    /// Said again while away, it moves nothing. Neither does
+    /// [`VaultState::touch`] or an unlock, and it holds where the auto-lock
+    /// is disabled.
+    pub fn away(&mut self, gone_ms: u64, now_ms: u64) -> Option<Locked> {
+        let deadline = now_ms.saturating_add(AWAY_LOCK_MS).saturating_sub(gone_ms);
+        self.away_deadline_ms.get_or_insert(deadline);
+        self.tick(now_ms)
     }
 
     /// The app is in front again. Applies whatever deadline has passed, then
     /// ends the one [`VaultState::away`] started.
     pub fn back(&mut self, now_ms: u64) -> Option<Locked> {
         let locked = self.tick(now_ms);
-        self.away = false;
-        if let Some(unlocked) = &mut self.unlocked {
-            unlocked.away_deadline_ms = None;
-        }
+        self.away_deadline_ms = None;
         locked
     }
 
     /// When the vault locks by itself, if it does: the earlier of the
-    /// auto-lock timer's deadline and the away deadline.
+    /// auto-lock timer's deadline and the one of an app that is away.
     pub fn auto_lock_deadline(&self) -> Option<u64> {
         let unlocked = self.unlocked.as_ref()?;
-        [unlocked.deadline_ms, unlocked.away_deadline_ms]
+        [unlocked.deadline_ms, self.away_deadline_ms]
             .into_iter()
             .flatten()
             .min()
@@ -393,52 +386,74 @@ mod tests {
         // Back in time: nothing happens, then or later.
         unlock(&mut state, 0, 0);
         assert_eq!(state.auto_lock_deadline(), None);
-        state.away(1000);
+        assert_eq!(state.away(0, 1000), None);
         assert_eq!(state.auto_lock_deadline(), Some(1000 + AWAY_LOCK_MS));
         assert_eq!(state.back(1000 + AWAY_LOCK_MS - 1), None);
         assert_eq!(state.auto_lock_deadline(), None);
         assert_eq!(state.tick(hour), None);
         // Too late: locked, as the timer locks.
-        state.away(hour);
+        assert_eq!(state.away(0, hour), None);
         let locked = state.back(hour + AWAY_LOCK_MS).unwrap();
         assert_eq!(locked.reason, LockReason::Auto);
         assert!(!state.is_unlocked());
         // Without a word from the app, too: the timer runs while it's away.
         unlock(&mut state, 0, hour);
-        state.away(hour);
+        assert_eq!(state.away(0, hour), None);
         assert_eq!(state.tick(hour + AWAY_LOCK_MS - 1), None);
         assert!(state.tick(hour + AWAY_LOCK_MS).is_some());
         assert_eq!(state.back(hour + AWAY_LOCK_MS), None);
+    }
+
+    /// The word that the app left can arrive late: the process was suspended
+    /// with it still on its way. The time counts from when the app left.
+    #[test]
+    fn a_late_word_counts_from_when_the_app_left() {
+        let mut state = VaultState::new();
+        unlock(&mut state, 0, 0);
+        assert_eq!(state.away(AWAY_LOCK_MS - 1, 1000 + AWAY_LOCK_MS - 1), None);
+        assert_eq!(state.auto_lock_deadline(), Some(1000 + AWAY_LOCK_MS));
+        assert_eq!(state.back(1000 + AWAY_LOCK_MS - 1), None);
+        let locked = state.away(AWAY_LOCK_MS, 1000 + AWAY_LOCK_MS).unwrap();
+        assert_eq!(locked.reason, LockReason::Auto);
+        assert_eq!(state.back(1000 + AWAY_LOCK_MS), None);
+        assert!(!state.is_unlocked());
+        // Longer ago than this clock runs.
+        unlock(&mut state, 0, 1000);
+        assert!(state.away(u64::MAX, 1000).is_some());
     }
 
     #[test]
     fn nothing_moves_the_away_deadline() {
         let mut state = VaultState::new();
         unlock(&mut state, DEFAULT_AUTO_LOCK_MS, 0);
-        state.away(0);
-        state.away(AWAY_LOCK_MS - 1);
-        state.touch(AWAY_LOCK_MS - 1);
+        let late = AWAY_LOCK_MS - 1;
+        assert_eq!(state.away(0, 0), None);
+        assert_eq!(state.away(0, late), None);
+        state.touch(late);
         assert_eq!(state.auto_lock_deadline(), Some(AWAY_LOCK_MS));
         // The idle deadline still counts when it is the earlier one, and
         // comes back with the app.
-        assert_eq!(state.back(AWAY_LOCK_MS - 1), None);
-        let idle = AWAY_LOCK_MS - 1 + DEFAULT_AUTO_LOCK_MS;
+        assert_eq!(state.back(late), None);
+        let idle = late + DEFAULT_AUTO_LOCK_MS;
         assert_eq!(state.auto_lock_deadline(), Some(idle));
-        state.away(idle - 1);
+        assert_eq!(state.away(0, idle - 1), None);
         assert_eq!(state.auto_lock_deadline(), Some(idle));
         assert!(state.back(idle).is_some());
     }
 
+    /// An unlock that ends while the app is away, its password given before.
     #[test]
-    fn an_unlock_while_away_has_five_minutes() {
+    fn an_unlock_while_away_gets_no_more_time() {
         let mut state = VaultState::new();
-        state.away(0);
+        assert_eq!(state.away(0, 1000), None);
         assert_eq!(state.auto_lock_deadline(), None);
-        unlock(&mut state, 0, 1000);
+        unlock(&mut state, 0, 5000);
         assert_eq!(state.auto_lock_deadline(), Some(1000 + AWAY_LOCK_MS));
         state.lock(LockReason::Manual);
-        assert_eq!(state.back(2000), None);
-        unlock(&mut state, 0, 3000);
+        unlock(&mut state, 0, 2 * AWAY_LOCK_MS);
+        assert!(state.tick(2 * AWAY_LOCK_MS).is_some());
+        assert_eq!(state.back(2 * AWAY_LOCK_MS), None);
+        unlock(&mut state, 0, 2 * AWAY_LOCK_MS);
         assert_eq!(state.auto_lock_deadline(), None);
     }
 
@@ -458,7 +473,7 @@ mod tests {
         let mut state = VaultState {
             generation: u64::MAX,
             unlocked: None,
-            away: false,
+            away_deadline_ms: None,
         };
         let ticket = state.ticket();
         assert_eq!(

@@ -382,16 +382,34 @@ fn the_app_says_when_it_leaves_and_comes_back() {
     let mut shell = Shell::open(root.path());
     shell.hello();
     shell.call("chrome", "vault.import", import());
-    for state in ["background", "background", "active", "active"] {
-        let reply = shell.call("shell", "host.lifecycle", json!({ "state": state }));
-        assert_eq!(reply["result"], json!({}), "{state}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let left = |ago: Duration| {
+        let at = u64::try_from((now - ago).as_millis()).unwrap();
+        json!({ "state": "background", "left_at_ms": at })
+    };
+    let active = json!({ "state": "active" });
+    let say = |shell: &mut Shell, params: &Value| {
+        let reply = shell.call("shell", "host.lifecycle", params.clone());
+        assert_eq!(reply["result"], json!({}), "{params}");
+        let status = shell.call("chrome", "vault.status", json!({}));
+        status["result"]["unlocked"].as_bool().unwrap()
+    };
+    let leaves = left(Duration::ZERO);
+    for params in [&leaves, &leaves, &active, &active] {
+        assert!(say(&mut shell, params), "{params}");
     }
-    let status = shell.call("chrome", "vault.status", json!({}));
-    assert_eq!(status["result"]["unlocked"], true);
+    // Suspended before the core took the word: it comes an hour late.
+    assert!(!say(&mut shell, &left(Duration::from_secs(60 * 60))));
+    assert!(!say(&mut shell, &active));
     for params in [
         json!({}),
         json!({ "state": "suspended" }),
-        json!({ "state": "active", "since": 1 }),
+        json!({ "state": "background" }),
+        json!({ "state": "background", "left_at_ms": -1 }),
+        json!({ "state": "background", "left_at_ms": 1, "why": "" }),
+        json!({ "state": "active", "left_at_ms": 1 }),
     ] {
         let reply = shell.call("shell", "host.lifecycle", params);
         assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
