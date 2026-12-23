@@ -2558,10 +2558,10 @@ fn a_one_check_turn_resumes_inside_the_directory_it_stopped_at() {
     assert!(has_mark(&name, &g), "{}", sddl(&name));
 }
 
-/// Six marked grants and one check a start: each grant's share is one name
-/// listed and one checked, and each takes its first name (checked before
-/// its share is counted) and stops at its second, so every grant's place
-/// moves on.
+/// Six marked grants and one check a start: the ceiling is twelve names
+/// listed, so each grant's turn lists two and checks one: it takes its first
+/// name and stops at its second, the one it sees next, so every grant's
+/// place moves on.
 #[test]
 fn six_grants_with_one_check_each_take_a_name() {
     let tmp = tempfile::tempdir().unwrap();
