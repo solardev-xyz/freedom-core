@@ -505,6 +505,12 @@ fn thrown(error: ManifestError<WorldError>) -> Thrown {
         ManifestError::NotLoaded => Thrown::error(Unreadable.to_string()),
         ManifestError::Waits => Thrown::coded(super::identities::JOURNAL_WAITS, "storage"),
         ManifestError::Unread => Thrown::coded(GRANTS_UNREAD, "storage"),
+        ManifestError::FeedsUnknown(manifests::UnknownFeeds::Store) => {
+            Thrown::coded(crate::machine::keeper::FEEDS_UNKNOWN, "storage")
+        }
+        ManifestError::FeedsUnknown(manifests::UnknownFeeds::Debts) => {
+            Thrown::coded(super::DEBT_WAITS, "storage")
+        }
         ManifestError::World(WorldError::Write(text)) => Thrown::error(text.as_str()),
         ManifestError::World(WorldError::FeedsFull) => {
             Thrown::coded(STORE_FULL_MESSAGE, STORE_FULL)
@@ -595,8 +601,12 @@ impl manifests::Reads for World<'_> {
         self.keeper.known()
     }
 
-    fn feed_owed(&self, key: &JsString) -> bool {
-        self.grants.owes(key) == super::Owes::Yes
+    fn feed_debt(&self, key: &JsString) -> manifests::FeedDebt {
+        match self.grants.owes(key) {
+            super::Owes::No => manifests::FeedDebt::No,
+            super::Owes::Yes => manifests::FeedDebt::Owed,
+            super::Owes::Unknown => manifests::FeedDebt::Unknown,
+        }
     }
 }
 

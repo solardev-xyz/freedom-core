@@ -2,32 +2,62 @@
 //! of the user's changes through the event loop's real approval path,
 //! main's direct feed grants and revokes, manifest checks, decisions and
 //! disconnects (their fetches answered in any order), SW-1's holds started,
-//! released and run out, one-shot failed or unflushed writes of each store,
-//! and crashes, restarted from the files (now and then as a split hello).
-//! The swarm thread's mailbox is modelled as the loop fills it: each
-//! request numbered as the loop accepts it, the loop's change reports after
-//! the reply, a request held for the writer's room while later reports go
-//! on.
+//! released and run out, failed or unflushed writes of each store, and
+//! crashes, restarted from the files (now and then as a split hello). The
+//! swarm thread's mailbox is modelled as the loop fills it: each request
+//! numbered as the loop accepts it, the loop's change reports after the
+//! reply, a request held for the writer's room while later reports go on.
 //!
-//! After every step two invariants hold:
+//! Two schedulers draw the steps. The classic one keeps the draw order the
+//! pinned seeds were found with. The steered one spends its steps on
+//! completed interactions (mail served, each fetch answered on its own,
+//! decisions on fresh tokens), arms each failure at the operation that
+//! consumes it, and runs the loop's change inside a worker operation, at
+//! three points where the thread holds no lock: just before a manifest
+//! journal is published, as a store step reads a site's debt (between a
+//! feed grant's admission and its debt's settlement), and just before the
+//! thread's next write of the Swarm grants.
+//!
+//! After every step these invariants hold:
 //!
 //! - **Revoke.** After a successful revoke or disconnect, that access is
-//!   off: in memory, in the files (a feed grant off on disk, or owed there),
-//!   and after a restart from them.
+//!   off: in memory (the feed bit off or owed, and withheld either way), in
+//!   the files (a feed grant off on disk, or owed there), and after a
+//!   restart from them.
 //! - **Ownership.** No access the user removed is on again by anything
 //!   decided before the removal: what is on was turned on by the user, or
 //!   by a decision accepted, after the last removal.
+//! - **No grant lost.** A direct feed grant answered as made, with no
+//!   removal after it, is on (its bit, and in effect); an allow answered as
+//!   made, with no change of the site after it, has the feeds and publish
+//!   it asked for in effect.
+//! - **A removal stands.** The chrome's feed revoke answers made unless
+//!   the debts can't be written; a manifest disconnect that fails leaves
+//!   the feed grant off on disk, or owed there.
+//! - **Debts withhold.** A site owing a revoke on disk has no feed access.
+//! - **Connections stay.** A connection the page made, with nothing after
+//!   it that may take it away, is in the file (so after a restart too).
+//! - **Owners leave with their grants.** A feed grant or rule the
+//!   committed manifest record stops owning is off (or owed), unless the
+//!   user turned it on since its last removal.
+//!
+//! Each of Codex's missed cases on #704, and each of its fifth and sixth
+//! reviews' sequences, also runs as a template ([`templates`]): its causal
+//! order fixed, its surroundings (the control site, unrelated changes, the
+//! variant, the route to recovery) drawn from the seed.
 //!
 //! A fixed set of seeds runs with the tests; `D17_EXPLORE_SEEDS=<n>` runs
 //! `n` more (and `D17_EXPLORE_FROM=<seed>` starts them there), for a long
 //! sweep. A failure names its seed and steps; every one found is a bug, and
 //! its seed is pinned below.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::*;
 use crate::grants::FLUSH_FAILS;
 use fc_swarm_provider::machine::keeper::HoldId;
+
+mod templates;
 
 /// The sites: the first is the one manifests are checked for.
 const SITES: [&str; 3] = [SITE_BZZ, "https://b.example", "https://c.example"];
@@ -70,6 +100,11 @@ impl Rng {
     fn site(&mut self) -> &'static str {
         SITES[self.below(SITES.len())]
     }
+
+    /// One of the sites other than the first.
+    fn control(&mut self) -> &'static str {
+        SITES[1 + self.below(SITES.len() - 1)]
+    }
 }
 
 /// What a projection is to the invariants.
@@ -94,10 +129,14 @@ enum Kind {
     DirectGrant(&'static str),
     DirectRevoke(&'static str),
     Check,
-    Decide,
+    /// An allow on a consent that asked for feeds, publish.
+    Decide {
+        feeds: bool,
+        publish: bool,
+    },
     ManifestDisconnect,
     Get,
-    Identity,
+    Identity(&'static str),
 }
 
 #[derive(Debug)]
@@ -125,6 +164,55 @@ enum Start {
     FeedsOnly,
 }
 
+/// Which scheduler draws the steps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// The draw order the pinned seeds were found with.
+    Classic,
+    /// Completed interactions; failures and the loop's changes at the
+    /// operations they meet.
+    Steered,
+}
+
+/// A change of the user's through the loop.
+#[derive(Debug, Clone, Copy)]
+enum LoopAction {
+    Connect,
+    Disconnect,
+    FlagOn(&'static str),
+    FlagOff(&'static str),
+}
+
+/// A loop change made inside a worker operation: what it was, for which
+/// site, what it answered, and what it reported.
+struct Fired {
+    action: LoopAction,
+    site: &'static str,
+    made: Made,
+    mail: Vec<Mail>,
+}
+
+/// What the loop answered a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Made {
+    /// Refused: nothing made.
+    No,
+    /// Made, and on disk.
+    Yes,
+    /// Made, the caller told its persistence is incomplete (a disconnect
+    /// whose debt isn't on disk yet).
+    Incomplete,
+}
+
+/// A consent a check answered: its token, and whether it asked for feeds
+/// and for publish.
+#[derive(Debug, Clone)]
+struct Token {
+    text: String,
+    feeds: bool,
+    publish: bool,
+}
+
 /// The run's model of the user's changes and the decisions.
 #[derive(Default)]
 struct Model {
@@ -134,12 +222,26 @@ struct Model {
     enabled: BTreeMap<(&'static str, Access), u64>,
     /// When the last manifest decision for the site was accepted.
     decided: BTreeMap<&'static str, u64>,
+    /// When the page last connected each site (a connect the loop
+    /// answered as made).
+    connected: BTreeMap<&'static str, u64>,
+    /// When something that may take the site's connection away was last
+    /// accepted: the user's disconnect, a manifest check or disconnect.
+    unconnectable: BTreeMap<&'static str, u64>,
+    /// When the loop last changed anything of the site's.
+    touched: BTreeMap<&'static str, u64>,
 }
 
 impl Model {
+    /// A removal accepted at `at`: the latest kept, as a request accepted
+    /// earlier may answer later.
     fn remove(&mut self, site: &'static str, accesses: &[Access], at: u64) {
         for access in accesses {
-            self.removed.insert((site, *access), at);
+            let slot = self.removed.entry((site, *access)).or_default();
+            *slot = (*slot).max(at);
+        }
+        if accesses.contains(&Access::Connection) {
+            self.may_disconnect(site, at);
         }
     }
 
@@ -153,6 +255,21 @@ impl Model {
         *slot = (*slot).max(at);
     }
 
+    fn connect(&mut self, site: &'static str, at: u64) {
+        self.enable(site, Access::Connection, at);
+        self.connected.insert(site, at);
+    }
+
+    fn may_disconnect(&mut self, site: &'static str, at: u64) {
+        let slot = self.unconnectable.entry(site).or_default();
+        *slot = (*slot).max(at);
+    }
+
+    fn touch(&mut self, site: &'static str, at: u64) {
+        let slot = self.touched.entry(site).or_default();
+        *slot = (*slot).max(at);
+    }
+
     /// Whether `access` being on for `site` is owned by something after
     /// its last removal.
     fn owned(&self, site: &'static str, access: Access) -> bool {
@@ -162,6 +279,27 @@ impl Model {
         let user = self.enabled.get(&(site, access)).copied().unwrap_or(0);
         let decided = self.decided.get(site).copied().unwrap_or(0);
         user.max(decided) > *removed
+    }
+
+    /// Whether the user turned `access` of `site` on after its last
+    /// removal.
+    fn users(&self, site: &'static str, access: Access) -> bool {
+        let user = self.enabled.get(&(site, access)).copied().unwrap_or(0);
+        user > 0 && self.removed.get(&(site, access)).is_none_or(|r| user > *r)
+    }
+
+    /// Whether the user removed `access` of `site` at `at` or later.
+    fn removed_since(&self, site: &'static str, access: Access, at: u64) -> bool {
+        self.removed.get(&(site, access)).is_some_and(|r| *r >= at)
+    }
+
+    /// The connections the page made that nothing since may take away.
+    fn standing(&self) -> Vec<&'static str> {
+        self.connected
+            .iter()
+            .filter(|(site, at)| self.unconnectable.get(*site).is_none_or(|u| **at > *u))
+            .map(|(site, _)| *site)
+            .collect()
     }
 }
 
@@ -183,10 +321,144 @@ fn start_feeds() -> FeedStore {
 
 const START_RECORDS: &str = r#"{"version":1,"records":{}}"#;
 
+/// A one-shot callback, run where it is armed.
+type Hook = Box<dyn FnOnce() + Send>;
+
+/// The swarm thread's writer of the Swarm grants, running the hook in
+/// `slot`, if one is armed, just before its next write.
+struct Hooked {
+    inner: Box<dyn GrantsWriter>,
+    slot: Arc<Mutex<Option<Hook>>>,
+}
+
+impl GrantsWriter for Hooked {
+    fn write(
+        &mut self,
+        grants: &Mutex<SwarmStore>,
+        change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        let hook = self.slot.lock().unwrap().take();
+        if let Some(hook) = hook {
+            hook();
+        }
+        self.inner.write(grants, change)
+    }
+
+    fn settle(&mut self, grants: &Mutex<SwarmStore>) -> Option<JsString> {
+        self.inner.settle(grants)
+    }
+
+    fn behind(&self) -> bool {
+        self.inner.behind()
+    }
+
+    fn known(&self) -> bool {
+        self.inner.known()
+    }
+
+    fn reload(&mut self, grants: &Mutex<SwarmStore>, wall_ms: u64) -> bool {
+        self.inner.reload(grants, wall_ms)
+    }
+}
+
+/// The loop's `action` on `site` through the vault: what it answered, and
+/// what it reported for the swarm thread. A disconnect (or a rule off) of
+/// a site with no entry isn't made: it removes nothing and owes nothing.
+fn loop_action(
+    vault: &Mutex<Vault>,
+    grants: &Mutex<SwarmStore>,
+    action: LoopAction,
+    site: &'static str,
+) -> (Made, Vec<Mail>) {
+    let (method, params, context) = match action {
+        LoopAction::Connect => (
+            "approval.grant",
+            grant(serde_json::json!({ "op": "connect" })),
+            page(site),
+        ),
+        LoopAction::FlagOn(flag) => (
+            "approval.grant",
+            grant(serde_json::json!({ "op": "flag", "flag": flag })),
+            page(site),
+        ),
+        LoopAction::Disconnect | LoopAction::FlagOff(_)
+            if grants.lock().unwrap().entry(site).is_none() =>
+        {
+            return (Made::No, Vec::new());
+        }
+        LoopAction::Disconnect => (
+            "approval.revoke",
+            revoke(site, serde_json::json!("grant")),
+            Context::chrome(),
+        ),
+        LoopAction::FlagOff(flag) => (
+            "approval.revoke",
+            revoke(site, serde_json::json!({ "flag": flag })),
+            Context::chrome(),
+        ),
+    };
+    let mut made = Made::Yes;
+    let mut mail = Vec::new();
+    for out in loop_request(vault, method, &params, &context) {
+        match out {
+            // An error that says the change was made all the same (a
+            // disconnect whose debt isn't on disk yet) made it.
+            Out::Send(payload) => {
+                let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                if sent.get("error").is_some() {
+                    made = if sent["error"]["data"]["applied"] == true {
+                        Made::Incomplete
+                    } else {
+                        Made::No
+                    };
+                }
+            }
+            Out::SwarmChange(change) => mail.push(Mail::Change(change)),
+            Out::SwarmSettle => mail.push(Mail::Settle),
+            _ => {}
+        }
+    }
+    (made, mail)
+}
+
+/// The access a flag's rule is.
+fn flag_access(flag: &str) -> Access {
+    if flag == "publish" {
+        Access::Publish
+    } else {
+        Access::Feeds
+    }
+}
+
+/// The projections `record` owns (managed, its owners not empty) that the
+/// invariants follow: the feed grant and the rules.
+fn owned_by(record: &serde_json::Value) -> BTreeSet<Access> {
+    let mut owned = BTreeSet::new();
+    let Some(managed) = record.get("managed").and_then(|m| m.as_object()) else {
+        return owned;
+    };
+    for (key, owners) in managed {
+        let access = match key.as_str() {
+            "feedGrant" => Access::FeedGrant,
+            "autoApprove.publish" => Access::Publish,
+            "autoApprove.feeds" => Access::Feeds,
+            _ => continue,
+        };
+        if owners.as_array().is_some_and(|o| !o.is_empty()) {
+            owned.insert(access);
+        }
+    }
+    owned
+}
+
+/// The text a successful answer to the chrome's revoke has.
+const TRUE: &str = r#"{"result_typed":{"boolean":true}}"#;
+
 /// One run of the exploration.
 struct Run {
     rng: Rng,
     seed: u64,
+    mode: Mode,
     world: World,
     start: Start,
     model: Model,
@@ -196,10 +468,10 @@ struct Run {
     waiting: BTreeMap<u64, (Kind, u64)>,
     /// A check's fetch out: the check's ID, the fetch's.
     fetches: Vec<(u64, u64)>,
-    /// Consent tokens a check answered.
-    tokens: Vec<String>,
-    /// Holds started, by ID.
-    holds: Vec<u64>,
+    /// Consents a check answered.
+    tokens: Vec<Token>,
+    /// Holds started, by ID, with their sites.
+    holds: Vec<(u64, &'static str)>,
     next_id: u64,
     next_hold: u64,
     /// The engine's clock.
@@ -210,13 +482,31 @@ struct Run {
     /// removals (the rest checked in memory and in the files).
     probe_every: u64,
     removals: u64,
+    /// The hook armed before the thread's next grants write.
+    writer_hook: Arc<Mutex<Option<Hook>>>,
+    /// The loop changes hooks made, not yet taken into the model.
+    fired: Arc<Mutex<Vec<Fired>>>,
+    /// The debts' writes failed at some point of this step (a revoke may
+    /// answer an error).
+    owed_fault: bool,
+    /// Failures armed at operations so far (steered).
+    episodes: u32,
+    /// The drain: no failures or hooks armed.
+    draining: bool,
+    /// What the committed manifest record of the first site owns.
+    owners: BTreeSet<Access>,
+    /// Sites whose disconnect the loop made with its debt not on disk (the
+    /// caller told so): the feed revoke stands in memory, and a crash
+    /// before the debt is written loses it. The removal it replaced.
+    fragile: BTreeMap<&'static str, Option<u64>>,
 }
 
 impl Run {
-    fn new(seed: u64, probe_every: u64) -> Run {
-        Run {
+    fn new(seed: u64, probe_every: u64, mode: Mode) -> Run {
+        let mut run = Run {
             rng: Rng::new(seed),
             seed,
+            mode,
             world: World::new(START_RECORDS, start_feeds()),
             start: Start::Full,
             model: Model::default(),
@@ -232,13 +522,29 @@ impl Run {
             log: Vec::new(),
             probe_every,
             removals: 0,
+            writer_hook: Arc::new(Mutex::new(None)),
+            fired: Arc::new(Mutex::new(Vec::new())),
+            owed_fault: false,
+            episodes: 0,
+            draining: false,
+            owners: BTreeSet::new(),
+            fragile: BTreeMap::new(),
+        };
+        let shared = run.world.engine.shared_mut();
+        if let Some(inner) = shared.grants_writer.take() {
+            shared.grants_writer = Some(Box::new(Hooked {
+                inner,
+                slot: Arc::clone(&run.writer_hook),
+            }));
         }
+        run
     }
 
     fn fail(&self, what: &str) -> ! {
         panic!(
-            "seed {} step {}: {what}\nsteps:\n{}",
+            "seed {} ({:?}) step {}: {what}\nsteps:\n{}",
             self.seed,
+            self.mode,
             self.step,
             self.log.join("\n")
         );
@@ -249,28 +555,138 @@ impl Run {
         self.next_id
     }
 
-    /// The loop's request: whether it answered success, and what it
-    /// reported for the swarm thread, put in its mailbox.
-    fn on_loop(&mut self, method: &str, params: &serde_json::Value, context: &Context) -> bool {
+    /// The loop's `action` on `site` now: whether it answered success, its
+    /// reports put in the mailbox and the model told.
+    fn on_loop(&mut self, action: LoopAction, site: &'static str) -> bool {
         if self.start == Start::FeedsOnly {
             return false;
         }
-        let out = loop_request(&self.world.vault, method, params, context);
-        let mut ok = true;
-        for out in out {
-            match out {
-                Out::Send(payload) => {
-                    let sent: serde_json::Value = serde_json::from_slice(&payload).unwrap();
-                    if sent.get("error").is_some() {
-                        ok = false;
-                    }
+        let grants = Arc::clone(&self.world.engine.shared_mut().grants);
+        let (made, mail) = loop_action(&self.world.vault, &grants, action, site);
+        self.mailbox.extend(mail);
+        self.loop_made(action, site, self.step, made);
+        made != Made::No
+    }
+
+    /// The loop's `action` on `site` answered `made` at `at`: the model
+    /// told, and a removal checked (in memory only where the caller was
+    /// told its persistence is incomplete).
+    fn loop_made(&mut self, action: LoopAction, site: &'static str, at: u64, made: Made) {
+        if made == Made::No {
+            return;
+        }
+        self.model.touch(site, at);
+        let durable = made == Made::Yes;
+        match action {
+            LoopAction::Connect => self.model.connect(site, at),
+            LoopAction::FlagOn(flag) => self.model.enable(site, flag_access(flag), at),
+            LoopAction::Disconnect => {
+                if durable {
+                    self.fragile.remove(site);
+                } else {
+                    let before = self.model.removed.get(&(site, Access::FeedGrant)).copied();
+                    self.fragile.entry(site).or_insert(before);
                 }
-                Out::SwarmChange(change) => self.mailbox.push_back(Mail::Change(change)),
-                Out::SwarmSettle => self.mailbox.push_back(Mail::Settle),
-                _ => {}
+                self.model.remove(site, &ALL, at);
+                self.clear_faults();
+                self.check_removed_as(site, &ALL, durable);
+            }
+            LoopAction::FlagOff(flag) => {
+                self.model.remove(site, &[flag_access(flag)], at);
+                self.clear_faults();
+                self.check_removed_as(site, &[flag_access(flag)], durable);
             }
         }
-        ok
+    }
+
+    /// The loop changes hooks made during the last engine call, taken into
+    /// the model at this step.
+    fn take_fired(&mut self) {
+        let fired: Vec<Fired> = std::mem::take(&mut *self.fired.lock().unwrap());
+        for fired in fired {
+            self.log.push(format!(
+                "    inside it, the loop: {:?} {} ({:?})",
+                fired.action, fired.site, fired.made
+            ));
+            self.mailbox.extend(fired.mail);
+            self.loop_made(fired.action, fired.site, self.step, fired.made);
+        }
+    }
+
+    /// A loop change armed at one of the three points inside the next
+    /// worker operation: for `site`, mostly.
+    fn arm_hook(&mut self, site: &'static str) {
+        if self.start != Start::Full {
+            return;
+        }
+        let site = if self.rng.one_in(4) {
+            self.rng.site()
+        } else {
+            site
+        };
+        let flag = if self.rng.one_in(2) {
+            "publish"
+        } else {
+            "feeds"
+        };
+        let action = match self.rng.below(4) {
+            0 => LoopAction::Connect,
+            1 => LoopAction::Disconnect,
+            2 => LoopAction::FlagOff(flag),
+            _ => LoopAction::FlagOn(flag),
+        };
+        let point = self.rng.below(3);
+        self.log.push(format!(
+            "    armed: the loop's {action:?} {site} {}",
+            [
+                "at a journal's publication",
+                "at a debt's read",
+                "before a grants write"
+            ][point]
+        ));
+        let vault = Arc::clone(&self.world.vault);
+        let grants = Arc::clone(&self.world.engine.shared_mut().grants);
+        let fired = Arc::clone(&self.fired);
+        let hook: Hook = Box::new(move || {
+            let (made, mail) = loop_action(&vault, &grants, action, site);
+            fired.lock().unwrap().push(Fired {
+                action,
+                site,
+                made,
+                mail,
+            });
+        });
+        match point {
+            0 => self.world.engine.shared_mut().before_publish = Some(hook),
+            1 => self.world.engine.shared_mut().before_owes = Some(hook),
+            _ => *self.writer_hook.lock().unwrap() = Some(hook),
+        }
+    }
+
+    /// Every hook not met disarmed.
+    fn disarm(&mut self) {
+        let shared = self.world.engine.shared_mut();
+        shared.before_publish = None;
+        shared.before_owes = None;
+        *self.writer_hook.lock().unwrap() = None;
+    }
+
+    /// One failure armed for the operation that comes next.
+    fn arm_fault(&mut self) {
+        let fault = self.rng.below(6);
+        self.log.push(format!("    fault {fault} at it"));
+        let saves = self.world.io.manifest_saves.len();
+        match fault {
+            0 => self.world.io.fail_saves_from = Some(saves + self.rng.below(2)),
+            1 => self.world.io.fail_feeds = true,
+            2 => self.world.io.feeds_not_durable = true,
+            3 => FLUSH_FAILS.set(true),
+            4 => self.world.refused.store(true, Ordering::SeqCst),
+            _ => {
+                self.world.shared().1.fail(true, false, false);
+                self.owed_fault = true;
+            }
+        }
     }
 
     /// A request from main or the chrome the loop accepts: numbered, into
@@ -278,6 +694,9 @@ impl Run {
     fn accept(&mut self, method: &'static str, params: String, caller: ops::Caller, kind: Kind) {
         let id = self.id();
         let admitted = self.world.accept_for(method);
+        if matches!(kind, Kind::Check | Kind::ManifestDisconnect) {
+            self.model.may_disconnect(SITES[0], self.step);
+        }
         self.mailbox.push_back(Mail::Own {
             id,
             method,
@@ -297,24 +716,47 @@ impl Run {
                 VaultAsk::Accounts => VaultAnswer::Accounts(Ok(Vec::new())),
                 other => panic!("{other:?}"),
             };
+            let sent = self.world.io.sent.len();
             self.world
                 .engine
                 .vaulted(&mut self.world.io, self.now, tag, answer)
                 .unwrap();
+            self.collect_fetches(sent);
         }
         let answered: Vec<(u64, Answer)> = std::mem::take(&mut self.world.io.answers);
         for (id, answer) in answered {
             let text = match &answer {
                 Answer::Result(text) => Some(text.clone()),
-                _ => None,
+                other => {
+                    self.log
+                        .push(format!("    request {id} refused: {other:?}"));
+                    None
+                }
             };
             if let Some((kind, accepted)) = self.waiting.remove(&id) {
                 self.answered(kind, accepted, text);
             }
+            let sent = self.world.io.sent.len();
             self.world
                 .engine
                 .written(&mut self.world.io, self.now, id)
                 .unwrap();
+            self.collect_fetches(sent);
+        }
+    }
+
+    /// Steered: every manifest fetch sent since `from` tracked, under the
+    /// check that asked for it.
+    fn collect_fetches(&mut self, from: usize) {
+        if self.mode != Mode::Steered {
+            return;
+        }
+        for (fetch, method, params, _) in &self.world.io.sent[from..] {
+            if *method == "shell.swarm_manifest"
+                && let Some(parent) = params["for"].as_u64()
+            {
+                self.fetches.push((parent, *fetch));
+            }
         }
     }
 
@@ -327,20 +769,42 @@ impl Run {
             "    answered {kind:?} (accepted {accepted}): {text:?}"
         ));
         match kind {
-            Kind::DirectGrant(site) if ok => self.model.enable(site, Access::FeedGrant, accepted),
-            Kind::DirectRevoke(site)
-                if text.as_deref() == Some(r#"{"result_typed":{"boolean":true}}"#) =>
-            {
+            Kind::DirectGrant(site) if ok => {
+                self.model.enable(site, Access::FeedGrant, accepted);
+                self.check_granted(site, accepted);
+            }
+            Kind::DirectRevoke(site) if text.as_deref() == Some(TRUE) => {
+                self.fragile.remove(site);
                 self.model.remove(site, &[Access::FeedGrant], accepted);
                 self.check_removed(site, &[Access::FeedGrant]);
             }
+            // Refused before it ran (the door), it made nothing.
+            Kind::DirectRevoke(site) if text.is_some() => {
+                if self.start != Start::GrantsOnly && !self.owed_fault {
+                    self.fail(&format!(
+                        "the chrome's revoke of {site}'s feed access answered {text:?}: a removal that had to stand"
+                    ));
+                }
+            }
             // A decision may have made what it made whatever it answered.
-            Kind::Decide => self.model.decide(SITES[0], accepted),
-            Kind::ManifestDisconnect
-                if text.as_deref() == Some(r#"{"result_typed":{"boolean":true}}"#) =>
-            {
+            Kind::Decide { feeds, publish } => {
+                self.model.decide(SITES[0], accepted);
+                let allowed = text
+                    .as_deref()
+                    .is_some_and(|text| text.contains(r#"["allowed",{"boolean":true}]"#));
+                if allowed {
+                    self.check_allowed(accepted, feeds, publish);
+                }
+            }
+            Kind::ManifestDisconnect if text.as_deref() == Some(TRUE) => {
+                self.fragile.remove(SITES[0]);
                 self.model.remove(SITES[0], &ALL, accepted);
                 self.check_removed(SITES[0], &ALL);
+            }
+            Kind::ManifestDisconnect if text.is_some() => {
+                if self.start != Start::GrantsOnly && !self.owed_fault {
+                    self.check_owed_or_off(SITES[0], "after a manifest disconnect that failed");
+                }
             }
             Kind::Check => {
                 if let Some(token) = text
@@ -348,15 +812,115 @@ impl Run {
                     .and_then(|text| text.split(r#"["token",{"string":""#).nth(1))
                     .and_then(|rest| rest.split('"').next())
                 {
-                    self.tokens.push(token.to_owned());
+                    // What the consent asks for: its changed capabilities,
+                    // listed before the removed ones.
+                    let text = text.as_deref().unwrap_or_default();
+                    let changed = text.split(r#"["removed","#).next().unwrap_or_default();
+                    self.tokens.push(Token {
+                        text: token.to_owned(),
+                        feeds: changed.contains(r#"["key",{"string":"feeds"}]"#),
+                        publish: changed.contains(r#"["key",{"string":"publish"}]"#),
+                    });
                 }
             }
             _ => {}
         }
     }
 
+    /// No grant lost: `site`'s direct grant, accepted at `accepted` and
+    /// answered as made, with no removal after it, is on: its bit, and in
+    /// effect.
+    fn check_granted(&mut self, site: &'static str, accepted: u64) {
+        if self.start != Start::Full || self.model.removed_since(site, Access::FeedGrant, accepted)
+        {
+            return;
+        }
+        let key = JsString::from(site);
+        let raw = self
+            .world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key);
+        if !raw || !self.on(site, Access::FeedGrant) {
+            self.fail(&format!(
+                "{site}'s direct grant answered as made, nothing after it, but its feed access is off (bit {raw})"
+            ));
+        }
+    }
+
+    /// No grant lost: an allow accepted at `accepted` and answered as made,
+    /// with no change of the site after it (nor a hold, nor an identity
+    /// change waiting), has the feeds and the publish it asked for in
+    /// effect.
+    fn check_allowed(&mut self, accepted: u64, feeds: bool, publish: bool) {
+        let site = SITES[0];
+        let quiet = self.start == Start::Full
+            && self.model.touched.get(site).is_none_or(|t| *t < accepted)
+            && !ALL
+                .iter()
+                .any(|access| self.model.removed_since(site, *access, accepted))
+            && !self.holds.iter().any(|(_, held)| *held == site)
+            && !self
+                .waiting
+                .values()
+                .any(|(kind, _)| matches!(kind, Kind::Identity(held) if *held == site));
+        if !quiet {
+            return;
+        }
+        let mut wanted = Vec::new();
+        if feeds {
+            wanted.extend([Access::Connection, Access::Feeds, Access::FeedGrant]);
+        }
+        if publish {
+            wanted.extend([Access::Connection, Access::Publish]);
+        }
+        // A projection the user took from the record (a detach) the record
+        // lets go of and won't take back: the allow makes nothing of it.
+        let detached = self
+            .world
+            .io
+            .manifest_saves
+            .last()
+            .map(|saved| record_in(saved, site)["detached"].clone())
+            .unwrap_or_default();
+        wanted.retain(|access| {
+            let key = match access {
+                Access::Connection => "connection",
+                Access::Publish => "autoApprove.publish",
+                Access::Feeds => "autoApprove.feeds",
+                Access::FeedGrant => "feedGrant",
+            };
+            detached[key] != true
+        });
+        for access in wanted {
+            if !self.on(site, access) {
+                self.fail(&format!(
+                    "an allow answered as made, nothing after it, but {site}'s {access:?} is off"
+                ));
+            }
+        }
+    }
+
+    /// A removal stands: `site`'s feed grant is off on disk, or owed there.
+    fn check_owed_or_off(&mut self, site: &'static str, when: &str) {
+        let key = JsString::from(site);
+        let on = durable_feeds(&self.world.io, &start_feeds()).feed_granted_on_file(&key);
+        if on
+            && !owed_in(self.world.dir.path())
+                .iter()
+                .any(|owed| owed == site)
+        {
+            self.fail(&format!(
+                "{site}'s feed grant on on disk and owed nowhere {when}"
+            ));
+        }
+    }
+
     /// The thread takes its next mail: in order, or (a request held for
-    /// the writer's room) the next change report first.
+    /// the writer's room) the next change report first. Steered, a failure
+    /// or a loop change may be armed at it.
     fn thread_step(&mut self) {
         let at = if self.rng.one_in(4) {
             self.mailbox
@@ -370,6 +934,24 @@ impl Run {
             return;
         };
         self.log.push(format!("    thread takes {mail:?}"));
+        if self.mode == Mode::Steered && !self.draining {
+            if self.episodes < 2 && self.rng.one_in(8) {
+                self.episodes += 1;
+                self.arm_fault();
+            }
+            if let Mail::Own { kind, .. } = &mail
+                && self.rng.one_in(3)
+            {
+                let site = match kind {
+                    Kind::DirectGrant(site) | Kind::DirectRevoke(site) | Kind::Identity(site) => {
+                        site
+                    }
+                    _ => SITES[0],
+                };
+                self.arm_hook(site);
+            }
+        }
+        let sent = self.world.io.sent.len();
         match mail {
             Mail::Change(change) => self
                 .world
@@ -397,7 +979,6 @@ impl Run {
                 accepted,
                 kind,
             } => {
-                let sent = self.world.io.sent.len();
                 self.world
                     .engine
                     .op_numbered(
@@ -410,7 +991,10 @@ impl Run {
                         admitted,
                     )
                     .unwrap();
-                if matches!(kind, Kind::Check) && self.world.io.sent.len() > sent {
+                if self.mode == Mode::Classic
+                    && matches!(kind, Kind::Check)
+                    && self.world.io.sent.len() > sent
+                {
                     let (fetch, method, _) = self.world.io.last();
                     if method == "shell.swarm_manifest" {
                         self.fetches.push((id, fetch));
@@ -419,6 +1003,15 @@ impl Run {
                 self.waiting.insert(id, (kind, accepted));
             }
         }
+        self.collect_fetches(sent);
+        self.after_engine();
+    }
+
+    /// After an engine call: hooks disarmed, the loop changes they made
+    /// taken into the model, then the answers.
+    fn after_engine(&mut self) {
+        self.disarm();
+        self.take_fired();
         self.settle_answers();
     }
 
@@ -430,14 +1023,43 @@ impl Run {
         let (check, fetch) = self.fetches.remove(self.rng.below(self.fetches.len()));
         let found = FOUND[self.rng.below(FOUND.len())];
         self.log.push(format!(
-            "    check {check}'s fetch finds {}",
+            "    check {check}'s fetch {fetch} finds {}",
             found.map_or("nothing", |_| "a manifest")
         ));
+        if self.mode == Mode::Steered && !self.draining {
+            if self.episodes < 2 && self.rng.one_in(8) {
+                self.episodes += 1;
+                self.arm_fault();
+            }
+            if self.rng.one_in(3) {
+                self.arm_hook(SITES[0]);
+            }
+        }
+        // The fallback file is the freedom manifest; the first, a swarm
+        // manifest.
+        let fallback = self
+            .world
+            .io
+            .sent
+            .iter()
+            .find(|(id, ..)| *id == fetch)
+            .is_some_and(|(_, _, params, _)| {
+                params["url"]
+                    .as_str()
+                    .is_some_and(|url| url.ends_with("freedom-manifest.json"))
+            });
         let reply = |found: Option<&str>| match found {
-            Some(manifest) => serde_json::json!({
-                "status": 200,
-                "body_base64": fc_swarm_provider::value::encode_base64(first_file(manifest).as_bytes()),
-            }),
+            Some(manifest) => {
+                let text = if fallback {
+                    manifest.to_owned()
+                } else {
+                    first_file(manifest)
+                };
+                serde_json::json!({
+                    "status": 200,
+                    "body_base64": fc_swarm_provider::value::encode_base64(text.as_bytes()),
+                })
+            }
             None => serde_json::json!({ "status": 404, "body_base64": "" }),
         };
         let sent = self.world.io.sent.len();
@@ -450,7 +1072,7 @@ impl Run {
                 Ok(&reply(found).to_string()),
             )
             .unwrap();
-        if found.is_none() && self.world.io.sent.len() > sent {
+        if self.mode == Mode::Classic && found.is_none() && self.world.io.sent.len() > sent {
             let (second, method, _) = self.world.io.last();
             if method == "shell.swarm_manifest" {
                 self.world
@@ -464,7 +1086,8 @@ impl Run {
                     .unwrap();
             }
         }
-        self.settle_answers();
+        self.collect_fetches(sent);
+        self.after_engine();
     }
 
     /// The access `site` has now, as the swarm thread serves it.
@@ -485,8 +1108,8 @@ impl Run {
         }
     }
 
-    /// Ownership: nothing on that the user removed after what turned it
-    /// on.
+    /// The invariants every step keeps: ownership, debts withholding,
+    /// connections staying, owners leaving with their grants.
     fn check_owned(&mut self) {
         for site in SITES {
             for access in ALL {
@@ -497,11 +1120,79 @@ impl Run {
                 }
             }
         }
+        let owed = owed_in(self.world.dir.path());
+        // A debt on disk, or the bit off there: the revoke is durable now.
+        let feeds = durable_feeds(&self.world.io, &start_feeds());
+        self.fragile.retain(|site, _| {
+            !owed.iter().any(|o| o == site) && feeds.feed_granted_on_file(&JsString::from(*site))
+        });
+        for site in SITES {
+            if owed.iter().any(|o| o == site) && self.on(site, Access::FeedGrant) {
+                self.fail(&format!(
+                    "{site} owes a revoke on disk, and has feed access"
+                ));
+            }
+        }
+        let file = self.world.file();
+        for site in self.model.standing() {
+            if file.entry(site).is_none() {
+                self.fail(&format!(
+                    "{site}'s connection, made by the page with nothing since that may take it, is gone from the file"
+                ));
+            }
+        }
+        self.check_owners(&file, &owed);
+    }
+
+    /// Owners leave with their grants: what the committed record of the
+    /// first site stops owning is off (the feed grant on disk, or owed),
+    /// unless the user turned it on since its last removal.
+    fn check_owners(&mut self, file: &SwarmStore, owed: &[String]) {
+        let Some(saved) = self.world.io.manifest_saves.last() else {
+            return;
+        };
+        let doc: serde_json::Value = serde_json::from_str(saved).unwrap();
+        if doc.get("pending").is_some_and(|p| !p.is_null()) {
+            return;
+        }
+        let owners = owned_by(&doc["records"][SITES[0]]);
+        let dropped: Vec<Access> = self.owners.difference(&owners).copied().collect();
+        self.owners = owners;
+        if self.start != Start::Full {
+            return;
+        }
+        let site = SITES[0];
+        let key = JsString::from(site);
+        for access in dropped {
+            if self.model.users(site, access) {
+                continue;
+            }
+            let on = match access {
+                Access::FeedGrant => {
+                    durable_feeds(&self.world.io, &start_feeds()).feed_granted_on_file(&key)
+                        && !owed.iter().any(|o| o == site)
+                }
+                Access::Publish => file.flag(site, SwarmFlag::Publish),
+                Access::Feeds => file.flag(site, SwarmFlag::Feeds),
+                Access::Connection => false,
+            };
+            if on {
+                self.fail(&format!(
+                    "the manifest record stopped owning {site}'s {access:?}, which is still on"
+                ));
+            }
+        }
     }
 
     /// Revoke: `accesses` of `site` just removed with success are off, in
     /// memory, in the files, and after a restart from them.
     fn check_removed(&mut self, site: &'static str, accesses: &[Access]) {
+        self.check_removed_as(site, accesses, true);
+    }
+
+    /// [`Run::check_removed`]; `durable`: the files too (a removal whose
+    /// caller heard its persistence is incomplete is checked in memory).
+    fn check_removed_as(&mut self, site: &'static str, accesses: &[Access], durable: bool) {
         // What the user (or a decision) turned on again after the removal
         // came stands: a removal the thread makes was accepted before.
         let accesses: Vec<Access> = accesses
@@ -510,6 +1201,7 @@ impl Run {
             .filter(|access| !self.model.owned(site, *access))
             .collect();
         let accesses = &accesses[..];
+        let key = JsString::from(site);
         for access in accesses {
             if self.on(site, *access) {
                 self.fail(&format!(
@@ -517,8 +1209,26 @@ impl Run {
                 ));
             }
         }
+        // The feed bit itself off, or owed: withheld, and going.
+        if accesses.contains(&Access::FeedGrant) && self.start != Start::GrantsOnly {
+            let raw = self
+                .world
+                .engine
+                .shared_mut()
+                .keeper
+                .store()
+                .feed_granted_on_file(&key);
+            let (_, owed) = self.world.shared();
+            if raw && !owed.owes(site) {
+                self.fail(&format!(
+                    "{site}'s feed bit on in memory after its removal, owed nowhere"
+                ));
+            }
+        }
+        if !durable {
+            return;
+        }
         let file = self.world.file();
-        let key = JsString::from(site);
         for access in accesses {
             let on = match access {
                 Access::Connection => self.start != Start::FeedsOnly && file.entry(site).is_some(),
@@ -609,8 +1319,17 @@ impl Run {
     }
 
     /// The process crashes, and starts again from the files: `start` the
-    /// way the hello moves the stores.
+    /// way the hello moves the stores. A feed revoke whose debt never
+    /// reached the disk (its caller told so) is lost with the process.
     fn restart(&mut self, start: Start) {
+        for (site, before) in std::mem::take(&mut self.fragile) {
+            self.log
+                .push(format!("    {site}'s feed revoke, never on disk, is lost"));
+            match before {
+                Some(at) => self.model.removed.insert((site, Access::FeedGrant), at),
+                None => self.model.removed.remove(&(site, Access::FeedGrant)),
+            };
+        }
         let manifests = self.manifests_on_disk();
         let feeds = durable_feeds(&self.world.io, &start_feeds());
         let dir = std::mem::replace(&mut self.world.dir, tempfile::tempdir().unwrap());
@@ -643,9 +1362,12 @@ impl Run {
         (shared.ledger, shared.owed) = vault.swarm_shared();
         if let Some(file) = file {
             shared.connects = file.connects.clone();
-            shared.grants_writer = Some(Box::new(Refusing {
-                file: GrantsFile { file },
-                refused: Arc::clone(&refused),
+            shared.grants_writer = Some(Box::new(Hooked {
+                inner: Box::new(Refusing {
+                    file: GrantsFile { file },
+                    refused: Arc::clone(&refused),
+                }),
+                slot: Arc::clone(&self.writer_hook),
             }));
         }
         if start != Start::GrantsOnly {
@@ -699,9 +1421,160 @@ impl Run {
         self.holds.clear();
     }
 
+    /// Time passes to `now`: everything due by then run, in order.
+    fn pass_to(&mut self, now: u64) {
+        self.now = now;
+        let sent = self.world.io.sent.len();
+        while let Some(due) = self.world.engine.next_due().filter(|due| *due <= self.now) {
+            self.world
+                .engine
+                .tick(&mut self.world.io, due.max(1))
+                .unwrap();
+            if due == 0 {
+                break;
+            }
+        }
+        self.world
+            .engine
+            .tick(&mut self.world.io, self.now)
+            .unwrap();
+        self.collect_fetches(sent);
+        self.settle_answers();
+    }
+
+    /// A signature's hold of `site` starts, and main asks for its Bee
+    /// identity, activated (a change the hold defers).
+    fn hold(&mut self, site: &'static str, at: u64) {
+        let hold = self.next_hold;
+        self.next_hold += 1;
+        self.log
+            .push(format!("{at}: a signature holds {site} ({hold})"));
+        if self.start != Start::GrantsOnly {
+            self.world
+                .engine
+                .shared_mut()
+                .keeper
+                .hold(HoldId(hold), JsString::from(site));
+            self.holds.push((hold, site));
+            let params = format!(
+                r#"{{"op":"ensureAntWalletIdentity","key":{{"string":"{site}"}},"options":{{"object":[["activate",{{"boolean":true}}]]}}}}"#
+            );
+            self.accept(
+                ops::IDENTITIES,
+                params,
+                ops::Caller::Shell,
+                Kind::Identity(site),
+            );
+        }
+    }
+
+    /// The hold at `index` ends.
+    fn release(&mut self, index: usize, at: u64) {
+        let (hold, _) = self.holds.remove(index);
+        self.log.push(format!("{at}: hold {hold} ends"));
+        let sent = self.world.io.sent.len();
+        self.world
+            .engine
+            .release_hold(&mut self.world.io, HoldId(hold));
+        self.world
+            .engine
+            .room(&mut self.world.io, self.now)
+            .unwrap();
+        self.collect_fetches(sent);
+        self.settle_answers();
+    }
+
+    fn direct_grant(&mut self, site: &'static str, at: u64) {
+        self.log
+            .push(format!("{at}: main grants {site} feed access"));
+        let params = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{site}"}}}}"#);
+        self.accept(
+            ops::IDENTITIES,
+            params,
+            ops::Caller::Shell,
+            Kind::DirectGrant(site),
+        );
+    }
+
+    fn direct_revoke(&mut self, site: &'static str, at: u64) {
+        self.log
+            .push(format!("{at}: the user revokes {site}'s feed access"));
+        let params = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{site}"}}}}"#);
+        self.accept(
+            ops::IDENTITIES,
+            params,
+            ops::Caller::Chrome,
+            Kind::DirectRevoke(site),
+        );
+    }
+
+    fn check(&mut self, at: u64) {
+        self.log
+            .push(format!("{at}: main checks {}'s manifest", SITES[0]));
+        self.accept(
+            ops::MANIFEST,
+            check_params(),
+            ops::Caller::Shell,
+            Kind::Check,
+        );
+    }
+
+    fn decide(&mut self, token: Token, at: u64) {
+        self.log.push(format!("{at}: main allows a manifest"));
+        self.accept(
+            ops::MANIFEST,
+            decide_params(&token.text),
+            ops::Caller::Shell,
+            Kind::Decide {
+                feeds: token.feeds,
+                publish: token.publish,
+            },
+        );
+    }
+
+    fn manifest_disconnect(&mut self, at: u64) {
+        self.log.push(format!(
+            "{at}: the user disconnects {} by its manifest",
+            SITES[0]
+        ));
+        let params = format!(
+            r#"{{"op":"disconnect","origin":{{"string":"{}"}}}}"#,
+            SITES[0]
+        );
+        self.accept(
+            ops::MANIFEST,
+            params,
+            ops::Caller::Chrome,
+            Kind::ManifestDisconnect,
+        );
+    }
+
+    fn get(&mut self, site: &'static str, at: u64) {
+        self.log
+            .push(format!("{at}: main gets {site}'s manifest record"));
+        self.accept(
+            ops::MANIFEST,
+            get_params(site),
+            ops::Caller::Shell,
+            Kind::Get,
+        );
+    }
+
     /// One random step.
     fn step(&mut self) {
         self.step += 1;
+        self.owed_fault = false;
+        match self.mode {
+            Mode::Classic => self.classic_step(),
+            Mode::Steered => self.steered_step(),
+        }
+        self.clear_faults();
+        self.check_owned();
+    }
+
+    /// The classic step: its draws in the order the pinned seeds were
+    /// found with.
+    fn classic_step(&mut self) {
         // A one-shot failure for this step, now and then.
         let fault = if self.rng.one_in(6) {
             self.rng.below(6)
@@ -715,7 +1588,10 @@ impl Run {
             2 => self.world.io.feeds_not_durable = true,
             3 => FLUSH_FAILS.set(true),
             4 => self.world.refused.store(true, Ordering::SeqCst),
-            5 => self.world.shared().1.fail(true, false, false),
+            5 => {
+                self.world.shared().1.fail(true, false, false);
+                self.owed_fault = true;
+            }
             _ => {}
         }
         if fault != 99 {
@@ -727,31 +1603,11 @@ impl Run {
         match choice {
             0 | 1 => {
                 self.log.push(format!("{at}: page connects {site}"));
-                let ok = self.on_loop(
-                    "approval.grant",
-                    &grant(serde_json::json!({ "op": "connect" })),
-                    &page(site),
-                );
-                if ok {
-                    self.model.enable(site, Access::Connection, at);
-                }
+                self.on_loop(LoopAction::Connect, site);
             }
             2 | 3 => {
                 self.log.push(format!("{at}: the user disconnects {site}"));
-                // A site with no entry: the disconnect removes nothing, and
-                // owes nothing (a feed grant main gave it stands).
-                let connected = self.on(site, Access::Connection);
-                let ok = connected
-                    && self.on_loop(
-                        "approval.revoke",
-                        &revoke(site, serde_json::json!("grant")),
-                        &Context::chrome(),
-                    );
-                if ok {
-                    self.model.remove(site, &ALL, at);
-                    self.clear_faults();
-                    self.check_removed(site, &ALL);
-                }
+                self.on_loop(LoopAction::Disconnect, site);
             }
             4 => {
                 let flag = if self.rng.one_in(2) {
@@ -761,19 +1617,7 @@ impl Run {
                 };
                 self.log
                     .push(format!("{at}: page turns {site}'s {flag} on"));
-                let ok = self.on_loop(
-                    "approval.grant",
-                    &grant(serde_json::json!({ "op": "flag", "flag": flag })),
-                    &page(site),
-                );
-                if ok {
-                    let access = if flag == "publish" {
-                        Access::Publish
-                    } else {
-                        Access::Feeds
-                    };
-                    self.model.enable(site, access, at);
-                }
+                self.on_loop(LoopAction::FlagOn(flag), site);
             }
             5 => {
                 let flag = if self.rng.one_in(2) {
@@ -783,171 +1627,192 @@ impl Run {
                 };
                 self.log
                     .push(format!("{at}: the user turns {site}'s {flag} off"));
-                let connected = self.on(site, Access::Connection);
-                let ok = connected
-                    && self.on_loop(
-                        "approval.revoke",
-                        &revoke(site, serde_json::json!({ "flag": flag })),
-                        &Context::chrome(),
-                    );
-                if ok {
-                    let access = if flag == "publish" {
-                        Access::Publish
-                    } else {
-                        Access::Feeds
-                    };
-                    self.model.remove(site, &[access], at);
-                    self.clear_faults();
-                    self.check_removed(site, &[access]);
-                }
+                self.on_loop(LoopAction::FlagOff(flag), site);
             }
-            6 => {
-                self.log
-                    .push(format!("{at}: main grants {site} feed access"));
-                let params = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{site}"}}}}"#);
-                self.accept(
-                    ops::IDENTITIES,
-                    params,
-                    ops::Caller::Shell,
-                    Kind::DirectGrant(site),
-                );
-            }
-            7 => {
-                self.log
-                    .push(format!("{at}: the user revokes {site}'s feed access"));
-                let params =
-                    format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{site}"}}}}"#);
-                self.accept(
-                    ops::IDENTITIES,
-                    params,
-                    ops::Caller::Chrome,
-                    Kind::DirectRevoke(site),
-                );
-            }
-            8 | 9 => {
-                self.log
-                    .push(format!("{at}: main checks {}'s manifest", SITES[0]));
-                self.accept(
-                    ops::MANIFEST,
-                    check_params(),
-                    ops::Caller::Shell,
-                    Kind::Check,
-                );
-            }
+            6 => self.direct_grant(site, at),
+            7 => self.direct_revoke(site, at),
+            8 | 9 => self.check(at),
             10 => {
                 if let Some(token) = self.tokens.pop() {
-                    self.log.push(format!("{at}: main allows a manifest"));
-                    self.accept(
-                        ops::MANIFEST,
-                        decide_params(&token),
-                        ops::Caller::Shell,
-                        Kind::Decide,
-                    );
+                    self.decide(token, at);
                 }
             }
-            11 => {
-                self.log.push(format!(
-                    "{at}: the user disconnects {} by its manifest",
-                    SITES[0]
-                ));
-                let params = format!(
-                    r#"{{"op":"disconnect","origin":{{"string":"{}"}}}}"#,
-                    SITES[0]
-                );
-                self.accept(
-                    ops::MANIFEST,
-                    params,
-                    ops::Caller::Chrome,
-                    Kind::ManifestDisconnect,
-                );
-            }
-            12 => {
-                self.log
-                    .push(format!("{at}: main gets {site}'s manifest record"));
-                self.accept(
-                    ops::MANIFEST,
-                    get_params(site),
-                    ops::Caller::Shell,
-                    Kind::Get,
-                );
-            }
-            13 => {
-                let hold = self.next_hold;
-                self.next_hold += 1;
-                self.log
-                    .push(format!("{at}: a signature holds {site} ({hold})"));
-                if self.start != Start::GrantsOnly {
-                    self.world
-                        .engine
-                        .shared_mut()
-                        .keeper
-                        .hold(HoldId(hold), JsString::from(site));
-                    self.holds.push(hold);
-                    let params = format!(
-                        r#"{{"op":"ensureAntWalletIdentity","key":{{"string":"{site}"}},"options":{{"object":[["activate",{{"boolean":true}}]]}}}}"#
-                    );
-                    self.accept(ops::IDENTITIES, params, ops::Caller::Shell, Kind::Identity);
-                }
-            }
+            11 => self.manifest_disconnect(at),
+            12 => self.get(site, at),
+            13 => self.hold(site, at),
             14 => {
                 if !self.holds.is_empty() {
-                    let hold = self.holds.remove(self.rng.below(self.holds.len()));
-                    self.log.push(format!("{at}: hold {hold} ends"));
-                    self.world
-                        .engine
-                        .release_hold(&mut self.world.io, HoldId(hold));
-                    self.world
-                        .engine
-                        .room(&mut self.world.io, self.now)
-                        .unwrap();
-                    self.settle_answers();
+                    let index = self.rng.below(self.holds.len());
+                    self.release(index, at);
                 }
             }
             15 => {
                 self.log.push(format!("{at}: time passes"));
-                self.now += if self.rng.one_in(2) { 1_000 } else { 11_000 };
-                while let Some(due) = self.world.engine.next_due().filter(|due| *due <= self.now) {
-                    self.world
-                        .engine
-                        .tick(&mut self.world.io, due.max(1))
-                        .unwrap();
-                    if due == 0 {
-                        break;
-                    }
-                }
-                self.world
-                    .engine
-                    .tick(&mut self.world.io, self.now)
-                    .unwrap();
-                self.settle_answers();
+                let by = if self.rng.one_in(2) { 1_000 } else { 11_000 };
+                self.pass_to(self.now + by);
             }
             16 => {
                 self.log.push(format!("{at}: a fetch is answered"));
                 self.answer_fetch();
             }
-            17 => {
-                let start = match self.rng.below(8) {
-                    0 => Start::GrantsOnly,
-                    1 => Start::FeedsOnly,
-                    _ => Start::Full,
-                };
-                let start = if self.start == Start::Full {
-                    start
-                } else {
-                    Start::Full
-                };
-                self.log.push(format!("{at}: crash; restart {start:?}"));
-                self.clear_faults();
-                self.restart(start);
-            }
+            17 => self.crash(at),
             _ => {
                 self.log
                     .push(format!("{at}: the thread takes its next mail"));
                 self.thread_step();
             }
         }
+    }
+
+    /// A crash, and the next start: now and then a split hello, after
+    /// which a full one comes.
+    fn crash(&mut self, at: u64) {
+        let start = match self.rng.below(8) {
+            0 => Start::GrantsOnly,
+            1 => Start::FeedsOnly,
+            _ => Start::Full,
+        };
+        let start = if self.start == Start::Full {
+            start
+        } else {
+            Start::Full
+        };
+        self.log.push(format!("{at}: crash; restart {start:?}"));
         self.clear_faults();
-        self.check_owned();
+        self.restart(start);
+    }
+
+    /// The requests waiting in the mailbox.
+    fn queued(&self) -> usize {
+        self.mailbox
+            .iter()
+            .filter(|mail| matches!(mail, Mail::Own { .. }))
+            .count()
+    }
+
+    /// The site a related action is aimed at: the first, mostly.
+    fn aim(&mut self) -> &'static str {
+        if self.rng.below(4) < 3 {
+            SITES[0]
+        } else {
+            self.rng.control()
+        }
+    }
+
+    /// The steered step: per hundred draws, 34 serve the mailbox, 14
+    /// answer a fetch, 6 check, 6 decide, 14 are the loop's changes, 6
+    /// main's direct grants and revokes, 5 manifest disconnects and gets, 6
+    /// holds, 7 time and 2 a crash; a draw with nothing to act on drawn
+    /// again, and a backlog of requests served before more come.
+    fn steered_step(&mut self) {
+        let at = self.step;
+        let mut choice = self.rng.below(100);
+        if self.queued() > 4 && !self.rng.one_in(4) {
+            choice = 0;
+        }
+        for _ in 0..4 {
+            let possible = match choice {
+                0..34 => !self.mailbox.is_empty(),
+                34..48 => !self.fetches.is_empty(),
+                54..60 => !self.tokens.is_empty(),
+                _ => true,
+            };
+            if possible {
+                break;
+            }
+            choice = self.rng.below(100);
+        }
+        match choice {
+            0..34 => {
+                self.log
+                    .push(format!("{at}: the thread takes its next mail"));
+                self.thread_step();
+            }
+            34..48 => {
+                self.log.push(format!("{at}: a fetch is answered"));
+                self.answer_fetch();
+            }
+            48..54 => self.check(at),
+            54..60 => {
+                // A fresh consent, mostly; now and then an older one.
+                if !self.tokens.is_empty() {
+                    let index = if self.rng.one_in(6) {
+                        self.rng.below(self.tokens.len())
+                    } else {
+                        self.tokens.len() - 1
+                    };
+                    let token = self.tokens.remove(index);
+                    self.decide(token, at);
+                }
+            }
+            60..74 => {
+                let site = self.aim();
+                let flag = if self.rng.one_in(2) {
+                    "publish"
+                } else {
+                    "feeds"
+                };
+                let action = match self.rng.below(20) {
+                    0..7 => LoopAction::Connect,
+                    7..11 => LoopAction::Disconnect,
+                    11..16 => LoopAction::FlagOn(flag),
+                    _ => LoopAction::FlagOff(flag),
+                };
+                if self.episodes < 2 && self.rng.one_in(8) {
+                    self.episodes += 1;
+                    let fault = if self.rng.one_in(2) {
+                        FLUSH_FAILS.set(true);
+                        "its flush fails"
+                    } else {
+                        self.world.shared().1.fail(true, false, false);
+                        self.owed_fault = true;
+                        "the debts can't be written"
+                    };
+                    self.log.push(format!("{at}: fault for the loop: {fault}"));
+                }
+                self.log.push(format!("{at}: the loop's {action:?} {site}"));
+                self.on_loop(action, site);
+            }
+            74..80 => {
+                let site = self.aim();
+                if self.rng.below(20) < 11 {
+                    self.direct_grant(site, at);
+                } else {
+                    self.direct_revoke(site, at);
+                }
+            }
+            80..85 => {
+                if self.rng.one_in(2) {
+                    self.manifest_disconnect(at);
+                } else {
+                    let site = self.aim();
+                    self.get(site, at);
+                }
+            }
+            85..91 => {
+                if !self.holds.is_empty() && self.rng.one_in(2) {
+                    let index = self.rng.below(self.holds.len());
+                    self.release(index, at);
+                } else {
+                    let site = self.aim();
+                    self.hold(site, at);
+                }
+            }
+            91..98 => {
+                // Just before, at or just after what is due next; or on.
+                let due = self.world.engine.next_due().filter(|due| *due > self.now);
+                let to = match (due, self.rng.below(5)) {
+                    (Some(due), 0) => due.saturating_sub(1).max(self.now),
+                    (Some(due), 1) => due,
+                    (Some(due), 2) => due + 1,
+                    (_, 3) => self.now + 11_000,
+                    _ => self.now + 61_000,
+                };
+                self.log.push(format!("{at}: time passes to {to}"));
+                self.pass_to(to);
+            }
+            _ => self.crash(at),
+        }
     }
 
     fn clear_faults(&mut self) {
@@ -959,9 +1824,12 @@ impl Run {
         self.world.shared().1.fail(false, false, false);
     }
 
-    /// The mailbox drained and the thread settled.
+    /// The mailbox drained and the thread settled; steered, the holds
+    /// ended and what is due run too.
     fn drain(&mut self) {
         self.log.push("drain".to_owned());
+        self.draining = true;
+        self.owed_fault = false;
         for _ in 0..64 {
             if self.mailbox.is_empty() {
                 break;
@@ -969,8 +1837,36 @@ impl Run {
             self.thread_step();
             self.check_owned();
         }
-        while !self.fetches.is_empty() {
+        if self.mode == Mode::Classic {
+            while !self.fetches.is_empty() {
+                self.answer_fetch();
+                self.check_owned();
+            }
+            return;
+        }
+        for _ in 0..16 {
+            if self.fetches.is_empty() {
+                break;
+            }
             self.answer_fetch();
+            self.check_owned();
+        }
+        while !self.holds.is_empty() {
+            self.release(0, self.step);
+            self.check_owned();
+        }
+        for _ in 0..64 {
+            if self.mailbox.is_empty() {
+                break;
+            }
+            self.thread_step();
+            self.check_owned();
+        }
+        for _ in 0..8 {
+            let Some(due) = self.world.engine.next_due() else {
+                break;
+            };
+            self.pass_to(due.max(self.now));
             self.check_owned();
         }
     }
@@ -1027,53 +1923,30 @@ impl Drop for Unread {
     }
 }
 
-/// `from`'s files copied into `to`, one level of directories deep.
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let path = entry.path();
-        let target = to.join(entry.file_name());
-        if path.is_dir() {
-            std::fs::create_dir_all(&target).unwrap();
-            for inner in std::fs::read_dir(&path).unwrap() {
-                let inner = inner.unwrap();
-                if inner.path().is_file() {
-                    std::fs::copy(inner.path(), target.join(inner.file_name())).unwrap();
-                }
-            }
-        } else if path.is_file() {
-            std::fs::copy(&path, &target).unwrap();
-        }
-    }
-}
-
 /// One seed's run of `steps` steps, a restart checked at every
 /// `probe_every` removals.
-fn explore(seed: u64, steps: usize, probe_every: u64) {
-    let mut run = Run::new(seed, probe_every);
+fn explore(seed: u64, steps: usize, probe_every: u64, mode: Mode) {
+    let mut run = Run::new(seed, probe_every, mode);
     for _ in 0..steps {
         run.step();
     }
     run.drain();
 }
 
-/// `seeds` explored over a few threads (each run its own files, and the
-/// fault hooks each thread's own), `steps` steps each: the first failure's
-/// panic, with its seed, carried out.
-fn explore_all(seeds: Vec<u64>, steps: usize, probe_every: u64) {
+/// `jobs` run over a few threads (each its own files, and the fault hooks
+/// each thread's own): the first failure's panic carried out.
+fn run_all<T: Send + Copy>(jobs: &[T], job: impl Fn(T) + Sync) {
     let threads = std::thread::available_parallelism()
         .map_or(1, std::num::NonZeroUsize::get)
         .clamp(1, 8);
-    let chunks: Vec<Vec<u64>> = (0..threads)
-        .map(|n| seeds.iter().copied().skip(n).step_by(threads).collect())
-        .collect();
+    let job = &job;
     std::thread::scope(|scope| {
-        let runs: Vec<_> = chunks
-            .into_iter()
-            .map(|chunk| {
+        let runs: Vec<_> = (0..threads)
+            .map(|n| {
+                let chunk: Vec<T> = jobs.iter().copied().skip(n).step_by(threads).collect();
                 scope.spawn(move || {
-                    for seed in chunk {
-                        explore(seed, steps, probe_every);
+                    for one in chunk {
+                        job(one);
                     }
                 })
             })
@@ -1086,33 +1959,47 @@ fn explore_all(seeds: Vec<u64>, steps: usize, probe_every: u64) {
     });
 }
 
-/// Seeds a failure was found with, kept as regression cases.
+/// `seeds` explored, `steps` steps each.
+fn explore_all(seeds: &[u64], steps: usize, probe_every: u64, mode: Mode) {
+    run_all(seeds, |seed| explore(seed, steps, probe_every, mode));
+}
+
+/// Seeds a failure was found with, kept as regression cases (classic).
 /// 5040, 5514, 7150: an identity change replayed another change's journal,
 /// then made its own feed grant in that journal's later order, over the
 /// user's disconnect (`explored_a_replay_never_lends_its_order_to_the_change_that_ran_it`).
 const PINNED: &[u64] = &[5040, 5514, 7150];
 
-/// The seeds run with the tests: the pinned ones, and a fixed sweep.
+/// The seeds run with the tests: the pinned ones, a classic sweep, a
+/// steered sweep, and the templates.
 #[test]
 fn d17_orderings_hold_their_invariants() {
-    explore_all(PINNED.to_vec(), 96, 1);
-    explore_all((1..=300).collect(), 32, 3);
+    explore_all(PINNED, 96, 1, Mode::Classic);
+    let classic: Vec<u64> = (1..=200).collect();
+    explore_all(&classic, 32, 3, Mode::Classic);
+    let steered: Vec<u64> = (1000..1096).collect();
+    explore_all(&steered, 64, 3, Mode::Steered);
+    templates::run();
 }
 
 /// A longer sweep: `D17_EXPLORE_SEEDS=<n>` seeds from
-/// `D17_EXPLORE_FROM` (default 1,000), each 96 steps, a restart checked
-/// at every removal.
+/// `D17_EXPLORE_FROM` (default 1,000), each `D17_EXPLORE_STEPS` steps
+/// (default 96), a restart checked at every removal, under both
+/// schedulers (`D17_EXPLORE_MODE=classic` or `steered` for one).
 #[test]
 fn d17_orderings_hold_their_invariants_in_a_long_sweep() {
-    let Some(count) = std::env::var("D17_EXPLORE_SEEDS")
-        .ok()
-        .and_then(|n| n.parse::<u64>().ok())
-    else {
+    let var = |name: &str| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    let Some(count) = var("D17_EXPLORE_SEEDS") else {
         return;
     };
-    let from = std::env::var("D17_EXPLORE_FROM")
-        .ok()
-        .and_then(|n| n.parse::<u64>().ok())
-        .unwrap_or(1_000);
-    explore_all((from..from + count).collect(), 96, 1);
+    let from = var("D17_EXPLORE_FROM").unwrap_or(1_000);
+    let steps = var("D17_EXPLORE_STEPS").map_or(96, |n| usize::try_from(n).unwrap());
+    let mode = std::env::var("D17_EXPLORE_MODE").unwrap_or_default();
+    let seeds: Vec<u64> = (from..from + count).collect();
+    if mode != "steered" {
+        explore_all(&seeds, steps, 1, Mode::Classic);
+    }
+    if mode != "classic" {
+        explore_all(&seeds, steps, 1, Mode::Steered);
+    }
 }

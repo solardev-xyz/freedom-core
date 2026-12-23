@@ -637,6 +637,11 @@ pub struct Shared {
     /// (the loop's change that lands then).
     #[cfg(test)]
     pub before_publish: Option<Box<dyn FnOnce() + Send>>,
+    /// Tests: run once as the next store step reads whether a site owes a
+    /// feed revoke, outside every lock (the loop's change that lands
+    /// between a feed grant's admission and its debt's settlement).
+    #[cfg(test)]
+    pub before_owes: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Shared {
@@ -661,6 +666,8 @@ impl Shared {
             owed_backlog: false,
             #[cfg(test)]
             before_publish: None,
+            #[cfg(test)]
+            before_owes: None,
         }
     }
 

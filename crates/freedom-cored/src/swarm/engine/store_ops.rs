@@ -1170,6 +1170,8 @@ fn with_stores<R>(
         decided: Some(admitted),
         #[cfg(test)]
         before_publish: &mut shared.before_publish,
+        #[cfg(test)]
+        before_owes: std::cell::Cell::new(shared.before_owes.take()),
     };
     let mut files = OpIo { io, inserted };
     let mut stores = ops::Stores {
@@ -1180,6 +1182,10 @@ fn with_stores<R>(
         io: &mut files,
     };
     let made = f(&mut stores);
+    #[cfg(test)]
+    {
+        shared.before_owes = grants.before_owes.take();
+    }
     shared.sync();
     made
 }
@@ -1268,6 +1274,8 @@ struct GrantsWorld<'a> {
     decided: Option<u64>,
     #[cfg(test)]
     before_publish: &'a mut Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(test)]
+    before_owes: std::cell::Cell<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl GrantsWorld<'_> {
@@ -1488,6 +1496,10 @@ impl ops::Grants for GrantsWorld<'_> {
     }
 
     fn owes(&self, key: &JsString) -> ops::Owes {
+        #[cfg(test)]
+        if let Some(hook) = self.before_owes.take() {
+            hook();
+        }
         if !self.owed.known() {
             ops::Owes::Unknown
         } else if self.owed.owes(key.as_str()) {

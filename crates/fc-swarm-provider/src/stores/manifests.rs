@@ -410,11 +410,24 @@ pub trait Reads {
         true
     }
     /// Whether site `key` owes a revoke of its feed grant (design 0015,
-    /// D17): its grant on the file is going, not the user's to keep.
-    /// `false` by default.
-    fn feed_owed(&self, _key: &JsString) -> bool {
-        false
+    /// D17): its grant on the file is going, not the user's to keep; or
+    /// whether that can't be told (the debts not listed), so a grant on
+    /// there may be the user's own or the one a disconnect still takes
+    /// back. [`FeedDebt::No`] by default.
+    fn feed_debt(&self, _key: &JsString) -> FeedDebt {
+        FeedDebt::No
     }
+}
+
+/// Whether a site owes a revoke of its feed grant ([`Reads::feed_debt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedDebt {
+    /// It owes none.
+    No,
+    /// It owes one: its grant on the file is going.
+    Owed,
+    /// The debts can't be listed: it might (Codex's sixth review of #704).
+    Unknown,
 }
 
 /// An enable the world leaves undone ([`World::skipped`]).
@@ -531,9 +544,27 @@ pub enum ManifestError<E> {
     /// can't be told from what they don't.
     #[error("the Swarm grants aren't known to be their file's")]
     Unread,
+    /// An allow that would turn a feed projection on while what the feed
+    /// store holds of the site can't be told (design 0015, D17; Codex's
+    /// sixth review of #704): the store not known to be its file's, or the
+    /// site's grant on there while the debts can't be listed (it may be
+    /// the user's own, or one a disconnect still takes back). Refused
+    /// before its journal, owning and acknowledging nothing: tried again
+    /// once the store or the debts are read.
+    #[error("the feed store or its debts can't be read yet")]
+    FeedsUnknown(UnknownFeeds),
     /// The world's own failure: a write, or a grant change.
     #[error("the manifest store's world failed")]
     World(E),
+}
+
+/// What a decision can't tell ([`ManifestError::FeedsUnknown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownFeeds {
+    /// The feed store isn't known to be its file's.
+    Store,
+    /// The site's grant is on there, and the debts can't be listed.
+    Debts,
 }
 
 impl<E> From<Thrown> for ManifestError<E> {
@@ -1118,6 +1149,12 @@ impl ManifestStore {
             }
             operations.retain(|op| !(op.enabled && op.projection.needs_identity()));
         }
+        // What an enable left undone owns is told by what the feed store
+        // holds: while that can't be told, the replay waits, its site's
+        // widenings refused meanwhile (Codex's sixth review of #704).
+        if uninstalled_unknown(&*world, &origin, &operations) {
+            return Err(ManifestError::Waits);
+        }
         // D17: a journal this process didn't save (one from a run that
         // crashed, or an older one a failed save left on file) can't know
         // what came after it, so the daemon turns nothing on for it.
@@ -1584,12 +1621,10 @@ impl ManifestStore {
                     acknowledged.set(capability.key(), decision);
                 }
                 if outcome == Outcome::Allow {
-                    operations.extend(add_managed_capability(
-                        &*world,
-                        &origin,
-                        &mut record,
-                        *capability,
-                    ));
+                    operations.extend(
+                        add_managed_capability(&*world, &origin, &mut record, *capability)
+                            .map_err(ManifestError::FeedsUnknown)?,
+                    );
                 } else {
                     operations.extend(remove_owners(&mut record, &[*capability]));
                 }
@@ -1895,17 +1930,19 @@ fn remove_owners(record: &mut JsValue, capabilities: &[Capability]) -> Vec<Opera
 
 /// `addManagedCapability(origin, record, capability)`: the capability among
 /// each of its projections' owners; a projection not on yet (and not
-/// detached) owned by it alone, and turned on.
+/// detached) owned by it alone, and turned on. What the feed store holds
+/// of the site, where it can't be told, refuses the decision
+/// ([`planned_made`]).
 fn add_managed_capability(
     reads: &impl Reads,
     key: &JsString,
     record: &mut JsValue,
     capability: Capability,
-) -> Vec<Operation> {
+) -> Result<Vec<Operation>, UnknownFeeds> {
     let mut operations = Vec::new();
     let detached = record.get("detached").cloned();
     let Some(managed) = managed_mut(record) else {
-        return operations;
+        return Ok(operations);
     };
     for projection in capability.projections() {
         if detached
@@ -1934,7 +1971,7 @@ fn add_managed_capability(
         // What the store holds, whatever a debt withholds for now: a grant
         // on there is the user's own, and stays so; one the manifest plans
         // is one it makes (and so knows it made, at a replay).
-        if !planned_made(reads, key, *projection) {
+        if !planned_made(reads, key, *projection)? {
             managed.set(
                 projection.key(),
                 JsValue::Array(vec![text(capability.key())]),
@@ -1945,7 +1982,7 @@ fn add_managed_capability(
             });
         }
     }
-    operations
+    Ok(operations)
 }
 
 /// `currentProjectionValue(origin, projection)`.
@@ -1964,25 +2001,63 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
 
 /// Whether `projection` is made for site `key` in its store, as a decision
 /// plans: the feed grant's bit as the file holds it, unless the site owes
-/// its revoke (a grant withheld only for now, by another site's debt or
-/// debts not listed, is the user's own, so the manifest neither makes nor
-/// owns it), every other projection as it is in effect.
-fn planned_made(reads: &impl Reads, key: &JsString, projection: Projection) -> bool {
+/// its revoke (a grant withheld only for now, by another site's debt, is
+/// the user's own, so the manifest neither makes nor owns it), every other
+/// projection as it is in effect. Where that can't be told (Codex's sixth
+/// review of #704), the decision is refused before its journal names an
+/// owner: either feed projection while the feed store isn't known to be
+/// the file's (a grant or identity on there would be the user's own), and
+/// the feed grant on there while the debts can't be listed (the user's
+/// own, or the one the site's disconnect still takes back).
+fn planned_made(
+    reads: &impl Reads,
+    key: &JsString,
+    projection: Projection,
+) -> Result<bool, UnknownFeeds> {
     match projection {
-        Projection::FeedGrant => reads.feeds().feed_granted_on_file(key) && !reads.feed_owed(key),
-        other => current_value(reads, key, other),
+        Projection::FeedGrant | Projection::Identity if !reads.feeds_known() => {
+            Err(UnknownFeeds::Store)
+        }
+        Projection::FeedGrant if !reads.feeds().feed_granted_on_file(key) => Ok(false),
+        Projection::FeedGrant => match reads.feed_debt(key) {
+            FeedDebt::No => Ok(true),
+            FeedDebt::Owed => Ok(false),
+            FeedDebt::Unknown => Err(UnknownFeeds::Debts),
+        },
+        other => Ok(current_value(reads, key, other)),
     }
 }
 
+/// Whether a replay can't tell what the feed store holds of the site for
+/// one of its journal's enables ([`installed`]): either feed projection
+/// while the feed store isn't known to be the file's, and the feed grant
+/// on there while the debts can't be listed. The replay waits until it
+/// can (Codex's sixth review of #704).
+fn uninstalled_unknown(reads: &impl Reads, key: &JsString, operations: &[Operation]) -> bool {
+    operations
+        .iter()
+        .filter(|op| op.enabled)
+        .any(|op| match op.projection {
+            Projection::FeedGrant | Projection::Identity if !reads.feeds_known() => true,
+            Projection::FeedGrant => {
+                reads.feeds().feed_granted_on_file(key) && reads.feed_debt(key) == FeedDebt::Unknown
+            }
+            _ => false,
+        })
+}
+
 /// Whether `projection` is made for site `key` in its store, whatever a
-/// debt withholds for now: the feed grant's bit as the file holds it, and
-/// either feed projection while the feed store isn't known to be the
-/// file's (it may be made there). Ownership follows what is made, not what
-/// a mask lets the site use (design 0015, D17).
+/// debt withholds for now: the feed grant's bit as the file holds it,
+/// unless the site still owes its revoke (that bit is the one the debt
+/// takes back, which an earlier run never paid, so never made). Ownership
+/// follows what is made, not what a mask lets the site use (design 0015,
+/// D17). A replay reads it only once it can be told
+/// ([`uninstalled_unknown`]).
 fn installed(reads: &impl Reads, key: &JsString, projection: Projection) -> bool {
     match projection {
-        Projection::FeedGrant | Projection::Identity if !reads.feeds_known() => true,
-        Projection::FeedGrant => reads.feeds().feed_granted_on_file(key),
+        Projection::FeedGrant => {
+            reads.feeds().feed_granted_on_file(key) && reads.feed_debt(key) == FeedDebt::No
+        }
         other => current_value(reads, key, other),
     }
 }
@@ -2078,9 +2153,10 @@ fn apply_operations<W: World>(
     // earlier run of the same change (a journal replayed after a crash):
     // the manifest keeps owning what it made, so a later removal still
     // takes it back. One that is off the record lets go of. What is made is
-    // what the stores hold: a feed grant a debt withholds for now is made
-    // all the same, and one in a feed store not known to be the file's may
-    // be; a mask never changes who owns a grant.
+    // what the stores hold: a feed grant another site's debt withholds for
+    // now is made all the same (a mask never changes who owns a grant),
+    // and the bit of a debt the site still owes never was. A replay runs
+    // only once that can be told ([`uninstalled_unknown`]).
     // At a change's first run, an enable left undone never ran, so the
     // record lets go of it whatever the store holds (a grant on there is
     // the user's own: the decision planned none for it).
