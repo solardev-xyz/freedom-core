@@ -3901,6 +3901,7 @@ fn fourth_4_a_prunes_journal_never_takes_a_later_connection_across_a_restart() {
 
 /// `swarm-permissions.json` connecting `SITE_BZZ`, its publish rule on,
 /// and `https://b.example`.
+#[cfg(unix)]
 fn a_and_b_permissions() -> String {
     let entry = |site: &str, publish: bool| {
         serde_json::json!({ "origin": site, "connectedAt": 1, "lastUsed": 1,
