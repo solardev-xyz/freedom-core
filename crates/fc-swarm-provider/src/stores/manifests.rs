@@ -37,8 +37,11 @@
 //! - A file the reference reads but can't use is read as one that doesn't
 //!   parse (the backup, else [`Unreadable`]: deviation `store-shapes`,
 //!   `manifest-load-record-shape` and `manifest-load-string-revision`),
-//!   and no reference writer makes one: past [`MAX_FILE_BYTES`];
-//!   not an object; `records` not an object of records; a record whose
+//!   and no reference writer makes one: past [`MAX_FILE_BYTES`]; one
+//!   whose store, as the core writes it (its journal, if any, committed),
+//!   passes [`MAX_FILE_BYTES`], which no transaction could commit (a
+//!   compact file another writer made, say, or a journal the core didn't
+//!   write); not an object; `records` not an object of records; a record whose
 //!   `managed` isn't an object of arrays under known projections, whose
 //!   `acknowledged` isn't an object under known capabilities, whose
 //!   `detached` isn't an object, whose `revision` isn't a number or whose
@@ -619,7 +622,8 @@ fn empty_doc() -> JsValue {
 
 /// `{ ...emptyStore(), ...JSON.parse(text) }`, within the bound and the
 /// shape the core reads: past [`MAX_FILE_BYTES`] only while it holds a
-/// pending journal, and never past [`MAX_JOURNAL_FILE_BYTES`].
+/// pending journal, and never past [`MAX_JOURNAL_FILE_BYTES`]; and a
+/// store the core can commit ([`committable`]).
 fn read_doc(bytes: &[u8]) -> Option<JsValue> {
     if bytes.len() > MAX_JOURNAL_FILE_BYTES {
         return None;
@@ -631,7 +635,37 @@ fn read_doc(bytes: &[u8]) -> Option<JsValue> {
     let mut doc = empty_doc();
     super::spread_into(&mut doc, &parsed);
     let journal = doc.get("pending").is_some_and(JsValue::truthy);
-    (readable(&doc) && (journal || bytes.len() <= MAX_FILE_BYTES)).then_some(doc)
+    (readable(&doc) && (journal || bytes.len() <= MAX_FILE_BYTES) && committable(&doc))
+        .then_some(doc)
+}
+
+/// Whether `doc`, a readable store, is one the core can write: as it
+/// writes it (pretty, as `saveStore` does), its pending journal committed
+/// where it holds one, within [`MAX_FILE_BYTES`]. The bound counts the
+/// text the core writes, not the file's: a compact file within it can pass
+/// it once written, and a journal another writer made can commit a store
+/// past it. Either could never be written again, its journal never
+/// replayed, so every op would fail on it; it is read as a file that
+/// doesn't parse instead, the backup read (the store before the journal's
+/// transaction, where it holds one: that transaction's effects on the
+/// grants stand as far as they were made, its record not).
+fn committable(doc: &JsValue) -> bool {
+    let mut committed = doc.clone();
+    if let Some(pending) = doc.get("pending").filter(|p| p.truthy()) {
+        let (Some(JsValue::String(origin)), Some(records)) =
+            (pending.get("origin"), committed.get_mut("records"))
+        else {
+            return false;
+        };
+        match pending.get("record") {
+            None | Some(JsValue::Null) => {
+                remove(records, origin);
+            }
+            Some(record) => records.set(origin.clone(), record.clone()),
+        }
+        remove(&mut committed, &JsString::from("pending"));
+    }
+    committed.stringify_pretty().len() <= MAX_FILE_BYTES
 }
 
 /// The shape the core reads (module docs).
@@ -2621,6 +2655,95 @@ mod tests {
         let refused = store.check_fetched(fetch, answered, &mut world, NOW, || [1; 24]);
         assert_eq!(refused.unwrap_err(), ManifestError::Full);
         assert_eq!(world.saves.len(), saves, "nothing saved");
+    }
+
+    /// Sixth look: the committed-size check alone. A decision on a site's
+    /// existing record (the one its check saved) on a store a few bytes
+    /// under the bound: the record it commits takes the store past it, so
+    /// it is refused before its journal is saved, which would fit
+    /// (`MAX_JOURNAL_FILE_BYTES`): no save, no effect, the store left to
+    /// read its file again. The same decision on the store without the
+    /// padding is made.
+    #[test]
+    fn a_decision_that_grows_a_record_past_the_bound_is_refused_before_its_journal() {
+        let decide_on = |pad: Option<usize>| {
+            let mut world = TestWorld::default();
+            let mut store = loaded(&world);
+            let token = consent(&mut store, &mut world, &["publish"], Owner::InProcess, 1);
+            let record = store.record::<()>(&site()).unwrap().cloned();
+            assert!(record.is_some(), "the check saved the site's record");
+            if let Some(under) = pad {
+                let doc = store.doc_mut::<()>().unwrap();
+                doc.set("pad", JsValue::String(JsString::from("")));
+                let bare = doc.stringify_pretty().len();
+                let fill = MAX_FILE_BYTES - under - bare;
+                doc.set("pad", JsValue::String(JsString::from("x".repeat(fill))));
+                assert_eq!(doc.stringify_pretty().len(), MAX_FILE_BYTES - under);
+            }
+            let saves = world.saves.len();
+            let decided = store.decide(&token, "allow", Owner::InProcess, &mut world, NOW);
+            (
+                decided.map(drop),
+                world.saves.len() - saves,
+                world.effects,
+                store,
+            )
+        };
+        let (decided, saves, effects, _) = decide_on(None);
+        assert_eq!(decided, Ok(()));
+        assert_eq!(saves, 2, "the journal, then the commit");
+        assert!(!effects.is_empty(), "the publish rule, made");
+        let (decided, saves, effects, store) = decide_on(Some(16));
+        assert_eq!(decided, Err(ManifestError::Full));
+        assert_eq!(saves, 0, "no journal saved");
+        assert!(effects.is_empty(), "nothing made");
+        assert!(!store.is_loaded(), "the file read again at the next op");
+    }
+
+    /// Sixth look: the bound counts the store as the core writes it. A
+    /// compact file within the bound that passes it once written, and a
+    /// journal another writer made whose commit would pass it, are read as
+    /// files that don't parse: the backup, else unreadable. A journal past
+    /// the bound whose commit fits reads.
+    #[test]
+    fn a_store_the_core_could_not_write_reads_as_damaged() {
+        // 200,000 zeros: two bytes each compact, seven written.
+        let zeros = vec!["0"; 200_000].join(",");
+        let compact = format!(r#"{{"version":1,"records":{{}},"pad":[{zeros}]}}"#);
+        assert!(compact.len() <= MAX_FILE_BYTES);
+        let doc = parse_file(compact.as_bytes()).unwrap();
+        assert!(doc.stringify_pretty().len() > MAX_FILE_BYTES);
+        assert!(read_doc(compact.as_bytes()).is_none());
+        let journal = format!(
+            r#"{{"version":1,"records":{{}},"pad":[{zeros}],"pending":{{"origin":"{SITE}","record":null,"operations":[]}}}}"#
+        );
+        assert!(journal.len() <= MAX_FILE_BYTES);
+        assert!(read_doc(journal.as_bytes()).is_none());
+        // The backup, read in its place.
+        let mut world = TestWorld::default();
+        world.files.insert(FILE_NAME, journal);
+        world
+            .files
+            .insert(BACKUP_NAME, r#"{"version":1,"records":{}}"#.to_owned());
+        let store = loaded(&world);
+        assert!(store.is_loaded());
+        assert!(store.loaded_from_backup);
+        // No backup: unreadable.
+        world.files.remove(BACKUP_NAME);
+        let file = FileRead::Bytes(world.files[FILE_NAME].clone().into_bytes());
+        assert_eq!(
+            ManifestStore::new().load(&file, || None),
+            Err(Unreadable::Damaged)
+        );
+        // Past the bound by its journal alone, its commit within it: read.
+        let mut fits = String::from(r#"{"version":1,"records":{},"pad":""#);
+        fits.push_str(&"x".repeat(MAX_FILE_BYTES - 4096));
+        fits.push_str(&format!(
+            r#"","pending":{{"origin":"{SITE}","record":null,"operations":[],"note":"{}"}}}}"#,
+            "y".repeat(8192)
+        ));
+        assert!(fits.len() > MAX_FILE_BYTES);
+        assert!(read_doc(fits.as_bytes()).is_some());
     }
 
     #[test]
