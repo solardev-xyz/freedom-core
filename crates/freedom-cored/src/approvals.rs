@@ -120,8 +120,9 @@ use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use crate::accounts::{Account, VaultKey};
-use crate::grants::{Grants, StoreFile, WriteFailure, Written};
+use crate::grants::{Grants, Reach, StoreFile, WriteFailure, Written};
 use crate::rng::OsRng;
+use fc_swarm_provider::ops::identities::JOURNAL_WAITS;
 
 // x402's payments (X402-1): `x402.authorize` and `x402.settle`.
 pub mod x402;
@@ -766,15 +767,6 @@ fn rule_projection(flag: SwarmFlag) -> Option<Projection> {
         SwarmFlag::Messaging => Capability::Messaging,
         SwarmFlag::Storage => Capability::Storage,
     }))
-}
-
-/// What a rule's change leaves of the site's projections: the rule, at
-/// `enabled` (D17's notes, [`crate::grants::JournalWatch`]).
-fn rule_changes(flag: SwarmFlag, enabled: bool) -> Vec<(Projection, bool)> {
-    rule_projection(flag)
-        .map(|rule| (rule, enabled))
-        .into_iter()
-        .collect()
 }
 
 impl Approvals {
@@ -1723,6 +1715,8 @@ fn write_error(kind: StoreKind, failure: WriteFailure) -> ErrorBody {
             "The permission file could not be written",
         )
         .with_data(json!({ "store": kind.name(), "applied": applied })),
+        WriteFailure::Unsettled => ErrorBody::new(ErrorCode::Busy, JOURNAL_WAITS)
+            .with_data(json!({ "store": kind.name(), "reason": "manifest_journal" })),
     }
 }
 
@@ -2306,34 +2300,24 @@ impl Approvals {
     /// reported to the swarm thread as `projection`, as
     /// `swarm-permissions.js` notifies after the grant store's write
     /// resolved. A widening whose write failed reports nothing: the
-    /// reference's write rejected. Whoever made it, the projections a
-    /// change that found its entry leaves (`changes`, each with its value)
-    /// are noted, under the store's lock as it stands, for the manifest
-    /// store's journal, whose operations leave them so (D17,
-    /// [`crate::grants::JournalWatch`]).
+    /// reference's write rejected. Whoever made it, a change that widens
+    /// (`reach`) is refused while the site's manifest journal waits, and
+    /// one that narrows is noted for that journal ([`Grants::write_swarm`]).
     fn write_swarm(
         &mut self,
         key: &str,
         report: Option<Projection>,
-        changes: &[(Projection, bool)],
+        reach: Reach,
         change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
     ) -> Result<Written<bool>, ErrorBody> {
         let found = std::cell::Cell::new(false);
         let mut effect = Effect::Unchanged;
-        let watch = self.grants.swarm_watch().clone();
-        let result = self.grants.write_in_place::<SwarmStore, _>(
-            |store| {
-                let applied = change(store);
-                found.set(applied.value);
-                effect = applied.effect;
-                applied
-            },
-            || {
-                if found.get() {
-                    watch.note(key, changes);
-                }
-            },
-        );
+        let result = self.grants.write_swarm(key, reach, |store| {
+            let applied = change(store);
+            found.set(applied.value);
+            effect = applied.effect;
+            applied
+        });
         let narrowed = effect == Effect::Narrowing;
         self.after_write(StoreKind::Swarm, key, effect, result, |this| {
             if let Some(projection) = report.filter(|_| found.get()) {
@@ -2769,8 +2753,7 @@ impl Approvals {
                 let flag = SwarmFlag::from_name(string(change, "flag")?)
                     .ok_or_else(|| invalid("flag: unknown"))?;
                 let report = user.then(|| rule_projection(flag)).flatten();
-                let changes = rule_changes(flag, true);
-                let written = self.write_swarm(&key, report, &changes, |store| {
+                let written = self.write_swarm(&key, report, Reach::Widens, |store| {
                     store.set_flag(&key, flag, true)
                 })?;
                 (written.value, written.durable)
@@ -2778,8 +2761,7 @@ impl Approvals {
             (StoreKind::Swarm, "messaging") => {
                 object(&fields["change"], &with(&[]), keyed)?;
                 let report = user.then_some(Projection::MessagingGrant);
-                let changes = [(Projection::MessagingGrant, true)];
-                let written = self.write_swarm(&key, report, &changes, |store| {
+                let written = self.write_swarm(&key, report, Reach::Widens, |store| {
                     store.grant_messaging(&key, now)
                 })?;
                 (written.value, written.durable)
@@ -2790,7 +2772,7 @@ impl Approvals {
             (StoreKind::Swarm, "act") => {
                 object(&fields["change"], &with(&["publisher"]), keyed)?;
                 let publisher = act_publisher_of(change, "publisher")?;
-                let written = self.write_swarm(&key, None, &[], |store| {
+                let written = self.write_swarm(&key, None, Reach::Neither, |store| {
                     store.grant_act(&key, publisher, now)
                 })?;
                 (written.value, written.durable)
@@ -2802,8 +2784,7 @@ impl Approvals {
             (StoreKind::Swarm, "storage") => {
                 object(&fields["change"], &with(&[]), keyed)?;
                 let report = user.then_some(Projection::StorageGrant);
-                let changes = [(Projection::StorageGrant, true)];
-                let written = self.write_swarm(&key, report, &changes, |store| {
+                let written = self.write_swarm(&key, report, Reach::Widens, |store| {
                     store.grant_storage(&key, now)
                 })?;
                 (written.value, written.durable)
@@ -2933,8 +2914,14 @@ impl Approvals {
                 // The site's number goes with its entry, under the store's
                 // lock (D17, [`crate::grants::LoopConnects`]).
                 let connects = self.grants.swarm_connects().clone();
-                let changes = crate::grants::revoke_changes();
-                self.write_swarm(&key, report, &changes, |store| {
+                // The disconnect's detach owes the site's feed grant a
+                // revoke, which lives in another file: owed on disk before
+                // the disconnect is, so a crash between them still makes
+                // it at the next start (D17, [`crate::grants::OwedRevokes`]).
+                if report.is_some() && self.grants.view::<SwarmStore>(0).entry(&key).is_some() {
+                    self.grants.swarm_owed().owe(&key);
+                }
+                self.write_swarm(&key, report, Reach::Narrows, |store| {
                     let applied = store.revoke(&key);
                     if applied.value {
                         connects.forget(&key);
@@ -2944,11 +2931,9 @@ impl Approvals {
             }
             (StoreKind::Swarm, Some("messaging")) => {
                 let report = user.then_some(Projection::MessagingGrant);
-                let changes = [
-                    (Projection::MessagingGrant, false),
-                    (Projection::AutoApprove(Capability::Messaging), false),
-                ];
-                self.write_swarm(&key, report, &changes, |store| store.revoke_messaging(&key))?
+                self.write_swarm(&key, report, Reach::Narrows, |store| {
+                    store.revoke_messaging(&key)
+                })?
             }
             // The storage grant and its rule; the batch claims stay (#1416).
             // The chrome's and a page's are the user's (D17), as for
@@ -2956,24 +2941,23 @@ impl Approvals {
             // reports it.
             (StoreKind::Swarm, Some("storage")) => {
                 let report = user.then_some(Projection::StorageGrant);
-                let changes = [
-                    (Projection::StorageGrant, false),
-                    (Projection::AutoApprove(Capability::Storage), false),
-                ];
-                self.write_swarm(&key, report, &changes, |store| store.revoke_storage(&key))?
+                self.write_swarm(&key, report, Reach::Narrows, |store| {
+                    store.revoke_storage(&key)
+                })?
             }
             (StoreKind::Swarm, None) if what.get("act").is_some() => {
                 let what = object(what, &["act"], &[])?;
                 let publisher = act_publisher_of(what, "act")?;
-                self.write_swarm(&key, None, &[], |store| store.revoke_act(&key, publisher))?
+                self.write_swarm(&key, None, Reach::Neither, |store| {
+                    store.revoke_act(&key, publisher)
+                })?
             }
             (StoreKind::Swarm, None) if flag.is_some() => {
                 object(what, &["flag"], &[])?;
                 let flag = SwarmFlag::from_name(flag.unwrap_or(""))
                     .ok_or_else(|| invalid("flag: unknown"))?;
                 let report = user.then(|| rule_projection(flag)).flatten();
-                let changes = rule_changes(flag, false);
-                self.write_swarm(&key, report, &changes, |store| {
+                self.write_swarm(&key, report, Reach::Narrows, |store| {
                     store.set_flag(&key, flag, false)
                 })?
             }

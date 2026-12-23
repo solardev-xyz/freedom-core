@@ -378,7 +378,8 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             let mut shared = Shared::new(grants, bindings);
             if let Some(file) = grants_file {
                 shared.connects = file.connects.clone();
-                shared.watch = file.watch.clone();
+                shared.journal = file.journal.clone();
+                shared.owed = file.owed.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
@@ -392,7 +393,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             // The user's changes since the hello, noted for a journal the
             // manifest store holds, or for none (D17).
             shared.manifests_read();
-            let thread = Thread {
+            let mut thread = Thread {
                 engine: Engine::new(
                     crate::testhooks::swarm_bounds(Bounds::default()),
                     shared,
@@ -407,6 +408,9 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 #[cfg(feature = "testhooks")]
                 skew: Skew::default(),
             };
+            // A user's disconnect a crash cut short still owes the site's
+            // feed grant a revoke (D17).
+            thread.engine.revoke_owed(&mut thread.wire);
             let event = match run(&rx, thread) {
                 Stop::Protocol(category) => Event::ProtocolError(category),
                 Stop::Writer => Event::WriterFailed,
@@ -1641,10 +1645,13 @@ impl GrantsWriter for GrantsFile {
                 effect: if applied { effect } else { Effect::Unchanged },
                 error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
             },
-            Err(WriteFailure::Bounds(_) | WriteFailure::NotMoved) => GrantWritten {
-                effect: Effect::Unchanged,
-                error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
-            },
+            // The thread's own writes are never refused as unsettled.
+            Err(WriteFailure::Bounds(_) | WriteFailure::NotMoved | WriteFailure::Unsettled) => {
+                GrantWritten {
+                    effect: Effect::Unchanged,
+                    error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
+                }
+            }
         }
     }
 

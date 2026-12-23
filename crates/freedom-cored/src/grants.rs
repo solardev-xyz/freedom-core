@@ -58,9 +58,10 @@
 //! which the detach's disconnect finds already made). So are the loop's
 //! connects ([`LoopConnects`]): the swarm thread runs a user's change's
 //! detach after the loop has answered the change, and maybe a page's
-//! connect after it, which the detach leaves (D17); and the user's changes
-//! since the manifest store's journal was decided ([`JournalWatch`]),
-//! which the journal's operations leave (D17).
+//! connect after it, which the detach leaves (D17); the site whose
+//! manifest journal waits, whose widening changes the loop refuses until it
+//! is replayed ([`SiteJournal`], D17); and the sites whose feed grant a
+//! user's disconnect still owes a revoke ([`OwedRevokes`], D17).
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -75,7 +76,7 @@ use fc_approval::stores::{
 
 use fc_store::file::{Read, read_file, set_aside, write_file};
 use fc_store::fsx::{self, Done};
-use fc_swarm_provider::stores::manifests::{Journal, Projection};
+use fc_swarm_provider::stores::manifests::Journal;
 
 use crate::testhooks::GrantWrite;
 
@@ -236,6 +237,21 @@ pub enum WriteFailure {
     /// as it was. `applied`: the change is active in memory all the same
     /// (a narrowing), and the store's next write carries it.
     Io { applied: bool },
+    /// A widening of a Swarm site whose manifest journal waits (D17,
+    /// [`SiteJournal`]): refused, nothing changed, to try again once the
+    /// journal is replayed.
+    Unsettled,
+}
+
+/// How a change of a site's Swarm grants reaches (D17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// It turns something on: refused while the site is unsettled.
+    Widens,
+    /// It only takes access away: never refused, and noted.
+    Narrows,
+    /// No projection a manifest manages (an ACT share).
+    Neither,
 }
 
 /// A change made.
@@ -267,7 +283,8 @@ pub struct SwarmFile {
     pub path: PathBuf,
     behind: Arc<AtomicBool>,
     pub connects: LoopConnects,
-    pub watch: JournalWatch,
+    pub journal: SiteJournal,
+    pub owed: OwedRevokes,
 }
 
 /// The event loop's connects in the shared Swarm store (design 0015, D17):
@@ -330,187 +347,218 @@ impl LoopConnects {
     }
 }
 
-/// The user's changes of the Swarm grants since the manifest store's
-/// journal was decided (design 0015, D17), shared by the event loop and
-/// the swarm thread, each reading and setting it under the Swarm store's
-/// lock, so a change and its note are one step to the other thread.
+/// The site whose manifest journal waits (design 0015, D17), shared by the
+/// event loop and the swarm thread, each reading and setting it under the
+/// Swarm store's lock, so a change and the journal's state are one step to
+/// the other thread.
 ///
-/// The manifest store's transaction saves a journal of its operations
-/// before it applies them, and a journal left by a failed write or a crash
-/// is replayed before the next manifest change. The loop writes a user's
-/// change at once, so it can come between a journal and its replay, which
-/// in the reference's order (the site's lock) comes first. So the loop
-/// notes, for each Swarm projection a change of its writes, the value it
-/// leaves: a rule turned on or off, the messaging or storage grant given
-/// or revoked (its rule off with it), a connect (the connection on, every
-/// rule and grant of the entry it replaces off) or a revoke (all of the
-/// site's off, its feed grant too, which the disconnect takes); and the
-/// swarm thread notes a user's own change of the site's feed grant. A
-/// journal's operations, whether applied by the transaction itself or
-/// replayed, never take a projection from the value the user gave it since,
-/// and a rule a grant's revoke turns off with it is put back.
-///
-/// Only the journal's site is noted, once the thread knows it, since the
-/// store holds one journal; nothing while it holds none. From the hello
-/// until the thread has read the store, any site is (a journal from the
-/// last run, read later, was decided before every change of this one), at
-/// most [`MAX_ANY_NOTED`] projections. The notes live in memory: a journal
-/// this run didn't decide (read from the file, left by a run that crashed)
-/// isn't watched ([`JournalWatch::watched`]), as the user's changes after
-/// it in that run are gone, so it is replayed for its narrowings alone,
-/// and gives nothing back. A change past the bound goes unnoted, which then
-/// only a narrowing can undo.
+/// A manifest transaction saves a journal of its operations before it
+/// applies them, and one a failed write or a crash leaves is replayed
+/// before the next manifest change. While a site's journal waits (or may:
+/// a save that failed left the store unread), the site is unsettled: the
+/// loop refuses every change of its grants that widens, to try again once
+/// the swarm thread has replayed the journal, so none comes between the
+/// journal and its replay, as none does in the reference's order (the
+/// site's lock). A narrowing is never refused: it is made, and noted, and
+/// the journal's replay then makes its narrowings alone, as it does for a
+/// journal this run didn't save.
 #[derive(Debug, Clone, Default)]
-pub struct JournalWatch(Arc<Mutex<Watch>>);
-
-/// What the watch notes from the hello until the thread has read the
-/// manifest store, at most.
-pub const MAX_ANY_NOTED: usize = 1024;
+pub struct SiteJournal(Arc<Mutex<Pending>>);
 
 #[derive(Debug, Default)]
-struct Watch {
-    open: Open,
-    /// Each projection noted, by site: the value the user last gave it.
-    noted: Vec<(String, Projection, bool)>,
+struct Pending {
+    /// The site whose journal waits, or may.
+    site: Option<String>,
+    /// A user narrowed it since the journal was decided.
+    narrowed: bool,
 }
 
-/// Whose changes the watch notes.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-enum Open {
-    /// None: no journal waits.
-    #[default]
-    Closed,
-    /// Any site's: the store isn't read yet, so its journal's site isn't
-    /// known.
-    Any,
-    /// The journal's site's, since this run decided it: every change since
-    /// is noted.
-    Decided(String),
-    /// The journal's site's, since it was read: decided before, by a run
-    /// whose notes are gone.
-    Read(String),
-}
-
-impl JournalWatch {
-    /// From the hello: any site's changes noted until the swarm thread has
-    /// read the manifest store ([`Journal::Read`], [`Journal::None`]).
-    pub fn open_any(&self) {
-        let mut watch = self.lock();
-        watch.open = Open::Any;
-        watch.noted.clear();
-    }
-
-    /// The manifest store's journal decided, read or gone.
+impl SiteJournal {
+    /// The manifest store's journal decided, read, gone or cut to its
+    /// narrowings.
     pub fn journal(&self, journal: Journal<'_>) {
-        let mut watch = self.lock();
+        let mut pending = self.lock();
         match journal {
             Journal::Decided(site) => {
-                watch.open = Open::Decided(site.as_str().to_owned());
-                watch.noted.clear();
+                pending.site = Some(site.as_str().to_owned());
+                pending.narrowed = false;
             }
             Journal::Read(site) => {
-                let site = site.as_str().to_owned();
-                match &watch.open {
-                    // Read again, after a failed save unloaded the store:
-                    // still the one this run decided, noted throughout.
-                    Open::Decided(decided) | Open::Read(decided) if *decided == site => {}
-                    // Noted since the hello.
-                    Open::Any => {
-                        watch.noted.retain(|(noted, _, _)| *noted == site);
-                        watch.open = Open::Read(site);
-                    }
-                    Open::Closed | Open::Decided(_) | Open::Read(_) => {
-                        watch.noted.clear();
-                        watch.open = Open::Read(site);
-                    }
+                if pending.site.as_deref() != Some(site.as_str()) {
+                    pending.narrowed = false;
                 }
+                pending.site = Some(site.as_str().to_owned());
             }
             Journal::None => {
-                watch.open = Open::Closed;
-                watch.noted.clear();
+                pending.site = None;
+                pending.narrowed = false;
             }
+            Journal::Dropped(site) => crate::log::warn(
+                "a waiting Swarm manifest journal's widening doesn't fit its store: its narrowings alone are made",
+                serde_json::json!({ "site_bytes": site.as_str().len() }),
+            ),
         }
     }
 
-    /// Site `key`'s projections, each given `value` by a user's change
-    /// that stands (in memory: written, or a narrowing whose write
-    /// failed). Under the Swarm store's lock.
-    pub fn note(&self, key: &str, changes: &[(Projection, bool)]) {
-        let mut watch = self.lock();
-        let any = match &watch.open {
-            Open::Closed => return,
-            Open::Any => true,
-            Open::Decided(site) | Open::Read(site) if site == key => false,
-            Open::Decided(_) | Open::Read(_) => return,
-        };
-        for &(projection, value) in changes {
-            let full = any && watch.noted.len() >= MAX_ANY_NOTED;
-            let noted = watch
-                .noted
-                .iter_mut()
-                .find(|(site, noted, _)| site == key && *noted == projection);
-            match noted {
-                Some((_, _, noted)) => *noted = value,
-                None if full => {}
-                None => watch.noted.push((key.to_owned(), projection, value)),
-            }
+    /// Whether a site's journal waits.
+    pub fn waits(&self) -> bool {
+        self.lock().site.is_some()
+    }
+
+    /// Whether site `key`'s journal waits: it takes no change that widens.
+    /// Under the Swarm store's lock.
+    pub fn unsettled(&self, key: &str) -> bool {
+        self.lock().site.as_deref() == Some(key)
+    }
+
+    /// A user narrowed site `key`'s grants. Under the Swarm store's lock.
+    pub fn narrowing(&self, key: &str) {
+        let mut pending = self.lock();
+        if pending.site.as_deref() == Some(key) {
+            pending.narrowed = true;
         }
     }
 
-    /// The value the user last gave `projection` of site `key` since the
-    /// journal was decided, if noted. Under the Swarm store's lock.
-    pub fn later(&self, key: &str, projection: Projection) -> Option<bool> {
-        self.lock()
-            .noted
-            .iter()
-            .find(|(site, noted, _)| site == key && *noted == projection)
-            .map(|(_, _, value)| *value)
+    /// Whether a user narrowed site `key` since its journal was decided.
+    /// Under the Swarm store's lock.
+    pub fn narrowed(&self, key: &str) -> bool {
+        let pending = self.lock();
+        pending.narrowed && pending.site.as_deref() == Some(key)
     }
 
-    /// Whether every change the user made since the journal for `origin`
-    /// was decided is noted: this run decided it. Under the Swarm store's
-    /// lock.
-    pub fn watched(&self, origin: &str) -> bool {
-        matches!(&self.lock().open, Open::Decided(site) if site == origin)
-    }
-
-    /// Every projection of site `key` noted, with the value the user last
-    /// gave it. Under the Swarm store's lock.
-    pub fn noted(&self, key: &str) -> Vec<(Projection, bool)> {
-        self.lock()
-            .noted
-            .iter()
-            .filter(|(site, _, _)| site == key)
-            .map(|(_, projection, value)| (*projection, *value))
-            .collect()
-    }
-
-    /// A poisoned lock still holds whole notes: each is set in one step.
-    fn lock(&self) -> MutexGuard<'_, Watch> {
+    /// A poisoned lock still holds a whole state: each is set in one step.
+    fn lock(&self) -> MutexGuard<'_, Pending> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-/// What a connect leaves of the site's Swarm projections: the connection
-/// on, and every rule and grant of the entry it replaces off (the feed
-/// grant is the feed store's, which it leaves).
-pub fn connect_changes() -> Vec<(Projection, bool)> {
-    Projection::all()
-        .filter(|p| !matches!(p, Projection::Identity | Projection::FeedGrant))
-        .map(|p| (p, p == Projection::Connection))
-        .collect()
+/// `swarm-feed-revokes.json` beside `swarm-permissions.json`: the sites a
+/// user's disconnect owes a feed-grant revoke (design 0015, D17). The loop
+/// writes a site in durably before the disconnect's own write; the swarm
+/// thread takes it out once the site's feed grant is off on disk (the
+/// disconnect's detach takes it back); at the start, the thread makes each
+/// revoke still owed. The feed grant lives in another file than the
+/// connection, so without it a crash between the disconnect and its detach
+/// would leave the feed grant on beside a connection the page made again.
+#[derive(Debug, Clone, Default)]
+pub struct OwedRevokes(Arc<Mutex<Owed>>);
+
+/// The file's name.
+pub const OWED_REVOKES_FILE: &str = "swarm-feed-revokes.json";
+
+/// The file's bound, at most.
+const MAX_OWED_BYTES: usize = 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct Owed {
+    path: Option<PathBuf>,
+    sites: Vec<String>,
+    /// The file is behind memory: its last write failed.
+    behind: bool,
 }
 
-/// What a revoke of the site's connection leaves: every projection off,
-/// the feed grant too, which the disconnect takes (the identity is no
-/// grant).
-pub fn revoke_changes() -> Vec<(Projection, bool)> {
-    Projection::all()
-        .filter(|p| *p != Projection::Identity)
-        .map(|p| (p, false))
-        .collect()
+impl OwedRevokes {
+    /// The file under `root`, read into the shared sites: missing, none;
+    /// one that can't be read is renamed aside, and none is owed.
+    fn load(&self, root: &Path) {
+        *self.lock() = Owed::load(root);
+    }
+}
+
+impl Owed {
+    fn load(root: &Path) -> Owed {
+        let path = root.join(OWED_REVOKES_FILE);
+        let sites = match read_file(&path, MAX_OWED_BYTES) {
+            Read::Missing => Vec::new(),
+            Read::Bytes(bytes) => serde_json::from_slice::<serde_json::Value>(&bytes)
+                .ok()
+                .and_then(|file| {
+                    file.get("sites")?
+                        .as_array()?
+                        .iter()
+                        .map(|site| site.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<String>>>()
+                })
+                .unwrap_or_else(|| {
+                    let renamed = set_aside(root, OWED_REVOKES_FILE);
+                    crate::log::warn(
+                        "the owed feed revokes can't be read: renamed aside",
+                        serde_json::json!({ "renamed": renamed.is_ok() }),
+                    );
+                    Vec::new()
+                }),
+            Read::Unreadable | Read::Failed(_) => {
+                let renamed = set_aside(root, OWED_REVOKES_FILE);
+                crate::log::warn(
+                    "the owed feed revokes can't be read: renamed aside",
+                    serde_json::json!({ "renamed": renamed.is_ok() }),
+                );
+                Vec::new()
+            }
+        };
+        Owed {
+            path: Some(path),
+            sites,
+            behind: false,
+        }
+    }
+}
+
+impl OwedRevokes {
+    /// Site `key`'s feed grant owed a revoke, written before the
+    /// disconnect's own write. A failed write leaves it owed in memory, and
+    /// the next write carries it.
+    pub fn owe(&self, key: &str) {
+        let mut owed = self.lock();
+        if !owed.sites.iter().any(|site| site == key) {
+            owed.sites.push(key.to_owned());
+            owed.write();
+        }
+    }
+
+    /// The sites owed a revoke.
+    pub fn owed(&self) -> Vec<String> {
+        self.lock().sites.clone()
+    }
+
+    /// The sites in `paid` owe nothing any more: their feed grant is off on
+    /// disk.
+    pub fn paid(&self, paid: &[String]) {
+        let mut owed = self.lock();
+        let before = owed.sites.len();
+        owed.sites.retain(|site| !paid.contains(site));
+        if owed.sites.len() != before || owed.behind {
+            owed.write();
+        }
+    }
+
+    /// A poisoned lock still holds whole sites: each is set in one step.
+    fn lock(&self) -> MutexGuard<'_, Owed> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Owed {
+    /// The file written as memory holds it (an empty list once none is
+    /// owed).
+    fn write(&mut self) {
+        let Some(path) = self.path.as_ref() else {
+            return;
+        };
+        let text = serde_json::json!({ "version": 1, "sites": self.sites }).to_string();
+        let written = write_file(path, text.as_bytes(), &GrantWrite("swarm_owed")).is_ok();
+        self.behind = !written;
+        if !written {
+            crate::log::error(
+                "the owed feed revokes could not be written",
+                serde_json::json!({ "owed": self.sites.len() }),
+            );
+        }
+    }
 }
 
 /// The four stores and where they live.
@@ -533,7 +581,9 @@ pub struct Grants {
     /// Shared with the swarm thread ([`SwarmFile`]).
     swarm_connects: LoopConnects,
     /// Shared with the swarm thread ([`SwarmFile`]).
-    swarm_watch: JournalWatch,
+    swarm_journal: SiteJournal,
+    /// Shared with the swarm thread ([`SwarmFile`]).
+    swarm_owed: OwedRevokes,
     radicle: RadicleStore,
     x402: CapStore,
 }
@@ -561,7 +611,8 @@ impl Grants {
             path: self.path(StoreKind::Swarm)?,
             behind: Arc::clone(&self.swarm_behind),
             connects: self.swarm_connects.clone(),
-            watch: self.swarm_watch.clone(),
+            journal: self.swarm_journal.clone(),
+            owed: self.swarm_owed.clone(),
         })
     }
 
@@ -577,11 +628,10 @@ impl Grants {
         &self.swarm_connects
     }
 
-    /// The user's Swarm changes noted for the manifest store's journal
-    /// (D17, [`JournalWatch`]), for a change on the loop to note what it
-    /// leaves, under the store's lock.
-    pub fn swarm_watch(&self) -> &JournalWatch {
-        &self.swarm_watch
+    /// The sites a user's disconnect owes a feed-grant revoke (D17,
+    /// [`OwedRevokes`]).
+    pub fn swarm_owed(&self) -> &OwedRevokes {
+        &self.swarm_owed
     }
 
     /// The shared Swarm store, locked. A poisoned lock still holds a whole
@@ -614,11 +664,11 @@ impl Grants {
             }
             let mut swarm = self.swarm();
             *swarm = store;
-            // None of the loop's connects stands in a store just loaded,
-            // and every change from now on comes after a journal the
-            // manifest store holds, until the swarm thread has read it.
+            // None of the loop's connects stands in a store just loaded.
             self.swarm_connects.lock().clear();
-            self.swarm_watch.open_any();
+            if let Some(root) = self.root.as_ref() {
+                self.swarm_owed.load(root);
+            }
         }
         if self.moved(StoreKind::Radicle) {
             self.radicle = self.load_moved::<RadicleStore>(wall_s);
@@ -688,16 +738,16 @@ impl Grants {
         &mut self,
         change: impl FnOnce(&mut S) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
-        self.write_change(change, false, || {})
+        self.write_change(change, false, || false, || {})
     }
 
     /// Site `key`'s connect in the Swarm store, which the event loop writes
-    /// (a page's, or main's under `shell`): as [`Grants::write`], and once
-    /// it is in place, numbered under the store's lock, so a user's change
-    /// that came before it and whose detach the swarm thread hasn't run
-    /// leaves it (D17, [`LoopConnects`]), and noted for the manifest
-    /// store's journal ([`JournalWatch`]). A connect is a widening: one
-    /// whose write fails isn't in place, and is numbered nowhere.
+    /// (a page's, or main's under `shell`): as [`Grants::write_swarm`], and
+    /// once it is in place, numbered under the store's lock, so a user's
+    /// change that came before it and whose detach the swarm thread hasn't
+    /// run leaves it (D17, [`LoopConnects`]). A connect is a widening: one
+    /// whose write fails isn't in place, and is numbered nowhere; one for a
+    /// site whose manifest journal waits is refused.
     pub fn connect_swarm(
         &mut self,
         key: &str,
@@ -706,26 +756,37 @@ impl Grants {
         self.swarm_connected += 1;
         let number = self.swarm_connected;
         let connects = self.swarm_connects.clone();
-        let watch = self.swarm_watch.clone();
+        let journal = self.swarm_journal.clone();
         self.write_change(
             |store: &mut SwarmStore| store.connect(key, now_ms),
             false,
-            || {
-                connects.connected(key, number);
-                watch.note(key, &connect_changes());
-            },
+            || journal.unsettled(key),
+            || connects.connected(key, number),
         )
     }
 
-    /// As [`Grants::write`], and `in_place` runs under the store's lock
-    /// once the change stands in memory: written, one that changed
-    /// nothing, or a narrowing whose write failed.
-    pub fn write_in_place<S: StoreFile, T>(
+    /// A change of site `key`'s Swarm grants on the loop that `reach`es as
+    /// it says (D17, [`SiteJournal`]): as [`Grants::write`], but a widening
+    /// is refused ([`WriteFailure::Unsettled`]) while the site's manifest
+    /// journal waits, and a narrowing that stands in memory is noted, each
+    /// under the store's lock.
+    pub fn write_swarm<T>(
         &mut self,
-        change: impl FnOnce(&mut S) -> Applied<T>,
-        in_place: impl FnOnce(),
+        key: &str,
+        reach: Reach,
+        change: impl FnOnce(&mut SwarmStore) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
-        self.write_change(change, false, in_place)
+        let journal = self.swarm_journal.clone();
+        self.write_change(
+            change,
+            false,
+            || reach == Reach::Widens && journal.unsettled(key),
+            || {
+                if reach == Reach::Narrows {
+                    journal.narrowing(key);
+                }
+            },
+        )
     }
 
     /// As [`Grants::write`], except that a change that leaves the store as
@@ -738,16 +799,18 @@ impl Grants {
         &mut self,
         change: impl FnOnce(&mut S) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
-        self.write_change(change, true, || {})
+        self.write_change(change, true, || false, || {})
     }
 
-    /// The write itself; `in_place` runs under the store's lock once the
-    /// change stands in memory: written, one that changed nothing, or a
-    /// narrowing whose write failed.
+    /// The write itself; `refused`, asked under the store's lock first,
+    /// refuses it ([`WriteFailure::Unsettled`]); `in_place` runs under the
+    /// lock once the change stands in memory: written, one that changed
+    /// nothing, or a narrowing whose write failed.
     fn write_change<S: StoreFile, T>(
         &mut self,
         change: impl FnOnce(&mut S) -> Applied<T>,
         through: bool,
+        refused: impl FnOnce() -> bool,
         in_place: impl FnOnce(),
     ) -> Result<Written<T>, WriteFailure> {
         if !self.moved(S::KIND) {
@@ -763,6 +826,9 @@ impl Grants {
         // The copy, its file and the change put in place under one lock,
         // so another writer of the shared Swarm store waits (D2).
         let (result, file) = S::locked(self, |slot| {
+            if refused() {
+                return (Err(WriteFailure::Unsettled), File::Unchanged);
+            }
             if let Some(dir) = path.parent() {
                 S::refresh_claims(slot, dir);
             }
@@ -1252,68 +1318,5 @@ mod tests {
         std::fs::remove_dir_all(&file.path).unwrap();
         grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
         assert_eq!(connects.len(), 0);
-    }
-
-    /// D17's notes for the manifest store's journal: any site's from the
-    /// hello (at most `MAX_ANY_NOTED`) until the store is read, then the
-    /// journal's site's alone; a journal decided now starts with none, and
-    /// none is noted while no journal waits. A connect and a revoke note
-    /// every projection they leave.
-    #[test]
-    fn the_journal_watch_notes_the_journals_site_while_it_waits() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut grants = swarm_grants(dir.path());
-        let watch = grants.swarm_watch().clone();
-        let rule =
-            Projection::AutoApprove(fc_swarm_provider::stores::manifests::Capability::Publish);
-        let (a, b) = (
-            fc_json::JsString::from("https://a.example"),
-            fc_json::JsString::from("https://b.example"),
-        );
-        grants.connect_swarm(a.as_str(), 1).unwrap();
-        watch.note(b.as_str(), &[(rule, true)]);
-        assert_eq!(watch.later(a.as_str(), Projection::Connection), Some(true));
-        assert_eq!(
-            watch.later(a.as_str(), rule),
-            Some(false),
-            "a connect leaves it off"
-        );
-        assert_eq!(watch.later(b.as_str(), rule), Some(true));
-        // The store read holds a's journal, decided by a run before this
-        // one: b's notes go, b isn't noted, and a's journal isn't watched.
-        watch.journal(Journal::Read(&a));
-        assert!(!watch.watched(a.as_str()));
-        assert_eq!(watch.later(b.as_str(), rule), None);
-        watch.note(b.as_str(), &[(rule, true)]);
-        assert_eq!(watch.noted(b.as_str()), []);
-        assert_eq!(watch.later(a.as_str(), Projection::Connection), Some(true));
-        // A revoke of a's connection leaves everything off, its feed grant
-        // too.
-        watch.note(a.as_str(), &revoke_changes());
-        assert_eq!(watch.later(a.as_str(), Projection::FeedGrant), Some(false));
-        assert_eq!(watch.later(a.as_str(), Projection::Connection), Some(false));
-        // Committed: nothing noted. A journal decided for b starts with
-        // nothing, and notes b's changes from then on.
-        watch.journal(Journal::None);
-        watch.note(a.as_str(), &[(rule, true)]);
-        assert_eq!(watch.noted(a.as_str()), []);
-        watch.journal(Journal::Decided(&b));
-        assert_eq!(watch.noted(b.as_str()), []);
-        watch.note(b.as_str(), &[(rule, true)]);
-        assert_eq!(watch.noted(b.as_str()), [(rule, true)]);
-        assert!(watch.watched(b.as_str()) && !watch.watched(a.as_str()));
-        // Read again after a failed save: still the one this run decided.
-        watch.journal(Journal::Read(&b));
-        assert!(watch.watched(b.as_str()));
-        assert_eq!(watch.noted(b.as_str()), [(rule, true)]);
-        // From the hello, at most `MAX_ANY_NOTED` projections.
-        watch.open_any();
-        for n in 0..MAX_ANY_NOTED {
-            watch.note(&format!("https://s{n}.example"), &[(rule, true)]);
-        }
-        watch.note("https://past.example", &[(rule, true)]);
-        assert_eq!(watch.later("https://past.example", rule), None);
-        watch.note("https://s0.example", &[(rule, false)]);
-        assert_eq!(watch.later("https://s0.example", rule), Some(false));
     }
 }

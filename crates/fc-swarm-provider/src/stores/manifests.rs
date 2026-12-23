@@ -14,9 +14,9 @@
 //! journal cleared. A journal left by a crash or a failed step is replayed
 //! before the next change ([`ManifestStore::recover_pending`]), and never
 //! replaced by another; its operations leave what the daemon reports the
-//! user changed since it was decided ([`Reads::later`], design 0015's
-//! D17), and one whose later changes the daemon can't know is replayed for
-//! its narrowings alone ([`Reads::watched`]). Each write
+//! the daemon replays one this process didn't save, or one a user's
+//! narrowing came after, for its narrowings alone ([`Reads::replay_whole`],
+//! design 0015's D17). Each write
 //! copies the file as it stands to `.bak` first ([`Save::backup`]), unless
 //! the store was read from that backup.
 //!
@@ -341,21 +341,12 @@ pub trait Reads {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// The feed store, as it stands.
     fn feeds(&self) -> &FeedStore;
-    /// The value the user last gave `projection` of site `key` since the
-    /// store's journal was decided ([`World::journal`]), if they changed
-    /// it since: a journal's operation, decided before that change, leaves
-    /// it so (the daemon's order of a user's change against a journal;
-    /// design 0015, D17). `None` by default: nothing is known of one.
-    fn later(&self, _key: &JsString, _projection: Projection) -> Option<bool> {
-        None
-    }
-    /// Whether every change the user made since the store's journal for
-    /// `origin` was decided is known ([`Reads::later`]): the daemon saw
-    /// that journal decided. One it didn't (read from the file, written by
-    /// the run that crashed) is replayed for its narrowings alone
-    /// ([`ManifestStore::recover_pending`]). `true` by default: the
-    /// reference replays every journal whole.
-    fn watched(&self, _origin: &JsString) -> bool {
+    /// Whether site `origin`'s journal is replayed whole, or for its
+    /// narrowings alone ([`ManifestStore::recover_pending`]); `own`: this
+    /// process saved it. The daemon replays whole only its own, and only
+    /// while no user narrowed the site since (design 0015, D17). `true` by
+    /// default: the reference replays every journal whole.
+    fn replay_whole(&self, _origin: &JsString, _own: bool) -> bool {
         true
     }
 }
@@ -370,23 +361,30 @@ pub trait World: Reads {
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<Self::Error>>;
     /// Writes the store's file (`saveStore`).
     fn save(&mut self, save: &Save) -> Result<(), Self::Error>;
-    /// The store's journal: one decided now, about to be saved, or none
-    /// any more, its commit saved ([`Journal`]). The daemon notes the
-    /// user's changes since one was decided ([`Reads::later`]). Nothing by
-    /// default.
+    /// The store's journal: decided, read, gone or cut to its narrowings
+    /// ([`Journal`]). The daemon refuses the site's widening changes while
+    /// one waits (design 0015, D17). Nothing by default.
     fn journal(&mut self, _journal: Journal<'_>) {}
+    /// Whether `error`, an effect's, is the world's store passing its
+    /// bound: a replay that meets it makes the journal's narrowings alone
+    /// ([`ManifestStore::recover_pending`]). `false` by default.
+    fn full(_error: &Self::Error) -> bool {
+        false
+    }
 }
 
 /// Where the store's journal stands ([`World::journal`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Journal<'a> {
-    /// Decided now for the site, and saved next: the user's changes before
-    /// it don't come after it.
+    /// Decided now for the site, and saved next.
     Decided(&'a JsString),
-    /// Read from the file for the site, decided before now.
+    /// Read from the file for the site.
     Read(&'a JsString),
     /// None: committed and saved, or the file read holds none.
     None,
+    /// The site's journal, replayed for its narrowings alone because its
+    /// widenings don't fit their store: they are dropped.
+    Dropped(&'a JsString),
 }
 
 /// One write of the store's file.
@@ -614,6 +612,10 @@ pub struct ManifestStore {
     completed: Vec<(String, JsValue)>,
     page_tokens: Vec<(String, Pending)>,
     backoff: Vec<(JsString, Backoff)>,
+    /// The journal this process saved last, while it may still wait: a
+    /// journal read again is replayed whole only if it is this one
+    /// ([`ManifestStore::recover_pending`]).
+    decided: Option<JsValue>,
 }
 
 fn empty_doc() -> JsValue {
@@ -820,14 +822,23 @@ impl ManifestStore {
             "operations",
             JsValue::Array(operations.iter().map(|op| op.json()).collect()),
         );
-        self.doc_mut()?.set("pending", pending);
+        self.doc_mut()?.set("pending", pending.clone());
         world.journal(Journal::Decided(origin));
-        self.save(world)?;
+        // Only a journal that reached the file is this process's: one whose
+        // save failed leaves the file as it was, with none waiting (this
+        // replayed any first), though its `.bak` may hold an older one.
+        self.decided = None;
+        if let Err(error) = self.save(world) {
+            world.journal(Journal::None);
+            return Err(error);
+        }
+        self.decided = Some(pending);
         for operation in operations {
             apply_operation(world, origin, *operation)?;
         }
         self.commit(origin, record)?;
         self.save(world)?;
+        self.decided = None;
         world.journal(Journal::None);
         Ok(())
     }
@@ -852,8 +863,9 @@ impl ManifestStore {
     /// `recoverPending()`: a journal left by a crash or a failed step,
     /// replayed (`replayPending`). The core reads the Swarm grants itself,
     /// so they are always loaded (the reference waits until main has read
-    /// them). A journal whose user changes since aren't all known
-    /// ([`Reads::watched`]) is replayed for its narrowings alone.
+    /// them). One the world doesn't replay whole ([`Reads::replay_whole`])
+    /// makes its narrowings alone, and so does the rest of one whose
+    /// widening doesn't fit its store ([`World::full`]).
     pub fn recover_pending<W: World>(
         &mut self,
         world: &mut W,
@@ -885,19 +897,37 @@ impl ManifestStore {
             }
             operations.retain(|op| !(op.enabled && op.projection.needs_identity()));
         }
-        // D17: a journal the daemon didn't see decided (the run that wrote
-        // it crashed) can't know what the user changed after it in that
-        // run, so it gives nothing back: its narrowings alone are made. A
-        // grant or rule the user turned on after it may go off again, which
-        // they see and can undo; nothing they took away comes back.
-        if !world.watched(&origin) {
+        // D17: the daemon's site took no change of a user's that widens
+        // while the journal waited, but it took narrowings, and a journal
+        // this process didn't save (one from a run that crashed, or an older
+        // one a failed save left on file) can't know what came after it. So
+        // unless it is the process's own and no user narrowed the site
+        // since, it gives nothing back: its narrowings alone are made.
+        let own = self.decided.as_ref() == Some(&pending);
+        if !world.replay_whole(&origin, own) {
             operations.retain(|op| !op.enabled);
         }
+        let mut dropped = false;
         for operation in operations {
-            apply_operation(world, &origin, operation)?;
+            if dropped && operation.enabled {
+                continue;
+            }
+            match apply_operation(world, &origin, operation) {
+                // Its store can't take what it gives (a full feed store), so
+                // it never will: its narrowings alone are made, and it stops
+                // keeping every other change waiting behind it.
+                Err(ManifestError::World(error)) if operation.enabled && W::full(&error) => {
+                    dropped = true;
+                }
+                other => other?,
+            }
         }
         self.commit(&origin, record)?;
         self.save(world)?;
+        self.decided = None;
+        if dropped {
+            world.journal(Journal::Dropped(&origin));
+        }
         world.journal(Journal::None);
         Ok(())
     }
@@ -2580,9 +2610,10 @@ mod tests {
         assert!(!world.files[FILE_NAME].contains("pending"));
     }
 
-    /// D17: a journal the daemon didn't see decided (`Reads::watched`
-    /// false: read from the file, left by a run that crashed) is replayed
-    /// for its narrowings alone, its record committed as it stands.
+    /// D17: a journal the world doesn't replay whole (`Reads::replay_whole`
+    /// false, as the daemon answers for one this process didn't save) is
+    /// replayed for its narrowings alone, its record committed as it
+    /// stands; one this process saved is told `own`.
     #[test]
     fn an_unwatched_journal_is_replayed_for_its_narrowings_alone() {
         struct Unwatched(TestWorld);
@@ -2602,7 +2633,8 @@ mod tests {
             fn feeds(&self) -> &FeedStore {
                 self.0.feeds()
             }
-            fn watched(&self, _origin: &JsString) -> bool {
+            fn replay_whole(&self, _origin: &JsString, own: bool) -> bool {
+                assert!(!own, "read from the file");
                 false
             }
         }

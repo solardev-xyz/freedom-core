@@ -595,10 +595,13 @@ pub struct Shared {
     /// leaves alone (D17): the loop's own once the grants have moved, read,
     /// and forgotten with a site's entry, under the grants' lock.
     pub connects: crate::grants::LoopConnects,
-    /// The user's Swarm changes since the manifest store's journal was
-    /// decided, which its operations leave (D17): the loop's own once the
+    /// The site whose manifest journal waits, whose widening changes the
+    /// loop refuses until it is replayed (D17): the loop's own once the
     /// grants have moved, read and set under the grants' lock.
-    pub watch: crate::grants::JournalWatch,
+    pub journal: crate::grants::SiteJournal,
+    /// The sites a user's disconnect owes a feed-grant revoke (D17): the
+    /// loop's own once the grants have moved.
+    pub owed: crate::grants::OwedRevokes,
 }
 
 impl Shared {
@@ -615,14 +618,14 @@ impl Shared {
             tags: TagOwners::new(),
             grants_writer: None,
             connects: crate::grants::LoopConnects::default(),
-            watch: crate::grants::JournalWatch::default(),
+            journal: crate::grants::SiteJournal::default(),
+            owed: crate::grants::OwedRevokes::default(),
         }
     }
 
     /// The manifest store just read (as the thread starts, or read
-    /// again): the user's changes noted for the journal it holds, or for
-    /// none, when it holds none or there is no store to replay one (D17).
-    /// While it can't be read, every change stays noted.
+    /// again): the site whose journal it holds is unsettled until the
+    /// journal is replayed (D17).
     pub fn manifests_read(&mut self) {
         use fc_swarm_provider::stores::manifests::Journal;
         let _locked = self
@@ -630,11 +633,31 @@ impl Shared {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match self.manifests.journal_origin() {
-            Some(origin) => self.watch.journal(Journal::Read(origin)),
-            None if self.manifests.is_loaded() || !self.stores_moved => {
-                self.watch.journal(Journal::None);
-            }
+            Some(origin) => self.journal.journal(Journal::Read(origin)),
+            None if self.manifests.is_loaded() => self.journal.journal(Journal::None),
             None => {}
+        }
+    }
+
+    /// The sites a user's disconnect owed a feed-grant revoke whose feed
+    /// grant is off on disk owe nothing any more (D17).
+    fn pay_owed(&mut self) {
+        if self.keeper.behind() {
+            return;
+        }
+        let paid: Vec<String> = self
+            .owed
+            .owed()
+            .into_iter()
+            .filter(|site| {
+                !self
+                    .keeper
+                    .store()
+                    .has_feed_grant(&JsString::from(site.as_str()))
+            })
+            .collect();
+        if !paid.is_empty() {
+            self.owed.paid(&paid);
         }
     }
 }
@@ -1175,8 +1198,8 @@ pub struct Engine {
     /// The store ops (`swarm.identities`, `swarm.history`,
     /// `swarm.manifest`), by request ID.
     ops: BTreeMap<u64, store_ops::OpSlot>,
-    /// What the engine hands its ops back, in order (a deferred change
-    /// made, a hold's end).
+    /// What the engine hands its ops back, in order: a deferred change
+    /// made or refused.
     op_ready: VecDeque<(u64, OpInput)>,
     /// The user's Swarm grant changes waiting to detach (D17), in order.
     detaches: VecDeque<store_ops::Detach>,
@@ -1192,6 +1215,10 @@ pub struct Engine {
     reread: Option<Ms>,
     /// How many reads in a row have failed so.
     reread_tries: u32,
+    /// A site's manifest journal waits, keeping its widening changes
+    /// refused: when the thread replays it again, and how many times that
+    /// has failed (D17).
+    journal_due: Option<(Ms, u32)>,
     /// Something that can let a detach go happened since they were last
     /// tried: one came, an op answered, a hold ended.
     detach_due: bool,
@@ -1261,6 +1288,7 @@ impl Engine {
             settle_due: None,
             reread: None,
             reread_tries: 0,
+            journal_due: None,
             detach_due: false,
             mining: Mining::new(),
             mine_queue: VecDeque::new(),
@@ -1772,21 +1800,6 @@ impl Engine {
         let wall = io.wall_ms();
         let mut durable = |text: &str| io.write_feeds(text);
         let answers = self.shared.keeper.release(hold, wall, &mut durable);
-        self.changes_made(io, answers);
-    }
-
-    /// The keeper's deferred changes, made: each answered to its caller
-    /// (none for a narrowing made again). An op that waited for a hold's
-    /// end (a manifest transaction that would revoke a held site's feed
-    /// grant), and a detach (D17), try again.
-    pub(super) fn changes_made(
-        &mut self,
-        io: &mut impl Io,
-        answers: Vec<(Ticket, Result<ChangeAnswer, ChangeError>)>,
-    ) {
-        // Only a test's change is answered through it.
-        #[cfg(not(feature = "testhooks"))]
-        let _ = io;
         for (ticket, result) in answers {
             match self.tickets.remove(&ticket) {
                 Some(Asker::Ask(id, ask_id)) => {
@@ -1799,8 +1812,6 @@ impl Engine {
                 None => {}
             }
         }
-        self.retry_ops();
-        self.detach_due |= !self.detaches.is_empty();
     }
 
     /// `test.swarm_feed_change` `id` (D11): a change to the feed store
@@ -1912,6 +1923,9 @@ impl Engine {
             self.reread = None;
             self.detach_due = true;
         }
+        if self.journal_due.is_some_and(|(due, _)| due <= now) {
+            self.replay_journal(io, now);
+        }
         self.watchdog(now);
         self.drive(io, now)
     }
@@ -1988,6 +2002,7 @@ impl Engine {
             .chain(self.retiring.values().copied())
             .chain(self.op_next_due())
             .chain(self.settle_due.map(|(due, _)| due))
+            .chain(self.journal_due.map(|(due, _)| due))
             .chain(self.reread)
             .chain(self.detach_backlog.then_some(0))
             .chain(self.mining.due())
@@ -2054,8 +2069,65 @@ impl Engine {
                 continue;
             }
             self.owe_settlement(now);
+            self.owe_replay(now);
             return Ok(());
         }
+    }
+
+    /// A site's manifest journal waits, with no replay planned: replayed
+    /// 1 s from now (D17), as the loop refuses the site's widening changes
+    /// until it is.
+    fn owe_replay(&mut self, now: Ms) {
+        if self.journal_due.is_none() && self.shared.journal.waits() {
+            self.journal_due = Some((now.saturating_add(store_ops::settle_after(1)), 1));
+        }
+    }
+
+    /// The waiting manifest journal replayed (D17); while that fails,
+    /// tried again after twice as long, at most a minute.
+    fn replay_journal(&mut self, io: &mut impl Io, now: Ms) {
+        let Some((_, tries)) = self.journal_due.take() else {
+            return;
+        };
+        let mut changed = Vec::new();
+        store_ops::replay_with(&mut self.shared, io, &mut changed);
+        for key in changed {
+            io.changed(key.as_str());
+        }
+        if !self.shared.journal.waits() {
+            self.shared.pay_owed();
+            return;
+        }
+        let tries = tries.saturating_add(1);
+        let wait = store_ops::settle_after(tries);
+        crate::log::warn(
+            "a Swarm manifest journal can't be replayed yet: its site's widening changes wait",
+            serde_json::json!({ "retry_ms": wait }),
+        );
+        self.journal_due = Some((now.saturating_add(wait), tries));
+    }
+
+    /// The owed feed-grant revokes of a user's disconnects a crash left
+    /// (D17), made as the thread starts: each a narrowing, which stands in
+    /// memory if its write fails, its file written later.
+    pub fn revoke_owed(&mut self, io: &mut impl Io) {
+        let wall = io.wall_ms();
+        for site in self.shared.owed.owed() {
+            let key = JsString::from(site.as_str());
+            if !self.shared.keeper.store().has_feed_grant(&key) {
+                continue;
+            }
+            let revoke = fc_swarm_provider::stores::feeds::FeedChange::RevokeFeedAccess {
+                key,
+                source: fc_swarm_provider::stores::feeds::Source::Manifest,
+            };
+            let mut durable = |text: &str| io.write_feeds(text);
+            let _ = self
+                .shared
+                .keeper
+                .apply_through(&revoke, wall, &mut durable);
+        }
+        self.shared.pay_owed();
     }
 
     /// A file a failed write left behind memory (the feed store's, the
@@ -2089,6 +2161,7 @@ impl Engine {
         if written {
             // A detach whose take-back waited for it goes on (D17).
             self.detach_due |= self.detaches.iter().any(|detach| detach.settling);
+            self.shared.pay_owed();
             return;
         }
         let tries = tries.saturating_add(1);

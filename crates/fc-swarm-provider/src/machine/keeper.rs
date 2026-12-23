@@ -10,23 +10,22 @@
 //! that ask until the vault answers, or the request ends (its cancel or
 //! deadline), the thread holds the key here ([`Keeper::hold`],
 //! [`Keeper::release`]). While a hold stands, the keeper defers exactly the
-//! changes the design lists, those that could change the re-check's answer:
+//! changes that could make the signed identity shared:
 //! - another site's identity taking the held publisher index: a set with an
 //!   explicit index ([`FeedChange::SetOriginEntry`], which the store's API
 //!   keeps for parity and no method calls today);
 //! - a change of the site's active identity: an activate, a set of the
-//!   site's own entry, or a create or ensure that activates;
-//! - a revoke of the site's feed grant.
+//!   site's own entry, or a create or ensure that activates.
 //!
-//! Every other change goes on, unless a change for its site already waits:
-//! each site's changes are made in the order they came, whatever their
-//! kind, so a feed grant that comes after a deferred revoke waits behind it
-//! rather than be undone by it. Deferred changes apply in their order once
-//! no hold blocks them; one whose write fails fails for its own caller, and
-//! the store stays as it was. A narrowing made through a hold (its wait ran
-//! out, or it makes a user's disconnect sure) is made at once, and made
-//! again, for no caller, after any change for its site that waits ahead of
-//! it, so that one doesn't undo it.
+//! A revoke of the site's feed grant is never deferred: it changes no
+//! identity or index, so SW-1's answer about sharing still holds, and the
+//! upload's guard, which reads the grant again, refuses the SOC the hold
+//! covers, as it refuses one signed just before a revoke. Every other
+//! change goes on. Deferred changes apply once no hold blocks them, each
+//! site's in their order; one whose write fails fails for its own caller,
+//! and the store stays as it was. A site has at most one deferred change
+//! of a user's: its next is refused while one waits ([`Keeper::waits`],
+//! design 0015, D17), so none is reordered.
 //!
 //! **Allocation never repeats an index** (deviation `index-allocation`,
 //! [`super::super::stores::feeds`]): a new publisher index is past every
@@ -59,11 +58,6 @@ pub struct HoldId(pub u64);
 /// A change's caller, the swarm thread's handle for whom to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Ticket(pub u64);
-
-/// The ticket of a change no caller waits for: a manifest's change made at
-/// once, or a narrowing made again after a change for its site that waited
-/// ahead of it.
-pub const NO_CALLER: Ticket = Ticket(u64::MAX);
 
 /// A change made.
 #[derive(Debug, Clone, PartialEq)]
@@ -124,9 +118,9 @@ pub struct Keeper {
     store: FeedStore,
     holds: Vec<Hold>,
     deferred: VecDeque<(Ticket, FeedChange)>,
-    /// The file is behind memory: a narrowing made through a hold whose
-    /// write failed stands in memory alone ([`Keeper::apply_through`]),
-    /// until a write succeeds.
+    /// The file is behind memory: a narrowing made sure of whose write
+    /// failed stands in memory alone ([`Keeper::apply_through`]), until a
+    /// write succeeds.
     behind: bool,
 }
 
@@ -155,29 +149,24 @@ impl Keeper {
         self.deferred.len()
     }
 
-    /// Whether `change` would wait: a standing hold defers it, or a change
-    /// for its site already waits, which it may not pass.
+    /// Whether a standing hold defers `change`.
     pub fn defers(&self, change: &FeedChange) -> bool {
-        self.blocked(change) || change.key().is_some_and(|key| self.waiting(key))
-    }
-
-    /// Whether a standing hold blocks `change`.
-    fn blocked(&self, change: &FeedChange) -> bool {
         self.holds
             .iter()
             .any(|hold| blocks(hold, change, &self.store))
     }
 
-    /// Whether a change for site `key` waits.
-    fn waiting(&self, key: &JsString) -> bool {
+    /// Whether a change for site `key` waits for a hold: the site is
+    /// unsettled, and takes no other change of a user's until it is made
+    /// (design 0015, D17).
+    pub fn waits(&self, key: &JsString) -> bool {
         self.deferred
             .iter()
             .any(|(_, change)| change.key() == Some(key))
     }
 
-    /// Makes `change` now, or defers it while a hold could see it or a
-    /// change for its site waits. `write` is the durable write of the
-    /// store's text.
+    /// Makes `change` now, or defers it while a hold could see it. `write`
+    /// is the durable write of the store's text.
     pub fn change(
         &mut self,
         ticket: Ticket,
@@ -194,75 +183,18 @@ impl Keeper {
 
     /// The deferred change under `ticket`, taken back: its wait for a hold
     /// has run out (design 0015, "SW-1 in the core"), and nothing of it is
-    /// made. `None` once it has applied. The changes behind it may go now
-    /// ([`Keeper::drain`]).
+    /// made. `None` once it has applied.
     pub fn take_deferred(&mut self, ticket: Ticket) -> Option<FeedChange> {
         let at = self.deferred.iter().position(|(t, _)| *t == ticket)?;
         self.deferred.remove(at).map(|(_, change)| change)
     }
 
-    /// The deferred change under `ticket`, a narrowing whose wait for a
-    /// hold has run out, made now through every hold
-    /// ([`Keeper::apply_through`]). Where a change for its site waits ahead
-    /// of it, it is made again in its place, for no caller, so that change
-    /// doesn't undo it; the changes for its site behind it stay behind it.
-    /// `None` once it has applied. The changes behind it may go now
-    /// ([`Keeper::drain`]).
-    pub fn take_through(
-        &mut self,
-        ticket: Ticket,
-        now_ms: u64,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
-    ) -> Option<Result<ChangeAnswer, ChangeError>> {
-        let at = self.deferred.iter().position(|(t, _)| *t == ticket)?;
-        let (_, change) = self.deferred.remove(at)?;
-        let ahead = change.key().is_some_and(|key| {
-            self.deferred
-                .iter()
-                .take(at)
-                .any(|(_, waiting)| waiting.key() == Some(key))
-        });
-        if ahead {
-            self.deferred.insert(at, (NO_CALLER, change.clone()));
-        }
-        Some(self.through(&change, now_ms, write))
-    }
-
-    /// `change`, a narrowing (a revoke of the feed grant), made now,
-    /// whatever hold stands: it makes a user's disconnect sure (design
-    /// 0015, D17), or a chrome's disconnect whose wait for a hold has run
-    /// out. The signature the hold covers was authorized before it, and may
-    /// finish; the upload's guard then reads the grant as it stands and
-    /// refuses the upload, as it refuses one signed just before a revoke.
-    /// Unlike any other change, a narrowing whose write fails stands in
-    /// memory all the same, so nothing reads the grant it took away, and
-    /// the file is behind until a write succeeds ([`Keeper::settle`]); the
-    /// write's error is answered. It comes after every change already
-    /// handed over: where a change for its site waits, it is made again
-    /// after the last of them, for no caller (once: the same narrowing made
-    /// again already last for its site isn't queued twice).
+    /// `change`, a narrowing (a revoke of the feed grant), made sure of
+    /// (design 0015, D17): unlike any other change, one whose write fails
+    /// stands in memory all the same, so nothing reads the grant it took
+    /// away, and the file is behind until a write succeeds
+    /// ([`Keeper::settle`]); the write's error is answered.
     pub fn apply_through(
-        &mut self,
-        change: &FeedChange,
-        now_ms: u64,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
-    ) -> Result<ChangeAnswer, ChangeError> {
-        if let Some(key) = change.key() {
-            let last = self
-                .deferred
-                .iter()
-                .rev()
-                .find(|(_, waiting)| waiting.key() == Some(key));
-            if last.is_some_and(|last| *last != (NO_CALLER, change.clone())) {
-                self.deferred.push_back((NO_CALLER, change.clone()));
-            }
-        }
-        self.through(change, now_ms, write)
-    }
-
-    /// `change` made now through every hold, standing in memory even if
-    /// its write fails.
-    fn through(
         &mut self,
         change: &FeedChange,
         now_ms: u64,
@@ -326,7 +258,10 @@ impl Keeper {
     }
 
     /// Ends hold `id` (the vault answered, or the request ended), then makes
-    /// the deferred changes no other hold blocks ([`Keeper::drain`]).
+    /// the deferred changes no hold blocks any more, each site's in their
+    /// order: one a hold still blocks keeps its place, with its site's after
+    /// it, and another site's changes go on past it. Answers each change
+    /// made, for its caller.
     pub fn release(
         &mut self,
         id: HoldId,
@@ -334,29 +269,21 @@ impl Keeper {
         write: &mut impl FnMut(&str) -> Result<(), JsString>,
     ) -> Vec<(Ticket, Result<ChangeAnswer, ChangeError>)> {
         self.holds.retain(|hold| hold.id != id);
-        self.drain(now_ms, write)
-    }
-
-    /// Makes the deferred changes no hold blocks, in their order: the first
-    /// one still blocked keeps its place and those after it. Answers each
-    /// change made, for its caller ([`NO_CALLER`] for a narrowing made
-    /// again).
-    pub fn drain(
-        &mut self,
-        now_ms: u64,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
-    ) -> Vec<(Ticket, Result<ChangeAnswer, ChangeError>)> {
         let mut answers = Vec::new();
-        while let Some((_, front)) = self.deferred.front() {
-            // The front waits behind no change for its site.
-            if self.blocked(front) {
-                break;
+        let mut kept = VecDeque::new();
+        let mut waiting: Vec<JsString> = Vec::new();
+        while let Some((ticket, change)) = self.deferred.pop_front() {
+            let behind = change.key().is_some_and(|key| waiting.contains(key));
+            if behind || self.defers(&change) {
+                if let Some(key) = change.key() {
+                    waiting.push(key.clone());
+                }
+                kept.push_back((ticket, change));
+                continue;
             }
-            let Some((ticket, change)) = self.deferred.pop_front() else {
-                break;
-            };
             answers.push((ticket, self.apply(&change, now_ms, write)));
         }
+        self.deferred = kept;
         answers
     }
 
@@ -382,8 +309,8 @@ impl Keeper {
     }
 }
 
-/// Whether `hold` defers `change`: the design's three kinds, and nothing
-/// else.
+/// Whether `hold` defers `change`: the identity changes that could make
+/// the signed identity shared, and nothing else.
 fn blocks(hold: &Hold, change: &FeedChange, store: &FeedStore) -> bool {
     let own = |key: &JsString| *key == hold.key;
     // `options.activate`, as the store reads it.
@@ -414,8 +341,10 @@ fn blocks(hold: &Hold, change: &FeedChange, store: &FeedStore) -> bool {
             own(key)
                 && (activate(options) == Some(JsValue::Bool(true)) || !store.has_identity_mode(key))
         }
-        FeedChange::RevokeFeedAccess { key, .. } => own(key),
-        FeedChange::AllocatePublisherKeyIndex
+        // A revoke narrows the grant the re-check read: the upload's guard
+        // refuses the SOC (module docs).
+        FeedChange::RevokeFeedAccess { .. }
+        | FeedChange::AllocatePublisherKeyIndex
         | FeedChange::GrantFeedAccess { .. }
         | FeedChange::SetFeed { .. }
         | FeedChange::UpdateFeedReference { .. } => false,
@@ -485,10 +414,6 @@ mod tests {
                 options: js(r#"{"activate":true}"#),
                 source: Source::User,
             },
-            FeedChange::RevokeFeedAccess {
-                key: a.clone(),
-                source: Source::User,
-            },
         ];
         for change in &deferred {
             assert!(k.defers(change), "{change:?}");
@@ -529,6 +454,11 @@ mod tests {
                 key: b.clone(),
                 source: Source::User,
             },
+            // The held site's revoke: the upload's guard refuses the SOC.
+            FeedChange::RevokeFeedAccess {
+                key: a.clone(),
+                source: Source::User,
+            },
             FeedChange::GrantFeedAccess {
                 key: a.clone(),
                 source: Source::User,
@@ -549,17 +479,18 @@ mod tests {
         let mut k = held_world();
         k.hold(HoldId(1), key("a"));
         k.hold(HoldId(2), key("a"));
-        let revoke = FeedChange::RevokeFeedAccess {
-            key: key("a"),
-            source: Source::User,
-        };
         let activate = FeedChange::ActivateIdentity {
             key: key("a"),
             identity_id: js(r#""bee-wallet""#),
             source: Source::User,
         };
-        assert_eq!(k.change(Ticket(1), revoke, NOW, &mut ok), Ran::Deferred);
-        assert_eq!(k.change(Ticket(2), activate, NOW, &mut ok), Ran::Deferred);
+        let take_index = FeedChange::SetOriginEntry {
+            key: key("b"),
+            data: js(r#"{"identityMode":"app-scoped","publisherKeyIndex":0}"#),
+        };
+        assert_eq!(k.change(Ticket(1), activate, NOW, &mut ok), Ran::Deferred);
+        assert_eq!(k.change(Ticket(2), take_index, NOW, &mut ok), Ran::Deferred);
+        assert!(k.waits(&key("a")) && k.waits(&key("b")));
         // Another change goes on meanwhile.
         let grant_b = FeedChange::GrantFeedAccess {
             key: key("b"),
@@ -571,11 +502,9 @@ mod tests {
         ));
         // One hold ends; the other still blocks both.
         assert!(k.release(HoldId(1), NOW, &mut ok).is_empty());
-        assert!(k.store().has_feed_grant(&key("a")));
         let answers = k.release(HoldId(2), NOW, &mut ok);
         let tickets: Vec<Ticket> = answers.iter().map(|(t, _)| *t).collect();
         assert_eq!(tickets, [Ticket(1), Ticket(2)]);
-        assert!(!k.store().has_feed_grant(&key("a")));
         assert_eq!(
             k.store()
                 .active_origin_identity(&key("a"))
@@ -583,116 +512,76 @@ mod tests {
             Some(js(r#""bee-wallet""#))
         );
         assert_eq!((k.holds(), k.deferred()), (0, 0));
+        assert!(!k.waits(&key("a")));
     }
 
-    /// Each site's changes are made in their order: a feed grant that comes
-    /// after a revoke the hold deferred waits behind it, though no hold
-    /// defers a grant, so the revoke can't undo it when the hold ends.
-    /// Another site's change goes on.
+    /// Codex's deferred revoke undoing a later grant: a revoke of a held
+    /// site's feed grant isn't deferred (the upload's guard refuses the SOC
+    /// the hold covers), so a grant after it is made after it, and the
+    /// hold's end makes nothing more.
     #[test]
-    fn a_change_waits_behind_its_sites_deferred_change() {
+    fn a_revoke_goes_on_through_a_hold_and_a_later_grant_stands() {
         let mut k = held_world();
         k.hold(HoldId(1), key("a"));
         let revoke = FeedChange::RevokeFeedAccess {
             key: key("a"),
             source: Source::User,
         };
-        let grant = FeedChange::GrantFeedAccess {
-            key: key("a"),
-            source: Source::User,
-        };
-        assert!(!k.defers(&grant), "no hold defers a grant");
-        assert_eq!(k.change(Ticket(1), revoke, NOW, &mut ok), Ran::Deferred);
-        assert!(k.defers(&grant), "it may not pass the revoke");
-        assert_eq!(k.change(Ticket(2), grant, NOW, &mut ok), Ran::Deferred);
-        let revoke_b = FeedChange::RevokeFeedAccess {
-            key: key("b"),
-            source: Source::User,
-        };
         assert!(matches!(
-            k.change(Ticket(3), revoke_b, NOW, &mut ok),
+            k.change(Ticket(1), revoke, NOW, &mut ok),
             Ran::Applied(Ok(_))
         ));
-        assert!(k.store().has_feed_grant(&key("a")));
-        let answers = k.release(HoldId(1), NOW, &mut ok);
-        let tickets: Vec<Ticket> = answers.iter().map(|(t, _)| *t).collect();
-        assert_eq!(tickets, [Ticket(1), Ticket(2)]);
-        assert!(
-            k.store().has_feed_grant(&key("a")),
-            "the later grant stands"
-        );
-        assert_eq!((k.holds(), k.deferred()), (0, 0));
-    }
-
-    /// A deferred revoke whose wait ran out is made through the hold; the
-    /// grant that came after it still comes after it, and goes at once, as
-    /// no hold blocks it. A narrowing made through the hold while a change
-    /// for its site waits ahead of it is made again after that change, for
-    /// no caller, so the older change can't undo it.
-    #[test]
-    fn a_narrowing_made_through_a_hold_keeps_its_place_among_its_sites_changes() {
-        let mut k = held_world();
-        k.hold(HoldId(1), key("a"));
-        let revoke = |source| FeedChange::RevokeFeedAccess {
-            key: key("a"),
-            source,
-        };
+        assert!(!k.store().has_feed_grant(&key("a")));
         let grant = FeedChange::GrantFeedAccess {
             key: key("a"),
             source: Source::User,
         };
-        assert_eq!(
-            k.change(Ticket(1), revoke(Source::User), NOW, &mut ok),
-            Ran::Deferred
-        );
-        assert_eq!(
-            k.change(Ticket(2), grant.clone(), NOW, &mut ok),
-            Ran::Deferred
-        );
         assert!(matches!(
-            k.take_through(Ticket(1), NOW, &mut ok),
-            Some(Ok(_))
+            k.change(Ticket(2), grant, NOW, &mut ok),
+            Ran::Applied(Ok(_))
         ));
-        assert!(!k.store().has_feed_grant(&key("a")));
-        let answers = k.drain(NOW, &mut ok);
-        assert_eq!(answers.len(), 1);
-        assert_eq!(answers[0].0, Ticket(2));
+        assert!(k.release(HoldId(1), NOW, &mut ok).is_empty());
         assert!(
             k.store().has_feed_grant(&key("a")),
             "the later grant stands"
         );
-        assert_eq!(k.deferred(), 0);
-        // The grant waits behind an activation the hold defers; a narrowing
-        // made through the hold now (a disconnect made sure of) comes after
-        // both.
-        let activate = FeedChange::ActivateIdentity {
-            key: key("a"),
+    }
+
+    /// A hold's end makes each site's deferred changes no hold blocks any
+    /// more, past another site's change a hold still blocks; a site's
+    /// changes keep their order behind one still blocked.
+    #[test]
+    fn a_release_goes_past_another_sites_blocked_change() {
+        let mut k = held_world();
+        k.hold(HoldId(1), key("a"));
+        k.hold(HoldId(2), key("b"));
+        let activate = |site: &str| FeedChange::ActivateIdentity {
+            key: key(site),
             identity_id: js(r#""bee-wallet""#),
             source: Source::User,
         };
-        assert_eq!(k.change(Ticket(3), activate, NOW, &mut ok), Ran::Deferred);
-        assert_eq!(k.change(Ticket(4), grant, NOW, &mut ok), Ran::Deferred);
-        assert!(
-            k.apply_through(&revoke(Source::Manifest), NOW, &mut ok)
-                .is_ok()
+        assert_eq!(
+            k.change(Ticket(1), activate("a"), NOW, &mut ok),
+            Ran::Deferred
         );
-        assert!(
-            k.apply_through(&revoke(Source::Manifest), NOW, &mut ok)
-                .is_ok()
+        assert_eq!(
+            k.change(Ticket(2), activate("b"), NOW, &mut ok),
+            Ran::Deferred
         );
-        assert!(!k.store().has_feed_grant(&key("a")));
-        assert_eq!(k.deferred(), 3, "made again once, after the grant");
-        let answers = k.release(HoldId(1), NOW, &mut ok);
+        let answers = k.release(HoldId(2), NOW, &mut ok);
         let tickets: Vec<Ticket> = answers.iter().map(|(t, _)| *t).collect();
-        assert_eq!(tickets, [Ticket(3), Ticket(4), NO_CALLER]);
-        assert!(!k.store().has_feed_grant(&key("a")), "the narrowing last");
+        assert_eq!(tickets, [Ticket(2)], "b's goes past a's, still held");
+        assert!(k.waits(&key("a")) && !k.waits(&key("b")));
+        let answers = k.release(HoldId(1), NOW, &mut ok);
+        assert_eq!(answers.len(), 1);
+        assert_eq!(k.deferred(), 0);
     }
 
-    /// A narrowing made through a hold stands in memory even when its write
-    /// fails, so nothing reads the grant it took away; the file is behind
-    /// until `settle` (or any later change) writes the store.
+    /// A narrowing made sure of stands in memory even when its write fails,
+    /// so nothing reads the grant it took away; the file is behind until
+    /// `settle` (or any later change) writes the store.
     #[test]
-    fn a_narrowing_through_a_hold_stands_in_memory_and_settles() {
+    fn a_narrowing_made_sure_of_stands_in_memory_and_settles() {
         let mut k = held_world();
         let mut fail = |_: &str| Err(JsString::from("disk full"));
         let revoke = FeedChange::RevokeFeedAccess {

@@ -54,7 +54,10 @@
 //! defers waits for the hold's end ([`super::Waiting::Change`]). A user's
 //! change of the active identity or of the feed grant lets go of what a
 //! permission manifest managed (`notifyManifestMutation`, the reference's
-//! `detachManagedLater`), once the change is made.
+//! `detachManagedLater`), once the change is made. While the site is
+//! unsettled (design 0015, D17: a change of it waits for a hold, or its
+//! manifest journal waits), a change that isn't a revoke is refused rather
+//! than ordered after what waits; a revoke is never refused.
 
 use fc_json::{JsString, JsValue};
 
@@ -66,9 +69,19 @@ use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Ran};
 use crate::site_keys::SiteKey;
 use crate::stores::feeds::{FeedChange, FeedStore, Owners, Source};
-use crate::stores::manifests::Projection;
 use crate::stores::{Thrown, spread};
 use crate::value::Value;
+
+/// What a user's change of a site's feed identity or grant reads while
+/// another change of the site waits for a signature (design 0015, D17):
+/// it is refused, to try again once that one is made.
+pub const SITE_WAITS: &str =
+    "Another change of this site's Swarm feed access waits for a signature; try again";
+
+/// What it reads while the site's manifest journal waits to be written and
+/// can't be yet (design 0015, D17).
+pub const JOURNAL_WAITS: &str =
+    "This site's last Swarm permission change waits to be written; try again";
 
 /// `FEED_GRANT_REFUSED`: the chrome's feed grant, refused for every site.
 pub const FEED_GRANT_REFUSED: &str = "Swarm feed access is granted only from its own prompt";
@@ -515,6 +528,9 @@ impl Run {
             });
         }
         if let Some(change) = self.op.change() {
+            if let Some(refused) = unsettled(&change, stores) {
+                return Step::Done(Outcome::Thrown(refused));
+            }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
             return match stores
@@ -529,16 +545,6 @@ impl Run {
             };
         }
         self.owners(cx, stores)
-    }
-
-    /// What it waits for: a hold's end doesn't move it (its change, if
-    /// deferred, comes back through [`Run::changed`]).
-    pub(crate) fn waiting(&self) -> Step {
-        match self.phase {
-            Phase::Start => Step::Ended,
-            Phase::Change => Step::Wait(Waiting::Change),
-            Phase::Owners { .. } => Step::Wait(Waiting::Answers),
-        }
     }
 
     pub(crate) fn changed(
@@ -564,14 +570,13 @@ impl Run {
             Ok(answer) => answer,
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
+        // The user's revoke, noted as it stands, before the detach replays
+        // a journal decided before it, which then makes its narrowings
+        // alone (design 0015, D17).
+        if let (true, Some(key)) = (self.narrows(), self.op.key()) {
+            stores.grants.narrowing(key);
+        }
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
-            // The user's feed grant, as it stands, noted before the detach
-            // replays a journal decided before it, which then leaves it
-            // (design 0015, D17).
-            if projection == Projection::FeedGrant {
-                let granted = stores.keeper.store().has_feed_grant(key);
-                stores.grants.wrote(key, projection, granted);
-            }
             super::manifest::detach(stores, key, projection);
         }
         match &self.op {
@@ -754,4 +759,25 @@ impl Owners for Recorded {
         self.note(OwnerKey::Accounts);
         Ok(Vec::new())
     }
+}
+
+/// Why a user's `change` of a site's feed identity or grant is refused,
+/// if it is (design 0015, D17): another change of the site waits for a
+/// signature (`busy`), or its manifest journal waits and can't be replayed
+/// now (`storage`; it is replayed first when it can). A revoke only takes
+/// access away, and is never refused.
+fn unsettled(change: &FeedChange, stores: &mut Stores<'_>) -> Option<Thrown> {
+    if matches!(change, FeedChange::RevokeFeedAccess { .. }) {
+        return None;
+    }
+    let key = change.key()?.clone();
+    if stores.keeper.waits(&key) {
+        return Some(Thrown::coded(SITE_WAITS, "busy"));
+    }
+    if stores.grants.unsettled(&key)
+        && !(super::manifest::recover(stores) && !stores.grants.unsettled(&key))
+    {
+        return Some(Thrown::coded(JOURNAL_WAITS, "storage"));
+    }
+    None
 }
