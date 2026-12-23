@@ -78,14 +78,17 @@ pub(crate) fn myotis_trust(block: JsValue, system: &str) -> JsValue {
 }
 
 /// A lookup's failure as its method's error: ethers' own message for a name
-/// `dnsEncode(name, 255)` refuses, which the reference keeps, and for
-/// anything else the verifier's class.
+/// `dnsEncode(name, 255)` refuses, which the reference keeps, a revert that
+/// Myotis proves, and for anything else the verifier's class.
 fn lookup_error(error: &CallError) -> Thrown {
     match error {
         CallError::Invalid(message) if message.starts_with("label ") => {
             Thrown::new(message.clone())
         }
         CallError::Verifier(_) => Thrown::new(error.short_message()),
+        CallError::Rpc(RpcError::CallException {
+            data: Some(revert), ..
+        }) => verifier_error(&Verified::Revert(revert.clone())),
         _ => Thrown::new("verified call failed: error"),
     }
 }
@@ -106,18 +109,17 @@ pub(crate) fn myotis_epoch(ctx: &Ctx) -> (bool, u64) {
 
 /// Runs one of a lookup's Myotis reads in what is left of the time Myotis
 /// may take in the lookup (`myotis_timeout_ms`). Once that is gone, each
-/// further read fails at once, and the order goes on.
+/// further read fails at once, and the order goes on. A read without a limit
+/// counts too: main can set one before the next.
 async fn in_time<T>(ctx: &Ctx, read: impl Future<Output = Result<T, Thrown>>) -> Result<T, Thrown> {
-    let Some(limit) = ctx.state.borrow().config.myotis_timeout_ms else {
-        return read.await;
-    };
+    let limit = ctx.state.borrow().config.myotis_timeout_ms;
     let session = ctx.session.get();
     let spent = ctx.myotis_spent.borrow().get(&session).copied();
-    let left = limit.saturating_sub(spent.unwrap_or(0));
     let started = ctx.rt.now();
-    let outcome = match left {
-        0 => None,
-        left => match race(read, ctx.rt.sleep(left)).await {
+    let outcome = match limit.map(|limit| limit.saturating_sub(spent.unwrap_or(0))) {
+        None => Some(read.await),
+        Some(0) => None,
+        Some(left) => match race(read, ctx.rt.sleep(left)).await {
             Either::Left(outcome) => Some(outcome),
             Either::Right(()) => None,
         },

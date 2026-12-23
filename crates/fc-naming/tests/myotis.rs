@@ -11,6 +11,7 @@ use fc_naming::session::exec::{Effect, Fired, Ms};
 use fc_naming::session::machine::Machine;
 use fc_naming::session::random::Mulberry32;
 use fc_naming::session::rpc;
+use fc_naming::ur;
 
 mod universal;
 use universal::Asked;
@@ -90,10 +91,10 @@ fn asked(request: &Request) -> Asked {
 const GATEWAY: &str = "https://gateway.example/{sender}/{data}.json";
 
 /// Ten gateway rounds, as a leg has (deviation `verified-lookup`), and no
-/// eleventh.
+/// eleventh. What the tenth's callback proves is read like any other's.
 #[test]
 fn a_lookup_takes_ten_gateway_rounds() {
-    let lookup = |rounds: usize| {
+    let lookup = |rounds: usize, last: Option<Vec<u8>>| {
         let mut machine = machine(config());
         let caller = machine.resolve_address("vitalik.eth", 1.0);
         let (mut calls, mut fetches) = (0, 0);
@@ -111,7 +112,8 @@ fn a_lookup_takes_ten_gateway_rounds() {
                     if calls <= rounds {
                         revert(universal::offchain_lookup(GATEWAY, [0xc0; 4], b"extra"))
                     } else {
-                        result(&universal::address_record(60, &[0xab; 20]))
+                        let found = || result(&universal::address_record(60, &[0xab; 20]));
+                        last.clone().map_or_else(found, revert)
                     }
                 }
             };
@@ -119,16 +121,121 @@ fn a_lookup_takes_ten_gateway_rounds() {
         });
         (calls, fetches, outcome)
     };
-    let (calls, fetches, outcome) = lookup(10);
+    let (calls, fetches, outcome) = lookup(10, None);
     assert_eq!((calls, fetches), (11, 10));
     let found = outcome.expect("a result");
     assert_eq!(found.get("success"), Some(&JsValue::Bool(true)));
-    let (calls, fetches, outcome) = lookup(11);
+    let (calls, fetches, outcome) = lookup(11, None);
     assert_eq!((calls, fetches), (11, 10));
     assert_eq!(
         outcome.expect_err("over the limit").message,
         "verified call failed: error"
     );
+    for rounds in [9, 10] {
+        let (calls, fetches, outcome) = lookup(rounds, Some(universal::no_resolver("vitalik.eth")));
+        assert_eq!((calls, fetches), (rounds + 1, rounds));
+        let none = outcome.expect("a result");
+        assert_eq!(none.get("success"), Some(&JsValue::Bool(false)));
+        let reason = none.get("reason").and_then(JsValue::as_str);
+        assert_eq!(reason, Some("NO_ADDRESS"));
+        let (_, _, outcome) = lookup(rounds, Some(vec![0x12, 0x34, 0x56, 0x78]));
+        assert_eq!(outcome.expect_err("a revert").message, "execution reverted");
+    }
+}
+
+/// An `OffchainLookup` is read as a leg reads it (deviation
+/// `verified-lookup`): these two, which ethers' own CCIP-Read refuses, ask
+/// their gateway and are called back.
+#[test]
+fn an_offchain_lookup_is_read_as_a_leg_reads_it() {
+    let text = include_str!("../../../vectors/naming.json");
+    let mut vectors = serde_json::Deserializer::from_str(text);
+    vectors.disable_recursion_limit();
+    let vectors: serde_json::Value = serde::Deserialize::deserialize(&mut vectors).unwrap();
+    let cases = vectors["offchain_lookup"].as_array().unwrap();
+    for id in ["callback-padding", "bad-later-url"] {
+        let case = cases.iter().find(|c| c["id"] == id).unwrap();
+        assert_eq!(case["builtin"]["error"], "OFFCHAIN_FAULT", "{id}");
+        let asks = rpc::hex_string(case["data"].as_str().unwrap()).unwrap();
+        // Its first gateway answers, or none that can be read does.
+        for answers in [true, false] {
+            let mut machine = machine(config());
+            let caller = machine.resolve_address("vitalik.eth", 1.0);
+            let (mut calls, mut fetches) = (0, 0);
+            let (_, outcome) = run(&mut machine, caller, |request| {
+                let answer = match request {
+                    Request::Gateway { url, .. } => {
+                        fetches += 1;
+                        assert!(url.starts_with("https://gw.example/"), "{id}: {url}");
+                        let status = if answers { 200 } else { 500 };
+                        let body = br#"{"data":"0x02"}"#.to_vec();
+                        Answer::Gateway { status, body }
+                    }
+                    _ => {
+                        calls += 1;
+                        match calls {
+                            1 => revert(asks.clone()),
+                            _ => result(&universal::address_record(60, &[0xab; 20])),
+                        }
+                    }
+                };
+                Some((0, answer))
+            });
+            assert_eq!((calls, fetches), (1 + usize::from(answers), 1), "{id}");
+            let outcome = outcome.map(|found| found.get("success") == Some(&JsValue::Bool(true)));
+            let want = match answers {
+                true => Ok(true),
+                false => Err("verified call failed: error".to_owned()),
+            };
+            assert_eq!(outcome.map_err(|e| e.message), want, "{id}");
+        }
+    }
+}
+
+/// A revert of the resolver's own, on every kind of lookup and in a callback:
+/// where the order ends on it, it is one (as the reference's adapter threw
+/// it), not a failure to prove.
+#[test]
+fn a_lookup_that_reverts_says_so() {
+    // `ResolverError(bytes)` with an error of the resolver's.
+    let error = [
+        &ur::RESOLVER_ERROR[..],
+        &abi::encode(&[Token::Dynamic(&[0x12, 0x34, 0x56, 0x78])]),
+    ]
+    .concat();
+    let lookups: [fn(&mut Machine) -> u64; 4] = [
+        |m| m.resolve_content("vitalik.eth"),
+        |m| m.resolve_address("vitalik.eth", 1.0),
+        |m| m.resolve_address("vitalik.eth", 100.0),
+        |m| m.resolve_reverse("0xabababababababababababababababababababab", 1.0),
+    ];
+    for (kind, lookup) in lookups.into_iter().enumerate() {
+        for in_callback in [false, true] {
+            let mut machine = machine(config());
+            let caller = lookup(&mut machine);
+            let mut calls = 0;
+            let (_, outcome) = run(&mut machine, caller, |request| {
+                let answer = match request {
+                    Request::Gateway { .. } => Answer::Gateway {
+                        status: 200,
+                        body: br#"{"data":"0x02"}"#.to_vec(),
+                    },
+                    _ => {
+                        calls += 1;
+                        if in_callback && calls == 1 {
+                            revert(universal::offchain_lookup(GATEWAY, [0xc0; 4], b"extra"))
+                        } else {
+                            revert(error.clone())
+                        }
+                    }
+                };
+                Some((0, answer))
+            });
+            assert_eq!(calls, 1 + usize::from(in_callback), "{kind}");
+            let message = outcome.expect_err("a revert").message;
+            assert_eq!(message, "execution reverted", "{kind}");
+        }
+    }
 }
 
 /// A NameNFT call that Myotis proves reverted says so (deviation
@@ -178,6 +285,46 @@ fn the_time_limit_holds_for_the_whole_lookup() {
     // An address's names: the ENS reverse, then WNS and GNS.
     assert_eq!(lookup(None, true), (3, 9000, Ok(())));
     assert_eq!(lookup(Some(5000), true), (2, 5000, timeout()));
+}
+
+/// A limit that main sets while a lookup runs counts what Myotis took in it
+/// before, too.
+#[test]
+fn a_limit_set_later_counts_the_time_already_taken() {
+    let mut machine = machine(config());
+    let caller = machine.resolve_address("vitalik.eth", 100.0);
+    let mut calls = 0;
+    // The first read, without a limit.
+    machine.poll();
+    let first: Vec<_> = machine.take_effects().into_iter().collect();
+    let [emitted] = first.as_slice() else {
+        panic!("one call: {first:?}");
+    };
+    let Effect::Request { id, request, .. } = &emitted.effect else {
+        panic!("not a request: {emitted:?}");
+    };
+    assert!(matches!(asked(request), Asked::Addr(_, coin) if coin != 60));
+    machine.schedule(3000, 0);
+    let mut limited = config();
+    limited.myotis_timeout_ms = Some(5000);
+    machine.configure(limited, false);
+    while machine.fire_next(Ms::MAX) != Some(Fired::External(0)) {}
+    let Asked::Addr(_, coin) = asked(request) else {
+        panic!("not an address");
+    };
+    machine.complete(*id, result(&universal::address_record(coin, &[])));
+    let (at, outcome) = run(&mut machine, caller, |request| {
+        calls += 1;
+        let Asked::Addr(_, coin) = asked(request) else {
+            panic!("not an address");
+        };
+        Some((3000, result(&universal::address_record(coin, &[]))))
+    });
+    assert_eq!((calls, at), (1, 5000));
+    assert_eq!(
+        outcome.expect_err("past the limit").message,
+        "verified call failed: timeout"
+    );
 }
 
 /// Once Myotis has used its time up, the next method answers the lookup's

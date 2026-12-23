@@ -384,8 +384,11 @@ impl Source<'_> {
     }
 }
 
-/// `callUniversalResolver`: the first call, then up to 10 CCIP-Read rounds,
-/// all through one `source`. `Ok` is the raw answer once ethers'
+/// The gateway rounds one lookup may take.
+const CCIP_ROUNDS: usize = 10;
+
+/// `callUniversalResolver`: the first call, then up to [`CCIP_ROUNDS`]
+/// CCIP-Read rounds, all through one `source`. `Ok` is the raw answer once ethers'
 /// whole-result decode accepted it; field errors stay with the caller.
 pub(crate) async fn ur_call(
     ctx: &Ctx,
@@ -412,13 +415,20 @@ pub(crate) async fn ur_call(
         }
         Err(e) => (e, ur::UNIVERSAL_RESOLVER, call),
     };
-    for _round in 0..10 {
+    let mut rounds = 0;
+    loop {
         let Some(revert) = error.revert_source() else {
             return Err(fail(error, to, &data));
         };
         if !revert.to_ascii_lowercase().starts_with("0x556f1830") {
             return Err(fail(error, to, &data));
         }
+        // Only a lookup that asks for one more: the last round's own revert
+        // is read like any other's (deviation `verified-lookup`).
+        if rounds == CCIP_ROUNDS {
+            return Err(fail(CallError::RecursionLimit, to, &data));
+        }
+        rounds += 1;
         // `abi.decode(…, '0x' + data.slice(10))`, with ethers' messages.
         let lookup = match rpc::hex_string(&revert) {
             Some(bytes) => {
@@ -463,7 +473,6 @@ pub(crate) async fn ur_call(
             Err(e) => (error, to, data) = (e, lookup.sender, callback),
         }
     }
-    Err(fail(CallError::RecursionLimit, to, &data))
 }
 
 pub(crate) const CCIP_TIMEOUT_MS: Ms = 15_000;

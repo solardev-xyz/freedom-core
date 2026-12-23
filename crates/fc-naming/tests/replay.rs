@@ -476,6 +476,8 @@ impl Driver {
             "prefetch" => Answer::Done,
             "verified-op" => Answer::Verified(if let Some(result) = answer.get("result") {
                 Verified::Result(result.clone())
+            } else if let Some(revert) = answer.get("revert") {
+                proven_revert(revert)
             } else {
                 Verified::Failure(str_of(answer.get("failure")).to_owned())
             }),
@@ -485,10 +487,7 @@ impl Driver {
             "verified" => Answer::Verified(if let Some(data) = answer.get("data") {
                 Verified::Result(JsValue::Object(vec![("resultHex".into(), data.clone())]))
             } else if let Some(revert) = answer.get("revert") {
-                match fc_naming::session::rpc::hex_string(str_of(Some(revert))) {
-                    Some(revert) => Verified::Revert(revert),
-                    None => Verified::Failure("invalid_argument".into()),
-                }
+                proven_revert(revert)
             } else {
                 Verified::Failure("error".into())
             }),
@@ -498,8 +497,18 @@ impl Driver {
     }
 
     fn match_exchange(&self, request: &Request, at: u64) -> Option<usize> {
+        // Inside a record operation, one after the other.
+        let next = |exchange: &Exchange| {
+            let within = exchange.entry.get("within");
+            within.is_none()
+                || self
+                    .exchanges
+                    .iter()
+                    .find(|e| !e.used && e.entry.get("within") == within)
+                    .is_some_and(|first| std::ptr::eq(first, exchange))
+        };
         self.exchanges.iter().position(|exchange| {
-            if exchange.used {
+            if exchange.used || !next(exchange) {
                 return false;
             }
             let e = &exchange.entry;
@@ -546,6 +555,15 @@ impl Driver {
     }
 }
 
+/// A revert as main sends it: its bytes, or `invalid_argument` where it has
+/// no byte form.
+fn proven_revert(revert: &JsValue) -> Verified {
+    match fc_naming::session::rpc::hex_string(str_of(Some(revert))) {
+        Some(revert) => Verified::Revert(revert),
+        None => Verified::Failure("invalid_argument".into()),
+    }
+}
+
 /// A Myotis call against a recorded one: an operation of its own (a
 /// NameNFT call), or one of the calls inside a record operation.
 fn verified_matches(op: &VerifiedOp, e: &JsValue) -> bool {
@@ -554,7 +572,11 @@ fn verified_matches(op: &VerifiedOp, e: &JsValue) -> bool {
     let call = match str_of(e.get("kind")) {
         "verified-op" if str_of(e.get("op")) == "call" => params,
         "verified" => match params.and_then(JsValue::as_array) {
-            Some([call, block]) if block.as_str() == Some("latest") => Some(call),
+            Some([call, block])
+                if block.as_str() == Some("latest") && str_of(e.get("method")) == "eth_call" =>
+            {
+                Some(call)
+            }
             _ => None,
         },
         _ => None,
@@ -571,7 +593,9 @@ fn verified_matches(op: &VerifiedOp, e: &JsValue) -> bool {
 /// through Myotis as one operation, which the vectors keep beside what
 /// happened inside it: its calls and its gateway requests. The core makes
 /// those itself (design 0004, Verified operations), so they stand in for the
-/// operation. A NameNFT call was one call in the reference too.
+/// operation. A NameNFT call was one call in the reference too. The
+/// reference's main reported its revert as a failure; the revert is in the
+/// call inside it.
 fn main_sees(io: &[JsValue]) -> Vec<JsValue> {
     let record =
         |e: &JsValue| str_of(e.get("kind")) == "verified-op" && str_of(e.get("op")) == "record";
@@ -591,8 +615,46 @@ fn main_sees(io: &[JsValue]) -> Vec<JsValue> {
                 "rpc" | "gateway" | "prefetch" | "verified-op" | "verified" | "tezos"
             )
         })
-        .cloned()
+        .map(|e| match str_of(e.get("kind")) {
+            "verified-op" => with_its_revert(e, io),
+            _ => e.clone(),
+        })
         .collect()
+}
+
+/// A NameNFT call, answered with the revert its one raw call recorded.
+#[allow(clippy::panic, clippy::unwrap_used)]
+fn with_its_revert(op: &JsValue, io: &[JsValue]) -> JsValue {
+    let inside: Vec<&JsValue> = io
+        .iter()
+        .filter(|e| e.get("within").is_some() && e.get("within") == op.get("id"))
+        .collect();
+    let [raw] = inside.as_slice() else {
+        panic!("a NameNFT call is one raw call: {}", op.stringify());
+    };
+    for key in ["host", "t", "end", "outcome"] {
+        assert_eq!(raw.get(key), op.get(key), "{key} of {}", op.stringify());
+    }
+    let call = raw.get("params").and_then(JsValue::as_array).unwrap();
+    assert_eq!(call.first(), op.get("params"), "{}", op.stringify());
+    let Some(revert) = raw.get("answer").and_then(|a| a.get("revert")) else {
+        return op.clone();
+    };
+    let answer = op.get("answer").and_then(|a| a.get("failure"));
+    assert_eq!(answer.and_then(JsValue::as_str), Some("error"));
+    let JsValue::Object(members) = op else {
+        panic!("not an entry: {}", op.stringify());
+    };
+    let with = members.iter().map(|(key, value)| {
+        let revert = || JsValue::Object(vec![("revert".into(), revert.clone())]);
+        let value = if key == "answer" {
+            revert()
+        } else {
+            value.clone()
+        };
+        (key.clone(), value)
+    });
+    JsValue::Object(with.collect())
 }
 
 fn replay(scenario: &JsValue) -> Result<Vec<String>, String> {
