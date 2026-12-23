@@ -14,7 +14,8 @@
   - Whatever would end `serve` ends the engine alone, and the app is told why. It opens a new engine, which starts locked.
   - A job past its commit point can outlive its engine, where on desktop it dies with the process. It keeps the profile's gate until it is done, so two engines never write one profile.
 - **What it costs:** the engine shares its address space with the app's other code. See [Threat model](#threat-model).
-- **`host.lifecycle`** tells the core that the app went to the background or came back. The core locks after 5 minutes away, the app's rule today.
+- **`host.lifecycle`** will tell the core that the app went to the background or came back. The core locks after 5 minutes away, the app's rule today.
+- **In steps:** the library comes first ([Steps](#steps)). What the text says of iOS builds, of `host.lifecycle` and of the Swift side holds once their steps are in.
 
 ## Goals and non-goals
 
@@ -34,7 +35,7 @@
 
 **What gets weaker than on desktop.** There, the vault's process parses only main's frames and is confined (0017), and the nodes run as processes of their own (0007, 0008). On a phone everything native is one process: the app, the engine, Ant, freedom-ipfs, libradicle, Myotis and Colibri. A memory-safety bug in any of them can read the unlocked seed, and no confinement separates them.
 
-That is no worse than today's app, which keeps the unlocked seed in the same process, as Swift `Data`. It gets better in one way: the seed has one owner that wipes it, and nothing hands key bytes to Swift.
+That is no worse than today's app, which keeps the unlocked seed in the same process, as Swift `Data`. It gets better in one way: the seed has one owner that wipes it. No method gives out a key but the exports and a new wallet's phrase, which the screen shows. How the Swift side passes those on without keeping them is that side's design.
 
 **What stands in for the desktop's measures:**
 
@@ -45,7 +46,15 @@ That is no worse than today's app, which keeps the unlocked seed in the same pro
 | Web content in Electron's renderer processes | WebKit's content processes |
 | Main's death ends the core (`--parent-pid`, EOF) | One process: both end together |
 
-**Panics.** An app must be built with `panic = "unwind"`, Cargo's default. With `abort`, a panic in the engine would end the app. The panic hook is process-wide, so the engine sets none.
+**Panics.** An app must be built with `panic = "unwind"`, Cargo's default. With `abort`, a panic in the engine would end the app. The panic hook is process-wide, so the engine sets none. What a panic does depends on its thread:
+
+| Thread | What a panic does |
+|---|---|
+| The event loop | ends the engine (`Internal`). The state it held is dropped: the vault is wiped, its jobs that haven't committed are revoked, calls waiting for the app fail, and the writer ends |
+| The reader, the writer, the vault and Bee workers, `naming`, `chain`, `dweb`, the hashing pool, the swarm thread, the start-up recovery | reaches the loop as a dead thread, which ends the engine the same way (`Internal`) |
+| The mining lane | the swarm engine's own watchdog replaces it |
+| The secrets drain, the permission fix | nothing now: the next start does their work again |
+| The app's own call | in `frame`, as the writer's; in `log`, no further line; in `ended`, nothing |
 
 ## The library
 
@@ -65,20 +74,26 @@ That is no worse than today's app, which keeps the unlocked seed in the same pro
 pub trait App: Send + Sync + 'static {
     fn frame(&self, kind: u8, payload: &[u8]); // one frame, in order
     fn log(&self, line: &str);                 // one JSON log line
-    fn ended(&self, end: End);                 // the last call but for a frame still running
+    fn ended(&self, end: End);                 // the last call
 }
 Engine::open(Profile, Arc<dyn App>) -> Result<Engine, OpenError>
 Engine::send(&self, kind: u8, payload: &[u8]) -> Result<(), SendError>
+Engine::stop(&self)
 Engine::close(self) -> Option<End>
 ```
 
 - **`Profile`** carries `serve`'s arguments: the identity directory, the lock directory, the Freedom root, and the Bee and Radicle directories, each absolute and normalized (0017, C1). `--user-data-dir` isn't there: it is for the desktop's old receipts and publish history.
+  - **The gate is a file in the lock directory, named after the identity directory.** Two users of one profile that name different lock directories, or give one identity directory other stores, are not kept apart. So an app has one place that makes its `Profile`, always the same.
 - **`open` returns at once.** What `serve` finds out at its start (a gate held elsewhere, unusable storage) comes through `ended`.
 - **Frames keep 0001's rules:** the kinds, the 1 MiB limit, fragments, streams and credit. The engine's own reader decodes what `send` queued, so a frame main may not send ends the engine in an app too.
-- **`send` waits** once a mebibyte is queued and unread, as a write to a full pipe does. So it is never called on the thread that draws the screen.
-- **`frame` copies and returns.** While it runs, the engine writes nothing. One that doesn't return for 30 s counts as a main that stopped reading, and ends the engine.
-- **`close`** is main's shutdown: the end of the input, then at most 2 s for committed work and 2 s for frames already made. Dropping the handle does the same without waiting.
-- **The log** goes to the app line by line. A process has one log, so a new engine's replaces the last one's.
+- **`send` waits** once a mebibyte is queued and unread, as a write to a full pipe does. So it is never called on the thread that draws the screen, nor in one of the engine's calls.
+- **A call to the app copies and returns.** It never waits for another thread that may be using the engine. While `frame` runs, the engine writes nothing. Where replies have waited 30 s for it, the engine takes the app for a main that stopped reading, and ends once the call returns.
+
+  *Not promised:* an end while a call never returns. A thread can't be killed, and an `ended` beside a running call would free what that call uses.
+- **`ended` is the last call.** It comes once every other call has returned, and none begins after it. So the app frees what its calls use in it, or after it. The profile is another matter: a job past its commit point may still hold the gate ([One writer](#one-writer)).
+- **`stop`** is main closing stdin: it returns at once, lets a waiting `send` go, and can be asked for from any thread, in a call too. What was sent before is still read. Dropping the handle does the same.
+- **`close`** is `stop` and a wait for `ended`. The engine takes at most 2 s for committed work and 2 s for frames already made. Before that it finishes its start, which waits up to 5 s for a gate held elsewhere, and what was sent. In one of the engine's calls `close` doesn't wait, since the engine waits for that call.
+- **The log** goes to the app line by line. A process has one log, so a new engine's replaces the last one's, and a job that outlives its engine logs to the next one's.
 - **`core.hello`'s `confinement` is `null`,** which says that nothing was confined.
 
 ### How an engine ends
@@ -100,13 +115,14 @@ On desktop the gate lives as long as the process, and the process's end stops ev
 - **The gate is shared** (`gate::Held`, an `Arc<Gate>`). Every thread that writes the profile's files holds a share until it has returned and everything it captured is dropped: the vault worker, the Bee worker, the secrets drain, the start-up recovery, the permission fix and the swarm thread. The event loop holds one too.
 - **The threads that hold none write no file:** the reader, the writer, the log, `naming`, `chain`, `dweb` and the hashing and mining pools.
 - **`flock` belongs to the open file,** not to the process. So a new engine in the same process is kept out as another process is. It waits its 5 s, then ends with `LockHeld`.
-- **A job that hadn't committed is revoked** at the end, as at `core.shutdown`, so it writes nothing.
+- **A job that hadn't committed is revoked** at the end, however the engine ends, so it writes nothing: the vault worker's, and the Bee worker's, which no lock revokes. On desktop the process's end stopped the latter; here its thread runs on.
+- **A Bee hand-off that had claimed its answer** leaves its file when nothing takes the answer. The [sweep](0013-profiles.md#at-each-ant-start) removes it as it removes another run's.
 
 **One engine at a time** in a process: a second `open` is refused at once (`OpenError::Running`). They would share the log and, for one profile, the gate.
 
 ## In memory
 
-- `send` copies the payload once, into a buffer that is wiped when the reader has taken it. The app wipes its own copy.
+- `send` copies the payload once, when there is room for it, into a buffer that is wiped when the reader has taken it. What an ended engine never read is wiped at its end. The app wipes its own copy.
 - What the engine sends is gathered into one buffer per frame, made at its full size so that growing leaves no copy behind, and wiped once `frame` returns.
 - No kernel pipe carries the frames any more, so none holds a secret.
 
@@ -134,12 +150,15 @@ iOS stops the app's threads soon after it leaves the screen, and lets them run o
 ## Tests
 
 - **`tests/embed.rs`,** the real engine on the test's own threads:
-  - create a wallet, close, open again: locked, and the same wallet after unlock;
-  - the engine and the program take turns on one profile, and each is refused while the other holds it;
+  - import a wallet, close, open again: locked, and the same wallet after unlock;
+  - the engine and the program take turns on one profile, with a wallet the engine made, and each is refused while the other holds it;
+  - a committed job held past its engine's end: the next engine and the program are refused, and then find what it wrote;
+  - a panic of the loop with a job at work: nothing is written, every thread lets go of the app, and the next engine works. The same for a thread that doesn't start;
   - each frame that breaks the protocol ends the engine and nothing else;
   - closing while a password is being checked, at several points: the next engine waits for the gate and works;
-  - one engine per process; dropped, closed and shut down; the app's limits and files left alone; no secret in the log; requests from four threads.
-- **Unit tests** of the frames in memory: any split of the output gives whole frames, a frame is never moved while it grows, `send` waits and is let go.
+  - closed in each of its own calls, and opened again in `ended`; a `send` stuck on a full queue let go by `stop`;
+  - one engine per process, however often another is tried; dropped, closed and shut down; the app's limits and files left alone; no secret in the log; requests from four threads; a reply in fragments, and the credit for the next.
+- **Unit tests** of the frames in memory: any split of the output gives whole frames, a frame is never moved while it grows, `send` waits and is let go, nothing unread stays; and of the calls: `ended` waits for the others and is the last.
 - **Everything else unchanged:** the process tests still run the program over pipes.
 
 ## Amendments

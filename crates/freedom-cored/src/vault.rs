@@ -1149,6 +1149,18 @@ fn params<'a, T: Deserialize<'a>>(raw: Option<&'a str>) -> Result<T, ErrorBody> 
         .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
 }
 
+/// Whatever ends the loop, no job of its goes on to a commit: [`Vault::shutdown`]
+/// has revoked them where it ran, but a panic drops the vault without it, and
+/// in an app its threads run on.
+impl Drop for Vault {
+    fn drop(&mut self) {
+        let bee = self.bee_jobs.values().map(|r| &r.control);
+        for control in bee.chain(self.running.as_ref().map(|r| &r.control)) {
+            control.abandon();
+        }
+    }
+}
+
 impl Vault {
     pub fn new(dir: PathBuf, lock_dir: PathBuf, auto_lock_ms: u64) -> Self {
         Vault {
@@ -2579,11 +2591,18 @@ impl Vault {
     }
 
     /// Locks for shutdown: wipes everything and revokes all work that
-    /// hasn't committed, with a reply. Committed work may still be running
+    /// hasn't committed, with a reply: the Bee thread's too, which a lock
+    /// leaves alone. Committed work may still be running
     /// ([`Vault::committing`]); the loop waits for its reply.
     pub fn shutdown(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
         self.lock_now(LockReason::Shutdown, &mut out);
+        for (id, running) in &mut self.bee_jobs {
+            if !running.answered && running.control.abandon() {
+                running.answered = true;
+                out.push(Out::Send(error_payload(*id, &cancelled())));
+            }
+        }
         out
     }
 
@@ -2604,6 +2623,10 @@ impl Vault {
         self.running
             .as_ref()
             .is_some_and(|r| !r.answered && r.control.committed())
+            || self
+                .bee_jobs
+                .values()
+                .any(|r| !r.answered && r.control.committed())
     }
 
     fn lock_now(&mut self, reason: LockReason, out: &mut Vec<Out>) {
@@ -5939,6 +5962,66 @@ pub(crate) mod tests {
         vault.clock.sleep(Duration::from_secs(3 * 24 * 60 * 60));
         assert!(locked_auto(&vault.tick()));
         assert!(!vault.state.is_unlocked());
+    }
+
+    /// A shutdown revokes the Bee thread's work as the vault worker's: what
+    /// hasn't claimed is answered and never will, what has is waited for.
+    #[test]
+    fn a_shutdown_revokes_the_bee_threads_jobs() {
+        let mut vault = unlocked();
+        let (_, waiting) = vault.bee_job(1).unwrap();
+        let (_, claimed) = vault.bee_job(2).unwrap();
+        assert!(claimed.commit());
+        // A lock leaves both: their password isn't the vault's.
+        vault.lock();
+        assert!(!waiting.abandoned());
+
+        let answers: Vec<serde_json::Value> = vault
+            .shutdown()
+            .into_iter()
+            .map(|out| match out {
+                Out::Send(payload) => serde_json::from_slice(&payload).unwrap(),
+                _ => panic!("not an answer"),
+            })
+            .collect();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0]["id"], 1);
+        assert_eq!(answers[0]["error"]["code"], "cancelled");
+        assert!(!waiting.commit());
+        assert!(vault.committing());
+        // Late, or not at all: it was answered.
+        assert!(vault.bee_done(1, None).is_empty());
+        assert_eq!(
+            vault
+                .bee_done(2, Some(Zeroizing::new(b"{}".to_vec())))
+                .len(),
+            1
+        );
+        assert!(!vault.committing());
+    }
+
+    /// A panic drops the vault without a shutdown: its jobs are revoked all
+    /// the same.
+    #[test]
+    fn a_dropped_vault_revokes_its_jobs() {
+        let mut vault = unlocked();
+        let (_, bee) = vault.bee_job(1).unwrap();
+        let (_, claimed) = vault.bee_job(2).unwrap();
+        assert!(claimed.commit());
+        let job = JobControl::new(Instant::now() + Duration::from_secs(60));
+        vault.running = Some(Running {
+            job: 1,
+            request: 3,
+            kind: RunningKind::Verify,
+            attempt: None,
+            ticket: vault.state.ticket(),
+            deadline: Instant::now() + Duration::from_secs(60),
+            control: Arc::clone(&job),
+            answered: false,
+        });
+        drop(vault);
+        assert!(!bee.commit() && !job.commit());
+        assert!(claimed.committed());
     }
 
     /// The one payload a request answered with.

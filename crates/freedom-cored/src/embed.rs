@@ -16,10 +16,13 @@
 //!   where on desktop it would have died with the process. It keeps the gate
 //!   until it is done ([`crate::gate::Held`]), so the next engine on that
 //!   directory waits for it.
+//! - **[`App::ended`] is the last call,** so what the calls use can be freed
+//!   once it returns ([`Calls`]).
 //! - **One engine at a time** in a process: they would share the log.
 //! - **A hang can't be killed.** The app has no process to kill, as main
 //!   has; the engine's own deadlines are all there is.
 
+use std::cell::Cell;
 use std::collections::VecDeque;
 use std::io::{ErrorKind, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -51,7 +54,10 @@ const HEADER: usize = 5;
 pub struct Profile {
     /// The vault and what lies beside it (`--data-dir`).
     pub identity_dir: PathBuf,
-    /// The locks, outside `identity_dir` (`--lock-dir`).
+    /// The locks, outside `identity_dir` (`--lock-dir`). The gate is a file
+    /// in here named after `identity_dir`: whoever opens this profile must
+    /// name the same two directories, always, or nothing keeps two of them
+    /// apart.
     pub lock_dir: PathBuf,
     /// The Freedom root (`--grant-root`), which `core.hello` must name.
     pub freedom_root: PathBuf,
@@ -61,20 +67,25 @@ pub struct Profile {
     pub radicle_root: Option<PathBuf>,
 }
 
-/// What the engine calls. Each call comes from a thread of the engine's.
-/// None may panic.
+/// What the engine calls, each from a thread of its own.
+///
+/// A call copies what it needs and returns. It never waits, least of all for
+/// another thread that may be using the engine: while one runs, the engine
+/// can't end. None may panic. One that does ends the engine
+/// ([`App::frame`]), or gets no further line ([`App::log`]).
 pub trait App: Send + Sync + 'static {
     /// One frame from the engine, in order: its kind and its payload, which
     /// may hold a secret (a recovery phrase on its way to the screen) and is
-    /// wiped when this returns. A call that doesn't return for 30 s ends the
-    /// engine, as a main that stopped reading does.
+    /// wiped when this returns. Where replies wait for 30 s while a call
+    /// runs, the engine takes the app for one that stopped reading, and ends
+    /// once the call returns.
     fn frame(&self, kind: u8, payload: &[u8]);
 
     /// One log line: a JSON object, without its newline.
     fn log(&self, line: &str);
 
-    /// The engine has ended. No call to [`App::frame`] begins after this
-    /// one; one that began before may still be running.
+    /// The engine has ended: the last call, once every other has returned. A
+    /// new engine can be opened from here on, in this call too.
     fn ended(&self, end: End);
 }
 
@@ -138,13 +149,93 @@ struct Running;
 
 impl Running {
     fn take() -> Option<Running> {
-        (!RUNNING.swap(true, Ordering::AcqRel)).then_some(Running)
+        // Made only where the place was free: dropping one frees it.
+        (!RUNNING.swap(true, Ordering::AcqRel)).then(|| Running)
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         RUNNING.store(false, Ordering::Release);
+    }
+}
+
+/// The app, and whether it may be called. None but the last call begins once
+/// the engine is over, and the last one waits for those still running.
+struct Calls {
+    app: Arc<dyn App>,
+    state: Mutex<CallState>,
+    returned: Condvar,
+}
+
+#[derive(Default)]
+struct CallState {
+    running: usize,
+    over: bool,
+}
+
+thread_local! {
+    /// Whether this thread is in a call to the app.
+    static CALLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A call to the app that is running.
+struct Calling<'a>(&'a Calls);
+
+impl Drop for Calling<'_> {
+    fn drop(&mut self) {
+        CALLING.set(false);
+        let mut state = self.0.state();
+        state.running = state.running.saturating_sub(1);
+        self.0.returned.notify_all();
+    }
+}
+
+impl Calls {
+    fn new(app: Arc<dyn App>) -> Calls {
+        Calls {
+            app,
+            state: Mutex::default(),
+            returned: Condvar::new(),
+        }
+    }
+
+    fn state(&self) -> MutexGuard<'_, CallState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Makes `call`, unless the engine is over: then false.
+    fn call(&self, call: impl FnOnce(&dyn App)) -> bool {
+        let mut state = self.state();
+        if state.over {
+            return false;
+        }
+        state.running += 1;
+        drop(state);
+        CALLING.set(true);
+        let _calling = Calling(self);
+        call(&*self.app);
+        true
+    }
+
+    /// No call begins from here on. Returns once those running have ended.
+    fn finish(&self) {
+        let mut state = self.state();
+        state.over = true;
+        while state.running > 0 {
+            state = self
+                .returned
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// The last call, after [`Calls::finish`].
+    fn ended(&self, end: End) {
+        CALLING.set(true);
+        // A panic of the app's changes nothing about how the engine ended.
+        let _ = catch_unwind(AssertUnwindSafe(|| self.app.ended(end)));
+        CALLING.set(false);
     }
 }
 
@@ -194,12 +285,13 @@ impl Engine {
             },
         };
         let given = Arc::clone(&inlet);
+        let calls = Arc::new(Calls::new(app));
         let thread = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                let end = run(&options, &given, &app);
+                let end = run(&options, &given, &calls);
                 drop(running);
-                app.ended(end);
+                calls.ended(end);
                 end
             })
             .map_err(|_| OpenError::Thread)?;
@@ -210,7 +302,8 @@ impl Engine {
     }
 
     /// Sends one frame. It waits while the engine has read none of the last
-    /// mebibyte sent, so never call it on a thread the screen needs.
+    /// mebibyte sent, so never call it on a thread the screen needs, or in
+    /// a call the engine makes. [`Engine::stop`] ends the wait.
     ///
     /// The engine checks the frame, not this: one it refuses ends it
     /// ([`End::Protocol`]).
@@ -222,15 +315,27 @@ impl Engine {
         self.inlet.send(kind, payload)
     }
 
-    /// Closes the engine and waits for its end, as main waits after closing
-    /// stdin: at most 2 s for a job past its commit point and 2 s for frames
-    /// already made. [`App::ended`] has been called when this returns.
-    ///
-    /// From [`App::ended`] itself it doesn't wait: the engine has ended.
-    pub fn close(mut self) -> Option<End> {
+    /// Asks the engine to end, as main closing stdin does, and returns at
+    /// once. What was sent before is still read. Asking again changes
+    /// nothing.
+    pub fn stop(&self) {
         self.inlet.close();
+    }
+
+    /// [`Engine::stop`], then waits for the end: [`App::ended`] has returned
+    /// when this does.
+    ///
+    /// The engine takes at most 2 s for a job past its commit point and 2 s
+    /// for frames already made. Before that it finishes what it is doing:
+    /// its start, which waits up to 5 s for a gate held elsewhere, and what
+    /// was sent. And it waits for the app's own calls to return.
+    ///
+    /// In a call the engine makes, it doesn't wait, since the engine waits
+    /// for that call: `None`.
+    pub fn close(mut self) -> Option<End> {
+        self.stop();
         let thread = self.thread.take()?;
-        if thread.thread().id() == std::thread::current().id() {
+        if CALLING.get() {
             return None;
         }
         Some(thread.join().unwrap_or(End::Internal))
@@ -239,38 +344,44 @@ impl Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.inlet.close();
+        self.stop();
     }
 }
 
-/// Runs `serve` to its end, whatever ends it.
-fn run(options: &serve::Options, inlet: &Arc<Inlet>, app: &Arc<dyn App>) -> End {
-    let lines = Arc::clone(app);
+/// Runs `serve` to its end, whatever ends it, and the calls to the app to
+/// theirs.
+fn run(options: &serve::Options, inlet: &Arc<Inlet>, calls: &Arc<Calls>) -> End {
+    let lines = Arc::clone(calls);
+    let mut taken = true;
     log::init_to(move |line| {
+        if !taken {
+            return;
+        }
         let line = line.strip_suffix(b"\n").unwrap_or(line);
-        lines.log(&String::from_utf8_lossy(line));
+        let line = String::from_utf8_lossy(line);
+        // An app that panicked on a line gets no other.
+        taken = catch_unwind(AssertUnwindSafe(|| lines.call(|app| app.log(&line)))).is_ok();
     });
     crate::report_flush_failures();
-    let over = Arc::new(AtomicBool::new(false));
     let host = serve::Host::App {
         input: Box::new(Input {
             inlet: Arc::clone(inlet),
             read: 0,
         }),
         output: Box::new(Output {
-            app: Arc::clone(app),
-            over: Arc::clone(&over),
+            calls: Arc::clone(calls),
             frame: Zeroizing::new(Vec::new()),
         }),
     };
-    // A panic on the loop's thread drops its state, the vault with it, as a
-    // return does. The other threads tell the loop of theirs.
+    // A panic on the loop's thread drops its state, the vault with it, and
+    // revokes its jobs, as a return does. The other threads tell the loop of
+    // theirs.
     let end = catch_unwind(AssertUnwindSafe(|| serve::run(options, host)))
         .map_or(End::Internal, End::from);
-    over.store(true, Ordering::Release);
-    // The reader may still wait for a frame.
-    inlet.close();
+    // The reader may still wait for a frame, or may never have started.
+    inlet.end();
     log::finish(LOG_DRAIN);
+    calls.finish();
     end
 }
 
@@ -310,9 +421,6 @@ impl Inlet {
 
     fn send(&self, kind: u8, payload: &[u8]) -> Result<(), SendError> {
         let header = header(kind, payload.len()).ok_or(SendError::Size)?;
-        let mut frame = Zeroizing::new(Vec::with_capacity(HEADER + payload.len()));
-        frame.extend_from_slice(&header);
-        frame.extend_from_slice(payload);
         let mut queue = self.queue();
         while !queue.closed && queue.bytes >= QUEUED {
             queue = self
@@ -323,17 +431,31 @@ impl Inlet {
         if queue.closed {
             return Err(SendError::Ended);
         }
+        // Copied only now: a sender that waits holds no second copy.
+        let mut frame = Zeroizing::new(Vec::with_capacity(HEADER + payload.len()));
+        frame.extend_from_slice(&header);
+        frame.extend_from_slice(payload);
         queue.bytes = queue.bytes.saturating_add(frame.len());
         queue.frames.push_back(frame);
         self.readable.notify_one();
         Ok(())
     }
 
-    /// The end: what was sent is still read, and nothing more is taken.
+    /// The app's end: what was sent is still read, and nothing more is
+    /// taken.
     fn close(&self) {
         self.queue().closed = true;
         self.readable.notify_all();
         self.room.notify_all();
+    }
+
+    /// The engine's end: what nothing will read is wiped as well.
+    fn end(&self) {
+        let mut queue = self.queue();
+        queue.frames.clear();
+        queue.bytes = 0;
+        drop(queue);
+        self.close();
     }
 }
 
@@ -392,9 +514,7 @@ impl Read for Input {
 /// The writer's end: stdout's place, which hands the app one whole frame at a
 /// time.
 struct Output {
-    app: Arc<dyn App>,
-    /// `serve` has returned: no call begins.
-    over: Arc<AtomicBool>,
+    calls: Arc<Calls>,
     /// The frame being written, as far as it has come.
     frame: Zeroizing<Vec<u8>>,
 }
@@ -433,12 +553,11 @@ impl Write for Output {
             if self.length() != Some(self.frame.len()) {
                 continue;
             }
-            if self.over.load(Ordering::Acquire) {
-                return Err(ErrorKind::BrokenPipe.into());
-            }
             let frame = std::mem::replace(&mut self.frame, Zeroizing::new(Vec::new()));
-            if let Some((kind, payload)) = frame.get(4..).and_then(<[u8]>::split_first) {
-                self.app.frame(*kind, payload);
+            if let Some((kind, payload)) = frame.get(4..).and_then(<[u8]>::split_first)
+                && !self.calls.call(|app| app.frame(*kind, payload))
+            {
+                return Err(ErrorKind::BrokenPipe.into());
             }
         }
         Ok(bytes.len())

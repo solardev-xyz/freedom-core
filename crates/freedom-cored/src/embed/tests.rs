@@ -20,11 +20,13 @@ impl App for Seen {
 
 fn output(app: &Arc<Seen>) -> Output {
     Output {
-        app: Arc::clone(app) as Arc<dyn App>,
-        over: Arc::default(),
+        calls: Arc::new(Calls::new(Arc::clone(app) as Arc<dyn App>)),
         frame: Zeroizing::new(Vec::new()),
     }
 }
+
+const SHORT: Duration = Duration::from_millis(50);
+const LONG: Duration = Duration::from_secs(20);
 
 fn wire(kind: u8, payload: &[u8]) -> Vec<u8> {
     let mut bytes = header(kind, payload.len()).unwrap().to_vec();
@@ -71,10 +73,110 @@ fn no_call_begins_once_the_engine_is_over() {
     let app = Arc::new(Seen::default());
     let mut output = output(&app);
     output.write_all(&wire(0x01, b"{}")).unwrap();
-    output.over.store(true, Ordering::Release);
+    output.calls.finish();
     let error = output.write_all(&wire(0x01, b"{}")).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::BrokenPipe);
     assert_eq!(app.0.lock().unwrap().len(), 1);
+}
+
+/// An app whose calls each wait to be let go.
+struct Slow {
+    said: Mutex<mpsc::Sender<&'static str>>,
+    go: Mutex<mpsc::Receiver<()>>,
+}
+
+impl App for Slow {
+    fn frame(&self, _kind: u8, _payload: &[u8]) {
+        self.said.lock().unwrap().send("frame").unwrap();
+        self.go.lock().unwrap().recv().unwrap();
+        self.said.lock().unwrap().send("frame done").unwrap();
+    }
+    fn log(&self, _line: &str) {
+        self.said.lock().unwrap().send("line").unwrap();
+    }
+    fn ended(&self, _end: End) {
+        self.said.lock().unwrap().send("ended").unwrap();
+        // An app may do anything here but take the engine with it.
+        panic!("the app's own");
+    }
+}
+
+/// `ended` waits for a call that began in time, however late it returns, and
+/// no other call begins meanwhile.
+#[test]
+fn the_end_is_the_last_call() {
+    let (said, heard) = mpsc::channel();
+    let (go, wait) = mpsc::channel();
+    let calls = Arc::new(Calls::new(Arc::new(Slow {
+        said: Mutex::new(said),
+        go: Mutex::new(wait),
+    })));
+    let frame = std::thread::spawn({
+        let calls = Arc::clone(&calls);
+        move || calls.call(|app| app.frame(1, b""))
+    });
+    assert_eq!(heard.recv_timeout(LONG), Ok("frame"));
+    let end = std::thread::spawn({
+        let calls = Arc::clone(&calls);
+        move || {
+            calls.finish();
+            calls.ended(End::Closed);
+        }
+    });
+    while !calls.state().over {
+        std::thread::yield_now();
+    }
+    assert!(!calls.call(|app| app.log("late")));
+    assert!(heard.recv_timeout(SHORT).is_err());
+    go.send(()).unwrap();
+    assert_eq!(heard.recv_timeout(LONG), Ok("frame done"));
+    assert_eq!(heard.recv_timeout(LONG), Ok("ended"));
+    assert!(frame.join().unwrap());
+    end.join().unwrap();
+    assert!(heard.try_recv().is_err());
+}
+
+/// A call that panicked is over as well: the end doesn't wait for it.
+#[test]
+fn a_call_that_panics_has_returned() {
+    let calls = Calls::new(Arc::new(Seen::default()));
+    let died = catch_unwind(AssertUnwindSafe(|| calls.call(|_| panic!("the app's own"))));
+    assert!(died.is_err());
+    assert!(!CALLING.get());
+    calls.finish();
+}
+
+/// Frames sent to an engine that couldn't start are wiped as it ends, not
+/// when the app lets go of its handle.
+#[test]
+fn what_an_ended_engine_never_read_is_gone() {
+    struct Ended(Mutex<mpsc::Sender<End>>);
+    impl App for Ended {
+        fn frame(&self, _kind: u8, _payload: &[u8]) {}
+        fn log(&self, _line: &str) {}
+        fn ended(&self, end: End) {
+            self.0.lock().unwrap().send(end).unwrap();
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path().canonicalize().unwrap();
+    std::fs::write(root.join("identity"), b"a file").unwrap();
+    let (said, ended) = mpsc::channel();
+    let engine = Engine::open(
+        Profile {
+            identity_dir: root.join("identity"),
+            lock_dir: root.join("locks"),
+            freedom_root: root.join("userData"),
+            bee_root: None,
+            radicle_root: None,
+        },
+        Arc::new(Ended(Mutex::new(said))),
+    )
+    .unwrap();
+    while engine.send(0x01, b"a secret").is_ok() {}
+    assert_eq!(ended.recv_timeout(LONG), Ok(End::Storage));
+    let queue = engine.inlet.queue();
+    assert!(queue.closed && queue.frames.is_empty() && queue.bytes == 0);
 }
 
 fn input(inlet: &Arc<Inlet>) -> Input {
@@ -129,27 +231,25 @@ fn a_full_queue_waits_for_the_reader_or_the_end() {
         std::thread::spawn(move || done.send(inlet.send(0x01, b"{}")));
         sent
     };
-    let short = Duration::from_millis(50);
-    let long = Duration::from_secs(20);
 
     // Room again once the reader has read a frame to its end.
     let sent = send(&inlet);
-    assert!(sent.recv_timeout(short).is_err());
+    assert!(sent.recv_timeout(SHORT).is_err());
     let mut input = input(&inlet);
     let mut first = vec![0; MAX_PAYLOAD - 100 + HEADER];
     input.read_exact(&mut first[1..]).unwrap();
-    assert!(sent.recv_timeout(short).is_err());
+    assert!(sent.recv_timeout(SHORT).is_err());
     input.read_exact(&mut first[..1]).unwrap();
     // The second frame alone is still at the bound.
-    assert!(sent.recv_timeout(short).is_err());
+    assert!(sent.recv_timeout(SHORT).is_err());
     let mut second = vec![0; MAX_PAYLOAD + HEADER];
     input.read_exact(&mut second).unwrap();
-    assert_eq!(sent.recv_timeout(long).unwrap(), Ok(()));
+    assert_eq!(sent.recv_timeout(LONG).unwrap(), Ok(()));
 
     // Or the end, which nothing waits past.
     inlet.send(0x01, &vec![0; MAX_PAYLOAD]).unwrap();
     let sent = send(&inlet);
-    assert!(sent.recv_timeout(short).is_err());
+    assert!(sent.recv_timeout(SHORT).is_err());
     inlet.close();
-    assert_eq!(sent.recv_timeout(long).unwrap(), Err(SendError::Ended));
+    assert_eq!(sent.recv_timeout(LONG).unwrap(), Err(SendError::Ended));
 }

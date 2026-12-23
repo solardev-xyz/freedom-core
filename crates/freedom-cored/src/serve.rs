@@ -545,6 +545,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         Ok(writer) => writer,
         Err(_) => return Exit::Internal,
     };
+    let _detaching = link.detach_at_the_end();
     // The loop's own share of the writer: room freed after a refusal wakes
     // the loop to send what waits.
     let allowance = Allowance::new(transport::MAX_QUEUED_REPLIES, usize::MAX);
@@ -560,6 +561,9 @@ pub fn run(options: &Options, host: Host) -> Exit {
     let Ok(bee_worker) = crate::bee::Worker::spawn(events_tx.clone(), Held::clone(&gate)) else {
         return Exit::Internal;
     };
+    if crate::testhooks::start_fails() {
+        return Exit::Internal;
+    }
     // Naming runs on its own thread and writes its own frames (design 0004,
     // Admission: vault control traffic never waits on naming work).
     let Ok(naming) = naming::spawn(
@@ -1054,6 +1058,10 @@ pub fn run(options: &Options, host: Host) -> Exit {
                 let outs = core.vault.job_done(job, finished);
                 let _ = core.dispatch(outs);
             }
+            Ok(Event::BeeDone(id, reply)) => {
+                let outs = core.vault.bee_done(id, reply);
+                let _ = core.dispatch(outs);
+            }
             Ok(_) => {}
             Err(_) => break,
         }
@@ -1196,6 +1204,7 @@ fn spawn_snapshot(
     std::thread::Builder::new()
         .name("snapshot".into())
         .spawn(holding(gate, move || {
+            let _notice = transport::DeathNotice::new(events.clone(), "snapshot");
             crate::testhooks::snapshot_delay();
             let (snapshot, recovery) =
                 crate::vault::startup_snapshot(&identity_dir, &lock_dir, &radicle_gates);
@@ -1309,6 +1318,15 @@ struct Core {
     /// builds only).
     #[cfg(feature = "testhooks")]
     test: Option<testmethods::Handle>,
+}
+
+/// However the loop ended, a panic included: nothing waits for main any
+/// more. [`run`] does this first, and more, where the loop returned.
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.requests.close();
+        self.keystore.close();
+    }
 }
 
 /// What the dweb thread starts with: the writer, and the loop's events.
@@ -2263,6 +2281,13 @@ impl Core {
                     Flow::Continue
                 } else {
                     Flow::Exit(Exit::Internal)
+                }
+            }
+            #[cfg(feature = "testhooks")]
+            "test.panic" if self.test.is_some() => {
+                #[allow(clippy::panic)]
+                {
+                    panic!("test.panic");
                 }
             }
             #[cfg(feature = "testhooks")]

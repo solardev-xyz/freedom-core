@@ -103,25 +103,31 @@ impl Shell {
         self.id
     }
 
-    fn call(&mut self, caller: &str, method: &str, params: Value) -> Value {
-        let id = self.begin(caller, method, params);
+    /// The answer to `id`, or `None` if the engine ended first.
+    fn answer(&self, id: u64) -> Option<Value> {
         loop {
             match self.calls.recv_timeout(READ_TIMEOUT).unwrap() {
                 Call::Frame(0x01, payload) => {
                     let message: Value = serde_json::from_slice(&payload).unwrap();
                     if message["type"] == "response" && message["id"] == id {
-                        return message;
+                        return Some(message);
                     }
                 }
                 Call::Frame(..) => {}
-                Call::Ended(end) => panic!("ended ({end:?}) before {method} was answered"),
+                Call::Ended(_) => return None,
             }
         }
     }
 
-    fn hello(&mut self) -> Value {
+    fn call(&mut self, caller: &str, method: &str, params: Value) -> Value {
+        let id = self.begin(caller, method, params);
+        self.answer(id)
+            .unwrap_or_else(|| panic!("ended before {method} was answered"))
+    }
+
+    fn begin_hello(&mut self) -> u64 {
         let root = self.root.join("userData");
-        let reply = self.call(
+        self.begin(
             "shell",
             "core.hello",
             json!({
@@ -129,7 +135,12 @@ impl Shell {
                 "frames": ["fragment", "stream"],
                 "grant_root": root, "grant_moved": [], "store_moved": [],
             }),
-        );
+        )
+    }
+
+    fn hello(&mut self) -> Value {
+        let id = self.begin_hello();
+        let reply = self.answer(id).expect("ended before the hello");
         assert!(reply["result"].is_object(), "{reply}");
         reply
     }
@@ -149,6 +160,44 @@ impl Shell {
         // Nothing after the end.
         assert!(self.calls.try_recv().is_err());
         end
+    }
+}
+
+/// Runs the test named `name` again, alone, in a process of its own with
+/// `env` set, and checks that it passed there. True in that process.
+#[cfg(feature = "testhooks")]
+fn in_child(name: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
+    const CHILD: &str = "FREEDOM_CORED_TEST_EMBED_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture"])
+        .env(CHILD, "1")
+        .envs(env.iter().copied())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "in its own process:\n{stdout}\n{stderr}"
+    );
+    false
+}
+
+/// Opens engines on `root` until one gets the gate.
+#[cfg(feature = "testhooks")]
+fn open_when_free(root: &Path) -> Shell {
+    let until = Instant::now() + READ_TIMEOUT;
+    loop {
+        let mut shell = Shell::open(root);
+        let id = shell.begin_hello();
+        if shell.answer(id).is_some() {
+            return shell;
+        }
+        assert!(Instant::now() < until, "the gate is never free");
     }
 }
 
@@ -194,7 +243,13 @@ fn a_profile_moves_between_the_app_and_the_process() {
     let (root, data, locks) = dirs();
     let mut shell = Shell::open(root.path());
     shell.hello();
-    shell.call("chrome", "vault.import", import());
+    let created = shell.call(
+        "chrome",
+        "vault.create",
+        json!({ "password_b64": b64(PASSWORD), "words": 12 }),
+    );
+    let wallet = created["result"]["addresses"]["user_wallet"].clone();
+    assert!(wallet.is_string(), "{created}");
 
     // Held by the app's engine: the process waits its 5 s, and gives up.
     let mut process = spawn("serve", &data, &locks, &[]);
@@ -205,7 +260,7 @@ fn a_profile_moves_between_the_app_and_the_process() {
     let mut process = spawn("serve", &data, &locks, &[]);
     process.hello();
     let unlocked = process.call(2, "vault.unlock", unlock());
-    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], wallet);
 
     // And the other way round.
     let held = Shell::open(root.path());
@@ -279,8 +334,20 @@ fn a_process_runs_one_engine_at_a_time() {
         calls: Mutex::new(calls),
         lines: Mutex::default(),
     });
-    let refused = Engine::open(profile(other.path()), Arc::clone(&app));
-    assert_eq!(refused.unwrap_err(), OpenError::Running);
+    // A refusal takes nothing from the engine that runs: the next is
+    // refused too, from any thread.
+    for _ in 0..3 {
+        let refused = Engine::open(profile(other.path()), Arc::clone(&app));
+        assert_eq!(refused.unwrap_err(), OpenError::Running);
+    }
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let refused = Engine::open(profile(other.path()), Arc::clone(&app));
+                assert_eq!(refused.unwrap_err(), OpenError::Running);
+            });
+        }
+    });
     assert!(!other.path().join("identity").exists());
     assert_eq!(shell.close(), End::Closed);
 
@@ -399,4 +466,304 @@ fn requests_from_several_threads_are_each_answered_once() {
         }
     }
     assert_eq!(shell.close(), End::Closed);
+}
+
+/// An app that takes the engine from its shelf and closes it in the call
+/// named, then opens the next one in [`App::ended`].
+struct Closes {
+    at: &'static str,
+    engine: Mutex<Option<Engine>>,
+    waited: Mutex<Vec<Option<End>>>,
+    next: Mutex<Option<(Profile, Arc<Calls>)>>,
+    opened: Mutex<Sender<(End, Engine)>>,
+}
+
+impl Closes {
+    fn close(&self, at: &str) {
+        if at == self.at
+            && let Some(engine) = self.engine.lock().unwrap().take()
+        {
+            let end = engine.close();
+            self.waited.lock().unwrap().push(end);
+        }
+    }
+}
+
+impl App for Closes {
+    fn frame(&self, _kind: u8, _payload: &[u8]) {
+        self.close("frame");
+    }
+    fn log(&self, line: &str) {
+        // The first line may come before the test has the engine.
+        if line.contains("core.hello") {
+            self.close("log");
+        }
+    }
+    fn ended(&self, end: End) {
+        self.close("ended");
+        if let Some((profile, app)) = self.next.lock().unwrap().take() {
+            let engine = Engine::open(profile, app).unwrap();
+            let _ = self.opened.lock().unwrap().send((end, engine));
+        }
+    }
+}
+
+/// Closing the engine in any call it makes returns at once, since it waits
+/// for that call; the end comes after, and the next engine can be opened in
+/// it.
+#[test]
+fn it_can_be_closed_and_opened_in_its_own_calls() {
+    let _alone = alone();
+    for at in ["frame", "log", "ended"] {
+        let (root, ..) = dirs();
+        let (calls, ended) = mpsc::channel();
+        let next = Arc::new(Calls {
+            calls: Mutex::new(calls),
+            lines: Mutex::default(),
+        });
+        let (opened, wait) = mpsc::channel();
+        let app = Arc::new(Closes {
+            at,
+            engine: Mutex::default(),
+            waited: Mutex::default(),
+            next: Mutex::new(Some((profile(root.path()), next))),
+            opened: Mutex::new(opened),
+        });
+        let engine = Engine::open(profile(root.path()), Arc::clone(&app) as Arc<dyn App>).unwrap();
+        let hello = json!({
+            "type": "request", "id": 1, "method": "core.hello", "context": { "caller": "shell" },
+            "params": {
+                "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                "frames": ["fragment", "stream"],
+                "grant_root": root.path().join("userData"), "grant_moved": [], "store_moved": [],
+            },
+        });
+        {
+            let mut shelf = app.engine.lock().unwrap();
+            engine
+                .send(0x01, &serde_json::to_vec(&hello).unwrap())
+                .unwrap();
+            if at == "ended" {
+                engine.stop();
+            }
+            *shelf = Some(engine);
+        }
+        let (end, engine) = wait.recv_timeout(READ_TIMEOUT).unwrap();
+        assert_eq!(end, End::Closed, "{at}");
+        assert_eq!(*app.waited.lock().unwrap(), [None], "{at}");
+        assert_eq!(engine.close(), Some(End::Closed), "{at}");
+        assert!(matches!(
+            ended.recv_timeout(READ_TIMEOUT).unwrap(),
+            Call::Ended(End::Closed)
+        ));
+    }
+}
+
+/// An app that takes no frame until it is let go, with the thread that
+/// sends stuck on a full queue: `stop` lets that thread go at once, and the
+/// engine ends when the app's call returns.
+#[test]
+fn stop_lets_a_sender_go() {
+    struct Stuck {
+        go: Mutex<Receiver<()>>,
+        ended: Mutex<Sender<End>>,
+    }
+    impl App for Stuck {
+        fn frame(&self, _kind: u8, _payload: &[u8]) {
+            let _ = self.go.lock().unwrap().recv();
+        }
+        fn log(&self, _line: &str) {}
+        fn ended(&self, end: End) {
+            let _ = self.ended.lock().unwrap().send(end);
+        }
+    }
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let (go, wait) = mpsc::channel();
+    let (said, ended) = mpsc::channel();
+    let app = Arc::new(Stuck {
+        go: Mutex::new(wait),
+        ended: Mutex::new(said),
+    });
+    let engine = Engine::open(profile(root.path()), app).unwrap();
+    let hello = json!({
+        "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+        "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
+        "grant_moved": [], "store_moved": [],
+    });
+    let hello = common::shell_request(1, "core.hello", hello);
+    engine
+        .send(0x01, &serde_json::to_vec(&hello).unwrap())
+        .unwrap();
+    std::thread::scope(|scope| {
+        let sent = scope.spawn(|| {
+            let pad = "x".repeat(512 * 1024);
+            let mut id = 1;
+            loop {
+                id += 1;
+                let message = common::request(id, "vault.status", json!({ "pad": pad }));
+                if let Err(error) = engine.send(0x01, &serde_json::to_vec(&message).unwrap()) {
+                    return (id, error);
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!sent.is_finished(), "the queue never filled");
+        engine.stop();
+        let (sent, error) = sent.join().unwrap();
+        assert_eq!(error, SendError::Ended);
+        assert!(sent > 2);
+    });
+    assert!(ended.recv_timeout(Duration::from_millis(100)).is_err());
+    drop(go);
+    assert_eq!(ended.recv_timeout(READ_TIMEOUT).unwrap(), End::Closed);
+    assert_eq!(engine.close(), Some(End::Closed));
+}
+
+/// Large replies over the app's calls: fragments, one credit each way, and
+/// whole frames between them.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_large_reply_comes_in_fragments() {
+    let on = std::ffi::OsStr::new("1");
+    if !in_child(
+        "a_large_reply_comes_in_fragments",
+        &[("FREEDOM_CORED_TEST_METHODS", on)],
+    ) {
+        return;
+    }
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    for bytes in [3 << 20, 2 << 20] {
+        let id = shell.begin("chrome", "test.large", json!({ "bytes": bytes }));
+        let status = shell.begin("chrome", "vault.status", json!({}));
+        let (mut parts, mut answered) = (Vec::new(), false);
+        loop {
+            match shell.calls.recv_timeout(READ_TIMEOUT).unwrap() {
+                Call::Frame(0x01, payload) => {
+                    let message: Value = serde_json::from_slice(&payload).unwrap();
+                    answered |= message["id"] == status;
+                }
+                Call::Frame(0x12, _) => assert!(parts.is_empty()),
+                Call::Frame(0x10, payload) => parts.extend_from_slice(&payload),
+                Call::Frame(0x11, payload) => {
+                    parts.extend_from_slice(&payload);
+                    break;
+                }
+                Call::Frame(kind, _) => panic!("{kind:#04x}"),
+                Call::Ended(end) => panic!("{end:?}"),
+            }
+        }
+        assert!(answered);
+        let message: Value = serde_json::from_slice(&parts).unwrap();
+        assert_eq!(message["id"], id);
+        // The credit goes back, or the next large reply never begins.
+        shell.engine.as_ref().unwrap().send(0x13, b"").unwrap();
+    }
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// A job past its commit point outlives its engine, and keeps the profile to
+/// itself until it is done: the next engine is refused, and then finds what
+/// the job wrote.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_committed_job_keeps_the_gate_past_the_end() {
+    let hold = tempfile::tempdir().unwrap();
+    let release = hold.path().join("release");
+    let claimed = hold.path().join("claimed");
+    if !in_child(
+        "a_committed_job_keeps_the_gate_past_the_end",
+        &[
+            ("FREEDOM_CORED_TEST_COMMIT_HOLD_ON", release.as_os_str()),
+            ("FREEDOM_CORED_TEST_COMMIT_MARKER", claimed.as_os_str()),
+        ],
+    ) {
+        return;
+    }
+    let file = |name: &str| std::path::PathBuf::from(std::env::var_os(name).unwrap());
+    let release = file("FREEDOM_CORED_TEST_COMMIT_HOLD_ON");
+    let claimed = file("FREEDOM_CORED_TEST_COMMIT_MARKER");
+    let (root, data, locks) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    shell.begin("chrome", "vault.import", import());
+    let until = Instant::now() + READ_TIMEOUT;
+    while !claimed.exists() {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The engine's 2 s for it pass, and it ends.
+    assert_eq!(shell.close(), End::Closed);
+    let refused = Shell::open(root.path());
+    assert_eq!(refused.ended(), End::LockHeld);
+    let mut process = spawn("serve", &data, &locks, &[]);
+    assert_eq!(process.exit_code(READ_TIMEOUT), 75);
+
+    std::fs::write(&release, b"").unwrap();
+    let mut shell = open_when_free(root.path());
+    let unlocked = shell.call("chrome", "vault.unlock", unlock());
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// A panic on the loop's thread ends the engine and nothing else: the job
+/// that hadn't committed never does, every thread lets go of the app, and a
+/// new engine works.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_panic_ends_the_engine_and_not_the_app() {
+    let on = std::ffi::OsStr::new("1");
+    let delay = std::ffi::OsStr::new("1500");
+    if !in_child(
+        "a_panic_ends_the_engine_and_not_the_app",
+        &[
+            ("FREEDOM_CORED_TEST_METHODS", on),
+            ("FREEDOM_CORED_TEST_JOB_DELAY_MS", delay),
+        ],
+    ) {
+        return;
+    }
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    shell.begin("chrome", "vault.import", import());
+    shell.begin("shell", "test.panic", json!({}));
+    assert_eq!(shell.ended(), End::Internal);
+    assert_eq!(shell.engine.take().unwrap().close(), Some(End::Internal));
+    let app = Arc::downgrade(&shell.app);
+    drop(shell);
+
+    let mut shell = open_when_free(root.path());
+    let status = shell.call("chrome", "vault.status", json!({}));
+    assert_eq!(status["result"]["exists"], false, "{status}");
+    assert_eq!(app.strong_count(), 0);
+    let imported = shell.call("chrome", "vault.import", import());
+    assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// A thread that can't be started ends the engine as well, and leaves none
+/// of the others behind.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_thread_that_does_not_start_ends_it() {
+    let on = std::ffi::OsStr::new("1");
+    if !in_child(
+        "a_thread_that_does_not_start_ends_it",
+        &[("FREEDOM_CORED_TEST_START_FAILS", on)],
+    ) {
+        return;
+    }
+    let (root, ..) = dirs();
+    let shell = Shell::open(root.path());
+    assert_eq!(shell.ended(), End::Internal);
+    let app = Arc::downgrade(&shell.app);
+    drop(shell);
+    let until = Instant::now() + READ_TIMEOUT;
+    while app.strong_count() > 0 {
+        assert!(Instant::now() < until, "a thread keeps the app");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

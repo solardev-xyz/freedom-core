@@ -660,6 +660,13 @@ impl Link {
         }
     }
 
+    /// Detaches it once the guard is dropped, so that the writer ends
+    /// whatever ends the loop: a return, a thread that didn't start, or a
+    /// panic.
+    pub fn detach_at_the_end(self: &Arc<Self>) -> Detaching {
+        Detaching(Arc::clone(self))
+    }
+
     fn attach(&self, writer: Sender<Out>) {
         if let Ok(mut slot) = self.writer.lock() {
             *slot = Some(writer);
@@ -1203,6 +1210,15 @@ impl StreamRoutes {
     #[cfg(test)]
     pub fn closed_len(&self) -> usize {
         self.table().closed.len()
+    }
+}
+
+/// See [`Link::detach_at_the_end`].
+pub struct Detaching(Arc<Link>);
+
+impl Drop for Detaching {
+    fn drop(&mut self) {
+        self.0.detach();
     }
 }
 
