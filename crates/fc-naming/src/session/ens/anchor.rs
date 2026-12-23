@@ -164,6 +164,7 @@ pub(crate) async fn pinned_block(ctx: &Ctx) -> Result<Option<(i64, String)>, Thr
             None => buckets.push((hash.clone(), vec![endpoint.clone()])),
         }
     }
+    let split = buckets.len() > 1;
     let mut winner: (String, Vec<Endpoint>) = (String::new(), Vec::new());
     for (hash, members) in buckets {
         if members.len() > winner.1.len() {
@@ -186,12 +187,21 @@ pub(crate) async fn pinned_block(ctx: &Ctx) -> Result<Option<(i64, String)>, Thr
         });
         return Ok(Some((target, hash)));
     }
-    Err(Thrown::new(format!(
-        "Could not reach hash quorum at block {target} (largest bucket {} of {} responses, need ≥{})",
-        winner.1.len(),
-        hashes.len(),
+    let (largest, answered) = (winner.1.len(), hashes.len());
+    let mut error = Thrown::new(format!(
+        "Could not reach hash quorum at block {target} (largest bucket {largest} of {answered} responses, need ≥{})",
         crate::jsjson::number_to_string(threshold)
-    )))
+    ));
+    // Too few answers alone are no disagreement.
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    if split {
+        error.block_disagreement = Some(BlockDisagreement {
+            largest,
+            answered,
+            needed: threshold.ceil() as usize,
+        });
+    }
+    Err(error)
 }
 
 /// `fetchSingleSourceAnchor`: head and block under one deadline.

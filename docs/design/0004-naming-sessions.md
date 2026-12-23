@@ -142,7 +142,7 @@ A resolution reply is one of:
 - `{ result, undefined_keys, generations, attempts }`:
   - `result` is today's result object, keys in today's order.
   - `undefined_keys` lists the top-level keys that are present with the value `undefined` (Tezos `ttl`, an address `error`). They appear in `result` as `null` placeholders, and main sets them back to `undefined`. A marker value inside `result` would be ambiguous, because Tezos `ttl` is arbitrary JSON from the chain.
-- the error `resolution_failed`, with `data: { message, generations, attempts }`: today's thrown resolution. Main builds today's IPC error object from it:
+- the error `resolution_failed`, with `data: { message, generations, attempts, block_disagreement? }`: today's thrown resolution. Main builds today's IPC error object from it:
   - content: `{ type: 'error', name, reason: 'RESOLUTION_ERROR', error }`;
   - address and reverse: the `success: false` shapes;
   - Tezos: `{ type: 'error', reason, system: 'tezos' }`.
@@ -219,6 +219,7 @@ The rules below restate the reference, so a reviewer can check them against the 
    - **Threshold:** `max(min(M, available), floor(hashes/2) + 1)`.
    - **Win:** the winners are marked successful and the anchor is cached.
    - **Otherwise it throws** `Could not reach hash quorum at block N (largest bucket X of Y responses, need ≥T)`, with no fallback (`anchor-hash-split`).
+   - **When endpoints gave different hashes,** the lookup's `resolution_failed` says so in `block_disagreement: { largest, answered, needed }`: the most endpoints with one hash, those that gave any, and how many had to agree. It means that a server is wrong or lies about the chain, or follows another branch of it, so a host can warn where a plain failure would only ask to try again. It stays when a later method of the order fails too, with that method's message. Too few answers without a contradiction don't set it.
 
 ### Legs, waves and agreement
 

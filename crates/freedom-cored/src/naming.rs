@@ -792,16 +792,25 @@ impl Naming {
                 };
                 self.error(id, ErrorBody::new(code, code_message(code)))
             }
-            Err(thrown) => self.error(
-                id,
-                ErrorBody::new(ErrorCode::ResolutionFailed, "Resolution failed").with_data(
-                    serde_json::json!({
-                        "message": thrown.message,
-                        "generations": generations,
-                        "attempts": reply.attempts,
-                    }),
-                ),
-            ),
+            Err(thrown) => {
+                let mut data = serde_json::json!({
+                    "message": thrown.message,
+                    "generations": generations,
+                    "attempts": reply.attempts,
+                });
+                if let Some(split) = thrown.block_disagreement {
+                    data["block_disagreement"] = serde_json::json!({
+                        "largest": split.largest,
+                        "answered": split.answered,
+                        "needed": split.needed,
+                    });
+                }
+                self.error(
+                    id,
+                    ErrorBody::new(ErrorCode::ResolutionFailed, "Resolution failed")
+                        .with_data(data),
+                )
+            }
         }
     }
 
