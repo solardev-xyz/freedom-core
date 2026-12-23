@@ -527,6 +527,21 @@ impl<'i, 't> Value<'i, 't> {
             .collect()
     }
 
+    /// Whether it, or an object in it, has a key twice. JavaScript takes the
+    /// last of the two, but other readers may take the first. Allocates no
+    /// more than [`Self::write_scratch`] says for [`KeyOrder::Sorted`].
+    pub fn repeats_a_key(self) -> bool {
+        let index = self.index;
+        let end = index.next(self.id).max(self.id + 1);
+        (self.id..end).any(|id| {
+            index.kind(id) == Kind::Object && {
+                let mut kept = Arena::Sorted(Vec::new());
+                index.order_members(id, KeyOrder::Sorted, &mut kept);
+                kept.len() < index.children(id).count() / 2
+            }
+        })
+    }
+
     /// Writes `JSON.stringify(JSON.parse(raw))`, with object keys in
     /// `order`.
     pub fn write(self, order: KeyOrder, out: &mut impl Sink) {
@@ -1404,6 +1419,30 @@ mod tests {
             Index::new(&dense).unwrap().nodes.len(),
             dense.len().div_ceil(2)
         );
+    }
+
+    #[test]
+    fn a_repeated_key_is_found_at_any_depth() {
+        for (text, repeats) in [
+            (r#"{"a":1,"a":2}"#, true),
+            (r#"{"a":1,"b":2,"\u0061":3}"#, true),
+            (r#"[0,{"b":{"a":1,"c":[],"a":1}}]"#, true),
+            (r#"{"":1,"":2}"#, true),
+            (r#"{"a":1,"b":{"a":1},"c":["a","a"]}"#, false),
+            (r#"[{"a":1},{"a":1}]"#, false),
+            (r#""{\"a\":1,\"a\":2}""#, false),
+            ("{}", false),
+            ("7", false),
+        ] {
+            assert_eq!(
+                Index::new(text).unwrap().root().repeats_a_key(),
+                repeats,
+                "{text}"
+            );
+        }
+        // Of a value only, not of what is around it.
+        let index = Index::new(r#"{"a":[{"b":1}],"a":2}"#).unwrap();
+        assert!(!index.root().children().nth(1).unwrap().repeats_a_key());
     }
 
     #[test]
