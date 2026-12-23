@@ -329,9 +329,27 @@ jobs:
           rustup target add aarch64-apple-ios aarch64-linux-android
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       # Without the engine, which isn't a logic crate: its SQLite is compiled
-      # from source, for iOS only with Apple's SDK (design 0018).
+      # from source, for iOS only with Apple's SDK (`ios-engine`, design
+      # 0018).
       - run: cargo check --locked --workspace --exclude freedom-cored --lib --target aarch64-apple-ios
       - run: cargo check --locked --workspace --exclude freedom-cored --lib --target aarch64-linux-android
+
+  ios-engine:
+    # The engine an iOS app links (design 0018): its SQLite is compiled from
+    # source, which needs Apple's SDK, so a Mac builds it. For a device as
+    # an app takes it, and for a simulator, where its tests run.
+    name: engine (iOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: cargo clippy --locked -p freedom-cored -p fc-service -p fc-store --lib --target aarch64-apple-ios -- -D warnings
+      - run: scripts/ios-tests.sh
 
   vectors:
     name: vectors (pinned JS reference)

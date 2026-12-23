@@ -41,9 +41,11 @@
 //! service's async work waits for stream room through
 //! [`conn::Connection::send`], a runtime-agnostic future.
 //!
-//! Desktop only: on iOS and Android the crate is empty.
+//! On Android the crate is empty. On iOS, where no service runs, the engine
+//! an app links uses its gate (design 0018); confinement answers
+//! `unavailable`.
 
-#![cfg(not(any(target_os = "ios", target_os = "android")))]
+#![cfg(not(target_os = "android"))]
 
 pub mod confine;
 pub mod conn;
