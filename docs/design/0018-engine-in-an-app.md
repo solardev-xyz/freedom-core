@@ -149,6 +149,7 @@ iOS stops the app's threads soon after it leaves the screen, and lets them run o
 - **Android stays as it is** until an app needs it: nothing here depends on iOS alone.
 - **SQLite is compiled from source,** so the engine can't be checked for iOS on a Linux runner, as the logic crates are. A macOS job (`ios-engine`) lints it for a device and runs `scripts/ios-tests.sh`: the unit tests of `freedom-cored`, `fc-service` and `fc-store`, and `tests/embed.rs`, in a simulator.
   - **Left out:** the process tests, which run the program, as no app does; and six unit tests that call `mkfifo`, which a simulator doesn't have. Both run on macOS.
+  - **A simulator's programs run on the Mac's own files and kernel.** Suspension, file protection and iOS's own kernel need a device, and so does linking a whole app, which is freedom-mobile-ffi's to build.
   - **Run once by hand,** the process tests in a simulator pass but for those that need `mkfifo`, confinement, or the Mac's keychain helper.
 
 ## Tests
