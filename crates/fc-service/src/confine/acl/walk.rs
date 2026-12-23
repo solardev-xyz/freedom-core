@@ -259,9 +259,14 @@ pub(super) fn walk(
     // the restricted token can serve this start.
     walked.ready = walked.stopped.is_none() && walked.refused == 0;
     // And everything verified that the start knew of: no turn left
-    // partway or not taken, no place out of reach, no held directory left.
-    walked.finished =
-        walked.ready && walked.turns_left == 0 && walked.unreached == 0 && walked.held_skipped == 0;
+    // partway or not taken, no place out of reach, no held directory left,
+    // no file with several names left unconfirmed (one of its names may be
+    // inside the grants, unread, and unmarked).
+    walked.finished = walked.ready
+        && walked.turns_left == 0
+        && walked.unreached == 0
+        && walked.held_skipped == 0
+        && walked.linked_unconfirmed == 0;
     // Stopped at the entries bound having changed nothing: no evidence of
     // progress (a turn's place may still have moved).
     walked.no_change_at_bound = walked.stopped == Some(Stop::Entries) && walked.changed == 0;
@@ -829,9 +834,12 @@ impl Walker<'_> {
 
     /// The verification's bounds, from now: the names it checks are
     /// [`WalkOptions::max_entries`] at most, counted apart from the walk's,
-    /// the names its listings give [`LISTED_PER_READ`] times that, and,
-    /// with a deadline, it ends halfway to it, after [`VERIFY_MOST`] at
-    /// most.
+    /// or one per marked grant where those are more; the names its
+    /// listings give are the walk's ceiling ([`LISTED_PER_READ`] times
+    /// `max_entries`, or two per marked grant where that is more), and one
+    /// more where a turn meets its place on the last name its share lists
+    /// ([`Walker::verify`]); and, with a deadline, it ends halfway to it,
+    /// after [`VERIFY_MOST`] at most.
     fn begin_verifying(&mut self) {
         let now = Instant::now();
         self.verifying = Verifying {
@@ -858,8 +866,12 @@ impl Walker<'_> {
         // An equal share of what is left, no more than leaves what each
         // grant after this one needs (a check, two names listed), and at
         // least one of each: every grant gets a turn, and the names listed
-        // stay within the ceiling. The names checked can pass `max_entries` only where
-        // the marked grants are more: one each.
+        // stay within the ceiling (one past it at most: a place met on a
+        // turn's last name is checked). On the first turn of a start whose
+        // ceiling is two per grant, that share is two names listed: a name
+        // taken and the next seen, or, resuming, the name before the place
+        // passed and the place. The names checked can pass `max_entries`
+        // only where the marked grants are more: one each.
         let share = |most: u64, spent: u64, reserve: u64| {
             let rest = most.saturating_sub(spent);
             (rest / left)
@@ -900,6 +912,21 @@ impl Walker<'_> {
             self.verifying.turn_over = true;
         }
         self.verifying.turn_over
+    }
+
+    /// Whether a turn's place, met on the way back, may be checked: the
+    /// turn's time and its share of names checked, but not the names
+    /// listed, as the name is listed already. A place met on the last name
+    /// the turn may list is so checked, and the next name, if any, is the
+    /// next place: one name past the ceiling at most, as each later turn's
+    /// limit is two past this one's.
+    fn place_over(&mut self) -> bool {
+        let v = &mut self.verifying;
+        if !v.turn_over {
+            let past = v.turn_until.is_some_and(|until| Instant::now() >= until);
+            v.turn_over = past || v.reads >= v.turn_reads;
+        }
+        v.turn_over
     }
 
     /// The turn stopped at `names` (the names from the grant's directory to
@@ -965,6 +992,34 @@ impl Walker<'_> {
                     return ControlFlow::Break(());
                 }
                 if !found {
+                    if resume.first() == Some(&name) {
+                        found = true;
+                        // An ancestor on the place's path, verified at an
+                        // earlier start, is walked through, not checked
+                        // anew.
+                        if resume.len() > 1 {
+                            return self.verify_name(
+                                dir,
+                                name,
+                                attributes,
+                                path,
+                                &resume[1..],
+                                false,
+                            );
+                        }
+                        // The place itself, the next name to check: met on
+                        // a name the turn could list, it is checked within
+                        // the turn's share of checks and time, whatever the
+                        // names listed ([`Walker::place_over`]).
+                        if self.place_over() {
+                            let mut at = path.clone();
+                            at.push(name);
+                            self.stop_turn_at(at);
+                            return ControlFlow::Break(());
+                        }
+                        self.verifying.listed += 1;
+                        return self.verify_name(dir, name, attributes, path, &[], true);
+                    }
                     // On the way back to the turn's place: a bound reached
                     // here leaves the place as it was, unreached.
                     if self.way_back_over() {
@@ -974,16 +1029,7 @@ impl Walker<'_> {
                         self.walked.unreached += 1;
                         return ControlFlow::Break(());
                     }
-                    if resume.first() != Some(&name) {
-                        return ControlFlow::Continue(());
-                    }
-                    found = true;
-                    // An ancestor on the place's path, verified at an
-                    // earlier start, is walked through, not checked anew;
-                    // the place itself is the next name to check.
-                    if resume.len() > 1 {
-                        return self.verify_name(dir, name, attributes, path, &resume[1..], false);
-                    }
+                    return ControlFlow::Continue(());
                 }
                 // The share checked before the name is counted: a share of
                 // one takes one name.

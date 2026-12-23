@@ -2175,9 +2175,10 @@ fn every_marked_grant_gets_at_least_one_check() {
 
 /// With one check a start (`max_entries` 1), the walk's ceiling of names
 /// listed is ten: the way back to a turn's place passes the names before
-/// it, so the tenth name is the first a turn can't reach. Each of the first
-/// nine starts repairs the name it reaches; the tenth reaches none, says
-/// so (`unreached`): ready, served all the same, but not finished.
+/// it, and a place met on the tenth name listed is still checked, so the
+/// eleventh name is the first a turn can't reach. Each of the first ten
+/// starts repairs the name it reaches; the eleventh reaches none, says so
+/// (`unreached`): ready, served all the same, but not finished.
 #[test]
 fn the_first_name_a_turn_can_t_reach_is_reported() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2196,20 +2197,24 @@ fn the_first_name_a_turn_can_t_reach_is_reported() {
         cursor: true,
         ..WalkOptions::default()
     };
-    for (start, name) in names.iter().take(9).enumerate() {
+    for (start, name) in names.iter().take(10).enumerate() {
         let walked = acl::walk_with(&[grant(&top)], &options);
         assert!(walked.ready, "{start}: {walked:?}");
         assert_eq!(walked.changed, 1, "{start}: {walked:?}");
         assert!(has_mark(name, &g), "{start}");
     }
-    let tenth = acl::walk_with(&[grant(&top)], &options);
-    assert!(tenth.ready, "served all the same: {tenth:?}");
+    let eleventh = acl::walk_with(&[grant(&top)], &options);
+    assert!(eleventh.ready, "served all the same: {eleventh:?}");
     assert!(
-        !tenth.finished,
-        "a place out of reach isn't finished: {tenth:?}"
+        !eleventh.finished,
+        "a place out of reach isn't finished: {eleventh:?}"
     );
-    assert_eq!((tenth.changed, tenth.unreached), (0, 1), "{tenth:?}");
-    assert!(!has_mark(&names[9], &g));
+    assert_eq!(
+        (eleventh.changed, eleventh.unreached),
+        (0, 1),
+        "{eleventh:?}"
+    );
+    assert!(!has_mark(&names[10], &g));
 }
 
 /// A hard-linked pair before an ordinary file, and an entries bound of two:
@@ -2422,6 +2427,7 @@ fn a_link_a_turn_doesn_t_reach_is_unconfirmed_not_outside() {
         },
     );
     assert!(walked.ready, "{walked:?}");
+    assert!(!walked.finished, "{walked:?}");
     assert_eq!(
         (walked.linked_outside, walked.linked_unconfirmed),
         (0, 1),
@@ -2582,6 +2588,56 @@ fn six_grants_with_one_check_each_take_a_name() {
     }
 }
 
+/// Six marked grants, one check a start, each holding `a` and `b`, the
+/// first grant's `b` lacking G's entry. The first start's turns each take
+/// `a` and stop at `b`. At the next, the ceiling is twelve and the first
+/// turn's share two names listed: its way back passes `a` and meets its
+/// place on its last name, which it checks all the same, and repairs. Each
+/// later turn does the same within its share, so every turn reaches its
+/// end, no place is kept, and the walk finishes.
+#[test]
+fn six_grants_with_one_check_each_reach_their_places_the_next_start() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = profile_like(&tmp);
+    let tops: Vec<PathBuf> = (0..6).map(|n| root.join(format!("g{n}"))).collect();
+    for top in &tops {
+        fs::create_dir(top).unwrap();
+        make(top, &["a", "b"]);
+        assert!(acl::walk(&[grant(top)]).finished);
+    }
+    let unhealthy = tops[0].join("b");
+    fs::remove_file(&unhealthy).unwrap();
+    late(&unhealthy);
+    let grants: Vec<Grant<'_>> = tops.iter().map(|top| grant(top)).collect();
+    let options = WalkOptions {
+        max_entries: 1,
+        cursor: true,
+        ..WalkOptions::default()
+    };
+    let first = acl::walk_with(&grants, &options);
+    assert!(first.ready, "{first:?}");
+    assert_eq!((first.changed, first.turns_left), (0, 6), "{first:?}");
+    let stream = acl::walk_cursor(&tops[0]);
+    let kept = fs::read_to_string(&stream).unwrap();
+    for grant in &grants {
+        let line = acl::cursor_line(grant, &[std::ffi::OsStr::new("b")]);
+        assert!(kept.contains(&line), "{line:?} in {kept:?}");
+    }
+    let second = acl::walk_with(&grants, &options);
+    assert_eq!(
+        (second.changed, second.unreached, second.turns_left),
+        (1, 0, 0),
+        "{second:?}"
+    );
+    assert!(second.finished, "{second:?}");
+    assert!(
+        has_mark(&unhealthy, &g_for(&tops[0])),
+        "{}",
+        sddl(&unhealthy)
+    );
+    assert!(fs::read_to_string(&stream).is_err(), "no place kept");
+}
+
 /// A marked grant whose start's deadline has already come: its turn
 /// verifies nothing, so the walk is ready (every grant marked) but not
 /// finished, and says a turn was left.
@@ -2614,7 +2670,8 @@ fn a_turn_that_verified_nothing_is_not_finished() {
 /// file with one name at the grant's root and one in that subdirectory:
 /// pass 1 skips the marked subdirectory whole, so the second name isn't
 /// counted. The file is skipped, as one with a name outside would be, but
-/// reported apart from those: the start didn't read every tree whole.
+/// reported apart from those: the start didn't read every tree whole, so
+/// it isn't finished, though nothing else is left.
 #[test]
 fn a_link_into_a_skipped_marked_directory_is_unconfirmed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2631,6 +2688,12 @@ fn a_link_into_a_skipped_marked_directory_is_unconfirmed() {
     fs::hard_link(sub.join("y"), top.join("x")).unwrap();
     let walked = acl::walk(&[grant(&top)]);
     assert!(walked.ready, "{walked:?}");
+    assert!(!walked.finished, "a link left unconfirmed: {walked:?}");
+    assert_eq!(
+        (walked.turns_left, walked.unreached, walked.held_skipped),
+        (0, 0, 0),
+        "{walked:?}"
+    );
     assert_eq!(
         (walked.linked_outside, walked.linked_unconfirmed),
         (0, 1),

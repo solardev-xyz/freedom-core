@@ -162,7 +162,9 @@
 //!   grants, each a turn, at least one check and one name listed each, and
 //!   end a turn, not the walk: a start checks at most the larger of
 //!   [`WalkOptions::max_entries`] and the marked grants' number, and lists
-//!   at most the larger of ten times as many and two per marked grant. A
+//!   at most the larger of ten times as many and two per marked grant, and
+//!   one more (a turn's place met on the last name its share lists is
+//!   checked, and the next name seen). A
 //!   turn starts where the grant's last one stopped
 //!   ([`WalkOptions::cursor`]): the way back there (the names listed before
 //!   that place in each directory on its path, and those directories,
@@ -171,13 +173,16 @@
 //!   walk's ceiling of names listed; a turn that stopped before listing a
 //!   directory whose own name it checked resumes inside it. So each name is
 //!   checked within a bounded number of starts **where its turn can reach
-//!   it**: a place behind more names than the ceiling, or more than the
-//!   turn's time can list, isn't reached, the walk says so
-//!   ([`Walked::unreached`]), and what lies past it isn't verified while
-//!   that lasts. A healthy directory another program holds is left for a
-//!   later start ([`Walked::held_skipped`]). A start whose verification left
-//!   any of that is ready ([`Walked::ready`]: the restricted token serves
-//!   it) but not finished ([`Walked::finished`]).
+//!   it**: a place behind more names than its turn's share of the ceiling
+//!   (the first turn's is two names where the ceiling is two per marked
+//!   grant), or more than the turn's time can list, isn't reached, the walk
+//!   says so ([`Walked::unreached`]), and what lies past it isn't verified
+//!   while that lasts; a start doesn't promise every grant a checked name.
+//!   A healthy directory another program holds is left for a later start
+//!   ([`Walked::held_skipped`]). A start whose verification left any of
+//!   that, or a file with several names unconfirmed
+//!   ([`Walked::linked_unconfirmed`]), is ready ([`Walked::ready`]: the
+//!   restricted token serves it) but not finished ([`Walked::finished`]).
 //! - **Resumable:** an entry that already has G's entry and the label is left
 //!   as it is, and a directory that has them is skipped whole by pass 1, so
 //!   a walk cut off (by main's hello deadline, say) keeps what it did, and
@@ -449,7 +454,9 @@ pub struct Walked {
     pub ready: bool,
     /// [`Walked::ready`], and everything the start knew of verified: no
     /// verification turn left partway (`turns_left`), no place out of reach
-    /// (`unreached`), no held directory left (`held_skipped`).
+    /// (`unreached`), no held directory left (`held_skipped`), no file with
+    /// several names left unconfirmed (`linked_unconfirmed`: a name of it
+    /// unread may be inside the grants).
     pub finished: bool,
     /// Why it stopped before the end, if it did.
     #[serde(skip_serializing_if = "Option::is_none")]
