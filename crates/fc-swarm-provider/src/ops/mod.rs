@@ -192,6 +192,10 @@ pub trait Grants {
     /// grant's revoke, through `swarm.identities`), numbered as the event
     /// loop numbers its own. Nothing by default.
     fn narrowing(&mut self, _key: &JsString) {}
+    /// The user's disconnect of site `key` through `swarm.manifest`,
+    /// numbered as the event loop numbers its own: a decision that came
+    /// before it turns nothing on for the site. Nothing by default.
+    fn disconnecting(&mut self, _key: &JsString) {}
     /// Whether site `key` owes a revoke of its feed grant, or holds a paid
     /// one's record still (design 0015, D17): its feed access is granted
     /// again only once that is made and its record gone ([`Grants::pay`]).
@@ -199,11 +203,12 @@ pub trait Grants {
     fn owes(&self, _key: &JsString) -> bool {
         false
     }
-    /// Site `key`'s debt paid: its feed grant is off in the feed store on
-    /// disk, or about to be granted again on top of that. Whether its
-    /// record is gone. `true` by default.
-    fn pay(&mut self, _key: &JsString) -> bool {
-        true
+    /// Site `key`'s debt paid, its feed grant off in the feed store on
+    /// disk, before it is granted again: by a user's own grant whatever
+    /// the debt, by a manifest decision's only a debt recorded before the
+    /// decision came ([`Paid`]). [`Paid::Yes`] by default.
+    fn pay(&mut self, _key: &JsString) -> Paid {
+        Paid::Yes
     }
     /// Site `key`'s feed grant owes a revoke its store can't take (its
     /// bound): recorded durably, its feed access withheld until it is
@@ -229,6 +234,18 @@ pub trait Grants {
     /// narrowings ([`crate::stores::manifests::World::journal`]). Nothing by
     /// default.
     fn journal(&mut self, _journal: Journal<'_>) {}
+}
+
+/// What paying a site's owed revoke came to ([`Grants::pay`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paid {
+    /// Paid, or none was owed: its record is gone.
+    Yes,
+    /// Recorded after the decision asking: its disconnect came later, so
+    /// the decision's grant yields to it (and its detach follows).
+    Later,
+    /// Not now: its record can't be removed, or the debts can't be read.
+    No,
 }
 
 /// Why a grant effect wasn't made ([`Grants::apply`]).
@@ -578,10 +595,13 @@ pub fn recover(stores: &mut Stores<'_>) -> bool {
 /// and the grants'. Whether both now hold what memory does.
 pub fn settle(stores: &mut Stores<'_>) -> bool {
     let io = &mut *stores.io;
+    // The feed store's write flushed too: a take-back that may not survive
+    // power loss isn't on disk (design 0015, D17).
     let feeds = stores
         .keeper
         .settle(&mut |text: &str| io.write_feeds(text))
-        .is_ok();
+        .is_ok()
+        && !stores.keeper.unsettled();
     feeds & stores.grants.settle().is_ok()
 }
 
@@ -601,11 +621,10 @@ pub(crate) fn settle_debt(
     io: &mut dyn Io,
     key: &JsString,
     now_ms: u64,
-) -> Result<(), JsString> {
+) -> Result<(), Paid> {
     if !grants.owes(key) {
         return Ok(());
     }
-    let waits = || JsString::from(DEBT_WAITS);
     let mut write = |text: &str| io.write_feeds(text);
     if keeper.store().feed_granted_on_file(key) {
         let revoke = FeedChange::RevokeFeedAccess {
@@ -614,14 +633,17 @@ pub(crate) fn settle_debt(
         };
         keeper
             .apply_through(&revoke, now_ms, &mut write)
-            .map_err(|_| waits())?;
+            .map_err(|_| Paid::No)?;
     } else {
-        keeper.settle(&mut write).map_err(|_| waits())?;
+        keeper.settle(&mut write).map_err(|_| Paid::No)?;
     }
-    if !keeper.known() || keeper.unsettled() || !grants.pay(key) {
-        return Err(waits());
+    if !keeper.known() || keeper.unsettled() {
+        return Err(Paid::No);
     }
-    Ok(())
+    match grants.pay(key) {
+        Paid::Yes => Ok(()),
+        refused => Err(refused),
+    }
 }
 
 /// What [`detach`] did.

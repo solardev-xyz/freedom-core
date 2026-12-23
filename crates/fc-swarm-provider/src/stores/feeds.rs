@@ -193,18 +193,31 @@ pub struct FeedStore {
 }
 
 /// The sites whose feed access the daemon withholds (design 0015, D17: a
-/// revoke a user's disconnect still owes them, or every site while those
-/// debts can't be read).
+/// revoke a user's disconnect still owes them, by their key's digest
+/// ([`site_digest`]), or every site while those debts can't be read).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Withheld {
     pub all: bool,
-    pub sites: std::collections::BTreeSet<String>,
+    pub digests: std::collections::BTreeSet<String>,
 }
 
 impl Withheld {
     fn holds(&self, key: &JsString) -> bool {
-        self.all || self.sites.contains(key.as_str())
+        self.all || (!self.digests.is_empty() && self.digests.contains(&site_digest(key.as_str())))
     }
+}
+
+/// A site key's digest, which names the debt it owes (design 0015, D17):
+/// its UTF-8 bytes' SHA-256, in lowercase hex.
+pub fn site_digest(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(key.as_bytes());
+    let mut text = String::with_capacity(64);
+    for byte in digest {
+        text.push(char::from(b"0123456789abcdef"[usize::from(byte >> 4)]));
+        text.push(char::from(b"0123456789abcdef"[usize::from(byte & 0xf)]));
+    }
+    text
 }
 
 impl Default for FeedStore {
@@ -267,6 +280,11 @@ impl FeedStore {
     /// ([`FeedStore::feed_granted_on_file`]).
     pub fn withhold(&mut self, withheld: Withheld) {
         self.withheld = withheld;
+    }
+
+    /// The sites withheld now.
+    pub fn withheld(&self) -> &Withheld {
+        &self.withheld
     }
 
     /// `createEmptyStore()`.
@@ -565,6 +583,15 @@ impl FeedStore {
     /// ([`FeedStore::withhold`]).
     pub fn has_feed_grant(&self, key: &JsString) -> bool {
         !self.withheld.holds(key) && self.feed_granted_on_file(key)
+    }
+
+    /// Every site key the store holds an entry for, each with an active
+    /// identity or not.
+    pub fn site_keys(&self) -> Vec<JsString> {
+        props(self.origins())
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect()
     }
 
     /// Whether the site's entry holds its feed grant, withheld or not: what
@@ -1119,6 +1146,31 @@ impl FeedStore {
         source: Source,
     ) -> Result<Changed<()>, StoreError> {
         self.set_feed_granted(key, false, source)
+    }
+
+    /// Each of `keys`' feed grant revoked at once, on one copy, its text
+    /// written once (design 0015, D17: the revokes a thread owes, a turn's
+    /// share): the text, or `None` where none had its grant on. `Full` if
+    /// the copy can't take them all (a hand-made file in a shorter form),
+    /// the store unchanged: they are then made one by one.
+    pub fn revoke_all(&mut self, keys: &[JsString]) -> Result<Option<String>, StoreError> {
+        let on: Vec<&JsString> = keys
+            .iter()
+            .filter(|key| self.feed_granted_on_file(key))
+            .collect();
+        if on.is_empty() {
+            return Ok(None);
+        }
+        let ((), text) = self.change_within(MAX_HELD_BYTES, |root| {
+            let origins = origins_mut(root)?;
+            for key in on {
+                if let Some(entry) = get_mut(origins, key) {
+                    entry.set("feedGranted", JsValue::Bool(false));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(Some(text))
     }
 
     fn set_feed_granted(

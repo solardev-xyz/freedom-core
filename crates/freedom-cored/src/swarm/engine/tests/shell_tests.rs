@@ -1737,7 +1737,9 @@ fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_written_
         io.fail_feeds = false;
         down.store(false, Ordering::SeqCst);
         engine.tick(&mut io, now).unwrap();
-        assert_eq!(engine.next_due(), None, "written: {case}");
+        // Written: no file's write is planned (the manifest store, which
+        // its failed save unloaded, is read again on its own timer).
+        assert_eq!(engine.settle_due, None, "written: {case}");
         assert!(
             engine.detaches.is_empty(),
             "then its transaction ran: {case}"
@@ -2024,6 +2026,7 @@ fn a_detach_leaves_a_connect_the_loop_made_after_the_change() {
     shared.stores_moved = true;
     shared.grants_writer = Some(Box::new(MemoryWriter));
     shared.connects = file.connects.clone();
+    (shared.ledger, shared.owed) = grants.swarm_shared();
     let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
     shared
         .manifests
@@ -2082,6 +2085,7 @@ fn the_loops_numbers_go_with_the_entries_a_disconnect_takes() {
     shared.stores_moved = true;
     shared.grants_writer = Some(Box::new(MemoryWriter));
     shared.connects = file.connects.clone();
+    (shared.ledger, shared.owed) = grants.swarm_shared();
     shared
         .manifests
         .load(Some(br#"{"version":1,"records":{}}"#), || None)
@@ -2196,6 +2200,7 @@ fn stack_race(
     shared.stores_moved = true;
     shared.grants_writer = Some(writer);
     shared.connects = file.connects.clone();
+    (shared.ledger, shared.owed) = grants.swarm_shared();
     shared
         .manifests
         .load(Some(br#"{"version":1,"records":{}}"#), || None)
@@ -2715,6 +2720,7 @@ fn a_later_connect_stands_without_what_an_older_decision_projected_into_it() {
     shared.stores_moved = true;
     shared.grants_writer = Some(Box::new(MemoryWriter));
     shared.connects = file.connects.clone();
+    (shared.ledger, shared.owed) = grants.swarm_shared();
     shared
         .manifests
         .load(Some(br#"{"version":1,"records":{}}"#), || None)
@@ -2776,6 +2782,7 @@ fn a_later_connect_stands_without_the_storage_an_older_decision_projected_into_i
     shared.stores_moved = true;
     shared.grants_writer = Some(Box::new(MemoryWriter));
     shared.connects = file.connects.clone();
+    (shared.ledger, shared.owed) = grants.swarm_shared();
     shared
         .manifests
         .load(Some(br#"{"version":1,"records":{}}"#), || None)
@@ -2842,6 +2849,7 @@ fn a_narrowing_made_sure_of_leaves_a_later_connect_but_not_an_older_decisions_ru
     shared.stores_moved = true;
     shared.grants_writer = Some(Box::new(MemoryWriter));
     shared.connects = file.connects.clone();
+    (shared.ledger, shared.owed) = grants.swarm_shared();
     let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
     shared
         .manifests

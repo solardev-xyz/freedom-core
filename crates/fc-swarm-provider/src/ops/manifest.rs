@@ -299,6 +299,20 @@ impl Run {
     /// The op, its checks passed.
     fn ready(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
         self.phase = Phase::Done;
+        // The user's disconnect takes the site's access back first, in the
+        // grants and the feed store, so it stands whatever happens to the
+        // manifest store's transaction (it can't be read, or its file is
+        // full): the record left behind grants nothing (D17).
+        if let Op::Disconnect { origin } = &self.op {
+            // Its feed grant's revoke owed first, as the event loop's
+            // disconnect owes it: a crash between the connection's removal
+            // and the feed store's write still makes it.
+            if stores.keeper.store().feed_granted_on_file(origin) || !stores.keeper.known() {
+                stores.grants.owe_feed(origin);
+            }
+            stores.grants.disconnecting(origin);
+            close(stores, origin, Projection::Connection);
+        }
         if let Err(thrown) = ensure_loaded(stores) {
             return Step::Done(Outcome::Thrown(thrown));
         }
@@ -419,9 +433,10 @@ pub(crate) fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projec
 }
 
 /// A pending journal replayed and committed ([`super::recover`]):
-/// whether it stands, or there was none.
+/// whether it stands, or there was none. One the thread can't replay (it
+/// doesn't write the Swarm grants) stands ([`ManifestError::Waits`]).
 pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
-    stores.grants.can_replay() && ensure_loaded(stores).is_ok() && {
+    ensure_loaded(stores).is_ok() && {
         let (store, mut world) = split(stores);
         store.recover_pending(&mut world).is_ok()
     }
@@ -474,6 +489,7 @@ fn thrown(error: ManifestError<WorldError>) -> Thrown {
         ManifestError::Thrown(thrown) => thrown,
         ManifestError::Full => Thrown::coded(MANIFESTS_FULL_MESSAGE, STORE_FULL),
         ManifestError::NotLoaded => Thrown::error(Unreadable.to_string()),
+        ManifestError::Waits => Thrown::coded(super::identities::JOURNAL_WAITS, "storage"),
         ManifestError::World(WorldError::Write(text)) => Thrown::error(text.as_str()),
         ManifestError::World(WorldError::FeedsFull) => {
             Thrown::coded(STORE_FULL_MESSAGE, STORE_FULL)
@@ -585,9 +601,18 @@ impl manifests::World for World<'_> {
         {
             return Err(ManifestError::World(WorldError::Skipped(skip)));
         }
+        // A debt the site owes is paid first, only if recorded before the
+        // decision came: a disconnect after it wins, and its detach
+        // follows. One that can't be paid now leaves the grant undone, the
+        // change going on (it never keeps the journal waiting).
         if effect == Effect::FeedGrant(true) {
-            super::settle_debt(self.keeper, self.grants, self.io, key, self.now_ms)
-                .map_err(|text| ManifestError::World(WorldError::Write(text)))?;
+            match super::settle_debt(self.keeper, self.grants, self.io, key, self.now_ms) {
+                Ok(()) => {}
+                Err(super::Paid::Later) => {
+                    return Err(ManifestError::World(WorldError::Skipped(Skip::Later)));
+                }
+                Err(_) => return Err(ManifestError::World(WorldError::Skipped(Skip::Undone))),
+            }
         }
         let revoke = matches!(change, FeedChange::RevokeFeedAccess { .. });
         let io = &mut *self.io;
@@ -599,6 +624,17 @@ impl manifests::World for World<'_> {
         };
         match made {
             None => Err(ManifestError::World(WorldError::Held)),
+            // While the feed store isn't known to be the file's, a revoke
+            // that found no grant in memory is owed all the same (D17).
+            Some(Ok(_)) if revoke && !self.keeper.known() => {
+                if self.grants.owe_feed(key) {
+                    Ok(())
+                } else {
+                    Err(ManifestError::World(WorldError::Write(JsString::from(
+                        super::DEBT_WAITS,
+                    ))))
+                }
+            }
             Some(Ok(_)) => Ok(()),
             // A revoke its store can't take (a hand-made file in a shorter
             // form): owed durably instead, the site's feed access withheld
@@ -646,5 +682,9 @@ impl manifests::World for World<'_> {
             WorldError::Skipped(skip) => Some(*skip),
             _ => None,
         }
+    }
+
+    fn can_replay(&self) -> bool {
+        self.grants.can_replay()
     }
 }

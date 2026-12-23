@@ -55,6 +55,8 @@ struct Fake {
     fail_feeds_from: Option<usize>,
     /// The feed store's writes land, their directory flush failing.
     feeds_not_durable: bool,
+    /// What a read of the feed store again finds: known to be the file's.
+    reloads: Option<fc_swarm_provider::stores::feeds::FeedStore>,
     /// The history's statements run, in order.
     statements: Vec<Statement>,
     /// The vault's asks, by tag.
@@ -139,6 +141,10 @@ impl Io for Fake {
     fn mine(&mut self, lane: u64, batch: fc_swarm_provider::mining::Batch) {
         self.batches.push((lane, batch));
     }
+    fn reload_feeds(&mut self) -> Option<(fc_swarm_provider::stores::feeds::FeedStore, bool)> {
+        self.reloads.take().map(|store| (store, true))
+    }
+
     fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
         let from = self
             .fail_feeds_from

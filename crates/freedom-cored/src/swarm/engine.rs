@@ -343,6 +343,12 @@ pub trait Io {
     /// text is in place either way), or `Err` with the text a caller
     /// reads.
     fn write_feeds(&mut self, text: &str) -> Result<bool, JsString>;
+    /// `swarm-feeds.json` read again, and whether the store is what the
+    /// file holds ([`crate::swarm::stores::load_feeds_known`]); `None`
+    /// where there are no files.
+    fn reload_feeds(&mut self) -> Option<(FeedStore, bool)> {
+        None
+    }
     /// `swarm-manifest-grants.json`'s save.
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString>;
     /// `publish-history.sqlite`'s statements, in order.
@@ -395,6 +401,11 @@ pub trait GrantsWriter: Send {
     /// and no write since.
     fn behind(&self) -> bool {
         false
+    }
+    /// Whether the store is what the file holds (D17,
+    /// [`crate::grants::SwarmFile::known`]).
+    fn known(&self) -> bool {
+        true
     }
 }
 
@@ -573,6 +584,10 @@ impl CancelWatch {
     }
 }
 
+/// The most owed revokes one turn of the swarm thread makes, in one write
+/// of the feed store (D17): the rest go on the next.
+const MAX_OWED_REVOKES_A_TURN: usize = 256;
+
 /// What the swarm thread holds that every request reads (design 0015, "In
 /// the core"): the Swarm grants, shared with the event loop (D2), the
 /// ended name bindings, shared with it too (D1), the feed store in SW-1's
@@ -605,10 +620,11 @@ pub struct Shared {
     /// The sites a user's disconnect owes a feed-grant revoke (D17): the
     /// loop's own, read once the feed store has moved.
     pub owed: crate::grants::OwedRevokes,
-    /// Owed revokes the feed store couldn't take this run (its bound):
-    /// still owed, and withheld, but not tried again before the next
-    /// retry of the debts.
+    /// Owed revokes the feed store couldn't take (its bound): still owed,
+    /// and withheld, but not tried again until the file has changed.
     stuck: std::collections::BTreeSet<String>,
+    /// The feed store's write generation when `stuck` was last filled.
+    stuck_generation: u64,
 }
 
 impl Shared {
@@ -628,6 +644,7 @@ impl Shared {
             ledger: crate::grants::SiteLedger::default(),
             owed: crate::grants::OwedRevokes::default(),
             stuck: std::collections::BTreeSet::new(),
+            stuck_generation: 0,
         }
     }
 
@@ -662,29 +679,57 @@ impl Shared {
 
     /// The revokes the user's disconnects owe made, and the debts paid
     /// whose feed grant is off on disk (D17): only while the thread writes
-    /// the feed store and knows it holds what the file does, and the file
-    /// is current and flushed. The revokes go in one write. One the feed
-    /// store can't take (its bound) stays owed, its feed access withheld,
-    /// and isn't tried again before the debts' next retry.
+    /// the feed store, knows it holds what the file does, and the file is
+    /// current and flushed. A debt whose record doesn't parse is matched by
+    /// its name against every key the store holds; none matching in a
+    /// known store, none is left to revoke. The revokes go in one write, a
+    /// bounded share of them a turn. One the feed store can't take (its
+    /// bound) stays owed, its feed access withheld, and isn't tried again
+    /// until the file has changed.
     pub fn settle_owed(&mut self, io: &mut impl Io) {
-        if !self.stores_moved || !self.keeper.known() {
+        use fc_swarm_provider::stores::feeds::{FeedChange, Source, site_digest};
+        if !self.stores_moved || !self.keeper.known() || !self.owed.owner() {
             return;
         }
         let owed = self.owed.owed();
         if owed.is_empty() {
             return;
         }
-        let granted: Vec<fc_swarm_provider::stores::feeds::FeedChange> = owed
+        if self.keeper.generation() != self.stuck_generation {
+            self.stuck.clear();
+        }
+        // Each debt's keys: its site, or the keys whose digest is its name.
+        let unparsed: std::collections::BTreeSet<&str> = owed
             .iter()
-            .filter(|site| !self.stuck.contains(*site))
-            .map(|site| JsString::from(site.as_str()))
+            .filter(|debt| debt.site.is_none())
+            .map(|debt| debt.digest.as_str())
+            .collect();
+        let mut matched: std::collections::BTreeMap<String, Vec<JsString>> =
+            std::collections::BTreeMap::new();
+        if !unparsed.is_empty() {
+            for key in self.keeper.store().site_keys() {
+                let digest = site_digest(key.as_str());
+                if unparsed.contains(digest.as_str()) {
+                    matched.entry(digest).or_default().push(key);
+                }
+            }
+        }
+        let keys_of = |debt: &crate::grants::Owing| -> Vec<JsString> {
+            match &debt.site {
+                Some(site) => vec![JsString::from(site.as_str())],
+                None => matched.get(&debt.digest).cloned().unwrap_or_default(),
+            }
+        };
+        let granted: Vec<FeedChange> = owed
+            .iter()
+            .flat_map(keys_of)
+            .filter(|key| !self.stuck.contains(key.as_str()))
             .filter(|key| self.keeper.store().feed_granted_on_file(key))
-            .map(
-                |key| fc_swarm_provider::stores::feeds::FeedChange::RevokeFeedAccess {
-                    key,
-                    source: fc_swarm_provider::stores::feeds::Source::Manifest,
-                },
-            )
+            .take(MAX_OWED_REVOKES_A_TURN)
+            .map(|key| FeedChange::RevokeFeedAccess {
+                key,
+                source: Source::Manifest,
+            })
             .collect();
         if !granted.is_empty() {
             let wall = io.wall_ms();
@@ -695,22 +740,29 @@ impl Shared {
                     self.stuck.insert(key.as_str().to_owned());
                 }
             }
+            self.stuck_generation = self.keeper.generation();
         }
         if self.keeper.unsettled() {
             return;
         }
         let paid: Vec<String> = owed
-            .into_iter()
-            .filter(|site| {
-                !self
-                    .keeper
-                    .store()
-                    .feed_granted_on_file(&JsString::from(site.as_str()))
+            .iter()
+            .filter(|debt| {
+                keys_of(debt)
+                    .iter()
+                    .all(|key| !self.keeper.store().feed_granted_on_file(key))
             })
+            .map(|debt| debt.digest.clone())
             .collect();
         if !paid.is_empty() {
             self.owed.pay(&paid);
         }
+    }
+
+    /// Whether owed revokes wait that a turn couldn't make: more than a
+    /// turn's share, or ones the store refused.
+    pub fn owed_waits(&self) -> bool {
+        !self.stuck.is_empty() || (self.stores_moved && !self.keeper.known())
     }
 }
 
@@ -2157,7 +2209,7 @@ impl Engine {
     /// An owed revoke's record waits to be written, removed or read again,
     /// with no retry planned: tried again 1 s from now (D17).
     fn owe_owed(&mut self, now: Ms) {
-        if self.owed_due.is_none() && self.shared.owed.pending() {
+        if self.owed_due.is_none() && (self.shared.owed.pending() || self.shared.owed_waits()) {
             self.owed_due = Some((now.saturating_add(store_ops::settle_after(1)), 1));
         }
     }
@@ -2169,9 +2221,18 @@ impl Engine {
         let Some((_, tries)) = self.owed_due.take() else {
             return;
         };
-        let waits = self.shared.owed.retry();
+        let mut waits = self.shared.owed.retry();
+        // A feed store not known to be the file's is read again: once it
+        // is, the debts are paid on it (D17).
+        if self.shared.stores_moved
+            && !self.shared.keeper.known()
+            && let Some((store, true)) = io.reload_feeds()
+        {
+            self.shared.keeper.reloaded(store);
+        }
         self.shared.stuck.clear();
         self.shared.settle_owed(io);
+        waits |= self.shared.owed_waits();
         if waits {
             let tries = tries.saturating_add(1);
             self.owed_due = Some((now.saturating_add(store_ops::settle_after(tries)), tries));
@@ -2182,7 +2243,9 @@ impl Engine {
     /// 1 s from now (D17), as the loop refuses the site's widening changes
     /// until it is.
     fn owe_replay(&mut self, now: Ms) {
-        if self.journal_due.is_none() && self.replays() && self.shared.ledger.journal_waits() {
+        // A journal waits, or the store couldn't be read, so one might.
+        let waits = self.shared.ledger.journal_waits() || !self.shared.manifests.is_loaded();
+        if self.journal_due.is_none() && self.replays() && waits {
             self.journal_due = Some((now.saturating_add(store_ops::settle_after(1)), 1));
         }
     }
@@ -2209,7 +2272,7 @@ impl Engine {
         for key in changed {
             io.changed(key.as_str());
         }
-        if !self.shared.ledger.journal_waits() {
+        if !self.shared.ledger.journal_waits() && self.shared.manifests.is_loaded() {
             return;
         }
         let tries = tries.saturating_add(1);

@@ -533,10 +533,10 @@ impl Run {
             }
             // D17: a feed grant only once a revoke the site owes is made.
             if let FeedChange::GrantFeedAccess { key, .. } = &change
-                && let Err(text) =
-                    super::settle_debt(stores.keeper, stores.grants, stores.io, key, stores.now_ms)
+                && super::settle_debt(stores.keeper, stores.grants, stores.io, key, stores.now_ms)
+                    .is_err()
             {
-                return Step::Done(Outcome::Thrown(Thrown::coded(text.as_str(), "storage")));
+                return Step::Done(Outcome::Thrown(Thrown::coded(super::DEBT_WAITS, "storage")));
             }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
@@ -589,11 +589,18 @@ impl Run {
             }
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
-        // The user's revoke, noted as it stands, before the detach replays
-        // a journal decided before it, which then makes its narrowings
-        // alone (design 0015, D17).
+        // The user's revoke, numbered as it stands, before the detach
+        // replays a journal decided before it (design 0015, D17). While the
+        // feed store isn't known to be the file's (a load that left the
+        // file in place), a revoke that found no grant in memory is owed
+        // all the same, so the file's grant goes once it is known.
         if let (true, Some(key)) = (self.narrows(), self.op.key()) {
             stores.grants.narrowing(key);
+            if !stores.keeper.known() && !stores.grants.owe_feed(key) {
+                return Step::Done(Outcome::Thrown(change_thrown(ChangeError::Write(
+                    JsString::from(super::DEBT_WAITS),
+                ))));
+            }
         }
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
             super::manifest::detach(stores, key, projection);

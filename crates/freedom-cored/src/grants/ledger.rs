@@ -65,12 +65,15 @@ pub enum Unsettled {
 pub enum Admit {
     /// Made.
     Yes,
-    /// A user's narrowing of it came after the decision: left undone, as in
-    /// the reference's order the narrowing comes last (its detach lets the
-    /// record go of it).
+    /// A user's narrowing of it whose detach follows came after the
+    /// decision: left undone, as in the reference's order the narrowing
+    /// comes last, and its detach lets the record go of it.
     Later,
-    /// Left undone, and the record let go of it: the decision's order isn't
-    /// known (a journal this process didn't save), or the site waits.
+    /// Left undone, and the record lets go of it now, so the manifest asks
+    /// again: the decision's order isn't known (a journal this process
+    /// didn't save), the site waits, or a narrowing with no detach to
+    /// follow came after it (a page's connect, main's own write, the
+    /// sites overflowing).
     Not,
 }
 
@@ -102,18 +105,47 @@ struct Pending {
     decided: Option<u64>,
 }
 
+/// The last narrowings' numbers: one whose detach lets the record go of
+/// what it took (a user's change the loop reports, a feed revoke through
+/// `swarm.identities`), and one with none (a page's connect, main's own
+/// write).
+#[derive(Debug, Default, Clone, Copy)]
+struct Seqs {
+    detached: u64,
+    bare: u64,
+}
+
+impl Seqs {
+    fn set(&mut self, seq: u64, detaches: bool) {
+        if detaches {
+            self.detached = seq;
+        } else {
+            self.bare = seq;
+        }
+    }
+
+    fn max(self, other: Seqs) -> Seqs {
+        Seqs {
+            detached: self.detached.max(other.detached),
+            bare: self.bare.max(other.bare),
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Narrowed {
-    all: u64,
-    entry: u64,
-    projections: Vec<(Projection, u64)>,
+    all: Seqs,
+    entry: Seqs,
+    projections: Vec<(Projection, Seqs)>,
 }
 
 impl Narrowed {
-    /// The last narrowing that took `projection` away.
-    fn of(&self, projection: Projection) -> u64 {
+    /// The last narrowings that took `projection` away.
+    fn of(&self, projection: Projection) -> Seqs {
         let entry = match projection {
-            Projection::Connection | Projection::FeedGrant | Projection::Identity => 0,
+            Projection::Connection | Projection::FeedGrant | Projection::Identity => {
+                Seqs::default()
+            }
             Projection::MessagingGrant | Projection::StorageGrant | Projection::AutoApprove(_) => {
                 self.entry
             }
@@ -122,9 +154,7 @@ impl Narrowed {
             .projections
             .iter()
             .filter(|(p, _)| *p == projection)
-            .map(|(_, n)| *n)
-            .max()
-            .unwrap_or(0);
+            .fold(Seqs::default(), |seqs, (_, n)| seqs.max(*n));
         self.all.max(entry).max(own)
     }
 }
@@ -137,9 +167,10 @@ impl SiteLedger {
     }
 
     /// A user's change of site `key`, which takes `narrowing` away,
-    /// numbered: its number. Under the Swarm store's lock, as the change
-    /// stands.
-    pub fn note(&self, key: &str, narrowing: Narrowing) -> u64 {
+    /// numbered: its number. `detaches`: a detach of it lets the manifest
+    /// record go of what it took. Under the Swarm store's lock, as the
+    /// change stands.
+    pub fn note(&self, key: &str, narrowing: Narrowing, detaches: bool) -> u64 {
         let mut ledger = self.lock();
         ledger.seq += 1;
         let seq = ledger.seq;
@@ -153,8 +184,8 @@ impl SiteLedger {
         }
         let narrowed = ledger.narrowed.entry(key.to_owned()).or_default();
         match narrowing {
-            Narrowing::All => narrowed.all = seq,
-            Narrowing::Entry => narrowed.entry = seq,
+            Narrowing::All => narrowed.all.set(seq, detaches),
+            Narrowing::Entry => narrowed.entry.set(seq, detaches),
             Narrowing::Of(projections) => {
                 for projection in projections {
                     match narrowed
@@ -162,8 +193,12 @@ impl SiteLedger {
                         .iter_mut()
                         .find(|(p, _)| p == projection)
                     {
-                        Some(slot) => slot.1 = seq,
-                        None => narrowed.projections.push((*projection, seq)),
+                        Some(slot) => slot.1.set(seq, detaches),
+                        None => {
+                            let mut seqs = Seqs::default();
+                            seqs.set(seq, detaches);
+                            narrowed.projections.push((*projection, seqs));
+                        }
                     }
                 }
             }
@@ -198,8 +233,17 @@ impl SiteLedger {
         if ledger.waits.contains(key) {
             return Admit::Not;
         }
-        let narrowed = ledger.narrowed.get(key).map_or(0, |n| n.of(projection));
-        if ledger.floor > decided || narrowed > decided {
+        let narrowed = ledger
+            .narrowed
+            .get(key)
+            .map_or(Seqs::default(), |n| n.of(projection));
+        // One with no detach to follow (a connect, main's own write, the
+        // sites overflowing) leaves the record nothing to let go by: it
+        // lets go now, and asks again.
+        if ledger.floor > decided || narrowed.bare > decided {
+            return Admit::Not;
+        }
+        if narrowed.detached > decided {
             return Admit::Later;
         }
         Admit::Yes
@@ -311,10 +355,11 @@ impl Ledger {
                 self.floor = 0;
             }
             Some(oldest) => {
+                let after = |seqs: &Seqs| seqs.detached > oldest || seqs.bare > oldest;
                 self.narrowed.retain(|_, n| {
-                    n.all > oldest
-                        || n.entry > oldest
-                        || n.projections.iter().any(|(_, seq)| *seq > oldest)
+                    after(&n.all)
+                        || after(&n.entry)
+                        || n.projections.iter().any(|(_, seqs)| after(seqs))
                 });
                 if self.floor <= oldest {
                     self.floor = 0;
@@ -332,15 +377,17 @@ mod tests {
     const PUBLISH: Projection = Projection::AutoApprove(Capability::Publish);
 
     /// A narrowing that comes after a decision turns its enable of that
-    /// projection off, and of no other; one before it doesn't; a decision
-    /// not known turns nothing on; a site that waits turns nothing on.
+    /// projection off, and of no other; one before it doesn't. One whose
+    /// detach follows leaves the record's letting go to it (`Later`); one
+    /// with none, a page's connect, lets go now (`Not`). A decision not
+    /// known turns nothing on; a site that waits turns nothing on.
     #[test]
     fn a_narrowing_after_a_decision_turns_its_enable_off() {
         let ledger = SiteLedger::default();
-        ledger.note("a", Narrowing::Of(&[PUBLISH]));
+        ledger.note("a", Narrowing::Of(&[PUBLISH]), true);
         let decided = ledger.admit();
         assert_eq!(ledger.admits("a", PUBLISH, Some(decided)), Admit::Yes);
-        ledger.note("a", Narrowing::Of(&[PUBLISH]));
+        ledger.note("a", Narrowing::Of(&[PUBLISH]), true);
         assert_eq!(ledger.admits("a", PUBLISH, Some(decided)), Admit::Later);
         assert_eq!(
             ledger.admits("a", Projection::MessagingGrant, Some(decided)),
@@ -348,13 +395,13 @@ mod tests {
         );
         assert_eq!(ledger.admits("b", PUBLISH, Some(decided)), Admit::Yes);
         assert_eq!(ledger.admits("a", PUBLISH, None), Admit::Not);
-        ledger.note("b", Narrowing::All);
+        ledger.note("b", Narrowing::All, true);
         assert_eq!(
             ledger.admits("b", Projection::Connection, Some(decided)),
             Admit::Later
         );
-        ledger.note("c", Narrowing::Entry);
-        assert_eq!(ledger.admits("c", PUBLISH, Some(decided)), Admit::Later);
+        ledger.note("c", Narrowing::Entry, false);
+        assert_eq!(ledger.admits("c", PUBLISH, Some(decided)), Admit::Not);
         assert_eq!(
             ledger.admits("c", Projection::Connection, Some(decided)),
             Admit::Yes
@@ -370,12 +417,12 @@ mod tests {
     #[test]
     fn narrowings_are_kept_only_while_a_decision_may_need_them() {
         let ledger = SiteLedger::default();
-        ledger.note("a", Narrowing::All);
+        ledger.note("a", Narrowing::All, true);
         assert_eq!(ledger.narrowed_sites(), 0, "no decision runs");
         let first = ledger.admit();
-        ledger.note("a", Narrowing::All);
+        ledger.note("a", Narrowing::All, true);
         let second = ledger.admit();
-        ledger.note("b", Narrowing::All);
+        ledger.note("b", Narrowing::All, true);
         assert_eq!(ledger.narrowed_sites(), 2);
         ledger.release(first);
         assert_eq!(ledger.narrowed_sites(), 1, "only b's came after the second");
@@ -393,20 +440,20 @@ mod tests {
 
     /// Past [`MAX_NARROWED_SITES`] sites, every site counts as narrowed at
     /// the latest number: every decision admitted before it turns nothing
-    /// on, and later ones do.
+    /// on, and its record lets go (no detach will), and later ones do.
     #[test]
     fn too_many_narrowed_sites_turn_every_earlier_decision_off() {
         let ledger = SiteLedger::default();
         let decided = ledger.admit();
         for n in 0..MAX_NARROWED_SITES {
-            ledger.note(&format!("s{n}"), Narrowing::Of(&[PUBLISH]));
+            ledger.note(&format!("s{n}"), Narrowing::Of(&[PUBLISH]), true);
         }
         assert_eq!(ledger.narrowed_sites(), MAX_NARROWED_SITES);
-        ledger.note("one more", Narrowing::Of(&[PUBLISH]));
+        ledger.note("one more", Narrowing::Of(&[PUBLISH]), true);
         assert_eq!(ledger.narrowed_sites(), 0);
         assert_eq!(
             ledger.admits("other", Projection::Connection, Some(decided)),
-            Admit::Later
+            Admit::Not
         );
         let later = ledger.admit();
         assert_eq!(

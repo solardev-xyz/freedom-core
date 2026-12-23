@@ -181,6 +181,10 @@ pub enum In {
         caller: CallerKind,
         /// Set by the event loop as it reads main's cancel of the request.
         cancelled: Cancelled,
+        /// A `swarm.manifest` request's number in the ledger, taken as the
+        /// event loop accepted it, before it handled any other write
+        /// (D17, [`Handle::admit`]).
+        admitted: Option<u64>,
     },
     /// A stream's entry of frames, coalesced under the reader's stream cap:
     /// taken here, and charged until handled.
@@ -260,6 +264,7 @@ const _: () = assert!(transport::stream_slot_fits(std::mem::size_of::<Mail>()));
 /// references, so dropping this ends the thread.
 pub struct Handle {
     tx: Arc<Sender<Mail>>,
+    ledger: crate::grants::SiteLedger,
 }
 
 impl Handle {
@@ -267,6 +272,21 @@ impl Handle {
     pub fn send(&self, message: In, credit: Option<Credit>) -> bool {
         self.tx.send((message, credit)).is_ok()
     }
+
+    /// The ledger's number for request `method`, taken as the event loop
+    /// accepts it (D17): a `swarm.manifest` request may decide, so each of
+    /// its enables is checked against the user's narrowings numbered after
+    /// this, whatever the event loop writes while it waits in the mailbox.
+    /// Kept until the swarm thread is done with it.
+    pub fn admit(&self, method: &str) -> Option<u64> {
+        admission(&self.ledger, method)
+    }
+}
+
+/// The ledger's number for a request of `method` the event loop accepts
+/// ([`Handle::admit`]): a `swarm.manifest` request's alone.
+pub fn admission(ledger: &crate::grants::SiteLedger, method: &str) -> Option<u64> {
+    (method == fc_swarm_provider::ops::MANIFEST).then(|| ledger.admit())
 }
 
 /// What wakes the thread: room in its shares of the writer, a free slot at
@@ -353,6 +373,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
     } = start;
     let watchdog = Watchdog::new(Arc::clone(&link), stall);
     let grants_moved = grants_file.is_some();
+    let handle_ledger = ledger.clone();
     std::thread::Builder::new()
         .name("swarm".into())
         .spawn(move || {
@@ -436,7 +457,10 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             };
             let _ = events.send(event);
         })?;
-    Ok(Handle { tx })
+    Ok(Handle {
+        tx,
+        ledger: handle_ledger,
+    })
 }
 
 /// Why the thread stopped.
@@ -698,6 +722,7 @@ impl Thread {
                 params,
                 caller,
                 cancelled,
+                admitted,
             } => {
                 let params = params.as_deref().map(RawValue::get);
                 self.wire.changes.ask(id, method, params);
@@ -724,8 +749,15 @@ impl Thread {
                             CallerKind::Chrome => Caller::Chrome,
                             _ => Caller::Shell,
                         };
-                        self.engine
-                            .op(&mut self.wire, now, id, method, params, caller)
+                        self.engine.op_numbered(
+                            &mut self.wire,
+                            now,
+                            id,
+                            method,
+                            params,
+                            caller,
+                            admitted,
+                        )
                     }
                 }
             }
@@ -1523,6 +1555,13 @@ impl Io for Wire {
         self.files_mut()?.write_feeds(text)
     }
 
+    fn reload_feeds(&mut self) -> Option<(fc_swarm_provider::stores::feeds::FeedStore, bool)> {
+        let now = self.wall_ms();
+        self.files
+            .as_ref()
+            .map(|files| crate::swarm::stores::load_feeds_known(files.root(), now))
+    }
+
     fn save_manifests(
         &mut self,
         save: &fc_swarm_provider::stores::manifests::Save,
@@ -1683,6 +1722,10 @@ impl GrantsWriter for GrantsFile {
 
     fn behind(&self) -> bool {
         self.file.behind()
+    }
+
+    fn known(&self) -> bool {
+        self.file.known()
     }
 }
 

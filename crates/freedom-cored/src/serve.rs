@@ -2186,13 +2186,16 @@ impl Core {
                         page: context.page.clone(),
                         cancelled: self.swarm_cancellable(id),
                     },
-                    // Main's own Swarm methods, and the chrome's (D5).
+                    // Main's own Swarm methods, and the chrome's (D5). A
+                    // manifest request is numbered as it is accepted, before
+                    // the loop handles any other write (D17).
                     _ => swarm::In::Own {
                         id,
                         method: loggable(method),
                         params,
                         caller: context.caller,
                         cancelled: self.swarm_cancellable(id),
+                        admitted: self.swarm.as_ref().and_then(|thread| thread.admit(method)),
                     },
                 };
                 let sent = self

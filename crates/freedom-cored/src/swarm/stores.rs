@@ -99,6 +99,9 @@ pub struct Place {
 pub struct Files {
     root: PathBuf,
     history: History,
+    /// Tests: every manifest save's directory flush fails.
+    #[cfg(test)]
+    pub flush_fails: bool,
 }
 
 /// What [`Files::load`] read.
@@ -132,8 +135,15 @@ impl Files {
             files: Files {
                 root: place.root,
                 history,
+                #[cfg(test)]
+                flush_fails: false,
             },
         }
+    }
+
+    /// The Freedom root the stores' files are under.
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     /// `swarm-feeds.json`'s durable write of `text` (the keeper's write):
@@ -168,7 +178,7 @@ impl Files {
         };
         let file = self.root.join(manifests::FILE_NAME);
         if save.backup {
-            match read_file(&file, manifests::MAX_FILE_BYTES + 1) {
+            match read_file(&file, manifests::MAX_HELD_BYTES + 1) {
                 Read::Bytes(bytes) => {
                     write_file(&self.root.join(manifests::BACKUP_NAME), &bytes, &hooks)
                         .map(drop)
@@ -181,9 +191,17 @@ impl Files {
                 }
             }
         }
-        write_file(&file, save.text.as_bytes(), &hooks)
-            .map(drop)
-            .map_err(failed)
+        let done = write_file(&file, save.text.as_bytes(), &hooks).map_err(failed)?;
+        #[cfg(test)]
+        let done = if self.flush_fails {
+            Done::NotDurable
+        } else {
+            done
+        };
+        if save.journal && done == Done::NotDurable {
+            return Err(failed(std::io::Error::other("not flushed")));
+        }
+        Ok(())
     }
 
     /// The history's statements, in order: the first that fails stops the
@@ -219,7 +237,7 @@ impl Files {
     pub fn read_manifests(&mut self) -> Option<Vec<u8>> {
         match read_file(
             &self.root.join(manifests::FILE_NAME),
-            manifests::MAX_FILE_BYTES + 1,
+            manifests::MAX_HELD_BYTES + 1,
         ) {
             Read::Missing => None,
             Read::Bytes(bytes) => Some(bytes),
@@ -231,7 +249,7 @@ impl Files {
     pub fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
         match read_file(
             &self.root.join(manifests::BACKUP_NAME),
-            manifests::MAX_FILE_BYTES + 1,
+            manifests::MAX_HELD_BYTES + 1,
         ) {
             Read::Bytes(bytes) => Some(bytes),
             Read::Missing | Read::Unreadable | Read::Failed(_) => None,
@@ -526,7 +544,7 @@ pub fn load_feeds_known(root: &Path, now_ms: u64) -> (FeedStore, bool) {
 /// operation fails as the reference's throws (the codec's `Unreadable`).
 pub fn load_manifests(root: &Path) -> ManifestStore {
     let mut store = ManifestStore::new();
-    let bound = manifests::MAX_FILE_BYTES + 1;
+    let bound = manifests::MAX_HELD_BYTES + 1;
     let file = match read_file(&root.join(manifests::FILE_NAME), bound) {
         Read::Missing => None,
         Read::Bytes(bytes) => Some(bytes),

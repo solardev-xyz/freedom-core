@@ -153,9 +153,10 @@ fn the_manifest_store_reads_its_backup_and_saves_one() {
     assert!(!load_manifests(root).is_loaded());
     std::fs::write(&bak, good).unwrap();
     assert!(load_manifests(root).is_loaded());
-    // Past the bound: its backup too.
+    // Past the bound a change that only takes away may write (D17): its
+    // backup too.
     let mut big = good.as_bytes().to_vec();
-    big.resize(manifests::MAX_FILE_BYTES + 5, b' ');
+    big.resize(manifests::MAX_HELD_BYTES + 5, b' ');
     std::fs::write(&file, &big).unwrap();
     assert!(load_manifests(root).is_loaded());
     std::fs::remove_file(&bak).unwrap();
@@ -169,6 +170,7 @@ fn the_manifest_store_reads_its_backup_and_saves_one() {
         .save_manifests(&Save {
             text: next.to_owned(),
             backup: true,
+            journal: false,
         })
         .unwrap();
     assert_eq!(read(&bak), good);
@@ -178,10 +180,43 @@ fn the_manifest_store_reads_its_backup_and_saves_one() {
         .save_manifests(&Save {
             text: good.to_owned(),
             backup: false,
+            journal: false,
         })
         .unwrap();
     assert_eq!(read(&bak), good);
     assert_eq!(read(&file), good);
+}
+
+/// A manifest file a removal left past the 1 MiB an enable may write,
+/// within the 2 MiB a removal may (D17, found by review of #704): read at
+/// the next start, not set aside for its backup, and copied to `.bak` at
+/// the next save, so the store isn't read as one that can't be.
+#[test]
+fn a_manifest_file_a_removal_left_past_the_bound_reads_and_backs_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(manifests::FILE_NAME);
+    let bak = root.join(manifests::BACKUP_NAME);
+    let pad = "x".repeat(manifests::MAX_FILE_BYTES);
+    let held = format!(r#"{{"version":1,"records":{{}},"pad":"{pad}"}}"#);
+    assert!(held.len() > manifests::MAX_FILE_BYTES && held.len() < manifests::MAX_HELD_BYTES);
+    std::fs::write(&file, &held).unwrap();
+    assert!(load_manifests(root).is_loaded(), "read, with no backup");
+    let mut files = Files::load(place(root), NOW).files;
+    assert_eq!(files.read_manifests().as_deref(), Some(held.as_bytes()));
+    let next = r#"{"version":1,"records":{}}"#;
+    files
+        .save_manifests(&Save {
+            text: next.to_owned(),
+            backup: true,
+            journal: false,
+        })
+        .unwrap();
+    assert_eq!(read(&bak), held);
+    assert_eq!(
+        files.read_manifests_backup().as_deref(),
+        Some(held.as_bytes())
+    );
 }
 
 /// A connection of the test's own, as another reader sees the database.
@@ -389,4 +424,38 @@ fn a_history_that_wont_open_fails_each_statement_and_retries() {
     }
     // The next statement opens it.
     assert_eq!(files.history_insert(&insert("uploading", 1.0), NOW), Ok(1));
+}
+
+/// A manifest save whose directory flush fails (D17, found by review of
+/// #704): a commit's stands, as it is in place; a journal's fails, so no
+/// operation is made on a journal a power loss could take away.
+#[test]
+fn a_journal_save_that_may_not_last_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut files = Files::load(place(root), NOW).files;
+    files.flush_fails = true;
+    let commit = r#"{"version":1,"records":{}}"#;
+    files
+        .save_manifests(&Save {
+            text: commit.to_owned(),
+            backup: false,
+            journal: false,
+        })
+        .unwrap();
+    let journal = r#"{"version":1,"records":{},"pending":{"origin":"https://a.example","record":null,"operations":[]}}"#;
+    let saved = files.save_manifests(&Save {
+        text: journal.to_owned(),
+        backup: false,
+        journal: true,
+    });
+    assert!(saved.is_err());
+    files.flush_fails = false;
+    files
+        .save_manifests(&Save {
+            text: journal.to_owned(),
+            backup: false,
+            journal: true,
+        })
+        .unwrap();
 }

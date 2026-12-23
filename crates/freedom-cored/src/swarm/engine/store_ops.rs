@@ -194,7 +194,10 @@ enum OpStage {
 impl Engine {
     /// Store op request `id` of `method` (`swarm.identities`,
     /// `swarm.history` or `swarm.manifest`) from `caller`, its params as
-    /// main sent them ([module docs](self)).
+    /// main sent them ([module docs](self)), numbered in the ledger now
+    /// (the tests'; the thread's are numbered as the event loop accepts
+    /// them, [`Engine::op_numbered`]).
+    #[cfg(test)]
     pub fn op(
         &mut self,
         io: &mut impl Io,
@@ -204,12 +207,39 @@ impl Engine {
         params: Option<&str>,
         caller: Caller,
     ) -> Result<(), Fault> {
+        let admitted = super::super::thread::admission(&self.shared.ledger, method);
+        self.op_numbered(io, now, id, method, params, caller, admitted)
+    }
+
+    /// [`Engine::op`], a manifest request numbered in the ledger as the
+    /// event loop accepted it (`admitted`, D17): it keeps the number until
+    /// it has run, and one refused before it runs gives it back.
+    #[allow(clippy::too_many_arguments)]
+    pub fn op_numbered(
+        &mut self,
+        io: &mut impl Io,
+        now: Ms,
+        id: u64,
+        method: &'static str,
+        params: Option<&str>,
+        caller: Caller,
+        admitted: Option<u64>,
+    ) -> Result<(), Fault> {
+        // Given back wherever the request ends before it runs.
+        let ledger = self.shared.ledger.clone();
+        let give_back = || {
+            if let Some(admitted) = admitted {
+                ledger.release(admitted);
+            }
+        };
         self.deadlines(io, now)?;
         if method == ops::MANIFEST && !self.grants_moved {
+            give_back();
             io.answer(id, grants_not_moved());
             return Ok(());
         }
         if !self.shared.stores_moved {
+            give_back();
             io.answer(id, stores_not_moved());
             return Ok(());
         }
@@ -225,6 +255,7 @@ impl Engine {
                 call
             }
             Err(Refused::Invalid(why)) => {
+                give_back();
                 io.answer(
                     id,
                     Answer::Error(ErrorBody::new(
@@ -235,6 +266,7 @@ impl Engine {
                 return Ok(());
             }
             Err(Refused::Forbidden(name)) => {
+                give_back();
                 io.answer(
                     id,
                     Answer::Error(ErrorBody::new(
@@ -251,13 +283,21 @@ impl Engine {
             && self.running >= self.bounds.running
             && self.admission.len() >= self.bounds.waiting
         {
+            give_back();
             io.answer(id, protocol_busy());
             return Ok(());
         }
         self.next_ticket += 1;
         let ticket = Ticket(self.next_ticket);
         let op = Op::new(call, ticket);
-        let admitted = op.decides().then(|| self.shared.ledger.admit());
+        // A manifest op keeps its number while it runs: a decision's
+        // enables, and any op's disconnect of a connection the loop made
+        // after it came, are checked against it.
+        let admitted = if op.decides() || admitted.is_some() {
+            Some(admitted.unwrap_or_else(|| self.shared.ledger.admit()))
+        } else {
+            None
+        };
         self.ops.insert(
             id,
             OpSlot {
@@ -1285,6 +1325,14 @@ impl ops::Grants for GrantsWorld<'_> {
             // The door lets no manifest op in before the grants move.
             return Err(GrantRefusal::Write(JsString::from("Internal error")));
         };
+        // A store that may not be what its file holds (a load that left the
+        // file in place) can't tell whether a removal is needed: the change
+        // waits until a durable write of it makes it known (D17).
+        if !writer.known() {
+            return Err(GrantRefusal::Write(JsString::from(
+                "The Swarm grants could not be read",
+            )));
+        }
         let site = key.as_str();
         let now = self.now_ms;
         let (connects, detach, ledger, decided) =
@@ -1343,9 +1391,13 @@ impl ops::Grants for GrantsWorld<'_> {
             // connect turns nothing on but the connection, so in the
             // reference's order (the change, then the connect) what a
             // manifest op that came before the change projected since is
-            // gone (#689).
+            // gone (#689). So too a decision's disconnect (a returning
+            // check's prune) of a connection the loop made after the
+            // decision came: in the reference's order it comes after.
             let fresh = detach
-                .is_some_and(|(own, since)| own.as_str() == site && connects.after(site, since));
+                .is_some_and(|(own, since)| own.as_str() == site && connects.after(site, since))
+                || (matches!(effect, Projected::Disconnect)
+                    && connects.after(site, decided.unwrap_or(0)));
             if fresh && matches!(effect, Projected::Disconnect) {
                 return unchanged;
             }
@@ -1401,8 +1453,9 @@ impl ops::Grants for GrantsWorld<'_> {
 
     fn narrowing(&mut self, key: &JsString) {
         let _locked = self.store();
+        // The op detaches it at once, as the change stands.
         self.ledger
-            .note(key.as_str(), Narrowing::Of(&[Projection::FeedGrant]));
+            .note(key.as_str(), Narrowing::Of(&[Projection::FeedGrant]), true);
     }
 
     fn unsettled(&self, key: &JsString) -> bool {
@@ -1410,22 +1463,40 @@ impl ops::Grants for GrantsWorld<'_> {
         self.ledger.unsettled(key.as_str()) == Some(Unsettled::Journal)
     }
 
-    /// Only while the thread writes the Swarm grants (D2): a journal's
-    /// replay before then would commit away projections it couldn't make.
+    /// Only while the thread writes the Swarm grants (D2) and knows them
+    /// to be the file's: a journal's replay before then would commit away
+    /// projections it couldn't make.
     fn can_replay(&self) -> bool {
-        self.writer.is_some()
+        self.writer.as_deref().is_some_and(|writer| writer.known())
     }
 
     fn owes(&self, key: &JsString) -> bool {
         self.owed.owes(key.as_str())
     }
 
-    fn pay(&mut self, key: &JsString) -> bool {
-        self.owed.pay_one(key.as_str())
+    /// A user's own grant (its number the ledger's now) pays any debt; a
+    /// decision's only one recorded before it came; a journal's whose
+    /// order isn't known none.
+    fn pay(&mut self, key: &JsString) -> ops::Paid {
+        let Some(decided) = self.decided else {
+            return ops::Paid::No;
+        };
+        match self.owed.pay_one(key.as_str(), Some(decided)) {
+            crate::grants::Paid::Yes => ops::Paid::Yes,
+            crate::grants::Paid::Later => ops::Paid::Later,
+            crate::grants::Paid::No => ops::Paid::No,
+        }
     }
 
     fn owe_feed(&mut self, key: &JsString) -> bool {
-        self.owed.owe_feed(key.as_str())
+        let seq = self.ledger.seq();
+        self.owed.owe_feed(key.as_str(), seq)
+    }
+
+    /// Its own transaction lets the record go, as a detach would.
+    fn disconnecting(&mut self, key: &JsString) {
+        let _locked = self.store();
+        self.ledger.note(key.as_str(), Narrowing::All, true);
     }
 
     fn journal(&mut self, journal: fc_swarm_provider::stores::manifests::Journal<'_>) {

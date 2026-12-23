@@ -2337,12 +2337,14 @@ impl Approvals {
     ) -> Result<Written<bool>, ErrorBody> {
         let found = std::cell::Cell::new(false);
         let mut effect = Effect::Unchanged;
-        let result = self.grants.write_swarm(key, reach, |store| {
-            let applied = change(store);
-            found.set(applied.value);
-            effect = applied.effect;
-            applied
-        });
+        let result = self
+            .grants
+            .write_swarm(key, reach, report.is_some(), |store| {
+                let applied = change(store);
+                found.set(applied.value);
+                effect = applied.effect;
+                applied
+            });
         let narrowed = effect == Effect::Narrowing;
         self.after_write(StoreKind::Swarm, key, effect, result, |this| {
             if let Some(projection) = report.filter(|_| found.get()) {
@@ -2943,13 +2945,16 @@ impl Approvals {
                 // and the site has no feed access until it is made (D17,
                 // [`crate::grants::OwedRevokes`]). The site's number goes
                 // with its entry ([`crate::grants::LoopConnects`]).
-                let owed = self.grants.swarm_owed().clone();
+                let (ledger, owed) = self.grants.swarm_shared();
                 let recorded = std::cell::Cell::new(true);
                 let written =
                     self.write_swarm(&key, report, Reach::Narrows(Narrowing::All), |store| {
                         let applied = store.revoke(&key);
                         if applied.value && report.is_some() {
-                            recorded.set(owed.owe(&key));
+                            // The ledger's number before the disconnect's
+                            // own: a decision that came before it can't
+                            // pay it.
+                            recorded.set(owed.owe(&key, ledger.seq()));
                         }
                         applied
                     })?;

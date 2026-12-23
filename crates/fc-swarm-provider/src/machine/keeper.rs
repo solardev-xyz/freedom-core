@@ -131,6 +131,9 @@ pub struct Keeper {
     /// The store is known to be what the file holds: it loaded, or there
     /// was none, or the keeper has written it durably since.
     known: bool,
+    /// How many times the file has been written: a change of it may have
+    /// made room for a revoke the store refused before.
+    generation: u64,
 }
 
 impl Keeper {
@@ -150,7 +153,30 @@ impl Keeper {
             behind: false,
             durable: true,
             known,
+            generation: 0,
         }
+    }
+
+    /// How many times the file has been written ([`Keeper::generation`]).
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The store read again from the file, now known to be what it holds,
+    /// in place of one that wasn't (a load that left the file in place):
+    /// its holds and deferred changes kept. Nothing while the store is
+    /// known already.
+    pub fn reloaded(&mut self, store: FeedStore) {
+        if self.known {
+            return;
+        }
+        let withheld = self.store.withheld().clone();
+        self.store = store;
+        self.store.withhold(withheld);
+        self.known = true;
+        self.behind = false;
+        self.durable = true;
+        self.generation += 1;
     }
 
     /// Whether the store is what the file holds ([`Keeper::with_evidence`]):
@@ -190,6 +216,7 @@ impl Keeper {
         self.behind = false;
         self.durable = durable;
         self.known |= durable;
+        self.generation += 1;
     }
 
     /// The store as it stands: what every request reads.
@@ -310,10 +337,24 @@ impl Keeper {
         let mut next = self.store.clone();
         let mut refused = Vec::new();
         let mut text = None;
-        for change in changes {
-            match change.apply(&mut next, now_ms) {
-                Ok(changed) => text = changed.write.or(text),
-                Err(_) => refused.push(change.clone()),
+        // Revokes alone go in one change of one copy; where that copy can't
+        // take them all, each is made in turn, and those refused left out.
+        let keys: Option<Vec<JsString>> = changes
+            .iter()
+            .map(|change| match change {
+                FeedChange::RevokeFeedAccess { key, .. } => Some(key.clone()),
+                _ => None,
+            })
+            .collect();
+        match keys.map(|keys| next.revoke_all(&keys)) {
+            Some(Ok(written)) => text = written,
+            _ => {
+                for change in changes {
+                    match change.apply(&mut next, now_ms) {
+                        Ok(changed) => text = changed.write.or(text),
+                        Err(_) => refused.push(change.clone()),
+                    }
+                }
             }
         }
         self.store = next;

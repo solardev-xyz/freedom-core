@@ -86,7 +86,7 @@ mod owed;
 pub use ledger::{Admit, Narrowing, SiteLedger, Unsettled};
 #[cfg(test)]
 pub use owed::OWED_REVOKES_DIR;
-pub use owed::OwedRevokes;
+pub use owed::{OwedRevokes, Owing, Paid};
 
 /// A store kept in one of the four files.
 pub trait StoreFile: Clone + Default {
@@ -290,6 +290,14 @@ impl SwarmFile {
     pub fn behind(&self) -> bool {
         self.behind.load(Ordering::SeqCst)
     }
+
+    /// Whether the store is what the file holds (D17): it loaded, there
+    /// was none, or it has been written durably since; not a load that
+    /// left a file it couldn't read in place, which may still grant what
+    /// memory doesn't. A manifest's projections wait until it is.
+    pub fn known(&self) -> bool {
+        self.known.load(Ordering::SeqCst)
+    }
 }
 
 /// `swarm-permissions.json` once the core writes it, for the swarm
@@ -302,6 +310,7 @@ impl SwarmFile {
 pub struct SwarmFile {
     pub path: PathBuf,
     behind: Arc<AtomicBool>,
+    known: Arc<AtomicBool>,
     pub connects: LoopConnects,
 }
 
@@ -381,6 +390,9 @@ pub struct Grants {
     /// The Swarm store's file is behind memory, shared with the swarm
     /// thread ([`SwarmFile`]).
     swarm_behind: Arc<AtomicBool>,
+    /// The Swarm store is what its file holds, shared with the swarm
+    /// thread ([`SwarmFile::known`]).
+    swarm_known: Arc<AtomicBool>,
     /// Shared with the swarm thread ([`SwarmFile`]).
     swarm_connects: LoopConnects,
     /// Shared with the swarm thread ([`SwarmFile`]).
@@ -413,6 +425,7 @@ impl Grants {
         Some(SwarmFile {
             path: self.path(StoreKind::Swarm)?,
             behind: Arc::clone(&self.swarm_behind),
+            known: Arc::clone(&self.swarm_known),
             connects: self.swarm_connects.clone(),
         })
     }
@@ -424,13 +437,13 @@ impl Grants {
     }
 
     /// The hello named `swarm_stores` in `store_moved`: the swarm thread
-    /// writes the feed store, so the debts a user's disconnect owes it are
-    /// read now, and the loop records new ones while it writes the Swarm
-    /// grants too (D17, [`OwedRevokes`]).
+    /// writes the feed store, so it pays the debts a user's disconnect
+    /// owes, which the loop records while it writes the Swarm grants,
+    /// whoever writes the feed store (D17, [`OwedRevokes`]).
     pub fn configure_feed_owner(&mut self) {
         if let Some(root) = self.root.clone() {
             let records = self.moved(StoreKind::Swarm);
-            self.swarm_owed.load(&root, records);
+            self.swarm_owed.load(&root, records, true);
         }
     }
 
@@ -442,6 +455,7 @@ impl Grants {
 
     /// The sites a user's disconnect owes a feed-grant revoke (D17,
     /// [`OwedRevokes`]).
+    #[cfg(test)]
     pub fn swarm_owed(&self) -> &OwedRevokes {
         &self.swarm_owed
     }
@@ -470,7 +484,8 @@ impl Grants {
             self.dapp = self.load_moved::<DappStore>(wall_s);
         }
         if self.moved(StoreKind::Swarm) {
-            let mut store = self.load_moved::<SwarmStore>(wall_s);
+            let (mut store, known) = self.load_known::<SwarmStore>(wall_s);
+            self.swarm_known.store(known, Ordering::SeqCst);
             if let Some(root) = self.root.as_ref() {
                 if let Err(e) = fsx::remove_temps(root, STORAGE_CLAIMS_FILE) {
                     crate::log::warn(
@@ -484,6 +499,11 @@ impl Grants {
             *swarm = store;
             // None of the loop's connects stands in a store just loaded.
             self.swarm_connects.lock().clear();
+            drop(swarm);
+            // The loop records the debts its disconnects owe (D17).
+            if let Some(root) = self.root.clone() {
+                self.swarm_owed.load(&root, true, false);
+            }
         }
         if self.moved(StoreKind::Radicle) {
             self.radicle = self.load_moved::<RadicleStore>(wall_s);
@@ -503,8 +523,15 @@ impl Grants {
     }
 
     fn load_moved<S: StoreFile>(&self, wall_s: u64) -> S {
+        self.load_known::<S>(wall_s).0
+    }
+
+    /// [`Grants::load_moved`], and whether the store is what the file holds:
+    /// it loaded, there was none, or the file it can't use is renamed aside
+    /// (not where that rename failed, the file left in place).
+    fn load_known<S: StoreFile>(&self, wall_s: u64) -> (S, bool) {
         let (Some(root), Some(path)) = (self.root.as_ref(), self.path(S::KIND)) else {
-            return S::default();
+            return (S::default(), true);
         };
         if let Err(e) = fsx::remove_temps(root, S::KIND.file_name()) {
             crate::log::warn(
@@ -513,12 +540,12 @@ impl Grants {
             );
         }
         let loaded = match read_file(&path, S::READ_BOUND) {
-            Read::Missing => return S::default(),
+            Read::Missing => return (S::default(), true),
             Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
             Read::Unreadable | Read::Failed(_) => None,
         };
         if let Some(store) = loaded {
-            return store;
+            return (store, true);
         }
         // Renamed aside once, and every site asks again (`file-unreadable`).
         let renamed = set_aside(root, S::KIND.file_name());
@@ -526,7 +553,7 @@ impl Grants {
             "a permission file can't be read: renamed aside, the store starts empty",
             serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
         );
-        S::default()
+        (S::default(), renamed.is_ok())
     }
 
     /// The store as it stands: the core's own once moved, otherwise the
@@ -575,7 +602,7 @@ impl Grants {
             false,
             || ledger.unsettled(key),
             |_| {
-                let number = ledger.note(key, Narrowing::Entry);
+                let number = ledger.note(key, Narrowing::Entry, false);
                 connects.connected(key, number);
             },
         )
@@ -585,12 +612,14 @@ impl Grants {
     /// it says (D17, [`SiteLedger`]): as [`Grants::write`], but a widening
     /// is refused ([`WriteFailure::Unsettled`]) while the site is
     /// unsettled, and a narrowing that stands in memory is numbered in the
-    /// ledger, a disconnect's taking the site's connect number with its
-    /// entry, each under the store's lock.
+    /// ledger (`detaches`: the loop reports it, so its detach follows), a
+    /// disconnect's taking the site's connect number with its entry, each
+    /// under the store's lock.
     pub fn write_swarm<T>(
         &mut self,
         key: &str,
         reach: Reach,
+        detaches: bool,
         change: impl FnOnce(&mut SwarmStore) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
         let ledger = self.swarm_ledger.clone();
@@ -604,7 +633,7 @@ impl Grants {
             },
             |effect| {
                 if let (Reach::Narrows(narrowing), Effect::Narrowing) = (reach, effect) {
-                    ledger.note(key, narrowing);
+                    ledger.note(key, narrowing, detaches);
                     if narrowing == Narrowing::All {
                         connects.forget(key);
                     }
@@ -646,6 +675,7 @@ impl Grants {
         // The Swarm store's file state is shared with the swarm thread, and
         // read and set under the store's lock (D2).
         let shared = (S::KIND == StoreKind::Swarm).then(|| Arc::clone(&self.swarm_behind));
+        let known = (S::KIND == StoreKind::Swarm).then(|| Arc::clone(&self.swarm_known));
         let own = self.behind.contains(&S::KIND);
         // The copy, its file and the change put in place under one lock,
         // so another writer of the shared Swarm store waits (D2).
@@ -670,8 +700,18 @@ impl Grants {
                 },
                 through && behind,
             );
+            let file = if shared.is_some() {
+                file.swarm(&result)
+            } else {
+                file
+            };
             if let Some(behind) = &shared {
                 file.mark(behind);
+            }
+            if let (Some(known), File::Current, Ok(written)) = (&known, &file, &result)
+                && written.durable
+            {
+                known.store(true, Ordering::SeqCst);
             }
             if result.is_ok() || matches!(file, File::Behind) {
                 in_place(effect);
@@ -700,6 +740,18 @@ enum File {
 }
 
 impl File {
+    /// The Swarm store's file after a write: one that landed but whose
+    /// directory flush failed is still behind, so the swarm thread writes
+    /// it again until a flush succeeds and the manifest store saves only
+    /// then (D17): a narrowing a power loss could undo is never taken as
+    /// written.
+    fn swarm<T>(self, result: &Result<Written<T>, WriteFailure>) -> File {
+        match (self, result) {
+            (File::Current, Ok(written)) if !written.durable => File::Behind,
+            (file, _) => file,
+        }
+    }
+
     /// The shared Swarm store's file state after the write.
     fn mark(&self, behind: &AtomicBool) {
         match self {
@@ -786,6 +838,7 @@ fn write_slot<S: StoreFile, T>(
     };
     match write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name())) {
         Ok(done) => {
+            let done = flushed(done);
             // A connect's parked entry goes once its entry is written; if
             // that fails, it stays, in both files.
             if let Some((ClaimsWrite::After, text)) = &claims {
@@ -851,7 +904,13 @@ pub fn write_swarm<T>(
     }
     let behind = file.behind.load(Ordering::SeqCst);
     let (result, written) = write_slot(&mut *store, &file.path, change, behind);
+    let written = written.swarm(&result);
     written.mark(&file.behind);
+    if let (File::Current, Ok(done)) = (&written, &result)
+        && done.durable
+    {
+        file.known.store(true, Ordering::SeqCst);
+    }
     result
 }
 
@@ -872,8 +931,33 @@ pub fn settle_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> Result<(), 
         effect: Effect::Unchanged,
     };
     let (result, written) = write_slot(&mut *store, &file.path, unchanged, true);
+    let written = written.swarm(&result);
     written.mark(&file.behind);
-    result.map(drop)
+    if let (File::Current, Ok(done)) = (&written, &result)
+        && done.durable
+    {
+        file.known.store(true, Ordering::SeqCst);
+    }
+    match (result, written) {
+        // Written, its flush failed: not settled.
+        (Ok(_), File::Behind) => Err(WriteFailure::Io { applied: true }),
+        (result, _) => result.map(drop),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: every permission file write's directory flush fails.
+    pub(crate) static FLUSH_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A permission file write's outcome (tests: as [`FLUSH_FAILS`] makes it).
+fn flushed(done: Done) -> Done {
+    #[cfg(test)]
+    if FLUSH_FAILS.with(std::cell::Cell::get) {
+        return Done::NotDurable;
+    }
+    done
 }
 
 #[cfg(test)]
@@ -881,6 +965,36 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Codex's third review, durability: a Swarm write that lands but whose
+    /// directory flush fails leaves the file behind, so the swarm thread's
+    /// settlement writes it again, and fails, keeping the manifest store's
+    /// saves waiting, until a flush succeeds.
+    #[test]
+    fn a_swarm_write_whose_flush_fails_is_written_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut grants = Grants::new();
+        grants.configure(dir.path().to_owned(), vec![StoreKind::Swarm], 0);
+        grants.connect_swarm("https://a.example", 1).unwrap();
+        let file = grants.swarm_file().unwrap();
+        let handle = grants.swarm_handle();
+        FLUSH_FAILS.set(true);
+        let written = grants
+            .write_swarm(
+                "https://a.example",
+                Reach::Narrows(Narrowing::All),
+                true,
+                |s| s.revoke("https://a.example"),
+            )
+            .unwrap();
+        assert!(!written.durable);
+        assert!(file.behind(), "behind until flushed");
+        assert!(settle_swarm(&handle, &file).is_err(), "still not flushed");
+        assert!(file.behind());
+        FLUSH_FAILS.set(false);
+        settle_swarm(&handle, &file).unwrap();
+        assert!(!file.behind());
+    }
 
     const SITE: &str = "https://app.example";
 
@@ -1184,7 +1298,7 @@ mod tests {
         let mut grants = swarm_grants(dir.path());
         let off = Reach::Narrows(Narrowing::Of(&[]));
         grants
-            .write_swarm(SITE, off, |store| {
+            .write_swarm(SITE, off, true, |store| {
                 store.set_flag(SITE, SwarmFlag::Publish, false)
             })
             .unwrap();
@@ -1197,8 +1311,9 @@ mod tests {
             "the next start reads it off"
         );
         assert!(store.flag(SITE, SwarmFlag::Signing));
-        let refused =
-            grants.write_swarm(SITE, Reach::Widens, |store| store.grant_messaging(SITE, 1));
+        let refused = grants.write_swarm(SITE, Reach::Widens, false, |store| {
+            store.grant_messaging(SITE, 1)
+        });
         assert!(
             matches!(refused, Err(WriteFailure::Bounds(_))),
             "{refused:?}"
