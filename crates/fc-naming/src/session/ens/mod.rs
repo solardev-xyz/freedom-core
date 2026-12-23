@@ -161,13 +161,13 @@ pub struct Thrown {
     pub block_disagreement: Option<BlockDisagreement>,
 }
 
-/// The endpoints' block hashes at the anchor's height, where no hash reached
-/// the threshold.
+/// The endpoints' hashes for the anchor's block, where they gave different
+/// ones and none reached the threshold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockDisagreement {
     /// The most endpoints that gave one hash.
     pub largest: usize,
-    /// The endpoints that gave a hash.
+    /// The endpoints that gave a hash for that block.
     pub answered: usize,
     /// How many had to give the same.
     pub needed: usize,

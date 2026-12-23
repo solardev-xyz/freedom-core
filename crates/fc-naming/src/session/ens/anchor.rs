@@ -42,15 +42,16 @@ pub(crate) async fn fetch_head(
     .and_then(|inner| inner)
 }
 
-/// `fetchProviderBlockHashAt`: the block's hash. A `null` hash (which
-/// ethers' formatter accepts, for pending blocks) fails like a missing
-/// block: an anchor must name a block (deviation `null-block-hash`).
+/// `fetchProviderBlockHashAt`: the block's hash, and the number the endpoint
+/// gives it. A `null` hash (which ethers' formatter accepts, for pending
+/// blocks) fails like a missing block: an anchor must name a block
+/// (deviation `null-block-hash`).
 pub(crate) async fn fetch_hash_at(
     ctx: &Ctx,
     endpoint: &str,
     number: i64,
     timeout: f64,
-) -> Result<String, ()> {
+) -> Result<(String, i64), ()> {
     let mut provider = Provider::new(endpoint);
     let Ok(number) = u64::try_from(number) else {
         return Err(());
@@ -61,7 +62,7 @@ pub(crate) async fn fetch_hash_at(
             .await
             .map_err(|_| ())?;
         let block = rpc::block_result(&block).map_err(|_| ())?.ok_or(())?;
-        block.hash.ok_or(())
+        Ok((block.hash.ok_or(())?, block.number))
     })
     .await
     .and_then(|inner| inner)
@@ -146,25 +147,24 @@ pub(crate) async fn pinned_block(ctx: &Ctx) -> Result<Option<(i64, String)>, Thr
                     }
                     (endpoint.clone(), hash)
                 })
-                    as Pin<Box<dyn Future<Output = (Endpoint, Result<String, ()>)> + '_>>
+                    as Pin<Box<dyn Future<Output = (Endpoint, Result<(String, i64), ()>)> + '_>>
             })
             .collect(),
     )
     .await;
-    let hashes: Vec<(Endpoint, String)> = hashes
+    let hashes: Vec<(Endpoint, (String, i64))> = hashes
         .into_iter()
         .filter_map(|(e, h)| h.ok().map(|h| (e, h)))
         .collect();
 
     // Buckets in response order; the first strictly largest wins.
     let mut buckets: Vec<(String, Vec<Endpoint>)> = Vec::new();
-    for (endpoint, hash) in &hashes {
+    for (endpoint, (hash, _)) in &hashes {
         match buckets.iter_mut().find(|(h, _)| h == hash) {
             Some((_, members)) => members.push(endpoint.clone()),
             None => buckets.push((hash.clone(), vec![endpoint.clone()])),
         }
     }
-    let split = buckets.len() > 1;
     let mut winner: (String, Vec<Endpoint>) = (String::new(), Vec::new());
     for (hash, members) in buckets {
         if members.len() > winner.1.len() {
@@ -187,21 +187,38 @@ pub(crate) async fn pinned_block(ctx: &Ctx) -> Result<Option<(i64, String)>, Thr
         });
         return Ok(Some((target, hash)));
     }
-    let (largest, answered) = (winner.1.len(), hashes.len());
     let mut error = Thrown::new(format!(
-        "Could not reach hash quorum at block {target} (largest bucket {largest} of {answered} responses, need ≥{})",
+        "Could not reach hash quorum at block {target} (largest bucket {} of {} responses, need ≥{})",
+        winner.1.len(),
+        hashes.len(),
         crate::jsjson::number_to_string(threshold)
     ));
-    // Too few answers alone are no disagreement.
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    if split {
-        error.block_disagreement = Some(BlockDisagreement {
-            largest,
-            answered,
-            needed: threshold.ceil() as usize,
-        });
-    }
+    error.block_disagreement = disagreement(&hashes, target, threshold);
     Err(error)
+}
+
+/// The endpoints that contradict each other about block `target`, of which
+/// `needed` had to agree. An endpoint that answered for another block says
+/// nothing about this one, and a hash is the same in either hex case.
+/// `None` when they don't: too few answers alone are no disagreement.
+fn disagreement(
+    hashes: &[(Endpoint, (String, i64))],
+    target: i64,
+    needed: f64,
+) -> Option<BlockDisagreement> {
+    let mut given: Vec<(&str, usize)> = Vec::new();
+    for (_, (hash, _)) in hashes.iter().filter(|(_, (_, number))| *number == target) {
+        match given.iter_mut().find(|(g, _)| g.eq_ignore_ascii_case(hash)) {
+            Some((_, count)) => *count += 1,
+            None => given.push((hash, 1)),
+        }
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    (given.len() > 1).then(|| BlockDisagreement {
+        largest: given.iter().map(|(_, count)| *count).max().unwrap_or(0),
+        answered: given.iter().map(|(_, count)| *count).sum(),
+        needed: needed.ceil() as usize,
+    })
 }
 
 /// `fetchSingleSourceAnchor`: head and block under one deadline.

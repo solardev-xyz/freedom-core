@@ -218,8 +218,11 @@ The rules below restate the reference, so a reviewer can check them against the 
    - **Buckets:** responses are bucketed by hash in response-list order. The winner is the first bucket with the strictly largest size.
    - **Threshold:** `max(min(M, available), floor(hashes/2) + 1)`.
    - **Win:** the winners are marked successful and the anchor is cached.
-   - **Otherwise it throws** `Could not reach hash quorum at block N (largest bucket X of Y responses, need ≥T)`, with no fallback (`anchor-hash-split`).
-   - **When endpoints gave different hashes,** the lookup's `resolution_failed` says so in `block_disagreement: { largest, answered, needed }`: the most endpoints with one hash, those that gave any, and how many had to agree. It means that a server is wrong or lies about the chain, or follows another branch of it, so a host can warn where a plain failure would only ask to try again. It stays when a later method of the order fails too, with that method's message. Too few answers without a contradiction don't set it.
+   - **Otherwise it throws** `Could not reach hash quorum at block N (largest bucket X of Y responses, need ≥T)`, which ends the quorum method: it asks no single source instead (`anchor-hash-split`). The order goes on to its next method.
+   - **When the endpoints contradicted each other,** the lookup's `resolution_failed` says so in `block_disagreement: { largest, answered, needed }`: the most endpoints with one hash for the target block, those that gave any for it, and how many had to agree. [`dweb.open`](0006-dweb-transports.md#dwebopen) has it beside its error plan.
+     - **What it means:** servers returned different hashes for the same block height, and too few agreed. That happens while a server catches up or the chain reorganizes, and when a server is wrong or lies. So a host can warn there, where another failure only asks to try again.
+     - **When a later method** of the order fails too, the lookup has that method's message, and keeps this beside it. When one answers, the lookup has its answer alone.
+     - **Not a contradiction:** a server that has no such block, or answers for another height, and the same hash in the other hex case.
 
 ### Legs, waves and agreement
 

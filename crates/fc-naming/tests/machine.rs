@@ -258,19 +258,33 @@ fn a_disagreement_about_the_block_is_named() {
         }
         panic!("no reply");
     };
-    let split = Some(BlockDisagreement {
-        largest: 2,
-        answered: 4,
-        needed: 3,
-    });
+    let split = |largest, answered| {
+        Some(BlockDisagreement {
+            largest,
+            answered,
+            needed: 3,
+        })
+    };
     let two_and_two = [Some("aa"), Some("aa"), Some("bb"), Some("bb")];
     let error = lookup(&["quorum"], two_and_two);
     assert!(error.message.contains("2 of 4 responses, need ≥3"));
-    assert_eq!(error.block_disagreement, split);
+    assert_eq!(error.block_disagreement, split(2, 4));
     // Myotis, asked next, fails.
     let error = lookup(&["quorum", "myotis"], two_and_two);
     assert!(error.message.starts_with("verified call failed"));
-    assert_eq!(error.block_disagreement, split);
+    assert_eq!(error.block_disagreement, split(2, 4));
+    // One hash in both hex cases, and another block's.
+    let error = lookup(
+        &["quorum"],
+        [Some("aa"), Some("aa"), Some("AA"), Some("AA")],
+    );
+    assert!(error.message.contains("2 of 4 responses, need ≥3"));
+    assert_eq!(error.block_disagreement, None);
+    let another = [Some("aa"), Some("aa"), Some("-bb"), Some("-bb")];
+    assert_eq!(lookup(&["quorum"], another).block_disagreement, None);
+    let another = [Some("aa"), Some("AA"), Some("bb"), Some("-cc")];
+    let error = lookup(&["quorum"], another);
+    assert_eq!(error.block_disagreement, split(2, 3));
     // Myotis' failure alone, and one hash of the two needed.
     let error = lookup(&["myotis"], two_and_two);
     assert_eq!(error.block_disagreement, None);
@@ -280,7 +294,8 @@ fn a_disagreement_about_the_block_is_named() {
 }
 
 /// Endpoint `a` to `d`'s answer to an anchor's requests: a head, and its
-/// block with that endpoint's hash, or no block. Myotis fails.
+/// block with that endpoint's hash (a `-` before it: the block before), or no
+/// block. Myotis fails.
 fn block_answer(request: &Request, hashes: [Option<&str>; 4]) -> Answer {
     let Request::Rpc { endpoint, body } = request else {
         return Answer::Verified(Verified::Failure("error".into()));
@@ -291,7 +306,11 @@ fn block_answer(request: &Request, hashes: [Option<&str>; 4]) -> Answer {
         ("eth_blockNumber", _) => serde_json::json!("0x1312d00"),
         ("eth_getBlockByNumber", None) => serde_json::Value::Null,
         ("eth_getBlockByNumber", Some(hash)) => serde_json::json!({
-            "number": request["params"][0], "hash": format!("0x{}", hash.repeat(32)),
+            "number": match hash.strip_prefix('-') {
+                None => request["params"][0].clone(),
+                Some(_) => "0x1312cf7".into(),
+            },
+            "hash": format!("0x{}", hash.trim_start_matches('-').repeat(32)),
             "parentHash": format!("0x{}", "11".repeat(32)), "timestamp": "0x1",
             "nonce": "0x0000000000000000", "difficulty": "0x0", "gasLimit": "0x1",
             "gasUsed": "0x0", "miner": format!("0x{}", "00".repeat(20)),

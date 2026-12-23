@@ -27,7 +27,9 @@ use base64::Engine as _;
 use fc_dweb::{Opening, Pending, Plan, Resolved, Resolver};
 use fc_naming::jsjson::{self, JsValue};
 use fc_naming::session::bounds::Bounds;
-use fc_naming::session::ens::{Answer, Config, Direct, Request, Thrown, Verified, VerifiedOp};
+use fc_naming::session::ens::{
+    Answer, BlockDisagreement, Config, Direct, Request, Thrown, Verified, VerifiedOp,
+};
 use fc_naming::session::exec::Effect;
 use fc_naming::session::exec::Ms;
 use fc_naming::session::machine::{
@@ -569,7 +571,7 @@ impl Naming {
             Err(_) => self.error(id, invalid()),
             Ok(Opening::Plan(plan)) => {
                 let generations = self.machine.generations();
-                self.plan(id, &plan, generations, options.attempts_used)
+                self.plan(id, &plan, generations, options.attempts_used, None)
             }
             Ok(Opening::Resolve(pending)) => {
                 // Counted from before its lookup is admitted.
@@ -799,11 +801,7 @@ impl Naming {
                     "attempts": reply.attempts,
                 });
                 if let Some(split) = thrown.block_disagreement {
-                    data["block_disagreement"] = serde_json::json!({
-                        "largest": split.largest,
-                        "answered": split.answered,
-                        "needed": split.needed,
-                    });
+                    data["block_disagreement"] = disagreement_json(split);
                 }
                 self.error(
                     id,
@@ -820,6 +818,7 @@ impl Naming {
     /// generations and attempts. The lookup's own protocol errors (`busy`,
     /// `deadline`, `cancelled`) are the plan's.
     fn planned_reply(&mut self, id: u64, pending: Pending, reply: &Reply) -> Flow {
+        let mut disagreement = None;
         let resolved = match &reply.outcome {
             Ok(value) => Resolved::Returned(value),
             Err(Thrown {
@@ -833,10 +832,13 @@ impl Naming {
                 };
                 return self.error(id, ErrorBody::new(code, code_message(code)));
             }
-            Err(thrown) => Resolved::Threw(&thrown.message),
+            Err(thrown) => {
+                disagreement = thrown.block_disagreement;
+                Resolved::Threw(&thrown.message)
+            }
         };
         match pending.finish(resolved) {
-            Ok(plan) => self.plan(id, &plan, reply.generations, reply.attempts),
+            Ok(plan) => self.plan(id, &plan, reply.generations, reply.attempts, disagreement),
             // A result the handlers would throw on, which naming never
             // makes (a `basePath` that isn't a string, say).
             Err(_) => self.error(
@@ -847,19 +849,29 @@ impl Naming {
     }
 
     /// `dweb.open`'s result: `{ plan, generations, attempts }`, the plan as
-    /// main validates it, apart from the fence's inputs.
-    fn plan(&mut self, id: u64, plan: &Plan, generations: Generations, attempts: u32) -> Flow {
+    /// main validates it, apart from the fence's inputs. An error plan whose
+    /// lookup failed with servers that disagree about a block says so beside
+    /// it.
+    fn plan(
+        &mut self,
+        id: u64,
+        plan: &Plan,
+        generations: Generations,
+        attempts: u32,
+        disagreement: Option<BlockDisagreement>,
+    ) -> Flow {
         let Ok(plan) = RawValue::from_string(plan.to_json()) else {
             return Err(Stop::Protocol("unwritable_result"));
         };
-        self.result(
-            id,
-            &serde_json::json!({
-                "plan": plan,
-                "generations": generations_json(generations),
-                "attempts": attempts,
-            }),
-        )
+        let mut result = serde_json::json!({
+            "plan": plan,
+            "generations": generations_json(generations),
+            "attempts": attempts,
+        });
+        if let Some(split) = disagreement {
+            result["block_disagreement"] = disagreement_json(split);
+        }
+        self.result(id, &result)
     }
 
     fn result(&mut self, id: u64, result: &serde_json::Value) -> Flow {
@@ -949,6 +961,14 @@ fn code_message(code: ErrorCode) -> &'static str {
         ErrorCode::Cancelled => "Cancelled",
         _ => "Internal error",
     }
+}
+
+fn disagreement_json(split: BlockDisagreement) -> serde_json::Value {
+    serde_json::json!({
+        "largest": split.largest,
+        "answered": split.answered,
+        "needed": split.needed,
+    })
 }
 
 fn generations_json(generations: Generations) -> serde_json::Value {
