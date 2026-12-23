@@ -354,13 +354,9 @@ impl Engine {
         ) {
             return Ok(());
         }
-        // Admitted, it may have waited (its place, a detach before it): a
-        // user's change is checked again as it runs, and refused while a
-        // store it needs can't be read by then (design 0015).
-        if let Err(answer) = self.change_ready(io, id) {
-            self.op_cancel(io, id, answer);
-            return Ok(());
-        }
+        // A user's change checks its stores immediately before its write,
+        // in the op itself, on this start and each retry after it
+        // ([`ops::Outcome::Refused`]); a decide's consent is checked first.
         let Engine { ops, shared, .. } = self;
         let Some(op) = ops.get_mut(&id) else {
             return Ok(());
@@ -454,6 +450,7 @@ impl Engine {
                         Answer::Result(wire::thrown_typed(&thrown_value(&thrown)))
                     }
                     ops::Outcome::Cancelled => cancelled(),
+                    ops::Outcome::Refused(unready) => refusal(unready),
                 };
                 self.op_end(io, id, answer);
             }
@@ -829,11 +826,12 @@ impl Engine {
             Some(Waiting::Change) => {
                 self.tickets.remove(&ticket);
                 let change = self.shared.keeper.take_deferred(ticket);
-                // Made now, it is checked again: refused, not made, while
-                // its detach can't run (design 0015).
+                // Made now, through the hold, it is checked as it would be
+                // made: refused, not made, while its detach can't run or an
+                // older journal can't be settled first (design 0015).
                 if change.is_some()
                     && narrows
-                    && let Err(answer) = self.change_ready(io, id)
+                    && let Err(answer) = self.settle_deferred(io)
                 {
                     self.op_cancel(io, id, answer);
                     return Ok(());
@@ -948,49 +946,50 @@ impl Engine {
         self.detach_unready(io) != Err(ops::Unready::Unread)
     }
 
-    /// Before a hold's end makes the changes it deferred: a user's feed
-    /// change among them is checked again as it would be made, and while
-    /// its detach can't run (design 0015) it is taken back and refused, not
-    /// made.
+    /// Before a hold's end makes the changes it deferred (the hold already
+    /// gone): the user's feed changes among them are checked as they would
+    /// be made, whether or not their callers are still there (a cancelled
+    /// op's change stays in the keeper). Their stores read, and an older
+    /// journal a load found since they were deferred replayed and committed
+    /// first ([`ops::settle_deferred`]); else each is taken back, not made,
+    /// and a caller still there refused (design 0015).
     pub(super) fn refuse_deferred(&mut self, io: &mut impl Io) {
-        let deferred: Vec<(Ticket, u64)> = self
-            .tickets
-            .iter()
-            .filter_map(|(ticket, asker)| match asker {
-                Asker::Op(id) if self.ops.get(id).is_some_and(|op| op.op.detaches()) => {
-                    Some((*ticket, *id))
-                }
-                _ => None,
-            })
-            .collect();
-        if deferred.is_empty() {
+        if !self.shared.keeper.defers_users() {
             return;
         }
-        if let Err(answer) = self.detach_ready(io) {
-            for (ticket, id) in deferred {
-                if self.shared.keeper.take_deferred(ticket).is_some() {
-                    self.tickets.remove(&ticket);
-                    self.op_cancel(io, id, answer.clone());
-                }
+        let Err(refused) = self.settle_deferred(io) else {
+            return;
+        };
+        for ticket in self.shared.keeper.take_deferred_users() {
+            match self.tickets.remove(&ticket) {
+                Some(Asker::Op(id)) => self.op_cancel(io, id, refused.clone()),
+                #[cfg(feature = "testhooks")]
+                Some(Asker::Test(id)) => io.answer(id, refused.clone()),
+                // Its caller is gone (cancelled): nothing to answer.
+                _ => {}
             }
         }
     }
 
-    /// Whether op `id`, a user's change, may run now: a feed change's
-    /// detach ready ([`Engine::detach_ready`]), a change through the
-    /// manifest store's file read. Anything else may.
-    fn change_ready(&mut self, io: &mut impl Io, id: u64) -> Result<(), Answer> {
-        let Some(op) = self.ops.get(&id) else {
-            return Ok(());
-        };
-        let (detaches, manifests) = (op.op.detaches(), op.op.changes_manifests());
-        if detaches {
-            return self.detach_ready(io);
-        }
-        if manifests && !self.manifests_readable(io) {
-            return Err(super::manifests_unread());
-        }
-        Ok(())
+    /// [`ops::settle_deferred`] on the stores, its refusal as answered: the
+    /// store named, a failed replay's error, or `busy` while a hold still
+    /// defers the replay.
+    fn settle_deferred(&mut self, io: &mut impl Io) -> Result<(), Answer> {
+        let settled = with_stores(
+            &mut self.shared,
+            io,
+            &mut Vec::new(),
+            &mut None,
+            None,
+            ops::settle_deferred,
+        );
+        settled.map_err(|refused| match refused {
+            Some(ops::Outcome::Refused(unready)) => refusal(unready),
+            Some(ops::Outcome::Thrown(thrown)) => {
+                Answer::Result(wire::thrown_typed(&thrown_value(&thrown)))
+            }
+            Some(ops::Outcome::Result(_) | ops::Outcome::Cancelled) | None => protocol_busy(),
+        })
     }
 
     /// Whether a user's change the manifest store detaches could have it
@@ -1322,6 +1321,7 @@ fn with_stores<R>(
         io,
         inserted,
         manifests_read: false,
+        manifests_unread: false,
     };
     let mut stores = ops::Stores {
         now_ms,
@@ -1331,10 +1331,15 @@ fn with_stores<R>(
         io: &mut files,
     };
     let made = f(&mut stores);
-    // A load tried: whether the OS failed the manifest store's read, for
-    // the event loop's check before a user's change
+    // A save whose read of the file it copies the OS failed: the store,
+    // unloaded, is unread, as after a failed load.
+    if files.manifests_unread {
+        shared.manifests.mark_read_failed();
+    }
+    // A load tried, or that save: whether the OS failed the manifest
+    // store's read, for the event loop's check before a user's change
     // ([`Shared::stores_unread`]).
-    if files.manifests_read {
+    if files.manifests_read || files.manifests_unread {
         shared
             .stores_unread
             .set_manifests(shared.manifests.read_failed());
@@ -1572,6 +1577,9 @@ struct OpIo<'a, I: Io> {
     inserted: &'a mut Option<i64>,
     /// A load of the manifest store read its file.
     manifests_read: bool,
+    /// A save of the manifest store failed as the OS failed the read of the
+    /// file it copies first ([`super::super::stores::MANIFESTS_COPY_UNREAD`]).
+    manifests_unread: bool,
 }
 
 impl<I: Io> ops::Io for OpIo<'_, I> {
@@ -1589,7 +1597,18 @@ impl<I: Io> ops::Io for OpIo<'_, I> {
     }
 
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
-        self.io.save_manifests(save)
+        let saved = self.io.save_manifests(save);
+        if saved
+            .as_ref()
+            .is_err_and(|text| text.as_str() == super::super::stores::MANIFESTS_COPY_UNREAD)
+        {
+            self.manifests_unread = true;
+        }
+        saved
+    }
+
+    fn manifests_unread(&mut self) -> bool {
+        self.manifests_unread
     }
 
     fn random(&mut self) -> Option<[u8; 24]> {
@@ -1617,5 +1636,15 @@ impl std::fmt::Debug for OpSlot {
             .field("phase", &self.phase)
             .field("asks", &self.asks.len())
             .finish_non_exhaustive()
+    }
+}
+
+/// A user's change refused as it would be made ([`ops::Outcome::Refused`]):
+/// `storage` naming the manifest store, or `not_moved` for grants that
+/// aren't the core's yet.
+fn refusal(unready: ops::Unready) -> Answer {
+    match unready {
+        ops::Unready::Unread => super::manifests_unread(),
+        ops::Unready::Grants => grants_not_moved(),
     }
 }

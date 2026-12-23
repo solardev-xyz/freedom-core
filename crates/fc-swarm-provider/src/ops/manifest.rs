@@ -298,6 +298,16 @@ impl Run {
         }
     }
 
+    /// Its answer where the store can't be loaded: a user's change refused
+    /// while the OS fails the read ([`super::Outcome::Refused`]); else the
+    /// load's failure, thrown.
+    fn unloaded(&self, stores: &Stores<'_>, thrown: Thrown) -> Step {
+        if self.changes_grants() && stores.manifests.read_failed() {
+            return Step::Done(Outcome::Refused(super::Unready::Unread));
+        }
+        Step::Done(Outcome::Thrown(thrown))
+    }
+
     /// Whether it is the chrome's `disconnect` or `use-individual`, or a
     /// live `decide`: a user's change of the site's permissions. (A decide
     /// whose consent is gone ends at its start, reading no file.)
@@ -322,7 +332,7 @@ impl Run {
             return Step::Ended;
         }
         if let Err(thrown) = ensure_loaded(stores) {
-            return Step::Done(Outcome::Thrown(thrown));
+            return self.unloaded(stores, thrown);
         }
         let now_ms = stores.now_ms;
         let (store, mut world) = split(stores);
@@ -334,10 +344,13 @@ impl Run {
         }
     }
 
-    /// The op, once no hold defers it.
+    /// The op, once no hold defers it: a user's change refused, its store
+    /// named, where the OS fails the store's read as it would be made (on
+    /// its first start, a retry after a hold, or another start after it
+    /// waited); a read throws the failure, as on main.
     fn ready(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
         if let Err(thrown) = ensure_loaded(stores) {
-            return Step::Done(Outcome::Thrown(thrown));
+            return self.unloaded(stores, thrown);
         }
         let op = &self.op;
         let now_ms = stores.now_ms;
@@ -460,23 +473,30 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
 
 /// How an older journal fared before a user's feed change ([`settle`]).
 pub(crate) enum Settled {
-    /// None pending, or replayed and committed; or none can be read (a
-    /// damaged store, as on main; the caller refuses an unread one first),
-    /// or its replay waits for the grants to move, which the caller refuses.
+    /// None pending, or replayed and committed; or the store proven
+    /// damaged (neither file reads as a store), as on main; or its replay
+    /// waits for the grants to move, which the caller refuses.
     Done,
     /// SW-1's hold would defer a feed-store change of its replay.
     Held,
-    /// Its replay or commit failed: the change isn't made.
+    /// The OS failed a read the replay needed (the store's load, or the
+    /// read of the file its commit copies to `.bak`): the change is
+    /// refused, the store unread.
+    Unread,
+    /// Its replay or commit failed otherwise: the change isn't made.
     Failed(Thrown),
 }
 
 /// A pending manifest journal, replayed and committed before a user's
 /// change of the feed store ([`Settled`]).
 pub(crate) fn settle(stores: &mut Stores<'_>) -> Settled {
-    if ensure_loaded(stores).is_err()
-        || !stores.manifests.pending_journal()
-        || !stores.grants.ready()
-    {
+    if ensure_loaded(stores).is_err() {
+        return match stores.manifests.read_failed() {
+            true => Settled::Unread,
+            false => Settled::Done,
+        };
+    }
+    if !stores.manifests.pending_journal() || !stores.grants.ready() {
         return Settled::Done;
     }
     if held(stores, |store, probe| {
@@ -487,6 +507,10 @@ pub(crate) fn settle(stores: &mut Stores<'_>) -> Settled {
     let (store, mut world) = split(stores);
     match store.recover_pending(&mut world) {
         Ok(()) => Settled::Done,
+        Err(_) if stores.io.manifests_unread() => {
+            stores.manifests.mark_read_failed();
+            Settled::Unread
+        }
         Err(error) => Settled::Failed(thrown(error)),
     }
 }

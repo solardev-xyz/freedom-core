@@ -76,8 +76,13 @@ struct Fake {
     fail_reads: u32,
     /// The OS fails every read of `swarm-manifest-grants.json`.
     os_fails_reads: bool,
+    /// How many times `swarm-manifest-grants.json` was read.
+    manifest_reads: usize,
     /// The OS fails every read of `swarm-manifest-grants.json.bak`.
     os_fails_backup: bool,
+    /// A save that copies the file to `.bak` first fails as the OS fails
+    /// that read.
+    os_fails_copy: bool,
     /// `swarm-manifest-grants.json` is missing.
     primary_missing: bool,
     /// What `swarm-manifest-grants.json.bak` holds, if there is one.
@@ -161,6 +166,9 @@ impl Io for Fake {
         if self.fail_manifests || from || dead {
             return Err(JsString::from("ENOSPC"));
         }
+        if self.os_fails_copy && save.backup && !self.manifest_saves.is_empty() {
+            return Err(JsString::from(crate::swarm::stores::MANIFESTS_COPY_UNREAD));
+        }
         self.manifest_saves.push(save.text.clone());
         if let Some((after, dead)) = &self.dies_after
             && self.manifest_saves.len() == *after
@@ -185,6 +193,7 @@ impl Io for Fake {
     }
     fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
         use fc_swarm_provider::stores::manifests::FileRead;
+        self.manifest_reads += 1;
         if self.os_fails_reads {
             return FileRead::Failed;
         }

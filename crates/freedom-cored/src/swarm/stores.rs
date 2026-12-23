@@ -95,6 +95,10 @@ pub const FEEDS_WRITE_FAILED: &str = "The Swarm feed store could not be written"
 pub const FEEDS_UNREAD: &str = "The Swarm feed store could not be read";
 /// What a caller reads when the manifest store's write fails.
 pub const MANIFESTS_WRITE_FAILED: &str = "The Swarm manifest store could not be written";
+/// What a caller reads when a save of the manifest store fails because the
+/// OS failed the read of the file it copies to `.bak` first: the store is
+/// then unread, not merely unsaved.
+pub const MANIFESTS_COPY_UNREAD: &str = "swarm-manifest-grants.json could not be read";
 /// What a caller reads when the publish history can't be opened, read or
 /// written.
 pub const HISTORY_FAILED: &str = "The publish history could not be read or written";
@@ -235,8 +239,17 @@ impl Files {
                 }
                 Read::Missing => {}
                 // `fs.copyFileSync` of a file the core can't read throws.
-                Read::Unreadable | Read::Failed(_) => {
+                Read::Unreadable => {
                     return Err(failed(std::io::Error::other("unreadable")));
+                }
+                // A read the OS failed: the file may be whole, and the store
+                // is unread until a load reads it (design 0015).
+                Read::Failed(kind) => {
+                    crate::log::error(
+                        "swarm: swarm-manifest-grants.json can't be read to copy it: the save fails, the store unread",
+                        serde_json::json!({ "kind": kind.to_string() }),
+                    );
+                    return Err(JsString::from(MANIFESTS_COPY_UNREAD));
                 }
             }
         }

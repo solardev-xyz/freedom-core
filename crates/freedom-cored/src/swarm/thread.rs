@@ -393,6 +393,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             }
             // The stores load as the thread starts (D3), off the event loop.
             if let Some(place) = stores {
+                crate::testhooks::swarm_load_hold();
                 let loaded = Files::load(place, wire.wall_ms());
                 shared.keeper = fc_swarm_provider::machine::keeper::Keeper::new(loaded.feeds);
                 shared.feeds_unread = loaded.files.feeds_unread();

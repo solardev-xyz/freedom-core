@@ -1320,6 +1320,34 @@ pub enum FeedChange {
 }
 
 impl FeedChange {
+    /// Whether it is a user's change (`source: 'user'`), which a manifest
+    /// record may let go of after it: one a hold deferred is checked again
+    /// before it is made (design 0015).
+    pub fn users(&self) -> bool {
+        matches!(
+            self,
+            FeedChange::CreateAppScopedIdentity {
+                source: Source::User,
+                ..
+            } | FeedChange::CreateAppScopedIdentityAt {
+                source: Source::User,
+                ..
+            } | FeedChange::EnsureAntWalletIdentity {
+                source: Source::User,
+                ..
+            } | FeedChange::ActivateIdentity {
+                source: Source::User,
+                ..
+            } | FeedChange::GrantFeedAccess {
+                source: Source::User,
+                ..
+            } | FeedChange::RevokeFeedAccess {
+                source: Source::User,
+                ..
+            }
+        )
+    }
+
     /// The change, made on `store` at `now_ms`: its answer as a JSON value
     /// (`undefined` for one that answers nothing), the text to write and
     /// what a manifest lets go of. A refused change leaves `store` as it was.

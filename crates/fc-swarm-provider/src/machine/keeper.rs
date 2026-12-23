@@ -167,6 +167,33 @@ impl Keeper {
         Ran::Applied(self.apply(&change, now_ms, write))
     }
 
+    /// Whether a deferred change is a user's ([`FeedChange::users`]).
+    pub fn defers_users(&self) -> bool {
+        self.deferred.iter().any(|(_, change)| change.users())
+    }
+
+    /// Every deferred user's change, taken back, its caller's ticket kept:
+    /// one a hold's end would make while a store it needs can't be read
+    /// (design 0015), whether or not its caller is still there.
+    pub fn take_deferred_users(&mut self) -> Vec<Ticket> {
+        let mut taken = Vec::new();
+        self.deferred.retain(|(ticket, change)| {
+            let users = change.users();
+            if users {
+                taken.push(*ticket);
+            }
+            !users
+        });
+        taken
+    }
+
+    /// Hold `id` ends, nothing deferred made yet ([`Keeper::release`] makes
+    /// what no other hold blocks): what comes before that sees the hold
+    /// gone.
+    pub fn end_hold(&mut self, id: HoldId) {
+        self.holds.retain(|hold| hold.id != id);
+    }
+
     /// The deferred change under `ticket`, taken back: its wait for a hold
     /// has run out (design 0015, "SW-1 in the core"). `None` once it has
     /// applied.

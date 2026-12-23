@@ -1791,6 +1791,7 @@ impl Engine {
     /// SW-1's hold `hold` ends: the changes it deferred, which no other
     /// hold blocks, apply in their order, and each caller is answered.
     fn release_hold(&mut self, io: &mut impl Io, hold: HoldId) {
+        self.shared.keeper.end_hold(hold);
         self.refuse_deferred(io);
         let wall = io.wall_ms();
         let mut durable = |text: &str| io.write_feeds(text);

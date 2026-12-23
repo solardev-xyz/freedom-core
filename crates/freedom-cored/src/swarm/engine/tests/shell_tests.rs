@@ -3349,6 +3349,13 @@ fn a_feed_revoke_with_the_grants_unmoved_leaves_no_detach() {
     assert!(!feed_granted(&mut engine));
     assert!(engine.detaches.is_empty(), "no detach waits");
     assert_eq!(engine.next_due(), None);
+    // The detach was skipped: the manifest file as it was.
+    assert_eq!(
+        io.manifest_saves,
+        [format!(
+            r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#
+        )]
+    );
 }
 
 /// The Swarm grants' writer in memory whose file never reads, counting each
@@ -3936,4 +3943,410 @@ fn the_stores_load_publishes_past_the_pending_state() {
     shared.publish_stores();
     assert!(!shared.stores_unread.pending());
     assert!(shared.stores_unread.ready().is_ok());
+}
+
+/// Eighth look, the retry of a change waiting for an older journal: a
+/// pending off whose replay SW-1's hold defers holds a lower-ID `get` of
+/// another site and main's feed grant. The OS then fails reads of the
+/// manifest file. At the hold's end the `get` replays the off (false
+/// written) and its commit's copy of the file fails its read, unloading the
+/// store; the grant's own retry, checked immediately before its write,
+/// finds the read failing and is refused (`storage`), writing nothing: only
+/// the replay's false is written, and no grant comes after recovery.
+#[test]
+fn a_change_retried_after_its_journal_waits_checks_the_read_again() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    let mut engine = moved(Bounds::default());
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let record = r#"{"managed":{},"acknowledged":{"feeds":{"decision":"individual","source":"sheet","decidedAt":1}},"revision":2}"#;
+    let off = format!(
+        r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}},"pending":{{"origin":"{SITE_BZZ}","record":{record},"operations":[{{"projection":"feedGrant","enabled":false}}]}}}}"#
+    );
+    let mut io = Fake {
+        reads_saves: true,
+        manifest_saves: vec![off],
+        ..Fake::default()
+    };
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&get_params("https://b.example")),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let grant = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::IDENTITIES,
+            Some(&grant),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "both wait for the off's replay");
+    assert_eq!(engine.shared().keeper.deferred(), 0);
+    // The OS fails the manifest file's reads from now on.
+    io.os_fails_reads = true;
+    io.os_fails_copy = true;
+    engine.release_hold(&mut io, HoldId(7));
+    engine.tick(&mut io, 1).unwrap();
+    assert!(result_of(io.answer_of(1)).contains("could not be read"));
+    let error = error_of(io.answer_of(2));
+    assert_eq!(error.code, ErrorCode::Storage);
+    assert_eq!(
+        error.data,
+        Some(serde_json::json!({ "store": "swarm_manifests" }))
+    );
+    assert!(!feed_granted(&mut engine), "only the replay's off");
+    let writes: Vec<serde_json::Value> = io
+        .feed_texts
+        .iter()
+        .map(|text| serde_json::from_str(text).unwrap())
+        .collect();
+    assert!(
+        writes
+            .iter()
+            .all(|feeds| feeds["origins"][SITE_BZZ]["feedGranted"] == false),
+        "{writes:?}"
+    );
+    assert_eq!(engine.shared().keeper.deferred(), 0, "nothing queued");
+    assert!(engine.shared().stores_unread.manifests());
+    // The file reads again: no grant comes.
+    io.os_fails_reads = false;
+    io.os_fails_copy = false;
+    engine.reread_stores(&mut io, 2).unwrap();
+    engine
+        .op(
+            &mut io,
+            2,
+            3,
+            ops::MANIFEST,
+            Some(&get_params("https://b.example")),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let _ = io.answer_of(3);
+    assert!(!feed_granted(&mut engine));
+}
+
+/// Eighth look, a cancelled caller: a user's feed revoke SW-1's hold
+/// defers is cancelled by main, its change left in the keeper. The manifest
+/// store is unloaded and its read then fails. At the hold's end the change
+/// is checked as it would be made, though no op waits for it: taken back,
+/// nothing written, the keeper empty; once the file reads, the grant is as
+/// it was.
+#[test]
+fn a_cancelled_callers_deferred_change_is_checked_as_it_would_be_made() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::ManifestStore;
+    let mut engine = moved(Bounds::default());
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let mut io = Fake {
+        reads_saves: true,
+        manifest_saves: vec![format!(
+            r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#
+        )],
+        ..Fake::default()
+    };
+    let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::IDENTITIES,
+            Some(&revoke),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert_eq!(engine.shared().keeper.deferred(), 1);
+    engine.cancel(&mut io, 0, 1).unwrap();
+    assert_eq!(error_of(io.answer_of(1)).code, ErrorCode::Cancelled);
+    assert_eq!(engine.shared().keeper.deferred(), 1, "the change stays");
+    engine.shared_mut().manifests = ManifestStore::new();
+    io.os_fails_reads = true;
+    engine.release_hold(&mut io, HoldId(7));
+    assert_eq!(engine.shared().keeper.deferred(), 0);
+    assert!(io.feed_texts.is_empty(), "nothing written");
+    assert!(feed_granted(&mut engine));
+    assert!(io.answers.is_empty(), "nothing more answered");
+    io.os_fails_reads = false;
+    engine.reread_stores(&mut io, 0).unwrap();
+    assert!(feed_granted(&mut engine));
+}
+
+/// Eighth look, a save's read failure published: a manifest store loaded
+/// well, then the OS fails reads of its file. Another site's Disconnect
+/// reaches its first journal save, whose copy of the file fails its read:
+/// it fails, and the store is unread, published for the event loop at once
+/// (no later load needed), so the loop's next user change is refused.
+#[test]
+fn a_saves_read_failure_is_published_at_once() {
+    let mut engine = managed();
+    let other = "https://b.example";
+    let record =
+        format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED},"{other}":{MANAGED}}}}}"#);
+    engine
+        .shared_mut()
+        .manifests
+        .load(&FileRead::Bytes(record.as_bytes().to_vec()), || {
+            FileRead::Missing
+        })
+        .unwrap();
+    let mut io = Fake {
+        reads_saves: true,
+        manifest_saves: vec![record],
+        os_fails_reads: true,
+        os_fails_copy: true,
+        ..Fake::default()
+    };
+    assert!(!engine.shared().stores_unread.manifests());
+    let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{other}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&disconnect),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(1)).contains("could not be read"));
+    assert!(!engine.shared().manifests.is_loaded());
+    assert!(engine.shared().manifests.read_failed());
+    assert!(engine.shared().stores_unread.manifests(), "published");
+    assert!(engine.shared().stores_unread.ready().is_err());
+}
+
+/// Eighth look, a held manifest change resuming: the chrome's Disconnect
+/// waits for SW-1's hold; the store is then unloaded and the OS fails its
+/// read. Resuming, at the hold's end or forced at the wait's bound, it is
+/// refused with the store named (`storage`), not a thrown failure, nothing
+/// made; another site's `get` keeps its thrown failure.
+#[test]
+fn a_held_manifest_change_resuming_on_an_unread_store_is_refused() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::ManifestStore;
+    for timed_out in [false, true] {
+        let mut engine = managed();
+        let shared = engine.shared_mut();
+        shared.keeper = Keeper::new(site_feeds());
+        shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+        let mut io = Fake::default();
+        let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                1,
+                ops::MANIFEST,
+                Some(&disconnect),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        assert!(io.answers.is_empty(), "waits for the hold");
+        engine.shared_mut().manifests = ManifestStore::new();
+        io.os_fails_reads = true;
+        if timed_out {
+            engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+        } else {
+            engine.release_hold(&mut io, HoldId(7));
+            engine.tick(&mut io, 1).unwrap();
+        }
+        let error = error_of(io.answer_of(1));
+        assert_eq!(error.code, ErrorCode::Storage, "{timed_out}");
+        assert_eq!(
+            error.data,
+            Some(serde_json::json!({ "store": "swarm_manifests" })),
+            "{timed_out}"
+        );
+        assert!(connected(&mut engine), "{timed_out}");
+        assert!(feed_granted(&mut engine), "{timed_out}");
+        engine
+            .op(
+                &mut io,
+                HOLD_WAIT_MS,
+                2,
+                ops::MANIFEST,
+                Some(&get_params("https://b.example")),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+        assert!(result_of(io.answer_of(2)).contains("could not be read"));
+    }
+}
+
+/// Eighth look, a flip between admission and a later start: the chrome's
+/// Disconnect waits behind the site's detach, which SW-1's hold defers.
+/// The store is then unloaded and the OS fails its read. At the wait's
+/// bound the Disconnect starts, and is refused with the store named.
+#[test]
+fn a_blocked_manifest_change_starting_on_an_unread_store_is_refused() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::{ManifestStore, Projection};
+    let mut engine = managed();
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+    let mut io = Fake::default();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "the detach waits for the hold");
+    let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&disconnect),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "blocked behind the detach");
+    engine.shared_mut().manifests = ManifestStore::new();
+    io.os_fails_reads = true;
+    engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+    let error = error_of(io.answer_of(1));
+    assert_eq!(error.code, ErrorCode::Storage);
+    assert_eq!(
+        error.data,
+        Some(serde_json::json!({ "store": "swarm_manifests" }))
+    );
+    assert!(io.manifest_saves.is_empty(), "nothing of it made");
+}
+
+/// Eighth look, consent first: a live `decide` whose consent is gone
+/// answers "Manifest consent expired" though the OS fails the manifest
+/// store's read, reading no file; one whose consent stands is refused
+/// (`storage`) before it takes a slot.
+#[test]
+fn an_expired_consent_answers_before_the_stores_read() {
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    // A save that fails unloads the store, its consents kept in memory;
+    // the OS then fails its reads.
+    io.fail_manifests = true;
+    let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            0,
+            9,
+            ops::MANIFEST,
+            Some(&disconnect),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    let _ = io.answer_of(9);
+    assert!(!engine.shared().manifests.is_loaded());
+    io.fail_manifests = false;
+    io.os_fails_reads = true;
+    let reads = io.manifest_reads;
+    let decide = |token: &str| {
+        format!(
+            r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+        )
+    };
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&decide("gone")),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(
+        result_of(io.answer_of(2)).contains("Manifest consent expired"),
+        "consent first"
+    );
+    assert_eq!(io.manifest_reads, reads, "no file read");
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(&decide(&token)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let error = error_of(io.answer_of(3));
+    assert_eq!(error.code, ErrorCode::Storage);
+    assert!(engine.ops.get(&3).is_none_or(|op| op.answered));
+}
+
+/// Eighth look, settlement at a hold's end: a user's feed revoke SW-1's
+/// hold defers. The store is unloaded meanwhile; its file then fails to
+/// parse once and its backup holds an older journal that enables the feed
+/// grant. As the deferred revoke would be made (at the hold's end, or
+/// forced at its wait's bound) the backup loads, and its journal is
+/// replayed and committed first: the revoke stands, in memory and in the
+/// feed file's bytes.
+#[test]
+fn a_journal_found_at_a_holds_end_is_settled_before_the_deferred_change() {
+    use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
+    use fc_swarm_provider::stores::manifests::ManifestStore;
+    for timed_out in [false, true] {
+        let mut engine = moved(Bounds::default());
+        let shared = engine.shared_mut();
+        shared.keeper = Keeper::new(site_feeds());
+        shared.keeper.hold(HoldId(7), JsString::from(SITE_BZZ));
+        let mut io = Fake {
+            reads_saves: true,
+            manifest_saves: vec![format!(
+                r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#
+            )],
+            ..Fake::default()
+        };
+        let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                1,
+                ops::IDENTITIES,
+                Some(&revoke),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        assert_eq!(engine.shared().keeper.deferred(), 1);
+        engine.shared_mut().manifests = ManifestStore::new();
+        io.fail_reads = 1;
+        io.backup = Some(journal_enabling_the_feed_grant());
+        if timed_out {
+            engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+        } else {
+            engine.release_hold(&mut io, HoldId(7));
+            engine.tick(&mut io, 1).unwrap();
+        }
+        assert_eq!(
+            result_of(io.answer_of(1)),
+            r#"{"result_typed":{"boolean":true}}"#,
+            "{timed_out}"
+        );
+        assert!(!feed_granted(&mut engine), "{timed_out}");
+        let feeds: serde_json::Value = serde_json::from_str(io.feed_texts.last().unwrap()).unwrap();
+        assert_eq!(
+            feeds["origins"][SITE_BZZ]["feedGranted"], false,
+            "{timed_out}: {feeds}"
+        );
+    }
 }

@@ -162,6 +162,7 @@ fn outcome_answer(outcome: Outcome) -> Result<JsValue, Thrown> {
         Outcome::Result(value) => Ok(value_js(&value)),
         Outcome::Thrown(thrown) => Err(thrown),
         Outcome::Cancelled => panic!("cancelled"),
+        Outcome::Refused(unready) => panic!("refused: {unready:?}"),
     }
 }
 
@@ -3179,6 +3180,7 @@ fn shell_outcome(outcome: Outcome) -> Result<Value, Value> {
         Outcome::Result(value) => Ok(value),
         Outcome::Thrown(thrown) => Err(thrown_value(&thrown)),
         Outcome::Cancelled => panic!("cancelled"),
+        Outcome::Refused(unready) => panic!("refused: {unready:?}"),
     }
 }
 

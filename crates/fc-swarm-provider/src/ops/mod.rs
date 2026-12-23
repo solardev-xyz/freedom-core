@@ -224,6 +224,13 @@ pub trait Io {
     /// One write of `swarm-manifest-grants.json` (the `.bak` copy first
     /// where [`Save::backup`] says).
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString>;
+    /// Whether a save of `swarm-manifest-grants.json` failed because the OS
+    /// failed the read of the file it copies to `.bak` first: the store is
+    /// then unread, as after a load whose read failed, not merely unsaved.
+    /// No by default.
+    fn manifests_unread(&mut self) -> bool {
+        false
+    }
     /// `crypto.randomBytes(24)`, for a consent's token: `None` when the
     /// system's randomness fails, which fails the check rather than make a
     /// token anyone could guess.
@@ -299,6 +306,10 @@ pub enum Outcome {
     Thrown(Thrown),
     /// Main cancelled it.
     Cancelled,
+    /// A user's change refused as it would be made, nothing of it made: a
+    /// store it needs can't be read ([`Unready`]; design 0015). The caller
+    /// answers it with its own refusal, the store named.
+    Refused(Unready),
 }
 
 /// What an op waits for.
@@ -598,9 +609,25 @@ pub fn recover(stores: &mut Stores<'_>) -> bool {
 /// its backup, doesn't read as a store is damaged, not unread: the change
 /// goes on, as on main); and a pending journal, which the detach replays
 /// first, replayable, the grants its projections write the core's
-/// ([`Grants::ready`]).
+/// ([`Grants::ready`]). Every user change checks this immediately before
+/// its write, on every path that makes it.
 pub fn detach_ready(stores: &mut Stores<'_>) -> Result<(), Unready> {
     manifest::detach_ready(stores)
+}
+
+/// Before the user's feed changes a hold deferred are made: [`detach_ready`],
+/// then an older pending journal (one a load found since they were
+/// deferred) replayed and committed first, so nothing it gives back comes
+/// after them. `Err` refuses them: a store unread, a replay a hold still
+/// defers (`None`), or one that failed (its error).
+pub fn settle_deferred(stores: &mut Stores<'_>) -> Result<(), Option<Outcome>> {
+    detach_ready(stores).map_err(|unready| Some(Outcome::Refused(unready)))?;
+    match manifest::settle(stores) {
+        manifest::Settled::Done => Ok(()),
+        manifest::Settled::Held => Err(None),
+        manifest::Settled::Unread => Err(Some(Outcome::Refused(Unready::Unread))),
+        manifest::Settled::Failed(thrown) => Err(Some(Outcome::Thrown(thrown))),
+    }
 }
 
 /// Why a detach couldn't run now ([`detach_ready`]).

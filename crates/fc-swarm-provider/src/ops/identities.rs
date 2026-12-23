@@ -538,6 +538,12 @@ impl Run {
             });
         }
         if let Some(change) = self.op.change() {
+            // Checked immediately before its write, on its first start and
+            // on each retry: a store it needs unread by now refuses it
+            // (design 0015).
+            if let Err(unready) = super::detach_ready(stores) {
+                return Step::Done(Outcome::Refused(unready));
+            }
             // An older manifest journal is replayed and committed first, as
             // the reference replays one as the manifest store loads: so
             // nothing it gives back (a pending enable) comes after the
@@ -548,6 +554,9 @@ impl Run {
                 super::manifest::Settled::Held => {
                     self.phase = Phase::Settle;
                     return Step::Wait(Waiting::Hold);
+                }
+                super::manifest::Settled::Unread => {
+                    return Step::Done(Outcome::Refused(super::Unready::Unread));
                 }
                 super::manifest::Settled::Failed(thrown) => {
                     return Step::Done(Outcome::Thrown(thrown));
@@ -789,5 +798,96 @@ impl Owners for Recorded {
     fn wallets(&mut self) -> Result<Vec<JsValue>, Thrown> {
         self.note(OwnerKey::Accounts);
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Eighth look: [`Op::changes`] names exactly the ops [`Op::change`]
+    /// builds a feed-store change for, eight of them. The match lists every
+    /// variant without a wildcard, so a new one fails to compile until it is
+    /// classified here and in the list.
+    #[test]
+    fn the_changes_predicate_matches_the_change_builder() {
+        let key = JsString::from("https://a.example");
+        let object = JsValue::Object(Vec::new());
+        let all = [
+            Op::GetAllOrigins,
+            Op::HasFeedIdentity {
+                origin: key.clone(),
+            },
+            Op::GetIdentityMode {
+                origin: key.clone(),
+            },
+            Op::GetOriginIdentities {
+                origin: key.clone(),
+            },
+            Op::CreateAppScopedIdentity {
+                origin: key.clone(),
+                options: object.clone(),
+            },
+            Op::EnsureAntWalletIdentity {
+                origin: key.clone(),
+                options: object.clone(),
+            },
+            Op::ActivateFeedIdentity {
+                origin: key.clone(),
+                identity_id: JsValue::String(JsString::from("bee-wallet")),
+            },
+            Op::SetFeedIdentity,
+            Op::RevokeFeedAccess {
+                origin: key.clone(),
+            },
+            Op::StateWithOwners { key: key.clone() },
+            Op::Preview {
+                key: key.clone(),
+                options: object.clone(),
+            },
+            Op::CreateAt {
+                key: key.clone(),
+                index: JsValue::Number(0.0),
+                options: object.clone(),
+            },
+            Op::Ensure {
+                key: key.clone(),
+                options: object.clone(),
+            },
+            Op::Activate {
+                key: key.clone(),
+                identity_id: JsValue::String(JsString::from("bee-wallet")),
+            },
+            Op::GrantFeedAccess { key: key.clone() },
+            Op::HasFeedGrant { key: key.clone() },
+            Op::AssertFeedGrantable { key: key.clone() },
+            Op::EthereumWalletReferences {
+                wallet_index: JsValue::Number(0.0),
+            },
+        ];
+        for op in &all {
+            match op {
+                Op::GetAllOrigins
+                | Op::HasFeedIdentity { .. }
+                | Op::GetIdentityMode { .. }
+                | Op::GetOriginIdentities { .. }
+                | Op::CreateAppScopedIdentity { .. }
+                | Op::EnsureAntWalletIdentity { .. }
+                | Op::ActivateFeedIdentity { .. }
+                | Op::SetFeedIdentity
+                | Op::RevokeFeedAccess { .. }
+                | Op::StateWithOwners { .. }
+                | Op::Preview { .. }
+                | Op::CreateAt { .. }
+                | Op::Ensure { .. }
+                | Op::Activate { .. }
+                | Op::GrantFeedAccess { .. }
+                | Op::HasFeedGrant { .. }
+                | Op::AssertFeedGrantable { .. }
+                | Op::EthereumWalletReferences { .. } => {}
+            }
+            assert_eq!(op.changes(), op.change().is_some(), "{op:?}");
+        }
+        assert_eq!(all.iter().filter(|op| op.changes()).count(), 8);
     }
 }

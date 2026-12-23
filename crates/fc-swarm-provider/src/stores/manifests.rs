@@ -774,6 +774,15 @@ impl ManifestStore {
         self.doc.is_some()
     }
 
+    /// The OS failed a read of the file outside a load (the one a save
+    /// copies to `.bak` first), after which the store is unloaded: it is
+    /// unread, as after a load whose read failed, until a load reads it.
+    pub fn mark_read_failed(&mut self) {
+        if self.doc.is_none() {
+            self.read_failed = true;
+        }
+    }
+
     /// Whether the last load failed because the OS failed the file's read
     /// (the file may be whole: [`Unreadable::Failed`]), not because neither
     /// it nor its backup reads as a store.
