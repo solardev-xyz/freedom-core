@@ -855,13 +855,16 @@ impl Walker<'_> {
         if v.ceiling == 0 {
             v.ceiling = most_listed.max(left.saturating_mul(2));
         }
-        // An equal share of what is left, what each grant after this one
-        // needs kept back (a check, two names listed), and at least one of
-        // each: every grant gets a turn, and the names listed stay within
-        // the ceiling. The names checked can pass `max_entries` only where
+        // An equal share of what is left, no more than leaves what each
+        // grant after this one needs (a check, two names listed), and at
+        // least one of each: every grant gets a turn, and the names listed
+        // stay within the ceiling. The names checked can pass `max_entries` only where
         // the marked grants are more: one each.
         let share = |most: u64, spent: u64, reserve: u64| {
-            (most.saturating_sub(spent).saturating_sub(reserve) / left).max(1)
+            let rest = most.saturating_sub(spent);
+            (rest / left)
+                .max(1)
+                .min(rest.saturating_sub(reserve).max(1))
         };
         v.turn_reads = v.reads + share(self.options.max_entries, v.reads, left - 1);
         v.reserve = (left - 1).saturating_mul(2);
