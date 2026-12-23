@@ -622,7 +622,9 @@ fn main_sees(io: &[JsValue]) -> Vec<JsValue> {
         .collect()
 }
 
-/// A NameNFT call, answered with the revert its one raw call recorded.
+/// A NameNFT call, answered with the revert its one raw call recorded. One
+/// that crossed a change of Myotis' availability stays `lifecycle`: the
+/// manager checks that before it looks at the answer.
 #[allow(clippy::panic, clippy::unwrap_used)]
 fn with_its_revert(op: &JsValue, io: &[JsValue]) -> JsValue {
     let inside: Vec<&JsValue> = io
@@ -640,8 +642,12 @@ fn with_its_revert(op: &JsValue, io: &[JsValue]) -> JsValue {
     let Some(revert) = raw.get("answer").and_then(|a| a.get("revert")) else {
         return op.clone();
     };
-    let answer = op.get("answer").and_then(|a| a.get("failure"));
-    assert_eq!(answer.and_then(JsValue::as_str), Some("error"));
+    let failure = op.get("answer").and_then(|a| a.get("failure"));
+    match failure.and_then(JsValue::as_str) {
+        Some("error") => {}
+        Some("lifecycle") => return op.clone(),
+        other => panic!("a revert that is {other:?}: {}", op.stringify()),
+    }
     let JsValue::Object(members) = op else {
         panic!("not an entry: {}", op.stringify());
     };
@@ -655,6 +661,25 @@ fn with_its_revert(op: &JsValue, io: &[JsValue]) -> JsValue {
         (key.clone(), value)
     });
     JsValue::Object(with.collect())
+}
+
+#[test]
+fn a_namenft_call_is_answered_with_its_revert() {
+    let io = |failure: &str| {
+        let text = format!(
+            r#"[{{"id":0,"t":0,"kind":"verified-op","host":"myotis","op":"call","params":{{"to":"0x01","data":"0x02"}},"end":10,"outcome":"answered","answer":{{"failure":"{failure}"}}}},
+                {{"id":1,"t":0,"kind":"verified","host":"myotis","method":"eth_call","params":[{{"to":"0x01","data":"0x02"}},"latest"],"within":0,"end":10,"outcome":"answered","answer":{{"revert":"0x12"}}}}]"#
+        );
+        jsjson::parse(&text).unwrap()
+    };
+    for (failure, want) in [
+        ("error", r#"{"revert":"0x12"}"#),
+        ("lifecycle", r#"{"failure":"lifecycle"}"#),
+    ] {
+        let seen = main_sees(io(failure).as_array().unwrap());
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].get("answer").unwrap().stringify(), want);
+    }
 }
 
 fn replay(scenario: &JsValue) -> Result<Vec<String>, String> {

@@ -194,8 +194,8 @@ Literal labels such as Myotis' `myotis-p2p` are plain strings and never substitu
   - `quorum` is the raw `network.quorum` values;
   - `tezos` is `getRpcEndpoints()` (with `TEZOS_RPC` prepended).
 - **How long Myotis may take in one lookup** (`myotis_timeout_ms`, 1 or more; new) is the host's choice. Without it, Myotis has as long as the lookup, which is what desktop does and what the vectors record.
-  - **It holds for the whole lookup:** every call, every gateway, every read of a lookup that makes several (an address or a primary name off chain 1), and every attempt that a change of Myotis' availability restarts.
-  - **A lookup that a configuration change ends** starts over when main sends it again, with the whole time: its order, and Myotis' place in it, can be new. That happens at most twice ([Sessions](#sessions)), and the caller's `deadline_ms` keeps running over all of it.
+  - **It holds for the whole session** ([Sessions](#sessions)): every call, every gateway, every read of a lookup that makes several (an address or a primary name off chain 1), and every attempt that the session restarts when Myotis' availability changes. A caller that joins a running session shares what is left of it.
+  - **A new session has the whole time again.** Main sends a lookup again when a change of configuration or availability overtook its reply, and that starts one, unless another caller's is running. It happens at most twice ([Generations](#generations)), and the caller's `deadline_ms` keeps running over all of it.
   - **Once it is used up,** the read under way fails with `timeout`, and so does each later read of that lookup, before it asks Myotis anything. The order goes on, so the next method answers them.
   - **Why the core counts it:** the host sees single calls, and can't tell which lookup they belong to. A phone's network often keeps Myotis waiting for peers, and its app has given Myotis 5 s so far.
   - A new value advances no generation: it changes no answer. Lookups under way take it at their next read, and what Myotis took in them before counts, limit or not.
