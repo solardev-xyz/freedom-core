@@ -125,6 +125,17 @@ impl Call {
         }
     }
 
+    /// Whether the call makes a user's change of the feed store, which a
+    /// manifest record lets go of after it (`detachManagedLater`): its
+    /// caller refuses it while the manifest store can't be read (design
+    /// 0015, a user's Swarm permission change).
+    pub fn detaches(&self) -> bool {
+        match self {
+            Call::Identities(op) => op.changes(),
+            Call::History(_) | Call::Manifest(_) => false,
+        }
+    }
+
     /// Whether the call takes a place among the swarm thread's running
     /// requests (design 0015, Budgets): it asks main or the vault.
     pub fn gated(&self) -> bool {
@@ -164,12 +175,8 @@ pub trait Grants {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// One of a projection's grant effects ([`Effect::Connect`],
     /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`],
-    /// [`Effect::Storage`]), decided at `at` in the sites' write order,
-    /// written durably as main's own change; the write's text if it fails.
-    /// One a later write of the same site's projection supersedes is left
-    /// (design 0015, D17), checked and stamped under the grants' lock with
-    /// the change.
-    fn apply(&mut self, key: &JsString, effect: Effect, at: u64) -> Result<(), JsString>;
+    /// [`Effect::Storage`]), written durably as main's own change; the write's text if it fails.
+    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString>;
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands
     /// in memory alone); the write's text if it fails. The manifest store
@@ -181,37 +188,11 @@ pub trait Grants {
     fn settle(&mut self) -> Result<(), JsString> {
         Ok(())
     }
-    /// A new place in the sites' write order (design 0015, D17): later
-    /// than every write so far. 0 by default: no order.
-    fn tick(&mut self) -> u64 {
-        0
-    }
-    /// Whether a write of site `key`'s `projection` later than `at` stands
-    /// ([`crate::stores::manifests::Reads::superseded`]). None by default.
-    fn superseded(&self, key: &JsString, projection: Projection, at: u64) -> bool {
-        let _ = (key, projection, at);
-        false
-    }
-    /// Site `key`'s `projection` written `enabled` at `at` (a feed-store
-    /// write's: the grants' own are stamped as they apply). Nothing by
-    /// default.
-    fn stamp(&mut self, key: &JsString, projection: Projection, at: u64, enabled: bool) {
-        let _ = (key, projection, at, enabled);
-    }
     /// Whether the grants a journal's projections write are the core's to
     /// write (`swarm` in `grant_moved`): until they are, no journal is
     /// replayed or detach run against the stand-in. Yes by default.
     fn ready(&self) -> bool {
         true
-    }
-    /// A user's narrowing of site `key`'s `projection` made on the feed
-    /// store at `at` (a feed revoke): whether the caller takes its detach,
-    /// tried until it has run (the core's queue of detaches, design 0015's
-    /// D17). By default it doesn't, and the detach runs at once, as
-    /// `detachManagedLater` does.
-    fn queue_detach(&mut self, key: &JsString, projection: Projection, at: u64) -> bool {
-        let _ = (key, projection, at);
-        false
     }
 }
 
@@ -220,7 +201,8 @@ pub trait Grants {
 pub trait Io {
     /// `swarm-feeds.json`'s text, written durably (0013).
     fn write_feeds(&mut self, text: &str) -> Result<(), JsString>;
-    /// `swarm-manifest-grants.json` as its read found it.
+    /// `swarm-manifest-grants.json` as read: its bytes, none there, or a
+    /// read the OS failed, which loads nothing (its backup isn't read).
     fn read_manifests(&mut self) -> crate::stores::manifests::FileRead;
     /// Its `.bak` copy's, read only when the file can't be.
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>>;
@@ -243,10 +225,6 @@ pub trait Io {
 /// (`Date.now()`).
 pub struct Stores<'a> {
     pub now_ms: u64,
-    /// The place in the sites' write order of the op these run for, taken
-    /// as it came (design 0015, D17): its writes are decided there. `None`
-    /// for other work: a transaction then takes a new place as it runs.
-    pub at: Option<u64>,
     pub keeper: &'a mut Keeper,
     pub manifests: &'a mut ManifestStore,
     pub grants: &'a mut dyn Grants,
@@ -527,16 +505,11 @@ impl Cx<'_> {
 /// [`Detached::Failed`] when the store can't be read or one of the
 /// transaction's writes fails: the record is left as it was. What the
 /// user's change took away is made sure of by [`close`] all the same.
-pub fn detach(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-    at: u64,
-) -> Detached {
-    if manifest::detach_held(stores, key, projection, at) {
+pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> Detached {
+    if manifest::detach_held(stores, key, projection) {
         return Detached::Held;
     }
-    manifest::detach(stores, key, projection, at)
+    manifest::detach(stores, key, projection)
 }
 
 /// The user's narrowing of site `key`'s `projection` (a disconnect, a rule
@@ -558,30 +531,23 @@ pub fn detach(
 /// caller's to write again ([`Keeper::settle`], [`Grants::settle`]); a
 /// crash before it is written reloads the file as it was.
 ///
-/// A messaging or storage revoke takes back its rule with its grant, as
-/// the revoke turns both off. A disconnect takes back every projection a
-/// manifest can manage ([`Projection::all`]), each as a manifest's own
-/// `enabled: false` would,
+/// A disconnect takes back every projection a manifest can manage
+/// ([`Projection::all`]), each as a manifest's own `enabled: false` would,
 /// wherever the stores find it granting, without asking the manifest store
 /// what the record lists: the event loop may have connected the site again
 /// after the user's disconnect, a connection the caller keeps (D17's
 /// numbers), and a manifest op that came before the disconnect may have
 /// projected into that entry since, which a record, its journal or its
 /// backup can each fail to name.
-pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection, at: u64) {
-    manifest::close(stores, key, projection, at);
+pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
+    manifest::close(stores, key, projection);
 }
 
 /// Whether SW-1's hold would defer a feed-store change the detach of
 /// `projection` makes, or one of a journal it replays: tried on a copy,
 /// nothing made.
-pub fn detach_held(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-    at: u64,
-) -> bool {
-    manifest::detach_held(stores, key, projection, at)
+pub fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    manifest::detach_held(stores, key, projection)
 }
 
 /// A pending journal, any site's, replayed and committed now, as the next
@@ -593,23 +559,25 @@ pub fn recover(stores: &mut Stores<'_>) -> bool {
     manifest::recover(stores)
 }
 
-/// A feed-store change just made (`answer`): where it set a site's feed
-/// grant, that write takes its place in the sites' write order, the op's
-/// own ([`Stores::at`], taken as it came) or else a new one, stamped
-/// before anything else reads the grant (design 0015, D17); `answer.at`
-/// keeps it for the change's detach. Called as each change is made, at the
-/// hold's release before any caller hears of it.
-pub fn stamp_feed_grant(stores: &mut Stores<'_>, answer: &mut ChangeAnswer) {
-    if let Some((key, enabled)) = answer.feed_grant.clone() {
-        let at = match stores.at {
-            Some(at) => at,
-            None => stores.grants.tick(),
-        };
-        stores
-            .grants
-            .stamp(&key, Projection::FeedGrant, at, enabled);
-        answer.at = at;
-    }
+/// Whether a user's change of the feed store could have the manifest store
+/// detach it now ([`Call::detaches`]): the store's file read, read first
+/// where the store isn't loaded, as a store op loads it (a file that, with
+/// its backup, doesn't read as a store is damaged, not unread: the change
+/// goes on, as on main); and a pending journal, which the detach replays
+/// first, replayable, the grants its projections write the core's
+/// ([`Grants::ready`]).
+pub fn detach_ready(stores: &mut Stores<'_>) -> Result<(), Unready> {
+    manifest::detach_ready(stores)
+}
+
+/// Why a detach couldn't run now ([`detach_ready`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unready {
+    /// The OS fails the manifest store's read.
+    Unread,
+    /// Its pending journal writes the Swarm grants, which aren't the
+    /// core's yet.
+    Grants,
 }
 
 /// The files a failed write left behind memory written: the feed store's
@@ -634,9 +602,9 @@ pub enum Detached {
     /// may run it.
     Failed,
     /// No try ever will in this process: the grants aren't the core's
-    /// ([`Grants::ready`]), or the record's change could never be
-    /// committed within the store's bound (refused before its journal was
-    /// saved). The record is left as it was.
+    /// ([`Grants::ready`]), or the record's change could never be committed
+    /// within the store's bound (refused before its journal was saved). The
+    /// record is left as it was.
     Refused,
 }
 

@@ -270,51 +270,6 @@ impl FeedStore {
         file_text(&self.root, MAX_FILE_BYTES)
     }
 
-    /// The store's text as a narrowing writes it: `saveFeeds`' where that
-    /// fits the bound, else the same JSON without its spacing, which every
-    /// reader parses alike (the core's own: a store at the bound, whose
-    /// revoke's `false` is a byte longer than its `true`, so the revoke is
-    /// on disk and a restart can't give the grant back); [`StoreError::Full`]
-    /// past both.
-    pub fn narrowing_text(&self) -> Result<String, StoreError> {
-        match file_text(&self.root, MAX_FILE_BYTES) {
-            Err(StoreError::Full) => {
-                let text = self.root.stringify();
-                if text.len() > MAX_FILE_BYTES {
-                    return Err(StoreError::Full);
-                }
-                Ok(text)
-            }
-            other => other,
-        }
-    }
-
-    /// A narrowing (`change`, a revoke of a feed grant) made in memory where
-    /// its text passes the bound ([`StoreError::Full`]: a store at the
-    /// bound whose `true` becomes `false`): whether it took a grant away.
-    /// The grant's `feedGranted` is removed rather than set `false`, the
-    /// off state every reader gives a missing one (the reference's
-    /// `!!entry.feedGranted`, the core's [`FeedStore::has_feed_grant`]), so
-    /// the text only shrinks: any store the bound held, compact or not,
-    /// holds it ([`FeedStore::narrowing_text`]). Identities and feeds stay.
-    /// Any other change makes nothing.
-    pub fn narrow_past_bound(&mut self, change: &FeedChange) -> bool {
-        let FeedChange::RevokeFeedAccess { key, .. } = change else {
-            return false;
-        };
-        if !self.has_feed_grant(key) {
-            return false;
-        }
-        let Ok(origins) = origins_mut(&mut self.root) else {
-            return false;
-        };
-        let Some(entry) = get_mut(origins, key) else {
-            return false;
-        };
-        super::remove(entry, &JsString::from("feedGranted"));
-        true
-    }
-
     fn origins(&self) -> &JsValue {
         self.root.get("origins").unwrap_or(&UNDEFINED)
     }

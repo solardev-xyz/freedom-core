@@ -74,6 +74,8 @@ struct Fake {
     /// How many reads of `swarm-manifest-grants.json` from now fail, as an
     /// unreadable file reads (`u32::MAX`: all of them).
     fail_reads: u32,
+    /// The OS fails every read of `swarm-manifest-grants.json`.
+    os_fails_reads: bool,
     /// `swarm-manifest-grants.json` is missing.
     primary_missing: bool,
     /// What `swarm-manifest-grants.json.bak` holds, if there is one.
@@ -181,6 +183,9 @@ impl Io for Fake {
     }
     fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
         use fc_swarm_provider::stores::manifests::FileRead;
+        if self.os_fails_reads {
+            return FileRead::Failed;
+        }
         if self.fail_reads > 0 {
             if self.fail_reads != u32::MAX {
                 self.fail_reads -= 1;

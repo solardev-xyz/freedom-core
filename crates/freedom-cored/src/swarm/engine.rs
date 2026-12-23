@@ -605,25 +605,19 @@ pub struct Shared {
     /// touch the stores answer `storage` until a read again gives the
     /// file's store ([`Engine::stores_ready`]).
     pub feeds_unread: bool,
+    /// The Swarm stores' readability as the event loop reads it before it
+    /// writes a user's Swarm permission change (design 0015): set while the
+    /// feed store, or the manifest store, couldn't be read.
+    pub stores_unread: crate::grants::StoresUnread,
     pub budgets: ReadBudgets,
     pub tags: TagOwners,
     /// The Swarm grants' writer for a manifest's projections, once they
     /// have moved (D2); `None` before.
     pub grants_writer: Option<Box<dyn GrantsWriter>>,
-    /// The sites' write order, shared with the loop once the grants have
-    /// moved (D17, [`crate::grants::SiteOrder`]): each write of a site's
-    /// projection takes its place in it as it is made, and an effect
-    /// decided before a later write of the same projection gives way to
-    /// it.
-    pub order: crate::grants::SiteOrder,
-    /// The users' narrowings a store op made on the feed store (a feed
-    /// revoke), with their places in the order, whose detaches the engine
-    /// queues once the op's step returns ([`Engine::queue_detach`]).
-    pub queued: Vec<(
-        JsString,
-        fc_swarm_provider::stores::manifests::Projection,
-        u64,
-    )>,
+    /// The event loop's Swarm connects, which a user's change's detach
+    /// leaves alone (D17): the loop's own once the grants have moved, read,
+    /// and forgotten with a site's entry, under the grants' lock.
+    pub connects: crate::grants::LoopConnects,
 }
 
 impl Shared {
@@ -637,11 +631,11 @@ impl Shared {
             manifests: ManifestStore::new(),
             stores_moved: false,
             feeds_unread: false,
+            stores_unread: crate::grants::StoresUnread::default(),
             budgets: ReadBudgets::new(),
             tags: TagOwners::new(),
             grants_writer: None,
-            order: crate::grants::SiteOrder::default(),
-            queued: Vec::new(),
+            connects: crate::grants::LoopConnects::default(),
         }
     }
 }
@@ -1186,20 +1180,10 @@ pub struct Engine {
     /// made, a hold's end).
     op_ready: VecDeque<(u64, OpInput)>,
     /// The user's Swarm grant changes waiting to detach (D17), in order.
-    detaches: store_ops::DetachQueue,
+    detaches: VecDeque<store_ops::Detach>,
     /// More detaches can go than one turn works on: the thread comes back
     /// to them at once.
     detach_backlog: bool,
-    /// The take-backs of the users' waiting narrowings still to make on a
-    /// feed store just read again, a bounded share per turn, with whether
-    /// a pending manifest journal is still to replay before them: until
-    /// they stand, nothing reads the stores ([`Engine::stores_ready`]).
-    take_backs: VecDeque<u64>,
-    replay_first: bool,
-    /// What is left of this event's allowance for the detaches and the
-    /// take-backs ([`store_ops::DETACH_STEPS`]): the rest waits for the next
-    /// turn.
-    steps_left: usize,
     /// Whether the Swarm grants are the file's, as this event's first look
     /// found them ([`Engine::grants_readable`]): one read again per event.
     grants_known: Option<bool>,
@@ -1276,11 +1260,8 @@ impl Engine {
             tickets: BTreeMap::new(),
             ops: BTreeMap::new(),
             op_ready: VecDeque::new(),
-            detaches: store_ops::DetachQueue::default(),
+            detaches: VecDeque::new(),
             detach_backlog: false,
-            take_backs: VecDeque::new(),
-            replay_first: false,
-            steps_left: store_ops::DETACH_STEPS,
             grants_known: None,
             settle_due: None,
             reread: None,
@@ -1811,31 +1792,7 @@ impl Engine {
     fn release_hold(&mut self, io: &mut impl Io, hold: HoldId) {
         let wall = io.wall_ms();
         let mut durable = |text: &str| io.write_feeds(text);
-        let mut answers = self.shared.keeper.release(hold, wall, &mut durable);
-        // Each change made takes its place in the sites' write order now,
-        // in the order made, before any caller hears of one: a caller's
-        // own next step (an identity switch's detach, replaying a journal)
-        // then finds a revoke made with it in place (D17).
-        for (ticket, result) in &mut answers {
-            let Ok(answer) = result else {
-                continue;
-            };
-            // An op's change at the op's own place; another's at a new one.
-            let at = match self.tickets.get(ticket) {
-                Some(Asker::Op(id)) => self.ops.get(id).map(|op| op.at()),
-                _ => None,
-            };
-            store_ops::with_stores(
-                &mut self.shared,
-                io,
-                &mut Vec::new(),
-                &mut None,
-                at,
-                |stores| {
-                    ops::stamp_feed_grant(stores, answer);
-                },
-            );
-        }
+        let answers = self.shared.keeper.release(hold, wall, &mut durable);
         for (ticket, result) in answers {
             match self.tickets.remove(&ticket) {
                 Some(Asker::Ask(id, ask_id)) => {
@@ -1984,12 +1941,8 @@ impl Engine {
     /// it had it turned first. So a name check that fails then ends no
     /// binding: a deadline ends nothing.
     fn deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<(), Fault> {
-        // Each event looks at the Swarm grants' file afresh, once, and has
-        // its own allowance of detach work.
+        // Each event looks at the Swarm grants' file afresh, once.
         self.grants_known = None;
-        self.steps_left = store_ops::DETACH_STEPS;
-        // The stamps no outstanding effect can be decided before go.
-        self.prune_order();
         let wait = self.bounds.wait_ms;
         let due: Vec<u64> = self
             .slots
@@ -2146,7 +2099,7 @@ impl Engine {
         let written = store_ops::settle_with(&mut self.shared, io, &mut changed);
         if written {
             // A detach whose take-back waited for it goes on (D17).
-            self.detach_due |= self.detaches.any_settling();
+            self.detach_due |= self.detaches.iter().any(|detach| detach.settling);
             return;
         }
         let tries = tries.saturating_add(1);
@@ -3319,79 +3272,6 @@ fn chain_event(payload: &[u8]) -> Event {
     }
 }
 
-impl Engine {
-    /// Whether a method that touches the Swarm stores can run: they have
-    /// moved (`not_moved` otherwise, D3), and `swarm-feeds.json` has been
-    /// read, where it was unread tried again now (`storage` while it still
-    /// can't be: the file left as it is). The keeper is new once it reads:
-    /// nothing reached it while it was unread, so no hold or deferred
-    /// change stands in it.
-    pub(crate) fn stores_ready(&mut self, io: &mut impl Io) -> Result<(), Answer> {
-        if !self.shared.stores_moved {
-            return Err(stores_not_moved());
-        }
-        // Every store op can replay a manifest journal (a manifest op's
-        // own, a user's feed revoke's detach), which writes the Swarm
-        // grants: never against the empty store that stands in for an
-        // unread file, whose disconnect would change nothing and still let
-        // the record go. The file is read again first.
-        if !self.grants_readable() {
-            return Err(grants_unread());
-        }
-        if self.shared.feeds_unread {
-            let Some(store) = io.reread_feeds() else {
-                return Err(stores_unread());
-            };
-            self.shared.keeper = Keeper::new(store);
-            self.shared.feeds_unread = false;
-            crate::log::info(
-                "swarm: swarm-feeds.json read again: the Swarm stores are back",
-                serde_json::json!({}),
-            );
-            // What a user took back while the file was unread goes from
-            // the file's store before any request reads it.
-            self.queue_take_backs();
-        }
-        if self.take_backs_pending() {
-            self.take_back_some(io);
-            if self.take_backs_pending() {
-                self.detach_backlog = true;
-                return Err(stores_settling());
-            }
-        }
-        Ok(())
-    }
-}
-
-/// `storage` while `swarm-permissions.json` can't be read
-/// ([`GrantsWriter::readable`]): a manifest op's.
-pub(super) fn grants_unread() -> Answer {
-    Answer::Error(
-        ErrorBody::new(ErrorCode::Storage, "The Swarm grants could not be read")
-            .with_data(serde_json::json!({ "store": "swarm" })),
-    )
-}
-
-/// `storage` while the take-backs on a feed store just read again are made,
-/// a share per turn ([`Engine::take_back_some`]): a moment's.
-fn stores_settling() -> Answer {
-    Answer::Error(
-        ErrorBody::new(
-            ErrorCode::Storage,
-            "The Swarm stores were just read again; try again in a moment",
-        )
-        .with_data(serde_json::json!({ "store": "swarm_stores" })),
-    )
-}
-
-/// `storage` while `swarm-feeds.json` can't be read ([`Shared::feeds_unread`]).
-fn stores_unread() -> Answer {
-    Answer::Error(
-        ErrorBody::new(ErrorCode::Storage, super::stores::FEEDS_UNREAD)
-            .with_data(serde_json::json!({ "store": "swarm_stores" })),
-    )
-}
-
 /// `core.hello` names `swarm_stores` in `store_moved` (D3).
 fn stores_not_moved() -> Answer {
     Answer::Error(
@@ -3474,3 +3354,101 @@ fn stages(engine: &Engine, id: u64) -> std::collections::BTreeSet<String> {
 
 #[cfg(test)]
 mod tests;
+
+impl Shared {
+    /// The Swarm stores' readability as their files just read, for the
+    /// event loop ([`Shared::stores_unread`]): after the stores load, or
+    /// load again.
+    pub fn publish_stores(&self) {
+        self.stores_unread
+            .set_feeds(self.stores_moved && self.feeds_unread);
+        self.stores_unread
+            .set_manifests(self.stores_moved && self.manifests.read_failed());
+    }
+}
+
+impl Engine {
+    /// The event loop refused a user's Swarm permission change while the
+    /// OS failed the feed store's or the manifest store's read (design
+    /// 0015): each unread one is read again now, so a try after the file
+    /// reads again goes through. Nothing is answered.
+    pub fn reread_stores(&mut self, io: &mut impl Io, now: Ms) -> Result<(), Fault> {
+        self.deadlines(io, now)?;
+        if !self.shared.stores_moved {
+            return Ok(());
+        }
+        let _ = self.feeds_readable(io);
+        if !self.shared.manifests.is_loaded() {
+            let _ = self.manifests_readable(io);
+        }
+        Ok(())
+    }
+
+    /// Whether `swarm-feeds.json` is read, read again first where it isn't
+    /// ([`Shared::feeds_unread`]).
+    fn feeds_readable(&mut self, io: &mut impl Io) -> bool {
+        if !self.shared.feeds_unread {
+            return true;
+        }
+        let Some(store) = io.reread_feeds() else {
+            return false;
+        };
+        self.shared.keeper = Keeper::new(store);
+        self.shared.feeds_unread = false;
+        self.shared.stores_unread.set_feeds(false);
+        crate::log::info(
+            "swarm: swarm-feeds.json read again: the Swarm stores are back",
+            serde_json::json!({}),
+        );
+        true
+    }
+
+    /// Whether a store op may run: the stores moved, the Swarm grants the
+    /// file's ([`Engine::grants_readable`]), and `swarm-feeds.json` read,
+    /// tried again first where it was unread. The flags the event loop
+    /// reads before a user's Swarm permission change follow
+    /// ([`Shared::stores_unread`]).
+    pub(crate) fn stores_ready(&mut self, io: &mut impl Io) -> Result<(), Answer> {
+        if !self.shared.stores_moved {
+            return Err(stores_not_moved());
+        }
+        // Every store op can replay a manifest journal (a manifest op's
+        // own, a user's feed change's detach), which writes the Swarm
+        // grants: never against the empty store that stands in for an
+        // unread file, whose disconnect would change nothing and still let
+        // the record go. The file is read again first.
+        if !self.grants_readable() {
+            return Err(grants_unread());
+        }
+        if !self.feeds_readable(io) {
+            return Err(stores_unread());
+        }
+        Ok(())
+    }
+}
+
+/// `storage` while `swarm-permissions.json` can't be read
+/// ([`GrantsWriter::readable`]): a manifest op's.
+pub(super) fn grants_unread() -> Answer {
+    Answer::Error(
+        ErrorBody::new(ErrorCode::Storage, "The Swarm grants could not be read")
+            .with_data(serde_json::json!({ "store": "swarm" })),
+    )
+}
+
+/// `storage` while `swarm-feeds.json` can't be read ([`Shared::feeds_unread`]).
+pub(super) fn stores_unread() -> Answer {
+    Answer::Error(
+        ErrorBody::new(ErrorCode::Storage, super::stores::FEEDS_UNREAD)
+            .with_data(serde_json::json!({ "store": crate::grants::FEEDS_STORE })),
+    )
+}
+
+/// `storage` while `swarm-manifest-grants.json` can't be read: a change the
+/// manifest store must take its detach for (design 0015, Option A).
+pub(super) fn manifests_unread() -> Answer {
+    Answer::Error(
+        ErrorBody::new(ErrorCode::Storage, crate::grants::MANIFESTS_UNREAD)
+            .with_data(serde_json::json!({ "store": crate::grants::MANIFESTS_STORE })),
+    )
+}

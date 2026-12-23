@@ -363,7 +363,6 @@ impl manifests::World for RealFiles<'_> {
         &mut self,
         _: &fc_json::JsString,
         _: manifests::Effect,
-        _: u64,
     ) -> Result<(), manifests::ManifestError<Self::Error>> {
         Ok(())
     }

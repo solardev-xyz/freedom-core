@@ -417,8 +417,7 @@ fn done(answer: Result<JsValue, Thrown>) -> Step {
 }
 
 /// The store loaded, as `loadStore()` loads it at each operation while
-/// nothing is: the file, or where it doesn't read as a store its `.bak`
-/// copy; a read the OS failed loads nothing ([`Unreadable::Failed`]).
+/// nothing is: the file, or where it isn't readable its `.bak` copy.
 fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
     if stores.manifests.is_loaded() {
         return Ok(());
@@ -431,21 +430,31 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
         .map_err(|unreadable| Thrown::error(unreadable.to_string()))
 }
 
+/// [`super::detach_ready`].
+pub(crate) fn detach_ready(stores: &mut Stores<'_>) -> Result<(), super::Unready> {
+    // A file the OS fails to read may be whole: nothing goes on without
+    // it. One that, with its backup, doesn't read as a store is damaged,
+    // as on main: a change goes on, and its detach fails.
+    if ensure_loaded(stores).is_err() {
+        return match stores.manifests.read_failed() {
+            true => Err(super::Unready::Unread),
+            false => Ok(()),
+        };
+    }
+    if stores.manifests.pending_journal() && !stores.grants.ready() {
+        return Err(super::Unready::Grants);
+    }
+    Ok(())
+}
+
 /// The user changed a projection a manifest manages (the feed store's
 /// report, `detachManagedLater`): the record lets go of it. Like the
 /// reference's, it doesn't fail its caller: a store that can't be read or
 /// written keeps its record. Whether its transaction ran.
-/// The detach of the user's change of `projection` made at `at` in the
-/// sites' write order: its transaction is decided there, so a later write
-/// of a projection it names (a reconnect, a grant given back) stands
-/// (design 0015, D17). What it did: [`super::Detached::Refused`] where it
-/// never can run in this process (the grants aren't the core's, or its
-/// record's change could never be committed within the store's bound).
 pub(crate) fn detach(
     stores: &mut Stores<'_>,
     key: &JsString,
     projection: Projection,
-    at: u64,
 ) -> super::Detached {
     // Nothing runs against the grants' stand-in before they are the
     // core's ([`super::Grants::ready`]), and they won't be in this hello.
@@ -456,7 +465,6 @@ pub(crate) fn detach(
         return super::Detached::Failed;
     }
     let (store, mut world) = split(stores);
-    world.at = Some(at);
     match store.detach_managed(key, projection, &mut world) {
         Ok(()) => super::Detached::Done,
         // Refused before its journal was saved: no try will fit.
@@ -468,22 +476,6 @@ pub(crate) fn detach(
 /// A pending journal replayed and committed ([`super::recover`]):
 /// whether it stands, or there was none.
 pub(crate) fn recover(stores: &mut Stores<'_>) -> bool {
-    recover_after(stores, None)
-}
-
-/// [`recover`] ahead of the user's narrowing of site `key`'s `projection`
-/// (a feed revoke's, at its admission): the journal, older than it, gives
-/// none of it back even where its commit then fails, so a refused revoke
-/// leaves the grant as it was rather than turned on.
-pub(crate) fn recover_narrowed(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-) -> bool {
-    recover_after(stores, Some((key.clone(), projection)))
-}
-
-fn recover_after(stores: &mut Stores<'_>, narrowing: Option<(JsString, Projection)>) -> bool {
     ensure_loaded(stores).is_ok() && {
         // A journal waits until the grants its projections write are the
         // core's: replayed against the stand-in, a disconnect would find
@@ -492,30 +484,31 @@ fn recover_after(stores: &mut Stores<'_>, narrowing: Option<(JsString, Projectio
             return false;
         }
         let (store, mut world) = split(stores);
-        world.hold_back = narrowing;
         store.recover_pending(&mut world).is_ok()
     }
 }
 
 /// The user's narrowing that a detach of `projection` makes sure of
-/// ([`super::close`]), made again wherever it still grants: each
-/// projection it takes back ([`Projection::taken_back`]: its own, a
-/// messaging or storage revoke's rule with it, every projection for a
-/// disconnect, the feed grant first), as a manifest's own `enabled: false`
-/// takes it back, so all but a connection the caller keeps goes.
-pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection, at: u64) {
+/// ([`super::close`]), made again wherever it still grants: the
+/// projection taken back as a manifest's own `enabled: false` takes it
+/// back. A disconnect takes back every projection a manifest can manage
+/// (the feed grant first), so all but a connection the caller keeps goes.
+pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
     let (_, mut world) = split(stores);
     world.through_hold = true;
-    for projection in projection.taken_back() {
-        // Only where it still grants, and no later write of it stands (a
-        // grant given back since): one that finds nothing writes nothing.
-        // One whose write fails stands in memory all the same, its file
-        // left behind for the caller's settlement.
-        if manifests::Reads::superseded(&world, key, projection, at) {
-            continue;
-        }
+    let projections: Vec<Projection> = if projection == Projection::Connection {
+        std::iter::once(Projection::FeedGrant)
+            .chain(Projection::all().filter(|p| *p != Projection::FeedGrant))
+            .collect()
+    } else {
+        vec![projection]
+    };
+    for projection in projections {
+        // Only where it still grants: one that finds nothing writes
+        // nothing. One whose write fails stands in memory all the same,
+        // its file left behind for the caller's settlement.
         if let Some(effect) = manifests::take_back(&world, key, projection) {
-            let _ = manifests::World::apply(&mut world, key, effect, at);
+            let _ = manifests::World::apply(&mut world, key, effect);
         }
     }
 }
@@ -524,17 +517,11 @@ pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Project
 /// (a disconnect's revoke of a held site's feed grant, or a journal it
 /// replays): tried on a copy, nothing made. A store that can't be read
 /// defers nothing (the detach then changes nothing either).
-pub(crate) fn detach_held(
-    stores: &mut Stores<'_>,
-    key: &JsString,
-    projection: Projection,
-    at: u64,
-) -> bool {
+pub(crate) fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
     if ensure_loaded(stores).is_err() {
         return false;
     }
     held(stores, |store, probe| {
-        probe.at = at;
         let _ = store.detach_managed(key, projection, probe);
     })
 }
@@ -600,8 +587,6 @@ fn split<'s>(stores: &'s mut Stores<'_>) -> (&'s mut ManifestStore, World<'s>) {
             grants: &mut *stores.grants,
             io: &mut *stores.io,
             through_hold: false,
-            hold_back: None,
-            at: stores.at,
         },
     )
 }
@@ -616,13 +601,6 @@ struct World<'s> {
     /// A narrowing's feed-store change is made through SW-1's hold rather
     /// than deferred: its wait has run out, or it fails a detach closed.
     through_hold: bool,
-    /// The user's narrowing about to be made (a feed revoke's, at its
-    /// admission, [`recover_narrowed`]): a journal replayed first gives
-    /// none of it back, as if it came after.
-    hold_back: Option<(JsString, Projection)>,
-    /// A detach's place in the sites' write order, its user's change's:
-    /// its transaction is decided there ([`detach`]).
-    at: Option<u64>,
 }
 
 impl manifests::Reads for World<'_> {
@@ -645,57 +623,22 @@ impl manifests::Reads for World<'_> {
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
     }
-
-    fn superseded(&self, key: &JsString, projection: Projection, at: u64) -> bool {
-        self.hold_back
-            .as_ref()
-            .is_some_and(|(held_key, held)| held_key == key && held.takes_back(projection))
-            || self.grants.superseded(key, projection, at)
-    }
 }
 
 impl manifests::World for World<'_> {
     type Error = WorldError;
 
-    fn apply(
-        &mut self,
-        key: &JsString,
-        effect: Effect,
-        at: u64,
-    ) -> Result<(), ManifestError<WorldError>> {
+    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
         let Some(change) = feed_change(key, effect) else {
             return self
                 .grants
-                .apply(key, effect, at)
+                .apply(key, effect)
                 .map_err(|text| ManifestError::World(WorldError::Write(text)));
-        };
-        // The feed grant written later than this effect was decided (a
-        // user's revoke, or grant, since): it stands, checked as it
-        // applies, on this thread, which alone writes the feed store.
-        let feed_grant = match effect {
-            Effect::FeedGrant(enabled) => Some(enabled),
-            _ => None,
-        };
-        if feed_grant.is_some()
-            && manifests::Reads::superseded(self, key, Projection::FeedGrant, at)
-        {
-            return Ok(());
-        }
-        let stamp = |grants: &mut dyn Grants| {
-            if let Some(enabled) = feed_grant {
-                grants.stamp(key, Projection::FeedGrant, at, enabled);
-            }
         };
         if self.through_hold && matches!(change, FeedChange::RevokeFeedAccess { .. }) {
             let io = &mut *self.io;
             let mut write = |text: &str| io.write_feeds(text);
-            let made = self.keeper.apply_through(&change, self.now_ms, &mut write);
-            // A narrowing through the hold stands in memory even where its
-            // write fails.
-            if !matches!(made, Err(ChangeError::Store(_))) {
-                stamp(&mut *self.grants);
-            }
-            return match made {
+            return match self.keeper.apply_through(&change, self.now_ms, &mut write) {
                 Ok(_) => Ok(()),
                 Err(ChangeError::Store(StoreError::Thrown(thrown))) => {
                     Err(ManifestError::Thrown(thrown))
@@ -712,13 +655,10 @@ impl manifests::World for World<'_> {
         let io = &mut *self.io;
         let mut write = |text: &str| io.write_feeds(text);
         // Not deferred, so made now: the ticket names no caller.
-        let ran = self
+        match self
             .keeper
-            .change(Ticket(u64::MAX), change, self.now_ms, &mut write);
-        if matches!(ran, Ran::Applied(Ok(_))) {
-            stamp(&mut *self.grants);
-        }
-        match ran {
+            .change(Ticket(u64::MAX), change, self.now_ms, &mut write)
+        {
             Ran::Applied(Ok(_)) => Ok(()),
             Ran::Applied(Err(ChangeError::Store(StoreError::Thrown(thrown)))) => {
                 Err(ManifestError::Thrown(thrown))
@@ -730,13 +670,6 @@ impl manifests::World for World<'_> {
                 Err(ManifestError::World(WorldError::Write(text)))
             }
             Ran::Deferred => Err(ManifestError::World(WorldError::Held)),
-        }
-    }
-
-    fn at(&mut self) -> u64 {
-        match self.at {
-            Some(at) => at,
-            None => self.grants.tick(),
         }
     }
 
@@ -766,8 +699,6 @@ fn held(stores: &Stores<'_>, run: impl FnOnce(&mut ManifestStore, &mut Probe<'_>
         keeper: &*stores.keeper,
         grants: &*stores.grants,
         held: false,
-        // The op's place, or a new one's: later than every write so far.
-        at: stores.at.unwrap_or(u64::MAX),
     };
     run(&mut copy, &mut probe);
     probe.held
@@ -779,8 +710,6 @@ struct Probe<'s> {
     keeper: &'s Keeper,
     grants: &'s dyn Grants,
     held: bool,
-    /// The try's place in the sites' write order: a detach's.
-    at: u64,
 }
 
 impl manifests::Reads for Probe<'_> {
@@ -803,27 +732,12 @@ impl manifests::Reads for Probe<'_> {
     fn feeds(&self) -> &FeedStore {
         self.keeper.store()
     }
-
-    fn superseded(&self, key: &JsString, projection: Projection, at: u64) -> bool {
-        self.grants.superseded(key, projection, at)
-    }
 }
 
 impl manifests::World for Probe<'_> {
     type Error = WorldError;
 
-    fn apply(
-        &mut self,
-        key: &JsString,
-        effect: Effect,
-        at: u64,
-    ) -> Result<(), ManifestError<WorldError>> {
-        // One a later write supersedes is left, and makes nothing.
-        if matches!(effect, Effect::FeedGrant(_))
-            && self.grants.superseded(key, Projection::FeedGrant, at)
-        {
-            return Ok(());
-        }
+    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
         if feed_change(key, effect).is_some_and(|change| self.keeper.defers(&change)) {
             self.held = true;
             return Err(ManifestError::World(WorldError::Held));
@@ -833,9 +747,5 @@ impl manifests::World for Probe<'_> {
 
     fn save(&mut self, _: &manifests::Save) -> Result<(), WorldError> {
         Ok(())
-    }
-
-    fn at(&mut self) -> u64 {
-        self.at
     }
 }

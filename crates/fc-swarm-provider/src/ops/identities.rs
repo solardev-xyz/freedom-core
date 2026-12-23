@@ -69,14 +69,6 @@ use crate::stores::feeds::{FeedChange, FeedStore, Owners, Source};
 use crate::stores::{Thrown, spread};
 use crate::value::Value;
 
-/// A user's feed revoke refused while the manifest store's pending journal,
-/// older than it, can't be replayed: its message.
-pub const MANIFEST_UNSETTLED: &str =
-    "The Swarm manifest store could not be read or settled; the feed access was not revoked";
-
-/// Its code.
-pub const MANIFEST_UNSETTLED_CODE: &str = "manifest_unsettled";
-
 /// `FEED_GRANT_REFUSED`: the chrome's feed grant, refused for every site.
 pub const FEED_GRANT_REFUSED: &str = "Swarm feed access is granted only from its own prompt";
 
@@ -342,6 +334,11 @@ impl Op {
     }
 
     /// The change it makes, if it makes one.
+    /// Whether it makes a change of the feed store (the user's).
+    pub(crate) fn changes(&self) -> bool {
+        self.change().is_some()
+    }
+
     fn change(&self) -> Option<FeedChange> {
         let user = Source::User;
         Some(match self {
@@ -522,40 +519,13 @@ impl Run {
             });
         }
         if let Some(change) = self.op.change() {
-            // The core's own (design 0015, D17): a user's feed revoke is a
-            // narrowing, and a pending manifest journal holds a decision
-            // older than it. That journal is replayed and committed first,
-            // so nothing it gives back can come after the revoke, whether
-            // the revoke's detach then runs or fails; while it can't be (the
-            // store unread, its commit failing), the revoke is refused,
-            // nothing changed, rather than answered and later undone.
-            if let Op::RevokeFeedAccess { origin } = &self.op
-                && !super::manifest::recover_narrowed(
-                    stores,
-                    origin,
-                    crate::stores::manifests::Projection::FeedGrant,
-                )
-            {
-                return Step::Done(Outcome::Thrown(Thrown::coded(
-                    MANIFEST_UNSETTLED,
-                    MANIFEST_UNSETTLED_CODE,
-                )));
-            }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
-            let ran = stores
+            return match stores
                 .keeper
-                .change(cx.ticket, change, stores.now_ms, &mut write);
-            return match ran {
-                Ran::Applied(mut answer) => {
-                    // Its place in the sites' write order, stamped as it is
-                    // made, before anything this step runs next (its own
-                    // detach's replay) can read the feed grant (D17).
-                    if let Ok(answer) = &mut answer {
-                        super::stamp_feed_grant(stores, answer);
-                    }
-                    self.changed_now(cx, answer, stores)
-                }
+                .change(cx.ticket, change, stores.now_ms, &mut write)
+            {
+                Ran::Applied(answer) => self.changed_now(cx, answer, stores),
                 Ran::Deferred => {
                     self.phase = Phase::Change;
                     Step::Wait(Waiting::Change)
@@ -599,17 +569,7 @@ impl Run {
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
-            // The detach of the user's change, decided at the change's
-            // place in the sites' write order (stamped as it was made, here
-            // or at the hold's release): a journal it replays, older, gives
-            // none of it back, and a later write stands. A revoke's is
-            // queued with the core's detaches, tried until it has run.
-            let at = answer.at;
-            if !(matches!(self.op, Op::RevokeFeedAccess { .. })
-                && stores.grants.queue_detach(key, projection, at))
-            {
-                let _ = super::manifest::detach(stores, key, projection, at);
-            }
+            super::manifest::detach(stores, key, projection);
         }
         match &self.op {
             Op::CreateAppScopedIdentity { .. }

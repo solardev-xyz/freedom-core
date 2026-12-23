@@ -2725,12 +2725,21 @@ impl Core {
                             swarm::In::GrantChanged {
                                 key: change.key,
                                 projection: change.projection,
-                                at: change.at,
+                                since: change.since,
                                 narrowed: change.narrowed,
                             },
                             None,
                         ) =>
                     {
+                        Flow::Exit(Exit::Internal)
+                    }
+                    _ => Flow::Continue,
+                },
+                // A user's Swarm permission change refused while a Swarm
+                // store couldn't be read (design 0015): the swarm thread
+                // reads it again, for the next try.
+                Out::SwarmReread => match self.swarm.as_ref() {
+                    Some(thread) if !thread.send(swarm::In::StoresReread, None) => {
                         Flow::Exit(Exit::Internal)
                     }
                     _ => Flow::Continue,

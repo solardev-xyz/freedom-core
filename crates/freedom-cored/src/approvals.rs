@@ -178,6 +178,9 @@ pub struct Approvals {
     /// The user's changes of a site's Swarm grant since the loop last
     /// asked, for the swarm thread's manifest store (design 0015, D17).
     swarm_changes: Vec<SwarmChange>,
+    /// A user's Swarm permission change was refused while a Swarm store
+    /// couldn't be read: the swarm thread reads it again (design 0015).
+    swarm_reread: bool,
     /// x402's cap generations and reservations (X402-1).
     x402: x402::X402State,
     /// The loop's snapshot of `vault-meta.json`'s records once `vault_meta`
@@ -743,14 +746,15 @@ pub enum Narrowed {
 pub struct SwarmChange {
     pub key: String,
     pub projection: Projection,
-    /// Its place in the sites' write order (D17,
-    /// [`crate::grants::SiteOrder`]): its detach is decided there, so a
-    /// later write (a page's reconnect, a grant given back) stands, as the
-    /// reference's detach, run inside the change, comes before it.
-    pub at: u64,
+    /// The number of the loop's last Swarm connect when the change stood:
+    /// its detach leaves alone a site the loop connected after it, as the
+    /// reference's, run inside the change, comes before any such connect
+    /// (D17, [`crate::grants::LoopConnects`]).
+    pub since: u64,
     /// The change took access away (a revoke, a rule turned off, the
-    /// messaging grant revoked): its detach makes it sure of on the feed
-    /// store, where no later write stands (D17).
+    /// messaging grant revoked): its detach makes it again on the grants,
+    /// whatever a manifest decision that came before it and ran after it
+    /// projected (D17).
     pub narrowed: bool,
 }
 
@@ -779,6 +783,7 @@ impl Approvals {
             events: Vec::new(),
             narrowed: Vec::new(),
             swarm_changes: Vec::new(),
+            swarm_reread: false,
             x402: x402::X402State::default(),
             records: None,
             safe3: false,
@@ -2230,6 +2235,24 @@ impl Approvals {
         std::mem::take(&mut self.swarm_changes)
     }
 
+    /// Whether a Swarm permission change was refused since the last call
+    /// while a Swarm store couldn't be read ([`Self::swarm_stores_ready`]).
+    pub fn take_swarm_reread(&mut self) -> bool {
+        std::mem::take(&mut self.swarm_reread)
+    }
+
+    /// `Ok` while the Swarm stores a user's Swarm permission change needs
+    /// read (design 0015): the feed store, whose change a detach makes,
+    /// and the manifest store, whose record it lets go of. Otherwise the
+    /// change is refused, `storage` with the store named, nothing written
+    /// and no detach owed, and the swarm thread reads the store again, so
+    /// a try once it reads goes through.
+    fn swarm_stores_ready(&mut self) -> Result<(), ErrorBody> {
+        let ready = self.grants.swarm_stores_ready();
+        self.swarm_reread |= ready.is_err();
+        ready
+    }
+
     /// Which dApp rules answer: today's until the file moves.
     fn rules(&self) -> Rules {
         if self.grants.moved(StoreKind::Dapp) {
@@ -2340,57 +2363,41 @@ impl Approvals {
     fn write_swarm(
         &mut self,
         key: &str,
-        written: Option<(Projection, bool)>,
-        user: bool,
+        report: Option<Projection>,
         change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
     ) -> Result<Written<bool>, ErrorBody> {
-        self.reread::<SwarmStore>();
+        // A user's change the manifest store detaches (D17): while a Swarm
+        // store its detach needs can't be read, it is refused (design
+        // 0015), nothing written and no detach owed.
+        if report.is_some() {
+            self.swarm_stores_ready()?;
+        }
         let found = std::cell::Cell::new(false);
-        let effect = std::cell::Cell::new(Effect::Unchanged);
-        // Its place in the sites' write order, taken under the store's lock
-        // with the change, for each projection it writes, a revoke's even
-        // where they were off already (D17's [`crate::grants::SiteOrder`]):
-        // a manifest decision older than it, replayed on the swarm thread,
-        // gives none of it back, before the thread hears of it.
-        let set = written
-            .map(|(projection, enabled)| crate::grants::written_by(projection, enabled))
-            .unwrap_or_default();
-        let report = written.filter(|_| user);
-        let (result, at) = self.grants.write_swarm_ordered(
+        let narrowed = std::cell::Cell::new(false);
+        self.write_then::<SwarmStore, _>(
             key,
-            &set,
-            report.is_some(),
-            |found: &bool| *found,
             |store| {
                 let applied = change(store);
                 found.set(applied.value);
-                effect.set(applied.effect);
+                narrowed.set(applied.effect == Effect::Narrowing);
                 applied
             },
-        );
-        // In memory: written, or a narrowing (or neutral change) whose write
-        // failed, which stands all the same.
-        let stood = matches!(result, Ok(_) | Err(WriteFailure::Io { applied: true }));
-        if stood {
-            if matches!(effect.get(), Effect::Widening | Effect::Narrowing) {
-                self.changed(StoreKind::Swarm, key);
-            }
-            if let (Some((projection, enabled)), Some(at), true) = (report, at, found.get()) {
-                self.swarm_changes.push(SwarmChange {
-                    key: key.to_owned(),
-                    projection,
-                    at,
-                    narrowed: !enabled,
-                });
-            }
-        }
-        result.map_err(|failure| write_error(StoreKind::Swarm, failure))
+            |this| {
+                if let Some(projection) = report.filter(|_| found.get()) {
+                    this.swarm_changes.push(SwarmChange {
+                        key: key.to_owned(),
+                        projection,
+                        since: this.grants.swarm_connected(),
+                        narrowed: narrowed.get(),
+                    });
+                }
+            },
+        )
     }
 
     /// Site `key`'s connect in the Swarm store, written as [`Self::write`]
-    /// writes, at its place in the sites' write order, so the detach of a
-    /// user's change that came before it leaves it (D17,
-    /// [`Grants::connect_swarm`]). A
+    /// writes, and numbered the loop's, so the detach of a user's change
+    /// that came before it leaves it (D17, [`Grants::connect_swarm`]). A
     /// connect is a widening: one whose write failed isn't in memory, and
     /// tells nothing.
     fn connect_swarm(&mut self, key: &str, now: u64) -> Result<Written<JsValue>, ErrorBody> {
@@ -2810,18 +2817,16 @@ impl Approvals {
                 object(&fields["change"], &with(&["flag"]), keyed)?;
                 let flag = SwarmFlag::from_name(string(change, "flag")?)
                     .ok_or_else(|| invalid("flag: unknown"))?;
-                let written = rule_projection(flag).map(|p| (p, true));
-                let written = self.write_swarm(&key, written, user, |store| {
-                    store.set_flag(&key, flag, true)
-                })?;
+                let report = user.then(|| rule_projection(flag)).flatten();
+                let written =
+                    self.write_swarm(&key, report, |store| store.set_flag(&key, flag, true))?;
                 (written.value, written.durable)
             }
             (StoreKind::Swarm, "messaging") => {
                 object(&fields["change"], &with(&[]), keyed)?;
-                let written = Some((Projection::MessagingGrant, true));
-                let written = self.write_swarm(&key, written, user, |store| {
-                    store.grant_messaging(&key, now)
-                })?;
+                let report = user.then_some(Projection::MessagingGrant);
+                let written =
+                    self.write_swarm(&key, report, |store| store.grant_messaging(&key, now))?;
                 (written.value, written.durable)
             }
             // One publisher's ACT shares (#1187), named in any spelling
@@ -2830,9 +2835,8 @@ impl Approvals {
             (StoreKind::Swarm, "act") => {
                 object(&fields["change"], &with(&["publisher"]), keyed)?;
                 let publisher = act_publisher_of(change, "publisher")?;
-                let written = self.write_swarm(&key, None, user, |store| {
-                    store.grant_act(&key, publisher, now)
-                })?;
+                let written =
+                    self.write_swarm(&key, None, |store| store.grant_act(&key, publisher, now))?;
                 (written.value, written.durable)
             }
             // The storage tier (#1416), for a connected site: its batch
@@ -2841,9 +2845,9 @@ impl Approvals {
             // `storageGrant` (D17).
             (StoreKind::Swarm, "storage") => {
                 object(&fields["change"], &with(&[]), keyed)?;
-                let written = Some((Projection::StorageGrant, true));
+                let report = user.then_some(Projection::StorageGrant);
                 let written =
-                    self.write_swarm(&key, written, user, |store| store.grant_storage(&key, now))?;
+                    self.write_swarm(&key, report, |store| store.grant_storage(&key, now))?;
                 (written.value, written.durable)
             }
             (StoreKind::Radicle, "connect") => {
@@ -2967,34 +2971,41 @@ impl Approvals {
             // The chrome's and a page's are the user's (D17); main's, under
             // `shell`, a manifest's projection.
             (StoreKind::Swarm, Some("grant")) => {
-                let written = Some((Projection::Connection, false));
-                self.write_swarm(&key, written, user, |store| store.revoke(&key))?
+                let report = user.then_some(Projection::Connection);
+                // The site's number goes with its entry, under the store's
+                // lock (D17, [`crate::grants::LoopConnects`]).
+                let connects = self.grants.swarm_connects().clone();
+                self.write_swarm(&key, report, |store| {
+                    let applied = store.revoke(&key);
+                    if applied.value {
+                        connects.forget(&key);
+                    }
+                    applied
+                })?
             }
             (StoreKind::Swarm, Some("messaging")) => {
-                let written = Some((Projection::MessagingGrant, false));
-                self.write_swarm(&key, written, user, |store| store.revoke_messaging(&key))?
+                let report = user.then_some(Projection::MessagingGrant);
+                self.write_swarm(&key, report, |store| store.revoke_messaging(&key))?
             }
             // The storage grant and its rule; the batch claims stay (#1416).
             // The chrome's and a page's are the user's (D17), as for
             // messaging: `storageGrant` alone, as main's `revokeStorage`
             // reports it.
             (StoreKind::Swarm, Some("storage")) => {
-                let written = Some((Projection::StorageGrant, false));
-                self.write_swarm(&key, written, user, |store| store.revoke_storage(&key))?
+                let report = user.then_some(Projection::StorageGrant);
+                self.write_swarm(&key, report, |store| store.revoke_storage(&key))?
             }
             (StoreKind::Swarm, None) if what.get("act").is_some() => {
                 let what = object(what, &["act"], &[])?;
                 let publisher = act_publisher_of(what, "act")?;
-                self.write_swarm(&key, None, user, |store| store.revoke_act(&key, publisher))?
+                self.write_swarm(&key, None, |store| store.revoke_act(&key, publisher))?
             }
             (StoreKind::Swarm, None) if flag.is_some() => {
                 object(what, &["flag"], &[])?;
                 let flag = SwarmFlag::from_name(flag.unwrap_or(""))
                     .ok_or_else(|| invalid("flag: unknown"))?;
-                let written = rule_projection(flag).map(|p| (p, false));
-                self.write_swarm(&key, written, user, |store| {
-                    store.set_flag(&key, flag, false)
-                })?
+                let report = user.then(|| rule_projection(flag)).flatten();
+                self.write_swarm(&key, report, |store| store.set_flag(&key, flag, false))?
             }
             (StoreKind::Radicle, Some("grant")) => self.write_then::<RadicleStore, _>(
                 &key,
@@ -3403,16 +3414,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
-
-    /// The user's changes as reported, their places in the sites' write
-    /// order (D17, which count every write) left out.
-    fn unnumbered(mut changes: Vec<SwarmChange>) -> Vec<SwarmChange> {
-        for change in &mut changes {
-            assert!(change.at > 0, "each has its place");
-            change.at = 0;
-        }
-        changes
-    }
 
     const CLOCKS: Clocks = Clocks {
         vault_ms: 10_000,
@@ -3992,19 +3993,20 @@ mod tests {
         );
         // The user's changes that found their entry, in order: not the
         // grant before the connect, nor another page's refused revoke, nor
-        // main's `publish` projection. Each has its place in the sites'
-        // write order (D17); the chrome's revoke and the page's rule turned
-        // off took access away (`narrowed`), the grants didn't.
+        // main's `publish` projection. Each stood after the loop's first
+        // connect and before its second (D17's `since`); the chrome's revoke
+        // and the page's rule turned off took access away (`narrowed`, as
+        // the store classes the write), the grants didn't.
         let reported = |(projection, narrowed)| SwarmChange {
             key: site.to_owned(),
             projection,
-            at: 0,
+            since: 1,
             narrowed,
         };
         let grant = Projection::StorageGrant;
         let rule = Projection::AutoApprove(Capability::Storage);
         assert_eq!(
-            unnumbered(approvals.take_swarm_changes()),
+            approvals.take_swarm_changes(),
             [
                 (grant, false),
                 (rule, false),
@@ -4017,15 +4019,108 @@ mod tests {
         );
     }
 
+    /// Design 0015: while the swarm thread finds the feed store or the
+    /// manifest store unread, a user's Swarm permission change that a
+    /// detach would follow (a revoke, a page's rule) is refused, `storage`
+    /// with the store named: nothing is written, nothing reported, and the
+    /// swarm thread is asked to read the store again. What no detach
+    /// follows goes on: a page's connect, main's own projections. Once the
+    /// store reads, the same change is made and reported.
+    #[test]
+    fn a_users_swarm_change_waits_for_the_swarm_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut approvals = Approvals::new();
+        approvals.configure_grants(
+            dir.path().to_path_buf(),
+            vec![StoreKind::Swarm],
+            CLOCKS.wall_ms,
+        );
+        let site = "https://app.example";
+        let page = Context {
+            caller: CallerKind::Page,
+            page: Some(PageContext {
+                origin: site.into(),
+                top_origin: site.into(),
+                frame: 1,
+                navigation: 1,
+                agent: Some(false),
+                transport_key: None,
+            }),
+        };
+        let grant = |change: Value| json!({ "store": "swarm", "change": change });
+        let revoke = |what: Value| json!({ "store": "swarm", "key": site, "what": what });
+        let connect = grant(json!({ "op": "connect" }));
+        approvals
+            .request(1, "approval.grant", &connect, &page, CLOCKS)
+            .unwrap();
+        let flags = approvals.grants.swarm_stores_unread().clone();
+        for (unread, store) in [("feeds", "swarm_feeds"), ("manifests", "swarm_manifests")] {
+            flags.set_feeds(unread == "feeds");
+            flags.set_manifests(unread == "manifests");
+            for (params, context, method) in [
+                (revoke(json!("grant")), Context::chrome(), "approval.revoke"),
+                (
+                    grant(json!({ "op": "flag", "flag": "publish" })),
+                    page.clone(),
+                    "approval.grant",
+                ),
+            ] {
+                let error = approvals
+                    .request(1, method, &params, &context, CLOCKS)
+                    .unwrap_err();
+                assert_eq!(error.code, ErrorCode::Storage, "{unread}");
+                assert_eq!(error.data, Some(json!({ "store": store })), "{unread}");
+                assert!(approvals.take_swarm_changes().is_empty());
+                assert!(approvals.take_swarm_reread(), "{unread}");
+                assert!(!approvals.take_swarm_reread());
+            }
+            let store = approvals.grants.view::<SwarmStore>(0);
+            assert!(store.entry(site).is_some(), "{unread}");
+            assert!(!store.flag(site, SwarmFlag::Publish), "{unread}");
+            drop(store);
+            // No detach follows a page's connect or main's projection.
+            approvals
+                .request(1, "approval.grant", &connect, &page, CLOCKS)
+                .unwrap();
+            let keyed = json!({ "store": "swarm", "change": { "op": "flag", "flag": "signing", "key": site } });
+            approvals
+                .request(1, "approval.grant", &keyed, &shell(), CLOCKS)
+                .unwrap();
+            assert!(!approvals.take_swarm_reread());
+        }
+        flags.set_manifests(false);
+        approvals
+            .request(
+                1,
+                "approval.revoke",
+                &revoke(json!("grant")),
+                &Context::chrome(),
+                CLOCKS,
+            )
+            .unwrap();
+        assert_eq!(
+            approvals.take_swarm_changes(),
+            [SwarmChange {
+                key: site.to_owned(),
+                projection: Projection::Connection,
+                // The page's three connects, two made while a store was
+                // unread.
+                since: 3,
+                narrowed: true,
+            }]
+        );
+        assert!(approvals.grants.view::<SwarmStore>(0).entry(site).is_none());
+    }
+
     /// D17: the Swarm grant writes that report a user's change to the swarm
     /// thread, as `swarm-permissions.js` notifies `onManifestMutation`: a
     /// page's rule and messaging grant, the chrome's (or a page's) revoke,
     /// rule off and messaging revoke, each for a site that had its entry
     /// (the messaging revoke, its grant). A connect, main's own writes
     /// (`shell`: a manifest's projection) and a change that found nothing
-    /// report nothing. Each carries its place in the sites' write order,
-    /// which its detach is decided at, and says whether it took access
-    /// away.
+    /// report nothing. Each carries the number of the loop's last connect
+    /// (a page's, or main's), which its detach looks past, and says whether
+    /// it took access away.
     #[test]
     fn a_users_swarm_grant_change_is_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -4051,13 +4146,13 @@ mod tests {
             approvals
                 .request(1, method, &params, context, CLOCKS)
                 .unwrap();
-            unnumbered(approvals.take_swarm_changes())
+            approvals.take_swarm_changes()
         };
-        let change = |projection, _: u64, narrowed| {
+        let change = |projection, since, narrowed| {
             vec![SwarmChange {
                 key: site.to_owned(),
                 projection,
-                at: 0,
+                since,
                 narrowed,
             }]
         };
@@ -4166,7 +4261,7 @@ mod tests {
                 assert_eq!(error.code, ErrorCode::Storage, "{method}");
                 (
                     error.data.unwrap()["applied"].clone(),
-                    unnumbered(approvals.take_swarm_changes()),
+                    approvals.take_swarm_changes(),
                 )
             };
         let flag = json!({ "store": "swarm", "change": { "op": "flag", "flag": "feeds" } });
@@ -4179,14 +4274,9 @@ mod tests {
             failing(&mut approvals, "approval.revoke", gone, &Context::chrome()),
             (json!(true), change(Projection::Connection, 3, true))
         );
-        // The revoke whose write failed stands in memory, and has its place.
-        let order = approvals.grants.swarm_order();
-        assert_eq!(
-            order
-                .stamp_of(site, Projection::Connection)
-                .map(|(_, on)| on),
-            Some(false)
-        );
+        // Each revoke took the site's number with its entry, the one whose
+        // write failed too: it stands in memory.
+        assert_eq!(approvals.grants.swarm_connects().len(), 0);
     }
 
     /// A device send's receipt presented while the moved dApp file is
@@ -4306,132 +4396,5 @@ mod tests {
             approvals.page_allow_signing(site, 1, CLOCKS.wall_ms),
             Err("not_exposed")
         );
-    }
-
-    /// D17's write order: each user change of the Swarm grants takes its
-    /// place, with its write, for each projection it writes: a messaging
-    /// revoke for the grant and its rule, the rule's off even where it was
-    /// off already; a repeated revoke again, later; a grant of messaging
-    /// alone for the grant alone, the rule's off still in place; a request
-    /// whose write fails for nothing. A disconnect for every projection,
-    /// the feed grant's too.
-    #[test]
-    fn each_change_takes_its_place_for_what_it_writes() {
-        use fc_swarm_provider::stores::manifests::Projection;
-        let dir = tempfile::tempdir().unwrap();
-        let mut approvals = Approvals::new();
-        approvals.configure_grants(
-            dir.path().to_path_buf(),
-            vec![StoreKind::Swarm],
-            CLOCKS.wall_ms,
-        );
-        let site = "https://app.example";
-        let page = Context {
-            caller: CallerKind::Page,
-            page: Some(PageContext {
-                origin: site.into(),
-                top_origin: site.into(),
-                frame: 1,
-                navigation: 1,
-                agent: Some(false),
-                transport_key: None,
-            }),
-        };
-        let grant = |change: Value| json!({ "store": "swarm", "change": change });
-        let revoke = |what: Value| json!({ "store": "swarm", "key": site, "what": what });
-        let run = |approvals: &mut Approvals, method: &str, params: Value, context: &Context| {
-            approvals.request(1, method, &params, context, CLOCKS)
-        };
-        for change in [
-            json!({ "op": "connect" }),
-            json!({ "op": "messaging" }),
-            json!({ "op": "flag", "flag": "messaging" }),
-        ] {
-            run(&mut approvals, "approval.grant", grant(change), &page).unwrap();
-        }
-        let rule = Projection::AutoApprove(Capability::Messaging);
-        let stamp = |approvals: &Approvals, projection| {
-            approvals.grants.swarm_order().stamp_of(site, projection)
-        };
-        let on = |approvals: &Approvals, projection| stamp(approvals, projection).map(|(_, on)| on);
-        run(
-            &mut approvals,
-            "approval.revoke",
-            revoke(json!("messaging")),
-            &Context::chrome(),
-        )
-        .unwrap();
-        let (revoked, _) = stamp(&approvals, rule).unwrap();
-        assert_eq!(on(&approvals, Projection::MessagingGrant), Some(false));
-        assert_eq!(
-            on(&approvals, rule),
-            Some(false),
-            "the rule went with the grant"
-        );
-        // Again: it finds nothing to revoke, and is a later off of both.
-        let _ = run(
-            &mut approvals,
-            "approval.revoke",
-            revoke(json!("messaging")),
-            &Context::chrome(),
-        );
-        assert!(stamp(&approvals, rule).unwrap().0 > revoked);
-        // Messaging alone given again: the rule's off stays in place.
-        run(
-            &mut approvals,
-            "approval.grant",
-            grant(json!({ "op": "messaging" })),
-            &page,
-        )
-        .unwrap();
-        assert_eq!(on(&approvals, Projection::MessagingGrant), Some(true));
-        assert_eq!(on(&approvals, rule), Some(false));
-        // A request whose write fails takes no place.
-        let file = dir.path().join("swarm-permissions.json");
-        let text = std::fs::read(&file).unwrap();
-        std::fs::remove_file(&file).unwrap();
-        std::fs::create_dir(&file).unwrap();
-        std::fs::write(file.join("in-the-way"), b"").unwrap();
-        assert!(
-            run(
-                &mut approvals,
-                "approval.grant",
-                grant(json!({ "op": "flag", "flag": "messaging" })),
-                &page
-            )
-            .is_err()
-        );
-        assert_eq!(
-            on(&approvals, rule),
-            Some(false),
-            "a failed grant takes no place"
-        );
-        std::fs::remove_dir_all(&file).unwrap();
-        std::fs::write(&file, text).unwrap();
-        // The rule given again: it is on, at a later place.
-        run(
-            &mut approvals,
-            "approval.grant",
-            grant(json!({ "op": "flag", "flag": "messaging" })),
-            &page,
-        )
-        .unwrap();
-        assert_eq!(on(&approvals, rule), Some(true));
-        // A disconnect: every projection off, the feed grant's too.
-        run(
-            &mut approvals,
-            "approval.revoke",
-            revoke(json!("grant")),
-            &Context::chrome(),
-        )
-        .unwrap();
-        for projection in [
-            Projection::Connection,
-            Projection::FeedGrant,
-            Projection::MessagingGrant,
-            rule,
-        ] {
-            assert_eq!(on(&approvals, projection), Some(false), "{projection:?}");
-        }
     }
 }

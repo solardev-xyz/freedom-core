@@ -224,16 +224,21 @@ pub enum In {
         ran: Box<Ran>,
     },
     /// The event loop wrote a user's change of site `key`'s Swarm grant
-    /// (design 0015, D17), at `at` in the sites' write order
-    /// ([`crate::grants::SiteOrder`]): the manifest store detaches
-    /// `projection`, decided there, in order with its other changes.
+    /// (design 0015, D17): the manifest store detaches `projection`, in
+    /// order with its other changes, leaving alone a site the loop
+    /// connected after its connect numbered `since`
+    /// ([`crate::grants::LoopConnects`]).
     GrantChanged {
         key: String,
         projection: fc_swarm_provider::stores::manifests::Projection,
-        at: u64,
+        since: u64,
         /// It took access away.
         narrowed: bool,
     },
+    /// The event loop refused a user's Swarm permission change while the
+    /// feed store or the manifest store couldn't be read (design 0015):
+    /// the unread one is read again.
+    StoresReread,
     /// `test.swarm_world` (D11).
     #[cfg(feature = "testhooks")]
     World {
@@ -376,7 +381,8 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             };
             let mut shared = Shared::new(grants, bindings);
             if let Some(file) = grants_file {
-                shared.order = file.order.clone();
+                shared.connects = file.connects.clone();
+                shared.stores_unread = file.stores_unread.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
@@ -386,6 +392,7 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 shared.feeds_unread = loaded.files.feeds_unread();
                 shared.manifests = loaded.manifests;
                 shared.stores_moved = true;
+                shared.publish_stores();
                 wire.files = Some(loaded.files);
             }
             let thread = Thread {
@@ -740,11 +747,12 @@ impl Thread {
             In::GrantChanged {
                 key,
                 projection,
-                at,
+                since,
                 narrowed,
             } => self
                 .engine
-                .grant_changed(&mut self.wire, now, &key, projection, at, narrowed),
+                .grant_changed(&mut self.wire, now, &key, projection, since, narrowed),
+            In::StoresReread => self.engine.reread_stores(&mut self.wire, now),
             #[cfg(feature = "testhooks")]
             In::World { id, params } => self.world(id, params.as_deref().map(RawValue::get)),
             #[cfg(feature = "testhooks")]
@@ -979,7 +987,12 @@ impl Thread {
             shared.keeper = Keeper::new(feeds);
             shared.feeds_unread = files.feeds_unread();
             shared.manifests = manifests;
+            shared.publish_stores();
         }
+        // The feed store's readability as it stands now, for the loop.
+        shared
+            .stores_unread
+            .set_feeds(shared.stores_moved && shared.feeds_unread);
         // What fell due as the clock moved, before the answer.
         let now = self.now();
         if self.engine.next_due().is_some_and(|at| at <= now) {

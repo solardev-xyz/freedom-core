@@ -39,7 +39,7 @@ use std::collections::VecDeque;
 use fc_json::{JsString, JsValue};
 
 use crate::stores::StoreError;
-use crate::stores::feeds::{APP_SCOPED, FeedChange, FeedStore, Source};
+use crate::stores::feeds::{APP_SCOPED, FeedChange, FeedStore};
 use crate::stores::manifests::Projection;
 
 /// What a caller reads for a change past the feed store's bound (design
@@ -61,22 +61,6 @@ pub struct ChangeAnswer {
     pub value: JsValue,
     /// What a permission manifest lets go of (`notifyManifestMutation`).
     pub detach: Option<Projection>,
-    /// The site whose feed grant it set, and to what (a grant's or a
-    /// revoke's, whatever it was before): a write in the sites' order
-    /// (design 0015, D17), which its caller stamps as it is made
-    /// ([`crate::ops::stamp_feed_grant`]).
-    pub feed_grant: Option<(JsString, bool)>,
-    /// Its place in the sites' write order, once stamped; 0 before.
-    pub at: u64,
-}
-
-/// The feed grant `change` sets, if it sets one.
-fn feed_grant_of(change: &FeedChange) -> Option<(JsString, bool)> {
-    match change {
-        FeedChange::GrantFeedAccess { key, .. } => Some((key.clone(), true)),
-        FeedChange::RevokeFeedAccess { key, .. } => Some((key.clone(), false)),
-        _ => None,
-    }
 }
 
 /// Why a change wasn't made. Either way the store is as it was.
@@ -207,13 +191,7 @@ impl Keeper {
         write: &mut impl FnMut(&str) -> Result<(), JsString>,
     ) -> Result<ChangeAnswer, ChangeError> {
         let mut next = self.store.clone();
-        let changed = match change.apply(&mut next, now_ms) {
-            Ok(changed) => changed,
-            // A store at its bound: one size policy for every path
-            // ([`Keeper::narrow_past_bound`]).
-            Err(StoreError::Full) => return self.narrow_past_bound(change, write),
-            Err(error) => return Err(ChangeError::Store(error)),
-        };
+        let changed = change.apply(&mut next, now_ms)?;
         let written = match &changed.write {
             Some(text) => write(text).map_err(ChangeError::Write),
             None => Ok(()),
@@ -227,8 +205,6 @@ impl Keeper {
                 Ok(ChangeAnswer {
                     value: changed.value,
                     detach: changed.detach,
-                    feed_grant: feed_grant_of(change),
-                    at: 0,
                 })
             }
             Err(error) => {
@@ -247,8 +223,7 @@ impl Keeper {
         if !self.behind {
             return Ok(());
         }
-        // What only a narrowing leaves behind: written as it writes.
-        let text = self.store.narrowing_text().map_err(ChangeError::Store)?;
+        let text = self.store.text().map_err(ChangeError::Store)?;
         write(&text).map_err(ChangeError::Write)?;
         self.behind = false;
         Ok(())
@@ -304,11 +279,7 @@ impl Keeper {
         write: &mut impl FnMut(&str) -> Result<(), JsString>,
     ) -> Result<ChangeAnswer, ChangeError> {
         let mut next = self.store.clone();
-        let changed = match change.apply(&mut next, now_ms) {
-            Ok(changed) => changed,
-            Err(StoreError::Full) => return self.narrow_past_bound(change, write),
-            Err(error) => return Err(ChangeError::Store(error)),
-        };
+        let changed = change.apply(&mut next, now_ms)?;
         if let Some(text) = &changed.write {
             write(text).map_err(ChangeError::Write)?;
             // The whole store written: whatever was behind is on disk.
@@ -318,50 +289,6 @@ impl Keeper {
         Ok(ChangeAnswer {
             value: changed.value,
             detach: changed.detach,
-            feed_grant: feed_grant_of(change),
-            at: 0,
-        })
-    }
-
-    /// A feed revoke whose text passes the store's bound (a store at it,
-    /// whose `false` is a byte longer than its `true`), on every path alike
-    /// (made now, deferred and released, through a hold, a journal's
-    /// replay): made in memory and written without the text's spacing
-    /// ([`FeedStore::narrowing_text`]), so a restart can't give the grant
-    /// back. One already off is made again by writing nothing, unless a
-    /// narrowing's failed write left the file behind: a replayed revoke
-    /// never grows the file, and never fails on its size. Any other change
-    /// past the bound is refused ([`StoreError::Full`]), as the reference
-    /// refuses it. Where even the compact text passes the bound, or its
-    /// write fails, the revoke stands in memory, the file behind.
-    fn narrow_past_bound(
-        &mut self,
-        change: &FeedChange,
-        write: &mut impl FnMut(&str) -> Result<(), JsString>,
-    ) -> Result<ChangeAnswer, ChangeError> {
-        let FeedChange::RevokeFeedAccess { source, .. } = change else {
-            return Err(ChangeError::Store(StoreError::Full));
-        };
-        let took = self.store.narrow_past_bound(change);
-        if took || self.behind {
-            let text = match self.store.narrowing_text() {
-                Ok(text) => text,
-                Err(error) => {
-                    self.behind = true;
-                    return Err(ChangeError::Store(error));
-                }
-            };
-            if let Err(error) = write(&text) {
-                self.behind = true;
-                return Err(ChangeError::Write(error));
-            }
-            self.behind = false;
-        }
-        Ok(ChangeAnswer {
-            value: JsValue::Undefined,
-            detach: (*source == Source::User).then_some(Projection::FeedGrant),
-            feed_grant: feed_grant_of(change),
-            at: 0,
         })
     }
 }
@@ -411,6 +338,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::panic)]
 
     use super::*;
+    use crate::stores::feeds::Source;
 
     const NOW: u64 = 1_767_225_600_123;
 
@@ -566,168 +494,6 @@ mod tests {
             Some(js(r#""bee-wallet""#))
         );
         assert_eq!((k.holds(), k.deferred()), (0, 0));
-    }
-
-    /// A store whose text is exactly the bound, site `a`'s feed grant
-    /// given: its revoke's text (`false` for `true`) is a byte past it.
-    fn full_world() -> Keeper {
-        let text = |label: usize| {
-            format!(
-                r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"a":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"label":"{}"}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#,
-                "x".repeat(label)
-            )
-        };
-        let short = store(&text(1)).text().unwrap().len();
-        let full = store(&text(1 + crate::stores::feeds::MAX_FILE_BYTES - short));
-        assert_eq!(
-            full.text().unwrap().len(),
-            crate::stores::feeds::MAX_FILE_BYTES
-        );
-        assert!(full.has_feed_grant(&key("a")));
-        Keeper::new(full)
-    }
-
-    /// A narrowing whose text passes the store's bound (the store exactly
-    /// at it, `false` a byte longer than `true`) is made in memory and
-    /// written without the text's spacing, within the bound: on disk, so a
-    /// store loaded from it again reads the grant gone. A widening past the
-    /// bound makes nothing.
-    #[test]
-    fn a_narrowing_past_the_bound_is_written_compact() {
-        let mut k = full_world();
-        let mut written = Vec::new();
-        let revoke = FeedChange::RevokeFeedAccess {
-            key: key("a"),
-            source: Source::Manifest,
-        };
-        let answer = k.apply_through(&revoke, NOW, &mut |text: &str| {
-            written.push(text.to_owned());
-            Ok(())
-        });
-        assert!(answer.is_ok(), "{answer:?}");
-        assert!(!k.store().has_feed_grant(&key("a")));
-        assert!(!k.behind());
-        assert_eq!(written.len(), 1);
-        assert!(written[0].len() <= crate::stores::feeds::MAX_FILE_BYTES);
-        // The off state as every reader reads a missing grant.
-        assert!(
-            !written[0].contains("feedGranted"),
-            "{}",
-            &written[0][..200]
-        );
-        assert!(!store(&written[0]).has_feed_grant(&key("a")));
-        // A write that fails leaves it in memory, the file behind.
-        let mut k = full_world();
-        let mut fail = |_: &str| Err(JsString::from("disk full"));
-        assert!(k.apply_through(&revoke, NOW, &mut fail).is_err());
-        assert!(!k.store().has_feed_grant(&key("a")));
-        assert!(k.behind());
-        let mut settled = Vec::new();
-        k.settle(&mut |text: &str| {
-            settled.push(text.len());
-            Ok(())
-        })
-        .unwrap();
-        assert!(!k.behind());
-        assert!(settled[0] <= crate::stores::feeds::MAX_FILE_BYTES);
-        let grant = FeedChange::GrantFeedAccess {
-            key: key("a"),
-            source: Source::User,
-        };
-        assert!(!k.store().clone().narrow_past_bound(&grant));
-    }
-
-    /// A store whose file is already compact and exactly at the bound (the
-    /// loader reads it): a revoke, made at once or through a hold, still
-    /// fits, the grant's `feedGranted` removed, the off state every reader
-    /// gives a missing one; the identity and its label stay, and the file
-    /// read again has the grant off.
-    #[test]
-    fn a_compact_store_at_the_bound_takes_a_revoke() {
-        let max = crate::stores::feeds::MAX_FILE_BYTES;
-        let text = |label: usize| {
-            format!(
-                r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"a":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"label":"{}"}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#,
-                "x".repeat(label)
-            )
-        };
-        let compact = text(1 + max - text(1).len());
-        assert_eq!(compact.len(), max);
-        for (how, through) in [("at once", false), ("through a hold", true)] {
-            let mut k = Keeper::new(store(&compact));
-            assert!(k.store().has_feed_grant(&key("a")), "{how}");
-            let revoke = FeedChange::RevokeFeedAccess {
-                key: key("a"),
-                source: Source::User,
-            };
-            let mut written = Vec::new();
-            let mut write = |text: &str| {
-                written.push(text.to_owned());
-                Ok(())
-            };
-            let answer = if through {
-                k.apply_through(&revoke, NOW, &mut write)
-            } else {
-                match k.change(Ticket(1), revoke, NOW, &mut write) {
-                    Ran::Applied(answer) => answer,
-                    Ran::Deferred => panic!("deferred"),
-                }
-            };
-            assert!(answer.is_ok(), "{how}: {answer:?}");
-            assert!(!k.behind(), "{how}");
-            assert_eq!(written.len(), 1, "{how}");
-            assert!(written[0].len() < max, "{how}");
-            let again = store(&written[0]);
-            assert!(!again.has_feed_grant(&key("a")), "{how}");
-            assert!(
-                written[0].contains(&"x".repeat(1000)),
-                "{how}: the label kept"
-            );
-            assert_eq!(
-                again
-                    .active_origin_identity(&key("a"))
-                    .and_then(|i| i.get("id").cloned()),
-                Some(js(r#""bee-wallet""#)),
-                "{how}"
-            );
-        }
-    }
-
-    /// A user's feed revoke made at once, not through a hold, on a store at
-    /// the bound: written compact, as through a hold, and answered with
-    /// its detach. A journal's replay then turning the grant off again
-    /// (the store's text now a byte past the bound, as `saveFeeds` spells
-    /// it) is made by writing nothing, and never fails on its size.
-    #[test]
-    fn a_revoke_past_the_bound_goes_through_every_path() {
-        let mut k = full_world();
-        let mut written = Vec::new();
-        let revoke = |source| FeedChange::RevokeFeedAccess {
-            key: key("a"),
-            source,
-        };
-        let ran = k.change(Ticket(1), revoke(Source::User), NOW, &mut |text: &str| {
-            written.push(text.len());
-            Ok(())
-        });
-        let Ran::Applied(Ok(answer)) = ran else {
-            panic!("made: {ran:?}")
-        };
-        assert_eq!(answer.detach, Some(Projection::FeedGrant));
-        assert!(!k.store().has_feed_grant(&key("a")));
-        assert_eq!(written.len(), 1);
-        assert!(written[0] <= crate::stores::feeds::MAX_FILE_BYTES);
-        let ran = k.change(
-            Ticket(2),
-            revoke(Source::Manifest),
-            NOW,
-            &mut |text: &str| {
-                written.push(text.len());
-                Ok(())
-            },
-        );
-        assert!(matches!(ran, Ran::Applied(Ok(_))), "{ran:?}");
-        assert_eq!(written.len(), 1, "nothing more written");
     }
 
     /// A narrowing made through a hold stands in memory even when its write
