@@ -16,7 +16,9 @@ const MAX_INDEX = 2 ** 31 - 1;
 const MAX_APDUS = 2048;
 const MAX_CHECKS = 20;
 const MAX_VALUE = 65535;
+// 0002's names: a field's, and a type's, which may hold a ':' as well.
 const NAME = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const TYPE_NAME = /^[A-Za-z_$][A-Za-z0-9_$:]*$/;
 
 class Refused extends Error {
   constructor(deviation, reason) {
@@ -247,8 +249,8 @@ function typedDataStream(ethers, path, typedData, mode = 'design') {
   const types = payload.types;
   if (mode === 'design') {
     for (const [name, fields] of Object.entries(types)) {
-      for (const n of [name, ...fields.map((f) => f.name)]) {
-        if (!NAME.test(n)) throw new Refused('name-ascii', `a name outside 0002's identifiers: ${JSON.stringify(n)}`);
+      for (const [n, rule] of [[name, TYPE_NAME], ...fields.map((f) => [f.name, NAME])]) {
+        if (!rule.test(n)) throw new Refused('name-ascii', `a name outside 0002's identifiers: ${JSON.stringify(n)}`);
         if (n.length > 255) throw new Refused('device-bounds', `a name of ${n.length} characters`);
       }
     }

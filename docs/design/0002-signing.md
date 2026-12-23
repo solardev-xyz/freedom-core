@@ -608,11 +608,11 @@ Ant's site-scoped stamping keys (freedom-hq/ant#349) aren't in v0.5.80; they wou
 
 **The rule.** A type's name is `[A-Za-z_$][A-Za-z0-9_$:]*`, at most 256 characters. A field's name is an identifier, as before. Nothing else about types changes: the primitives' names, `EIP712Domain` and `__proto__` stay refused.
 
-**Why it is safe.** The identifier rule exists so that two sets of types can't print the same `encodeType`. That text delimits names with `(`, `)`, `,` and a space, and a field's type ends at its first `[`. A `:` is none of them, and it is still refused in a field's name, where nobody needs it.
+**Why it is safe.** The identifier rule exists so that an `encodeType` can be read in only one way: it says which types are meant, those the primary type reaches, with the aliases `uint` and `int` written out. That text delimits names with `(`, `)`, `,` and a space, and a field's type ends at its first `[`. A `:` is none of them, and it is still refused in a field's name, where nobody needs it.
 
 **A Ledger** is sent the name as it is: one ASCII byte per character, as 0016's `name-ascii` needs. Main's own encoder for a Ledger (freedom-browser's `typed-data-subset.js`) copies the identifier rule and must take this one, a step after the core release that has it. Until then it refuses such a name before the device, as today.
 
-**Tests.** `signing.json`: a Hyperliquid withdrawal, and a type with a `:` referenced alone and in an array, signed as ethers signs them (parity); a `:` in a field's name and one that starts a type's name, refused (`names-identifiers`).
+**Tests.** `signing.json`: a Hyperliquid withdrawal, and a type with a `:` referenced alone and in an array, signed as ethers signs them (parity); a `:` in a field's name and one that starts a type's name, refused (`names-identifiers`). `ledger.json`: both that are signed, as the device is sent them.
 
 ## Open questions
 

@@ -400,7 +400,7 @@ fn every_case() {
         assert_eq!(end, want, "{id}");
         checked += 1;
     }
-    assert_eq!(checked, 461);
+    assert_eq!(checked, 463);
     // Every deviation of the file's list is marked where it says.
     for (deviation, entry) in ledger()["deviations"].as_object().unwrap() {
         let listed = entry["cases"].as_array().map_or(0, Vec::len);
