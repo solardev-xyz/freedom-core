@@ -37,6 +37,7 @@ fn machine() -> Machine {
         providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: true,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: Vec::new(),
         bounds: fc_naming::session::bounds::Bounds::default(),

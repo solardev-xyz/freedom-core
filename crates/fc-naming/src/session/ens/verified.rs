@@ -104,6 +104,29 @@ pub(crate) fn myotis_epoch(ctx: &Ctx) -> (bool, u64) {
     (state.myotis_ready, state.myotis_epoch)
 }
 
+/// Runs one of a lookup's Myotis reads in what is left of the time Myotis
+/// may take in the lookup (`myotis_timeout_ms`). Once that is gone, each
+/// further read fails at once, and the order goes on.
+async fn in_time<T>(ctx: &Ctx, read: impl Future<Output = Result<T, Thrown>>) -> Result<T, Thrown> {
+    let Some(limit) = ctx.state.borrow().config.myotis_timeout_ms else {
+        return read.await;
+    };
+    let session = ctx.session.get();
+    let spent = ctx.myotis_spent.borrow().get(&session).copied();
+    let left = limit.saturating_sub(spent.unwrap_or(0));
+    let started = ctx.rt.now();
+    let outcome = match left {
+        0 => None,
+        left => match race(read, ctx.rt.sleep(left)).await {
+            Either::Left(outcome) => Some(outcome),
+            Either::Right(()) => None,
+        },
+    };
+    let took = ctx.rt.now().saturating_sub(started);
+    *ctx.myotis_spent.borrow_mut().entry(session).or_default() += took;
+    outcome.unwrap_or_else(|| Err(verifier_error(&Verified::Failure("timeout".into()))))
+}
+
 /// `tryMyotisPath` behind `resolveWithMethod('myotis')`: `Ok(None)` when
 /// Myotis is disabled or not ready.
 pub(crate) async fn myotis(ctx: &Ctx, lookup: &Lookup<'_>) -> Result<Option<Consensus>, Thrown> {
@@ -115,18 +138,21 @@ pub(crate) async fn myotis(ctx: &Ctx, lookup: &Lookup<'_>) -> Result<Option<Cons
         return Ok(None);
     }
     let system = NameSystem::for_name(lookup.name);
-    let result = match lookup.resolver {
-        Resolver::NameNft(system) | Resolver::NameNftReverse(system) => {
-            myotis_contract(ctx, lookup.call_data, system)
-                .await?
-                .map(|(data, trust)| Consensus::Data {
-                    resolved: data,
-                    trust,
-                })
-        }
-        Resolver::Ur => myotis_ens(ctx, epoch, lookup, system).await?,
-        Resolver::UrReverse { .. } => None,
+    let read = async {
+        Ok(match lookup.resolver {
+            Resolver::NameNft(system) | Resolver::NameNftReverse(system) => {
+                myotis_contract(ctx, lookup.call_data, system)
+                    .await?
+                    .map(|(data, trust)| Consensus::Data {
+                        resolved: data,
+                        trust,
+                    })
+            }
+            Resolver::Ur => myotis_ens(ctx, epoch, lookup, system).await?,
+            Resolver::UrReverse { .. } => None,
+        })
     };
+    let result = in_time(ctx, read).await?;
     if myotis_epoch(ctx) != (true, epoch) {
         return Err(Thrown::lifecycle(
             "Myotis availability changed during verified read",
@@ -264,7 +290,8 @@ pub(crate) async fn myotis_reverse(
     if !ready {
         return Ok(None);
     }
-    let result = read_myotis_reverse(ctx, epoch, address, coin_type, name_nft).await?;
+    let read = read_myotis_reverse(ctx, epoch, address, coin_type, name_nft);
+    let result = in_time(ctx, read).await?;
     if myotis_epoch(ctx) != (true, epoch) {
         return Err(Thrown::lifecycle(
             "Myotis availability changed during verified reverse read",

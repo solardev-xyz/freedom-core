@@ -182,6 +182,7 @@ fn empty_config() -> Config {
         providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: false,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: Vec::new(),
         bounds: Bounds::default(),
@@ -1305,6 +1306,10 @@ struct Snapshot {
     /// coercions and clamps where today's code reads them.
     quorum: Option<serde_json::Map<String, serde_json::Value>>,
     myotis_enabled: bool,
+    /// How long Myotis may take in one lookup; absent: as long as the
+    /// lookup may.
+    #[serde(default)]
+    myotis_timeout_ms: Option<std::num::NonZeroU64>,
     tezos: Vec<String>,
 }
 
@@ -1385,6 +1390,7 @@ impl Snapshot {
             prefer_verified: self.policy.prefer_verified,
             quorum,
             myotis_enabled: self.myotis_enabled,
+            myotis_timeout_ms: self.myotis_timeout_ms.map(Into::into),
             prover: self.prover.as_ref().map(|p| (p.endpoint.clone(), p.zk)),
             tezos: self.tezos.clone(),
             bounds: Bounds::default(),
@@ -1956,6 +1962,23 @@ mod tests {
             config.quorum.stringify(),
             r#"{"k":3,"m":2,"timeoutMs":5000,"anchor":"latest","anchorTtlMs":30000}"#
         );
+    }
+
+    #[test]
+    fn snapshots_can_limit_myotis_time() {
+        let limit = |member: &str| {
+            let snapshot = SNAPSHOT.replace(
+                r#""myotis_enabled":false"#,
+                &format!(r#""myotis_enabled":true{member}"#),
+            );
+            let snapshot: Snapshot = serde_json::from_str(&snapshot).ok()?;
+            Some(snapshot.config()?.myotis_timeout_ms)
+        };
+        assert_eq!(limit(""), Some(None));
+        assert_eq!(limit(r#","myotis_timeout_ms":5000"#), Some(Some(5000)));
+        for bad in ["0", "-1", "1.5", r#""5000""#] {
+            assert_eq!(limit(&format!(r#","myotis_timeout_ms":{bad}"#)), None);
+        }
     }
 
     #[test]

@@ -4,11 +4,13 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fc_naming::abi::{self, Token};
 use fc_naming::jsjson::JsValue;
-use fc_naming::session::ens::{Answer, Config, Request, Thrown, Verified, VerifiedOp};
+use fc_naming::session::ens::{Answer, Config, Direct, Request, Thrown, Verified, VerifiedOp};
 use fc_naming::session::exec::{Effect, Fired, Ms};
 use fc_naming::session::machine::Machine;
 use fc_naming::session::random::Mulberry32;
+use fc_naming::session::rpc;
 
 mod universal;
 use universal::Asked;
@@ -22,6 +24,7 @@ fn config() -> Config {
         providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: true,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: Vec::new(),
         bounds: fc_naming::session::bounds::Bounds::default(),
@@ -35,11 +38,9 @@ fn machine(config: Config) -> Machine {
 }
 
 fn result(data: &[u8]) -> Answer {
-    let hex = JsValue::string(format!("0x{}", hex::encode(data)));
-    Answer::Verified(Verified::Result(JsValue::Object(vec![(
-        "resultHex".into(),
-        hex,
-    )])))
+    let hex = JsValue::string(rpc::hex(data));
+    let fields = vec![("resultHex".into(), hex)];
+    Answer::Verified(Verified::Result(JsValue::Object(fields)))
 }
 
 fn revert(data: Vec<u8>) -> Answer {
@@ -141,4 +142,103 @@ fn a_reverted_namenft_call_is_a_revert() {
         Some((0, revert(vec![0x01])))
     });
     assert_eq!(outcome.expect_err("a revert").message, "execution reverted");
+}
+
+/// The time Myotis may take holds for all the reads of a lookup: here an
+/// address's three records on Gnosis, 3 s each.
+#[test]
+fn the_time_limit_holds_for_the_whole_lookup() {
+    let lookup = |limit: Option<Ms>, reverse: bool| {
+        let mut config = config();
+        config.myotis_timeout_ms = limit;
+        let mut machine = machine(config);
+        let caller = if reverse {
+            machine.resolve_reverse("0xabababababababababababababababababababab", 1.0)
+        } else {
+            machine.resolve_address("vitalik.eth", 100.0)
+        };
+        let mut calls = 0;
+        let (at, outcome) = run(&mut machine, caller, |request| {
+            calls += 1;
+            let data = match asked(request) {
+                Asked::Addr(_, 60) => universal::address_record(60, &[0xab; 20]),
+                Asked::Addr(_, coin) => universal::address_record(coin, &[]),
+                Asked::Reverse(..) => universal::primary_name(""),
+                Asked::NameNft => abi::encode(&[Token::Dynamic(&[])]),
+                Asked::Contenthash(_) => panic!("a content lookup"),
+            };
+            Some((3000, result(&data)))
+        });
+        (calls, at, outcome.map(|_| ()).map_err(|e| e.message))
+    };
+    let timeout = || Err("verified call failed: timeout".to_owned());
+    assert_eq!(lookup(None, false), (3, 9000, Ok(())));
+    assert_eq!(lookup(Some(9001), false), (3, 9000, Ok(())));
+    assert_eq!(lookup(Some(5000), false), (2, 5000, timeout()));
+    // An address's names: the ENS reverse, then WNS and GNS.
+    assert_eq!(lookup(None, true), (3, 9000, Ok(())));
+    assert_eq!(lookup(Some(5000), true), (2, 5000, timeout()));
+}
+
+/// Once Myotis has used its time up, the next method answers the lookup's
+/// other reads at once. Another lookup has the whole time again.
+#[test]
+fn past_the_time_limit_the_order_goes_on() {
+    let mut config = config();
+    config.order.push("direct".into());
+    config.direct = Some(Direct {
+        endpoint: "https://a.rpc.example".into(),
+        user_configured: true,
+    });
+    config.myotis_timeout_ms = Some(5000);
+    let mut machine = machine(config);
+    for (name, at) in [("vitalik.eth", 5000), ("nick.eth", 10_000)] {
+        let caller = machine.resolve_address(name, 100.0);
+        let mut proven = 0;
+        let (settled, outcome) = run(&mut machine, caller, |request| match request {
+            Request::Rpc { body, .. } => Some((0, rpc_answer(body))),
+            _ => {
+                proven += 1;
+                None
+            }
+        });
+        let found = outcome.expect("a result");
+        assert_eq!((proven, settled), (1, at));
+        let member = |of: &JsValue, key| of.get(key).and_then(|v| v.as_str().map(str::to_owned));
+        assert_eq!(member(&found, "record").as_deref(), Some("ethereum"));
+        let level = member(found.get("trust").unwrap(), "level");
+        assert_eq!(level.as_deref(), Some("user-configured"));
+    }
+}
+
+/// An endpoint's answer, for a name with an Ethereum address alone.
+fn rpc_answer(body: &str) -> Answer {
+    let request: serde_json::Value = serde_json::from_str(body).unwrap();
+    let result = match request["method"].as_str().unwrap() {
+        "eth_blockNumber" => serde_json::json!("0x1312d00"),
+        "eth_getBlockByNumber" => serde_json::json!({
+            "number": request["params"][0], "hash": format!("0x{:064x}", 1),
+            "parentHash": format!("0x{:064x}", 2), "timestamp": "0x1",
+            "nonce": "0x0000000000000000", "difficulty": "0x0", "gasLimit": "0x1",
+            "gasUsed": "0x0", "miner": format!("0x{}", "00".repeat(20)),
+            "extraData": "0x", "baseFeePerGas": "0x1", "transactions": [],
+        }),
+        "eth_call" => {
+            let call = &request["params"][0];
+            let bytes = |key: &str| rpc::hex_string(call[key].as_str().unwrap()).unwrap();
+            let to = bytes("to").try_into().unwrap();
+            let data = match universal::asked(&to, &bytes("data")) {
+                Asked::Addr(_, 60) => universal::address_record(60, &[0xab; 20]),
+                Asked::Addr(_, coin) => universal::address_record(coin, &[]),
+                other => panic!("unscripted {other:?}"),
+            };
+            rpc::hex(&data).into()
+        }
+        other => panic!("unscripted {other}"),
+    };
+    let reply = serde_json::json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
+    Answer::Rpc {
+        status: 200,
+        body: reply.to_string().into_bytes(),
+    }
 }

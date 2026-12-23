@@ -166,6 +166,7 @@ Literal labels such as Myotis' `myotis-p2p` are plain strings and never substitu
   "policy": { "order": ["myotis", "quorum"], "prefer_verified": false },
   "quorum": { "k": 3, "m": 2, "timeout_ms": 5000, "anchor": "latest", "anchor_ttl_ms": 30000 },
   "myotis_enabled": true,
+  "myotis_timeout_ms": 5000,                                 // optional
   "tezos": [ "t1", "t2", "t3" ] }
 ```
 
@@ -176,6 +177,11 @@ Literal labels such as Myotis' `myotis-p2p` are plain strings and never substitu
   - `prover` is the Colibri prover as before. Naming no longer uses it; a change still advances the ENS generation;
   - `quorum` is the raw `network.quorum` values;
   - `tezos` is `getRpcEndpoints()` (with `TEZOS_RPC` prepended).
+- **How long Myotis may take in one lookup** (`myotis_timeout_ms`, 1 or more; new) is the host's choice. Without it, Myotis has as long as the lookup, which is what desktop does and what the vectors record.
+  - **It holds for the whole lookup:** every call, every gateway, and every read of a lookup that makes several (an address or a primary name off chain 1).
+  - **Once it is used up,** the read under way fails with `timeout`, and so does each later read of that lookup, before it asks Myotis anything. The order goes on, so the next method answers them.
+  - **Why the core counts it:** the host sees single calls, and can't tell which lookup they belong to. A phone's network often keeps Myotis waiting for peers, and its app has given Myotis 5 s so far.
+  - A new value advances no generation: it changes no answer. Lookups under way take it at their next read.
 - **Each provider once in a quorum** (freedom-browser #1097): main names the provider each `rpc` endpoint reaches (`provider`, a number of main's choosing; absent, a provider of its own), and keeps every URL in the list, deduplicated only as text, as `getEffectiveRpcEndpoints` does since #1097. The anchor's heads, the quorum's size check and its waves take the available endpoints with each provider once, at its first in the shuffled order (`getQuorumProviders`); a second wave asks only providers the first didn't. The single-source path, which claims no agreement, takes any available endpoint, so it fails over to a second endpoint at a provider whose first is down. Every entry names its provider, or none does (an older main): a snapshot with some named and some not is `invalid_argument`, since one left out would count as a provider of its own. A repeated endpoint keeps its first entry's provider. A regrouping is an ENS change: the generation advances, running lookups end, and the pool, the anchor and the caches go, as `reset: "providers"` has them go, since what they hold was verified under the old grouping.
 - **Each endpoint once:** the core keeps an `rpc` or `tezos` reference listed again only in its first place. Main's lists are deduplicated already, so this never changes what main sends; it keeps one endpoint from counting twice in a quorum, as two legs or two anchor heads, if a list ever repeats one.
 - **The core applies today's clamps and defaults** where today's code applies them. `resolveViaQuorum` clamps K and M from 1, `getPinnedBlock` from 2, and then the anchor's effective M.

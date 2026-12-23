@@ -148,6 +148,7 @@ fn config(world: &JsValue, system: &str) -> Config {
         quorum: network.get("quorum").cloned().unwrap_or(JsValue::Null),
         myotis_enabled: world.get("myotis").and_then(|m| m.get("enabled"))
             == Some(&JsValue::Bool(true)),
+        myotis_timeout_ms: None,
         prover,
         bounds: bounds(world),
     }

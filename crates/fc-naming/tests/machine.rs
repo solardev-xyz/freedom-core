@@ -23,6 +23,7 @@ fn machine_config() -> Config {
         providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: false,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: vec!["https://t1.tez.example".into()],
         bounds: fc_naming::session::bounds::Bounds::default(),
