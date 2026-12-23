@@ -54,8 +54,8 @@ use sha2::{Digest, Sha256};
 use super::feeds::FeedStore;
 use super::origin::normalize_origin;
 use super::{
-    Thrown, UNDEFINED, get, get_mut, is_plain_object, object, parse_file, props, remove, spread,
-    text, time, truthy,
+    Thrown, UNDEFINED, get, is_plain_object, object, parse_file, props, remove, spread, text, time,
+    truthy,
 };
 
 /// The file's name at the Freedom root.
@@ -408,6 +408,12 @@ pub trait Reads {
     /// known either. `true` by default.
     fn feeds_known(&self) -> bool {
         true
+    }
+    /// Whether site `key` owes a revoke of its feed grant (design 0015,
+    /// D17): its grant on the file is going, not the user's to keep.
+    /// `false` by default.
+    fn feed_owed(&self, _key: &JsString) -> bool {
+        false
     }
 }
 
@@ -981,6 +987,7 @@ impl ManifestStore {
         record: Option<JsValue>,
         operations: &[Operation],
         room: Room,
+        live: Option<JsValue>,
     ) -> Result<(), ManifestError<W::Error>> {
         self.recover_pending(world)?;
         // A change of the Swarm grants only where the world knows them:
@@ -989,8 +996,17 @@ impl ManifestStore {
         if !world.can_replay() && operations.iter().any(|op| op.projection.in_grants()) {
             return Err(ManifestError::Unread);
         }
-        // A connection made since the change came stays, in the journal
-        // as in the change (D17).
+        // Its result within its bound before anything is made of it: a
+        // removal uses the room every other change keeps for it.
+        if !self.fits(origin, record.as_ref(), room)? {
+            return Err(ManifestError::Full);
+        }
+        // The site's journal published first (the loop takes no connect of
+        // it from now on), then the connections the loop made since the
+        // change came read under it: one made since stays, in the journal
+        // as in the change, so neither this change nor a replay of its
+        // journal after a crash takes it away (D17).
+        world.journal(Journal::Decided(origin));
         let kept: Vec<Operation>;
         let operations = if world.reconnected(origin) {
             kept = operations
@@ -1002,10 +1018,10 @@ impl ManifestStore {
         } else {
             operations
         };
-        // Its result within its bound before anything is made of it: a
-        // removal uses the room every other change keeps for it.
-        if !self.fits(origin, record.as_ref(), room)? {
-            return Err(ManifestError::Full);
+        // The live record as the journal shows it, only once nothing
+        // refuses the change: a refusal leaves the store as it was.
+        if let Some(live) = live {
+            self.records_mut()?.set(origin.clone(), live);
         }
         let mut pending = object();
         pending.set("origin", JsValue::String(origin.clone()));
@@ -1015,7 +1031,6 @@ impl ManifestStore {
             JsValue::Array(operations.iter().map(|op| op.json()).collect()),
         );
         self.doc_mut()?.set("pending", pending.clone());
-        world.journal(Journal::Decided(origin));
         // The journal, its record copied, within the most the file holds.
         let bound = MAX_HELD_BYTES;
         // Only a journal that reached the file is this process's: one whose
@@ -1028,7 +1043,7 @@ impl ManifestStore {
         }
         self.decided = Some(pending);
         let mut record = record;
-        let full = apply_operations(world, origin, operations, &mut record)?;
+        let full = apply_operations(world, origin, operations, &mut record, false)?;
         self.commit(origin, record)?;
         self.save_within(world, bound)?;
         self.decided = None;
@@ -1111,7 +1126,7 @@ impl ManifestStore {
             origin: &origin,
             own,
         });
-        let full = apply_operations(world, &origin, &operations, &mut record)?;
+        let full = apply_operations(world, &origin, &operations, &mut record, true)?;
         self.commit(&origin, record)?;
         self.save_within(world, MAX_HELD_BYTES)?;
         self.decided = None;
@@ -1381,6 +1396,7 @@ impl ManifestStore {
                 Some(record),
                 &removal_operations,
                 Room::Ordinary,
+                None,
             )?;
         } else {
             record.set("revision", JsValue::Number(revision));
@@ -1476,13 +1492,13 @@ impl ManifestStore {
         world: &mut W,
         key: &JsString,
     ) -> Result<(), ManifestError<W::Error>> {
-        let Some(record) = get_mut(self.records_mut()?, key).filter(|record| record.truthy())
-        else {
+        let Some(mut live) = self.record(key)?.filter(|record| record.truthy()).cloned() else {
             return Ok(());
         };
-        // The live record changes, so the journal shows it so.
-        let operations = remove_owners(record, &Capability::ALL);
-        self.run_transaction(world, key, None, &operations, Room::Removal)
+        // The live record changes, so the journal shows it so: once
+        // nothing refuses the change.
+        let operations = remove_owners(&mut live, &Capability::ALL);
+        self.run_transaction(world, key, None, &operations, Room::Removal, Some(live))
     }
 
     // --- decide ----------------------------------------------------------------
@@ -1588,9 +1604,16 @@ impl ManifestStore {
                 receipts.drain(..excess);
             }
             record.set("revision", JsValue::Number(pending.base_revision + 1.0));
-            self.run_transaction(world, &origin, Some(record), &operations, Room::Ordinary)?;
+            self.run_transaction(
+                world,
+                &origin,
+                Some(record),
+                &operations,
+                Room::Ordinary,
+                None,
+            )?;
         } else if pending.first_contact {
-            self.run_transaction(world, &origin, None, &[], Room::Removal)?;
+            self.run_transaction(world, &origin, None, &[], Room::Removal, None)?;
         }
         let mut result = object();
         result.set("allowed", JsValue::Bool(outcome != Outcome::Deny));
@@ -1654,7 +1677,7 @@ impl ManifestStore {
         }
         let revision = revision_of(Some(&record)) + 1.0;
         record.set("revision", JsValue::Number(revision));
-        self.run_transaction(world, key, Some(record), &operations, Room::Removal)?;
+        self.run_transaction(world, key, Some(record), &operations, Room::Removal, None)?;
         Ok(true)
     }
 
@@ -1681,6 +1704,7 @@ impl ManifestStore {
                 },
             ],
             Room::Removal,
+            None,
         )?;
         Ok(true)
     }
@@ -1719,14 +1743,15 @@ impl ManifestStore {
                 projection: Projection::FeedGrant,
                 enabled: false,
             };
-            return self.run_transaction(world, key, None, &[revoke], Room::Removal);
+            return self.run_transaction(world, key, None, &[revoke], Room::Removal, None);
         }
         self.recover_pending(world)?;
-        let Some(record) = get_mut(self.records_mut()?, key).filter(|record| record.truthy())
-        else {
+        let Some(mut record) = self.record(key)?.filter(|record| record.truthy()).cloned() else {
             return Ok(());
         };
-        // The live record changes before its journal, as the reference's.
+        let record = &mut record;
+        // The live record changes before its journal, as the reference's,
+        // once nothing refuses the change.
         if !truthy(record.get("detached")) {
             record.set("detached", object());
         }
@@ -1741,7 +1766,14 @@ impl ManifestStore {
         let revision = revision_of(Some(record)) + 1.0;
         record.set("revision", JsValue::Number(revision));
         let record = record.clone();
-        self.run_transaction(world, key, Some(record), &[], Room::Removal)
+        self.run_transaction(
+            world,
+            key,
+            Some(record.clone()),
+            &[],
+            Room::Removal,
+            Some(record),
+        )
     }
 }
 
@@ -1899,7 +1931,10 @@ fn add_managed_capability(
             }
             continue;
         }
-        if !current_value(reads, key, *projection) {
+        // What the store holds, whatever a debt withholds for now: a grant
+        // on there is the user's own, and stays so; one the manifest plans
+        // is one it makes (and so knows it made, at a replay).
+        if !planned_made(reads, key, *projection) {
             managed.set(
                 projection.key(),
                 JsValue::Array(vec![text(capability.key())]),
@@ -1924,6 +1959,18 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
         Projection::MessagingGrant => reads.messaging(key),
         Projection::StorageGrant => reads.storage(key),
         Projection::AutoApprove(capability) => reads.auto_approve(key, capability),
+    }
+}
+
+/// Whether `projection` is made for site `key` in its store, as a decision
+/// plans: the feed grant's bit as the file holds it, unless the site owes
+/// its revoke (a grant withheld only for now, by another site's debt or
+/// debts not listed, is the user's own, so the manifest neither makes nor
+/// owns it), every other projection as it is in effect.
+fn planned_made(reads: &impl Reads, key: &JsString, projection: Projection) -> bool {
+    match projection {
+        Projection::FeedGrant => reads.feeds().feed_granted_on_file(key) && !reads.feed_owed(key),
+        other => current_value(reads, key, other),
     }
 }
 
@@ -2022,6 +2069,7 @@ fn apply_operations<W: World>(
     key: &JsString,
     operations: &[Operation],
     record: &mut Option<JsValue>,
+    replay: bool,
 ) -> Result<Option<W::Error>, ManifestError<W::Error>> {
     let mut full = None;
     // A connection left undone leaves nothing of the change in effect.
@@ -2033,8 +2081,11 @@ fn apply_operations<W: World>(
     // what the stores hold: a feed grant a debt withholds for now is made
     // all the same, and one in a feed store not known to be the file's may
     // be; a mask never changes who owns a grant.
+    // At a change's first run, an enable left undone never ran, so the
+    // record lets go of it whatever the store holds (a grant on there is
+    // the user's own: the decision planned none for it).
     let undone = |world: &W, record: &mut Option<JsValue>, projection: Projection| {
-        if !installed(world, key, projection) {
+        if !replay || !installed(world, key, projection) {
             let_go(record, projection);
         }
     };

@@ -468,6 +468,9 @@ impl Owed {
                     seq: 0,
                 },
             );
+            // The mask names it from the next copy on (Codex's fifth
+            // review of #704: a read's debts were missing from it).
+            self.mask = None;
         }
         self.known = known;
     }
@@ -772,7 +775,17 @@ mod tests {
         std::fs::set_permissions(&debts, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(!owed.retry(), "listed");
         assert!(owed.known());
-        assert!(!owed.withheld().all);
+        let withheld = owed.withheld();
+        assert!(!withheld.all);
+        // Each debt listed is in the mask before any payment (Codex's
+        // fifth review of #704).
+        for site in [
+            "https://a.example",
+            "https://b.example",
+            "https://c.example",
+        ] {
+            assert!(withheld.digests.contains(&site_digest(site)), "{site}");
+        }
         assert_eq!(sites(&owed), ["https://a.example".to_owned()]);
     }
 }

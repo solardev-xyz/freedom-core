@@ -1717,12 +1717,15 @@ impl GrantsWriter for GrantsFile {
                 error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
                 full: true,
             },
-            // The thread's own writes are never refused as unsettled.
-            Err(WriteFailure::NotMoved | WriteFailure::Unsettled(_)) => GrantWritten {
-                effect: Effect::Unchanged,
-                error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
-                full: false,
-            },
+            // The thread's own writes are never refused as unsettled; one
+            // over a file the store isn't known to hold is refused.
+            Err(WriteFailure::NotMoved | WriteFailure::Unsettled(_) | WriteFailure::Unread) => {
+                GrantWritten {
+                    effect: Effect::Unchanged,
+                    error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
+                    full: false,
+                }
+            }
         }
     }
 
@@ -1741,7 +1744,8 @@ impl GrantsWriter for GrantsFile {
     }
 
     fn reload(&mut self, grants: &Mutex<SwarmStore>, wall_ms: u64) -> bool {
-        crate::grants::reload_swarm(grants, &self.file, wall_ms / 1000)
+        let _ = wall_ms;
+        crate::grants::reload_swarm(grants, &self.file)
     }
 }
 

@@ -81,9 +81,11 @@ pub enum Admit {
 #[derive(Debug, Clone, Default)]
 pub struct SiteLedger(Arc<Mutex<Ledger>>);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct Ledger {
-    /// The last change's number.
+    /// The last number given: a change's, or a request's as the loop
+    /// accepted it. It starts at 1, so a debt read from disk (numbered 0)
+    /// came before anything this process numbers.
     seq: u64,
     /// Per site, its narrowings' numbers, while a decision may need them.
     narrowed: HashMap<String, Narrowed>,
@@ -118,9 +120,9 @@ struct Seqs {
 impl Seqs {
     fn set(&mut self, seq: u64, detaches: bool) {
         if detaches {
-            self.detached = seq;
+            self.detached = self.detached.max(seq);
         } else {
-            self.bare = seq;
+            self.bare = self.bare.max(seq);
         }
     }
 
@@ -174,13 +176,31 @@ impl SiteLedger {
         let mut ledger = self.lock();
         ledger.seq += 1;
         let seq = ledger.seq;
+        ledger.record(key, narrowing, detaches, seq);
+        seq
+    }
+
+    /// A user's change the swarm thread made for a request the loop
+    /// accepted at `at` (a feed revoke, a manifest disconnect): numbered
+    /// with the request's own number, so a request the loop accepted after
+    /// it, run after it in the same order, comes after it too (Codex's
+    /// fifth review of #704). Under the Swarm store's lock, as it stands.
+    pub fn note_at(&self, key: &str, narrowing: Narrowing, detaches: bool, at: u64) {
+        self.lock().record(key, narrowing, detaches, at);
+    }
+}
+
+impl Ledger {
+    /// Site `key`'s narrowing at `seq`, kept while a decision may need it.
+    fn record(&mut self, key: &str, narrowing: Narrowing, detaches: bool, seq: u64) {
+        let ledger = self;
         if narrowing == Narrowing::None || ledger.admitted.is_empty() {
-            return seq;
+            return;
         }
         if !ledger.narrowed.contains_key(key) && ledger.narrowed.len() >= MAX_NARROWED_SITES {
             ledger.narrowed.clear();
-            ledger.floor = seq;
-            return seq;
+            ledger.floor = ledger.floor.max(seq);
+            return;
         }
         let narrowed = ledger.narrowed.entry(key.to_owned()).or_default();
         match narrowing {
@@ -204,13 +224,31 @@ impl SiteLedger {
             }
             Narrowing::None => {}
         }
-        seq
     }
+}
 
-    /// A manifest decision admitted now: its number, kept until
-    /// [`SiteLedger::release`].
+impl Default for Ledger {
+    fn default() -> Self {
+        Ledger {
+            seq: 1,
+            narrowed: HashMap::new(),
+            floor: 0,
+            admitted: BTreeMap::new(),
+            pending: None,
+            waits: BTreeSet::new(),
+        }
+    }
+}
+
+impl SiteLedger {
+    /// A request the loop accepts (or a decision the thread starts):
+    /// numbered now, after every number given before, and kept until
+    /// [`SiteLedger::release`]. Each request has its own number, so two
+    /// the loop accepted in turn are in that order whichever the thread
+    /// runs first (Codex's fifth review of #704).
     pub fn admit(&self) -> u64 {
         let mut ledger = self.lock();
+        ledger.seq += 1;
         let seq = ledger.seq;
         *ledger.admitted.entry(seq).or_default() += 1;
         seq

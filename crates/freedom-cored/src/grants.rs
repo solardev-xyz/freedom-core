@@ -261,6 +261,11 @@ pub enum WriteFailure {
     /// manifest journal, or a change of its feed identity, waits. Refused,
     /// nothing changed, to try again once that ends.
     Unsettled(Unsettled),
+    /// The Swarm store isn't known to be its file's (a load that couldn't
+    /// read the file left it in place), and the file still can't be read:
+    /// a write of the whole store would put a partial one over it (D17,
+    /// Codex's fifth review of #704). Refused, nothing changed.
+    Unread,
 }
 
 /// How a change of a site's Swarm grants reaches (D17).
@@ -682,6 +687,14 @@ impl Grants {
             if let Some(unsettled) = refused() {
                 return (Err(WriteFailure::Unsettled(unsettled)), File::Unchanged);
             }
+            // A Swarm store not known to be the file's is read again first,
+            // under this lock, and a change built on it refused while it
+            // can't be: the whole store is written.
+            if let (Some(known), Some(touched)) = (&known, &touched)
+                && !known_now(slot, &path, known, touched)
+            {
+                return (Err(WriteFailure::Unread), File::Unchanged);
+            }
             if let Some(dir) = path.parent() {
                 S::refresh_claims(slot, dir);
             }
@@ -911,6 +924,10 @@ pub fn write_swarm<T>(
     let mut store = handle
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // As the loop's writes: not over a file the store isn't known to hold.
+    if !known_now(&mut *store, &file.path, &file.known, &file.touched) {
+        return Err(WriteFailure::Unread);
+    }
     if let Some(dir) = file.path.parent() {
         SwarmStore::refresh_claims(&mut store, dir);
     }
@@ -925,6 +942,33 @@ pub fn write_swarm<T>(
         file.known.store(true, Ordering::SeqCst);
     }
     result
+}
+
+/// Whether the store in `slot` is what its file at `path` holds, read again
+/// in place where it isn't known to be and nothing has changed it since
+/// (a store changed since is what the file holds once it is written).
+fn known_now<S: StoreFile>(
+    slot: &mut S,
+    path: &Path,
+    known: &AtomicBool,
+    touched: &AtomicBool,
+) -> bool {
+    if known.load(Ordering::SeqCst) || touched.load(Ordering::SeqCst) {
+        return true;
+    }
+    let Some(root) = path.parent() else {
+        return false;
+    };
+    let (loaded, now_known) = load_known_at::<S>(root, path, 0);
+    if !now_known {
+        return false;
+    }
+    *slot = loaded;
+    if let Some(dir) = path.parent() {
+        S::refresh_claims(slot, dir);
+    }
+    known.store(true, Ordering::SeqCst);
+    true
 }
 
 /// A permission file's store at `path` under `root`, and whether it is
@@ -962,29 +1006,16 @@ fn load_known_at<S: StoreFile>(root: &Path, path: &Path, wall_s: u64) -> (S, boo
 /// store that holds less than the file. Nothing is copied: a file still
 /// unreadable is renamed aside, as at the start. Whether the store is the
 /// file's now.
-pub fn reload_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile, wall_s: u64) -> bool {
+pub fn reload_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> bool {
     let mut store = handle
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if file.known.load(Ordering::SeqCst) {
-        return true;
-    }
     // Changed since it loaded: its settlement's durable write makes it
     // known, and a read would undo the change.
-    if file.touched.load(Ordering::SeqCst) {
+    if file.touched.load(Ordering::SeqCst) && !file.known.load(Ordering::SeqCst) {
         return false;
     }
-    let Some(root) = file.path.parent() else {
-        return false;
-    };
-    let (mut loaded, known) = load_known_at::<SwarmStore>(root, &file.path, wall_s);
-    if !known {
-        return false;
-    }
-    loaded.set_parked(load_parked(root));
-    *store = loaded;
-    file.known.store(true, Ordering::SeqCst);
-    true
+    known_now(&mut *store, &file.path, &file.known, &file.touched)
 }
 
 /// The swarm thread's write of `swarm-permissions.json` where it is behind
@@ -1315,10 +1346,11 @@ mod tests {
             "https://b.example",
             "https://c.example",
         );
-        assert_eq!(grants.swarm_connected(), 0);
+        // The ledger starts at 1: a debt read from disk is numbered 0.
+        assert_eq!(grants.swarm_connected(), 1);
         grants.connect_swarm(a, 1).unwrap();
         let since = grants.swarm_connected();
-        assert!(connects.after(a, 0));
+        assert!(connects.after(a, 1));
         assert!(!connects.after(a, since));
         grants.connect_swarm(b, 2).unwrap();
         assert!(connects.after(b, since));

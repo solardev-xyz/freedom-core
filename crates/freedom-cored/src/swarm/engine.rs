@@ -633,6 +633,10 @@ pub struct Shared {
     /// More debts wait past the last turn's share: another turn follows
     /// though nothing else does.
     owed_backlog: bool,
+    /// Tests: run once just before the next manifest journal is published
+    /// (the loop's change that lands then).
+    #[cfg(test)]
+    pub before_publish: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Shared {
@@ -655,6 +659,8 @@ impl Shared {
             stuck_generation: 0,
             owed_cursor: None,
             owed_backlog: false,
+            #[cfg(test)]
+            before_publish: None,
         }
     }
 

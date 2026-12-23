@@ -594,6 +594,10 @@ impl manifests::Reads for World<'_> {
     fn feeds_known(&self) -> bool {
         self.keeper.known()
     }
+
+    fn feed_owed(&self, key: &JsString) -> bool {
+        self.grants.owes(key) == super::Owes::Yes
+    }
 }
 
 impl manifests::World for World<'_> {

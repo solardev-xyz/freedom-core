@@ -1732,6 +1732,12 @@ fn write_error(kind: StoreKind, failure: WriteFailure) -> ErrorBody {
         }
         WriteFailure::Unsettled(Unsettled::Waits) => ErrorBody::new(ErrorCode::Busy, SITE_WAITS)
             .with_data(json!({ "store": kind.name(), "reason": "feed_identity" })),
+        // The file can't be read: nothing written over it (D17).
+        WriteFailure::Unread => ErrorBody::new(
+            ErrorCode::Storage,
+            "The permission file can't be read yet; try again",
+        )
+        .with_data(json!({ "store": kind.name(), "reason": "unread" })),
     }
 }
 
@@ -4002,12 +4008,12 @@ mod tests {
         assert_eq!(
             approvals.take_swarm_changes(),
             [
-                (grant, 1, false),
-                (rule, 1, false),
-                (grant, 2, true),
                 (grant, 2, false),
                 (rule, 2, false),
-                (rule, 3, true)
+                (grant, 3, true),
+                (grant, 3, false),
+                (rule, 3, false),
+                (rule, 4, true)
             ]
             .map(reported)
         );
@@ -4086,11 +4092,11 @@ mod tests {
                 grant(json!({ "op": "flag", "flag": "publish" })),
                 &page
             ),
-            change(publish, 1, false)
+            change(publish, 2, false)
         );
         assert_eq!(
             run("approval.grant", grant(json!({ "op": "messaging" })), &page),
-            change(Projection::MessagingGrant, 1, false)
+            change(Projection::MessagingGrant, 2, false)
         );
         // Main's own writes are a manifest's projections.
         let keyed = |mut change: Value| {
@@ -4120,7 +4126,7 @@ mod tests {
                 revoke(json!({ "flag": "publish" })),
                 &Context::chrome()
             ),
-            change(publish, 3, true)
+            change(publish, 4, true)
         );
         assert_eq!(
             run(
@@ -4128,7 +4134,7 @@ mod tests {
                 revoke(json!("messaging")),
                 &Context::chrome()
             ),
-            change(Projection::MessagingGrant, 4, true)
+            change(Projection::MessagingGrant, 5, true)
         );
         // The messaging grant gone, its revoke finds nothing.
         assert!(
@@ -4141,7 +4147,7 @@ mod tests {
         );
         assert_eq!(
             run("approval.revoke", revoke(json!("grant")), &page),
-            change(Projection::Connection, 5, true)
+            change(Projection::Connection, 6, true)
         );
         // Main's revoke of a connection is a manifest's projection.
         run("approval.grant", grant(json!({ "op": "connect" })), &page);
@@ -4174,7 +4180,7 @@ mod tests {
         let gone = json!({ "store": "swarm", "key": site, "what": "grant" });
         assert_eq!(
             failing(&mut approvals, "approval.revoke", gone, &Context::chrome()),
-            (json!(true), change(Projection::Connection, 9, true))
+            (json!(true), change(Projection::Connection, 10, true))
         );
         // Each revoke took the site's number with its entry, the one whose
         // write failed too: it stands in memory.

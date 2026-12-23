@@ -1168,6 +1168,8 @@ fn with_stores<R>(
         detach,
         admitted,
         decided: Some(admitted),
+        #[cfg(test)]
+        before_publish: &mut shared.before_publish,
     };
     let mut files = OpIo { io, inserted };
     let mut stores = ops::Stores {
@@ -1264,6 +1266,8 @@ struct GrantsWorld<'a> {
     /// running one's, or a journal's being replayed (`None`: one this
     /// process didn't save, whose order isn't known).
     decided: Option<u64>,
+    #[cfg(test)]
+    before_publish: &'a mut Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl GrantsWorld<'_> {
@@ -1455,9 +1459,14 @@ impl ops::Grants for GrantsWorld<'_> {
 
     fn narrowing(&mut self, key: &JsString) {
         let _locked = self.store();
-        // The op detaches it at once, as the change stands.
-        self.ledger
-            .note(key.as_str(), Narrowing::Of(&[Projection::FeedGrant]), true);
+        // The op detaches it at once, as the change stands, numbered as the
+        // loop accepted its request.
+        self.ledger.note_at(
+            key.as_str(),
+            Narrowing::Of(&[Projection::FeedGrant]),
+            true,
+            self.admitted,
+        );
     }
 
     fn unsettled(&self, key: &JsString) -> bool {
@@ -1502,19 +1511,26 @@ impl ops::Grants for GrantsWorld<'_> {
         }
     }
 
+    /// Owed at the op's own number, as its narrowing is.
     fn owe_feed(&mut self, key: &JsString) -> bool {
-        let seq = self.ledger.seq();
-        self.owed.owe_feed(key.as_str(), seq)
+        self.owed.owe_feed(key.as_str(), self.admitted)
     }
 
     /// Its own transaction lets the record go, as a detach would.
     fn disconnecting(&mut self, key: &JsString) {
         let _locked = self.store();
-        self.ledger.note(key.as_str(), Narrowing::All, true);
+        self.ledger
+            .note_at(key.as_str(), Narrowing::All, true, self.admitted);
     }
 
     fn journal(&mut self, journal: fc_swarm_provider::stores::manifests::Journal<'_>) {
         use fc_swarm_provider::stores::manifests::Journal;
+        #[cfg(test)]
+        if matches!(journal, Journal::Decided(_))
+            && let Some(hook) = self.before_publish.take()
+        {
+            hook();
+        }
         let locked = self
             .grants
             .lock()
