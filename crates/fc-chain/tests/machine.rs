@@ -3850,6 +3850,131 @@ fn other_errors_and_too_few_reverts_agree_on_nothing() {
 }
 
 #[test]
+fn what_the_members_said_is_the_error_when_nobody_answers() {
+    const POOR: &str = "insufficient funds for gas * price + value";
+    let down = || Answer::Failed(Transport::Network);
+    let thrown = |sources: &[&'static str], endpoints: &[&'static str], answers: Vec<Answer>| {
+        let mut world = World::new(
+            Bounds::default(),
+            &[chain(1, sources, endpoints, ("3", "2", "5000"))],
+        );
+        let id = world.submit(read(1, "eth_estimateGas", CALL), None);
+        for (at, answer) in answers.into_iter().enumerate() {
+            let io = world.rpcs()[at].0;
+            world.answer(io, answer);
+        }
+        match &world.reply(id).result {
+            Err(ChainError::Thrown(thrown)) => (
+                thrown.message.to_string_lossy(),
+                thrown.code().unwrap_or("none").to_owned(),
+            ),
+            other => panic!("{other:?}"),
+        }
+    };
+    let poor = || node_error(-32000, POOR);
+    let said = |text: &str, code: &str| (text.to_owned(), code.to_owned());
+    let every: &[&'static str] = &["quorum", "direct"];
+    // Direct has nobody left to ask, or doesn't come next.
+    for sources in [every, &["quorum"]] {
+        let answers = vec![poor(), poor(), poor()];
+        assert_eq!(
+            thrown(sources, &["a", "b", "c"], answers),
+            said(POOR, "-32000")
+        );
+    }
+    // The last one in the registry's order that said something, whoever was
+    // first.
+    let answers = vec![node_error(-32000, "one"), node_error(-32005, "two"), down()];
+    assert_eq!(
+        thrown(every, &["a", "b", "c"], answers),
+        said("two", "-32005")
+    );
+    // What Direct's own endpoint says goes first, as before.
+    let answers = vec![poor(), poor(), poor(), node_error(-32001, "no block")];
+    assert_eq!(
+        thrown(every, &["a", "b", "c", "d"], answers),
+        said("no block", "-32001")
+    );
+    // Without a word from anyone, or with answers that differ, it is the
+    // report.
+    let (text, code) = thrown(every, &["a", "b", "c"], vec![down(), down(), down()]);
+    assert!(text.starts_with("All chain sources failed"), "{text}");
+    assert_eq!(code, "none");
+    let answers = vec![ok("\"0x01\""), poor(), ok("\"0x02\"")];
+    let (text, _) = thrown(&["quorum"], &["a", "b", "c"], answers);
+    assert!(text.starts_with("All chain sources failed"), "{text}");
+    let answers = vec![poor(), ok("\"0x01\""), poor()];
+    let (text, _) = thrown(&["quorum"], &["a", "b", "c"], answers);
+    assert!(text.starts_with("All chain sources failed"), "{text}");
+    // Nor is it one that would fill the request's memory, that says nothing,
+    // or that is one endpoint's word for what the contract did.
+    let long = "x".repeat(1_100);
+    let broken = || Answer::Rpc {
+        status: 200,
+        body: exact(r#"{"jsonrpc":"2.0","id":1,"error":true}"#.to_owned()),
+    };
+    let with_data = |data: &str| Answer::Rpc {
+        status: 200,
+        body: exact(format!(
+            r#"{{"jsonrpc":"2.0","id":1,"error":{{"code":-32000,"message":"no","data":{data}}}}}"#
+        )),
+    };
+    let others = || {
+        [
+            node_error(-32000, &long),
+            broken(),
+            node_error(3, "no"),
+            node_error(-32000, "missing Revert data"),
+            // Escaped, it isn't the hex that providers can agree on.
+            with_data(r#""0x08c379\u00610""#),
+            with_data("{}"),
+        ]
+    };
+    for other in others() {
+        let answers = vec![down(), down(), other];
+        let (text, code) = thrown(every, &["a", "b", "c"], answers);
+        assert!(text.starts_with("All chain sources failed"), "{text}");
+        assert_eq!(code, "none");
+    }
+    for other in others() {
+        let answers = vec![poor(), poor(), other];
+        assert_eq!(
+            thrown(every, &["a", "b", "c"], answers),
+            said(POOR, "-32000")
+        );
+    }
+}
+
+/// Only a call has a reason that is about the call. A receipt's wait would
+/// take one endpoint's "method not found" for the end of it.
+#[test]
+fn what_the_members_said_of_another_read_stays_the_report() {
+    for (method, params) in [
+        ("eth_getTransactionReceipt", r#"["0xabc"]"#),
+        ("eth_getBalance", r#"["0xabc","latest"]"#),
+    ] {
+        let mut world = World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum", "direct"],
+                &["a", "b", "c"],
+                ("3", "2", "5000"),
+            )],
+        );
+        let id = world.submit(read(1, method, params), None);
+        for at in 0..3 {
+            let io = world.rpcs()[at].0;
+            world.answer(io, node_error(-32601, "the method does not exist"));
+        }
+        match &world.reply(id).result {
+            Err(ChainError::Thrown(thrown)) => assert_eq!(thrown.code(), None, "{method}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
 fn a_revert_after_the_verification_timer_agrees_with_none() {
     // A page's read gives the quorum 2 s, and Direct its members' 5.
     for (second, agreed) in [(1_999, true), (2_001, false)] {

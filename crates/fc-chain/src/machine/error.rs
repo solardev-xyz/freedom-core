@@ -7,6 +7,7 @@
 //! of an answer ([`Origin::Node`]) or from the core's own texts
 //! ([`Origin::Core`]); verifiers and transports never supply text.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::budget::Charge;
@@ -103,6 +104,10 @@ pub(crate) struct QuorumMiss {
     pub attempted: Vec<String>,
     /// `directFallback`: the lowest-index member that answered.
     pub fallback: Option<Rc<Fallback>>,
+    /// Why the last member in registry order that said so didn't run a call,
+    /// when none gave a result (deviation `member-errors`). For the read to
+    /// take.
+    pub refusal: RefCell<Option<Thrown>>,
     /// `quorumServesSpan`: a quorum is known to serve this log scan's span,
     /// so Direct isn't asked to settle it.
     pub serves_span: bool,
@@ -345,6 +350,25 @@ impl Thrown {
     /// `err.code === 3`.
     pub(crate) fn is_revert(&self) -> bool {
         self.code() == Some("3")
+    }
+
+    /// A node's own reason, with its code, for not running a call: too little
+    /// money, say. Nothing that anyone could take for what the contract did,
+    /// since only enough providers' word counts for that: no data, and no
+    /// word of a revert.
+    pub(crate) fn is_node_refusal(&self) -> bool {
+        let has_code = self
+            .code()
+            .is_some_and(|code| code != "3" && code.parse::<i64>().is_ok());
+        let data = self.prop("data").and_then(Prop::json);
+        self.origin == Origin::Node
+            && has_code
+            && data.is_none_or(|data| data == "null")
+            && !self
+                .message
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .contains("revert")
     }
 
     /// What a node said the contract reverted with; `None` for any other

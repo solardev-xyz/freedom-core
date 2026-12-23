@@ -510,6 +510,9 @@ pub(crate) async fn read(
                 if source == "quorum"
                     && let Some(miss) = &error.quorum
                 {
+                    if let Some(refusal) = miss.refusal.take() {
+                        last_rpc_error = Some(refusal);
+                    }
                     if miss.serves_span {
                         quorum_keeps_span = true;
                     } else {

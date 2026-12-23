@@ -391,6 +391,12 @@ The router keeps parsed values; the core keeps **text**.
   - **From independent providers:** the members are, one endpoint for each ([Configuration](#configuration)). With m = 1 one endpoint's word would settle the read, so there a revert stays a failure (as `singleton-quorum`).
   - **While a revert can still reach m,** the round waits for the members it needs, also where Direct doesn't come next. Past the verification timer it can't: the members that go on then only answer for Direct. One that can no longer reach m isn't kept.
   - **Every other error is a member failure,** as before, however many report it: no connection, a rate limit, a missing block, too little gas or money. So is a contract error that too few report. Direct doesn't repeat it: as before, it asks the endpoints the quorum didn't.
+- **Why no member ran a call isn't lost** (deviation `member-errors`), for `eth_call` and `eth_estimateGas`. Where the round ends without a result, one member's JSON-RPC error becomes the read's last real error ([Results](#results-and-trust)), with its code: of those seen by then, that of the highest place in the registry. A later source's error replaces it, as Direct's last one does its earlier ones.
+  - **Why:** once the quorum has asked every endpoint, Direct has none left, and the read failed with `All chain sources failed …` whatever they said. "Insufficient funds" from all three Gnosis endpoints read like a broken connection.
+  - **It is a diagnosis, not evidence:** one endpoint's word, which may be about itself (a rate limit).
+  - **Not what the contract did,** which needs m providers: no error with data or with code 3, and none whose message has the word "revert". Ant reads that word too.
+  - **Not one without an integer code,** which says nothing, **or of more than 2 KiB** (its message in UTF-16 and its code's JSON), which would take the room of answers still to come. It is left out whole, not cut.
+  - **No other read:** its errors are about the endpoint. A caller that waits for a receipt would take one endpoint's `-32601` for the end of the wait.
 - **Impossibility, the verification timer and the hand-off to Direct** follow the router exactly:
   - it waits for a still-running member when Direct comes next and nothing has answered;
   - **its `directFallback`** is the lowest-index member that answered, not the first to arrive (`chain-data-router.js:1286`). Its agreeing and dissenting hosts are judged against that member's answer.
@@ -403,7 +409,7 @@ The router keeps parsed values; the core keeps **text**.
 - **Reuse:** with a quorum's `directFallback` waiting, Direct returns its text without a new request, with `user-configured` or `unverified` trust.
 - **Otherwise** it walks the endpoints the quorum didn't ask, one at a time, each at `configured`. Every error falls through to the next. The last error is thrown.
 - **Widening:** the reference also takes a `directTimeoutMs` router option that widens each endpoint's budget, and with it retries the members the quorum cut off, after the endpoints it never asked (`cancel-direct-timeout-widened-never-narrowed`; `cancel-range-limit-not-kept-without-rank`: `d`, then `a` again for 60 s). The `ant_scan` profile widens it to 30 s; the `default` one keeps "each at `configured`". `chain.request` doesn't expose the option: a request names only its profile.
-- **Gnosis without API keys** has no endpoint left after a failed quorum (N = k = 3). Today's `All RPC endpoints failed` stays (parity); whether that is intended is an [open question](#open-questions).
+- **Gnosis without API keys** has no endpoint left after a failed quorum (N = k = 3). Today's `All RPC endpoints failed` stays (parity), behind the members' reason for not running a call ([Quorum](#quorum)). Whether it should ask them again is an [open question](#open-questions).
 
 ### Myotis
 
@@ -537,7 +543,7 @@ The origin is browsing data: it stays in core memory, is never logged and dies w
 - **Final failure**, in today's order:
   - a truncation, at once ([Logs](#logs));
   - the Ant profile's best-ranked error;
-  - otherwise the last real error (not an unavailable source);
+  - otherwise the last real error (not an unavailable source; for a call that a quorum's members didn't run, [their reason](#quorum));
   - otherwise `All chain sources failed for <m> (<src>: <msg>; …)`, with today's `safeErrorMessage` shortening (hex runs over 128 digits, whitespace, 500 characters).
 
 ## Broadcast
@@ -1008,6 +1014,7 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 | `endpoint-dedup` | an endpoint listed twice is two quorum members, so it can agree with itself | each endpoint reference once, in its first place; user-configured if any entry is | one endpoint never reaches a quorum alone |
 | `singleton-quorum` | a quorum with m = 1 is labelled `verified`, reads and fee quotes alike | `verified: false`, and the trust level Direct gives that endpoint | one endpoint's answer is never verified evidence |
 | `revert-agreement` | a revert is a member failure: after three equal ones the read fails without the revert's data, or Direct returns another endpoint's answer, unverified | m equal contract errors, by code and data, are the quorum's answer ([Quorum](#quorum)) | a dApp and the wallet get the revert and its data, and no single endpoint can answer over the providers that agree on it |
+| `member-errors` | why a failed quorum's members didn't run a call is lost: with no endpoint left for Direct, the read fails with the aggregate | one member's JSON-RPC error, if it can't be taken for a revert, is the read's, unless a later source has its own ([Quorum](#quorum)) | "insufficient funds" and a node's other reasons reach the wallet and the dApp, with their code |
 | `config-change` | the registry re-read mid-request; a change applies piecemeal | a change ends the chain's requests; main sends reads and fee quotes again once | callers see the new configuration whole |
 | `abandoned-exchanges` | the caller's signal doesn't reach the quorum | a cancel cancels members | |
 | `cancel-promptly` | the `AbortError` is thrown at the router's next check, so a read waiting on a verifier settles when that operation does | `cancelled` at once; the verifier's slot is held until main's reply | `cancel-read-no-fallthrough` replies at 10 ms, not 20 |
@@ -1279,7 +1286,7 @@ It is the reference patch `direct-scans` (`vectors/generator/chain-direct-scans.
 1. **Revert agreement:** **decided** (the user, 2026-12-23): the same code and data from m providers count as agreement. See [Quorum](#quorum).
 2. **Colibri's coverage.** Main's #1046 and #1060 settle most of it ([Colibri](#colibri), Unproven answers and Unbound answers). The router now asks Colibri 3.0.3 only what it proves for the requested block: no `eth_gasPrice` or `eth_feeHistory`, no `eth_call` or `eth_estimateGas` (in privacy mode Colibri runs them on code it doesn't check), no tag but `latest`, account reads at `latest` alone, and blocks at `latest`, a number or a hash. A call is Colibri's again only once a release binds the code it runs to the proven code hash and proves every call it answers. Still unknown:
    - for [State history](#state-history): how far back its prover reaches for a block by hash with its transactions, which 3.0.3 compares with the requested hash. The sender's nonce at a block hash isn't Colibri's at 3.0.3: that read goes to the quorum, within W, until a Colibri release ties an account read to the requested block.
-3. **Gnosis' Direct after a failed quorum** has nothing to ask without API keys. Intended?
+3. **Gnosis' Direct after a failed quorum** has nothing to ask without API keys. Intended? Why they didn't run a call reaches the caller since `member-errors`; an endpoint that was only down isn't asked again.
 4. **Myotis' head-of-line wait.** Methods Myotis doesn't serve take a slot before being refused. Checking the method first is a pure improvement, but observable in timing.
 5. **The wallet's texts and UI** (step 5): how to show "sent, unconfirmed", unresolved and "taken" intents, and how to offer the same bytes again or a replacement at the same nonce. [State history](#state-history) decides one part (#94): *Couldn't confirm*, and closing such an intent by hand, with its text.
 6. **HTTP statuses on broadcast.** A 401, 403 or 429 is ambiguous here, although a gateway usually answers it before forwarding. Is a misconfigured key showing `uncertain` acceptable, or should these be refusals?

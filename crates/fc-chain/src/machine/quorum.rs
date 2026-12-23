@@ -18,6 +18,10 @@ use super::trust::{direct_level, quorum_trust};
 use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_BUDGETS, log_range_refusal_text};
 use crate::stable::StableDigest;
 
+/// The longest error of a member's that is kept for the caller. A longer one
+/// would take the room that the next answers need.
+const REFUSAL_BYTES: usize = 2048;
+
 /// A round's options.
 #[derive(Clone, Copy)]
 pub(crate) struct QuorumOptions<'a> {
@@ -128,8 +132,11 @@ async fn round(
     // A contract that reverts is an answer of a call (deviation
     // `revert-agreement`). One endpoint's word settles none (m = 1): that
     // stays a failure, and the others are heard.
-    let reverts_count = chain.quorum_verifies() && CALL_OBJECT_METHODS.contains(&method);
+    let is_call = CALL_OBJECT_METHODS.contains(&method);
+    let reverts_count = is_call && chain.quorum_verifies();
     let mut reverts: Vec<Reverts> = Vec::new();
+    // What the caller is told where no member runs its call.
+    let mut refusal: Option<(usize, Thrown)> = None;
     let mut fulfilled: Vec<String> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
     for (vote, index) in prior.votes.iter().rev().zip(1..) {
@@ -191,6 +198,7 @@ async fn round(
             match settled {
                 Ok(value) => {
                     answered[i] = true;
+                    refusal = None;
                     fulfilled.push(urls[i].clone());
                     let digest = match digest(req, &value) {
                         Ok(digest) => digest,
@@ -239,6 +247,14 @@ async fn round(
                         answered[i] = true;
                     }
                     errors.push(kind);
+                    if is_call
+                        && fulfilled.is_empty()
+                        && error.bytes() <= REFUSAL_BYTES
+                        && error.is_node_refusal()
+                        && refusal.as_ref().is_none_or(|(at, _)| *at < i)
+                    {
+                        refusal = Some((i, error.clone()));
+                    }
                     // Past the verification timer nothing wins any more: only
                     // Direct still waits for these members.
                     if reverts_count
@@ -389,6 +405,7 @@ async fn round(
             error.quorum = Some(Rc::new(QuorumMiss {
                 unanswered,
                 attempted: urls,
+                refusal: RefCell::new(refusal.map(|(_, error)| error)),
                 fallback,
                 serves_span: false,
             }));
@@ -604,6 +621,7 @@ async fn scan(
                 unanswered,
                 attempted: queried,
                 fallback,
+                refusal: RefCell::default(),
                 serves_span: !to_direct,
             }));
         }
