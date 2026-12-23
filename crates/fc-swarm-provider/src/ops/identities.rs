@@ -887,6 +887,10 @@ mod tests {
                 | Op::EthereumWalletReferences { .. } => {}
             }
             assert_eq!(op.changes(), op.change().is_some(), "{op:?}");
+            // The keeper's classifier agrees on each change built.
+            if let Some(change) = op.change() {
+                assert!(change.users(), "{op:?}");
+            }
         }
         assert_eq!(all.iter().filter(|op| op.changes()).count(), 8);
     }

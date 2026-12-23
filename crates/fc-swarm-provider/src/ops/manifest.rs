@@ -291,10 +291,27 @@ impl Run {
 
     pub(crate) fn retry(&mut self, cx: &mut Cx<'_>, stores: &mut Stores<'_>) -> Step {
         match self.phase {
+            // A decide that waited: its consent is checked again first,
+            // reading no file, as at its start.
+            Phase::Ready if self.consent_gone(stores.manifests, stores.now_ms) => {
+                done(Err(Thrown::error("Manifest consent expired")))
+            }
             Phase::Ready => self.ready(cx, stores),
             Phase::Fetched { .. } => self.concluded(stores),
             Phase::Fetching { .. } => Step::Wait(Waiting::Answers),
             Phase::Start => Step::Ended,
+        }
+    }
+
+    /// Whether it is a `decide` whose consent is gone (expired, released,
+    /// or for another site): it answers "Manifest consent expired", reading
+    /// no file.
+    pub(crate) fn consent_gone(&self, manifests: &mut ManifestStore, now_ms: u64) -> bool {
+        match &self.op {
+            Op::Decide { key, token, .. } => {
+                !manifests.page_token_is_for(token.as_str(), key, now_ms)
+            }
+            _ => false,
         }
     }
 

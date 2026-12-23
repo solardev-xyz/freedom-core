@@ -382,6 +382,15 @@ impl Op {
         }
     }
 
+    /// Whether it is a `decide` whose consent is gone: it answers "Manifest
+    /// consent expired" without waiting for anything or reading a file.
+    pub fn consent_gone(&self, manifests: &mut ManifestStore, now_ms: u64) -> bool {
+        match &self.run {
+            Run::Manifest(run) => run.consent_gone(manifests, now_ms),
+            Run::Identities(_) | Run::History(_) => false,
+        }
+    }
+
     /// Whether it is a user's change through the manifest store
     /// ([`Call::changes_manifests`]), as it was admitted.
     pub fn changes_manifests(&self) -> bool {

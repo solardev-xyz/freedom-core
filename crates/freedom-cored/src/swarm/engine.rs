@@ -2496,7 +2496,6 @@ impl Engine {
                     StoreWrite::HistoryInsert(statement) => {
                         Event::Inserted(io.history_insert(&statement))
                     }
-                    StoreWrite::Manifests(save) => Event::Written(io.save_manifests(&save)),
                     StoreWrite::StorageClaim(change) => Event::Claimed(self.claim(&change)),
                 };
                 self.ready.push_back((id, ask_id, event));

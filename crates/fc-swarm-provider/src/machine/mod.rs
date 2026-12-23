@@ -81,7 +81,6 @@ use crate::stores::feeds::FeedChange;
 use crate::stores::history::Statement;
 pub use crate::stores::manifests::Capability;
 pub use crate::stores::manifests::Reads;
-use crate::stores::manifests::Save;
 use crate::stores::origin::normalize_origin;
 use crate::value::Value;
 
@@ -587,8 +586,6 @@ pub enum StoreWrite {
     /// One `INSERT` into `publish-history.sqlite`, answered with the new
     /// row's rowid ([`Event::Inserted`]).
     HistoryInsert(Statement),
-    /// `swarm-manifest-grants.json`.
-    Manifests(Save),
     /// A batch claim in the Swarm grants (#1416's `recordStorageBatch` and
     /// `removeStorageBatch`, which only `swarm_addBatch` makes), written
     /// through the grant store under its lock (D2) and answered

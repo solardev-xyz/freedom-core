@@ -50,6 +50,14 @@ struct Fake {
     feed_texts: Vec<String>,
     /// Every feed store write fails while set.
     fail_feeds: bool,
+    /// The event loop's view of the Swarm stores, a clone of the engine's,
+    /// where a test watches it: its refusal (`Some`) or readiness (`None`)
+    /// recorded at each feed write and at each manifest read's start.
+    status: Option<crate::grants::StoresUnread>,
+    status_at_feed_writes: Vec<Option<serde_json::Value>>,
+    status_at_reads: Vec<Option<serde_json::Value>>,
+    /// The OS fails this many of the next reads of the manifest file.
+    os_fails_next_reads: u32,
     /// `swarm-feeds.json` read again where it was unread: `None` while the
     /// OS still fails the read; how many times it was tried.
     reread: Option<FeedStore>,
@@ -148,6 +156,10 @@ impl Io for Fake {
         self.batches.push((lane, batch));
     }
     fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
+        if let Some(status) = &self.status {
+            let seen = status.ready().err().and_then(|refused| refused.data);
+            self.status_at_feed_writes.push(seen);
+        }
         if self.fail_feeds {
             return Err(JsString::from("disk full"));
         }
@@ -194,7 +206,15 @@ impl Io for Fake {
     fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
         use fc_swarm_provider::stores::manifests::FileRead;
         self.manifest_reads += 1;
+        if let Some(status) = &self.status {
+            let seen = status.ready().err().and_then(|refused| refused.data);
+            self.status_at_reads.push(seen);
+        }
         if self.os_fails_reads {
+            return FileRead::Failed;
+        }
+        if self.os_fails_next_reads > 0 {
+            self.os_fails_next_reads -= 1;
             return FileRead::Failed;
         }
         if self.fail_reads > 0 {

@@ -172,6 +172,15 @@ impl Keeper {
         self.deferred.iter().any(|(_, change)| change.users())
     }
 
+    /// The tickets of the deferred users' changes, in their order.
+    pub fn deferred_users(&self) -> Vec<Ticket> {
+        self.deferred
+            .iter()
+            .filter(|(_, change)| change.users())
+            .map(|(ticket, _)| *ticket)
+            .collect()
+    }
+
     /// Every deferred user's change, taken back, its caller's ticket kept:
     /// one a hold's end would make while a store it needs can't be read
     /// (design 0015), whether or not its caller is still there.
