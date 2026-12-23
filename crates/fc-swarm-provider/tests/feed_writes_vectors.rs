@@ -403,7 +403,7 @@ impl<'k> Thread<'k> {
 
     fn write_store(fail: bool) -> impl FnMut(&str) -> Result<(), JsString> {
         move |text: &str| {
-            assert!(text.len() <= fc_swarm_provider::stores::feeds::MAX_FILE_BYTES);
+            assert!(text.len() <= fc_swarm_provider::stores::feeds::MAX_HELD_BYTES);
             if fail {
                 Err(JsString::from("EIO: the write failed"))
             } else {

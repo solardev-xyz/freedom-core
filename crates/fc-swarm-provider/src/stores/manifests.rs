@@ -15,7 +15,8 @@
 //! before the next change ([`ManifestStore::recover_pending`]), and never
 //! replaced by another; its operations leave what the daemon reports the
 //! user changed since it was decided ([`Reads::later`], design 0015's
-//! D17). Each write
+//! D17), and one whose later changes the daemon can't know is replayed for
+//! its narrowings alone ([`Reads::watched`]). Each write
 //! copies the file as it stands to `.bak` first ([`Save::backup`]), unless
 //! the store was read from that backup.
 //!
@@ -347,6 +348,15 @@ pub trait Reads {
     /// design 0015, D17). `None` by default: nothing is known of one.
     fn later(&self, _key: &JsString, _projection: Projection) -> Option<bool> {
         None
+    }
+    /// Whether every change the user made since the store's journal for
+    /// `origin` was decided is known ([`Reads::later`]): the daemon saw
+    /// that journal decided. One it didn't (read from the file, written by
+    /// the run that crashed) is replayed for its narrowings alone
+    /// ([`ManifestStore::recover_pending`]). `true` by default: the
+    /// reference replays every journal whole.
+    fn watched(&self, _origin: &JsString) -> bool {
+        true
     }
 }
 
@@ -842,7 +852,8 @@ impl ManifestStore {
     /// `recoverPending()`: a journal left by a crash or a failed step,
     /// replayed (`replayPending`). The core reads the Swarm grants itself,
     /// so they are always loaded (the reference waits until main has read
-    /// them).
+    /// them). A journal whose user changes since aren't all known
+    /// ([`Reads::watched`]) is replayed for its narrowings alone.
     pub fn recover_pending<W: World>(
         &mut self,
         world: &mut W,
@@ -873,6 +884,14 @@ impl ManifestStore {
                 }
             }
             operations.retain(|op| !(op.enabled && op.projection.needs_identity()));
+        }
+        // D17: a journal the daemon didn't see decided (the run that wrote
+        // it crashed) can't know what the user changed after it in that
+        // run, so it gives nothing back: its narrowings alone are made. A
+        // grant or rule the user turned on after it may go off again, which
+        // they see and can undo; nothing they took away comes back.
+        if !world.watched(&origin) {
+            operations.retain(|op| !op.enabled);
         }
         for operation in operations {
             apply_operation(world, &origin, operation)?;
@@ -2559,6 +2578,73 @@ mod tests {
             "{\"connection\":[\"feeds\"]}"
         );
         assert!(!world.files[FILE_NAME].contains("pending"));
+    }
+
+    /// D17: a journal the daemon didn't see decided (`Reads::watched`
+    /// false: read from the file, left by a run that crashed) is replayed
+    /// for its narrowings alone, its record committed as it stands.
+    #[test]
+    fn an_unwatched_journal_is_replayed_for_its_narrowings_alone() {
+        struct Unwatched(TestWorld);
+        impl Reads for Unwatched {
+            fn connected(&self, key: &JsString) -> bool {
+                self.0.connected(key)
+            }
+            fn messaging(&self, key: &JsString) -> bool {
+                self.0.messaging(key)
+            }
+            fn storage(&self, key: &JsString) -> bool {
+                self.0.storage(key)
+            }
+            fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
+                self.0.auto_approve(key, capability)
+            }
+            fn feeds(&self) -> &FeedStore {
+                self.0.feeds()
+            }
+            fn watched(&self, _origin: &JsString) -> bool {
+                false
+            }
+        }
+        impl World for Unwatched {
+            type Error = &'static str;
+            fn apply(
+                &mut self,
+                key: &JsString,
+                effect: Effect,
+            ) -> Result<(), ManifestError<&'static str>> {
+                self.0.apply(key, effect)
+            }
+            fn save(&mut self, save: &Save) -> Result<(), &'static str> {
+                self.0.save(save)
+            }
+        }
+        let mut world = Unwatched(TestWorld::default());
+        world
+            .0
+            .connected
+            .insert(SITE.to_owned(), (true, vec![Capability::Publish]));
+        world.0.files.insert(
+            FILE_NAME,
+            format!(
+                r#"{{"version":1,"records":{{}},"pending":{{"origin":"{SITE}","record":{{"managed":{{}},"acknowledged":{{}},"revision":2}},"operations":[{{"projection":"autoApprove.messaging","enabled":true}},{{"projection":"messagingGrant","enabled":false}},{{"projection":"autoApprove.publish","enabled":false}}]}}}}"#
+            ),
+        );
+        let mut store = loaded(&world.0);
+        let record = store.get_record(&site(), &mut world).unwrap();
+        assert_eq!(
+            world.0.effects,
+            [
+                Effect::Messaging(false),
+                Effect::Flag {
+                    capability: Capability::Publish,
+                    enabled: false
+                }
+            ],
+            "the rule turned on isn't"
+        );
+        assert_eq!(record.get("revision"), Some(&JsValue::Number(2.0)));
+        assert!(!world.0.files[FILE_NAME].contains("pending"));
     }
 
     #[test]

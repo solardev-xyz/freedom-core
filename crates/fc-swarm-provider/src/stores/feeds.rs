@@ -31,9 +31,18 @@
 //!   again. The preview, and the check of `createAppScopedIdentityAt`, use
 //!   the same next index.
 //! - The bound (design 0015, Budgets): a change whose text would pass
-//!   [`MAX_FILE_BYTES`] is refused (`store_full`). A file past it is kept
-//!   aside as one that doesn't parse (the design says nothing of reading
-//!   one; the reference reads any size).
+//!   [`MAX_FILE_BYTES`] is refused (`store_full`), except a feed grant's
+//!   revoke, which is never refused for size: it may take the file up to
+//!   [`MAX_HELD_BYTES`], the room every granted site's revoke can need, so
+//!   a user can always take access away. A file past that, or one past
+//!   [`MAX_FILE_BYTES`] whose revokes wouldn't fit, is kept aside as one
+//!   that doesn't parse (the design says nothing of reading one; the
+//!   reference reads any size). That holds for a file in the form the
+//!   core and the reference write; a hand-made one in a shorter form loads
+//!   as it is, and its text as written may pass the bound, so that no
+//!   change, a revoke included, can be written until it is smaller. Its
+//!   feed grant then doesn't outlast the site's disconnect, which every
+//!   feed write's guard reads.
 //! - A site whose `feeds` isn't an object of objects is rebuilt as
 //!   `sanitizeV2OriginEntry` rebuilds it, even when every site is valid
 //!   (the reference then keeps the file's sites as they are): the core
@@ -70,8 +79,20 @@ use crate::value::Value;
 /// The file's name at the Freedom root.
 pub const FILE_NAME: &str = "swarm-feeds.json";
 
-/// The most the file may hold, in bytes (design 0015, Budgets: 16 MiB).
+/// The most a change other than a feed grant's revoke may leave the file
+/// holding, in bytes (design 0015, Budgets: 16 MiB).
 pub const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+
+/// The room kept past [`MAX_FILE_BYTES`] for feed grants' revokes. A
+/// revoke turns a site's `feedGranted` to `false`, as many as 4 bytes more
+/// than the truthy value it replaces (`1`), and is never refused for size.
+/// A store within [`MAX_FILE_BYTES`] can't hold enough granted sites for
+/// their revokes to need more: each takes an entry of more than 64 bytes
+/// (a test holds this to the smallest entry the store keeps).
+pub const REVOKE_ROOM: usize = 1024 * 1024;
+
+/// The most the file may hold: [`MAX_FILE_BYTES`] and [`REVOKE_ROOM`].
+pub const MAX_HELD_BYTES: usize = MAX_FILE_BYTES + REVOKE_ROOM;
 
 /// `CURRENT_VERSION`.
 const CURRENT_VERSION: f64 = 2.0;
@@ -253,9 +274,10 @@ impl FeedStore {
         }
     }
 
-    /// The store's text, as `saveFeeds` writes it.
+    /// The store's text, as `saveFeeds` writes it: within
+    /// [`MAX_HELD_BYTES`], as every store loaded or changed is.
     pub fn text(&self) -> Result<String, StoreError> {
-        file_text(&self.root, MAX_FILE_BYTES)
+        file_text(&self.root, MAX_HELD_BYTES)
     }
 
     fn origins(&self) -> &JsValue {
@@ -692,14 +714,23 @@ impl FeedStore {
     // --- changes -------------------------------------------------------------
 
     /// Runs `change` on a copy of the store, and keeps the copy only once
-    /// its text is within the bound.
+    /// its text is within [`MAX_FILE_BYTES`].
     fn change<T>(
         &mut self,
         change: impl FnOnce(&mut JsValue) -> Result<T, Thrown>,
     ) -> Result<(T, String), StoreError> {
+        self.change_within(MAX_FILE_BYTES, change)
+    }
+
+    /// [`FeedStore::change`] within `bound`.
+    fn change_within<T>(
+        &mut self,
+        bound: usize,
+        change: impl FnOnce(&mut JsValue) -> Result<T, Thrown>,
+    ) -> Result<(T, String), StoreError> {
         let mut next = self.root.clone();
         let value = change(&mut next)?;
-        let text = file_text(&next, MAX_FILE_BYTES)?;
+        let text = file_text(&next, bound)?;
         self.root = next;
         Ok((value, text))
     }
@@ -1056,7 +1087,14 @@ impl FeedStore {
         if granted {
             self.assert_feed_grantable(key)?;
         }
-        let ((), text) = self.change(|root| {
+        // A revoke is never refused for size: the room it takes past
+        // `MAX_FILE_BYTES` was kept for it (`REVOKE_ROOM`).
+        let bound = if granted {
+            MAX_FILE_BYTES
+        } else {
+            MAX_HELD_BYTES
+        };
+        let ((), text) = self.change_within(bound, |root| {
             let entry = get_mut(origins_mut(root)?, key).ok_or_else(missing_entry)?;
             entry.set("feedGranted", JsValue::Bool(granted));
             Ok(())
@@ -1398,7 +1436,7 @@ fn missing_entry() -> Thrown {
 /// `loadFeedsFromFile`: the store, a version 1 one migrated, or why the
 /// file is kept aside.
 fn parse_store(bytes: &[u8], now_ms: u64) -> Result<Parsed, Unloadable> {
-    if bytes.len() > MAX_FILE_BYTES {
+    if bytes.len() > MAX_HELD_BYTES {
         return Err(Unloadable::Corrupt);
     }
     let parsed = parse_file(bytes).ok_or(Unloadable::Corrupt)?;
@@ -1407,9 +1445,32 @@ fn parse_store(bytes: &[u8], now_ms: u64) -> Result<Parsed, Unloadable> {
     }
     match parsed.get("version") {
         Some(JsValue::Number(v)) if *v == 1.0 => migrate_v1(&parsed, now_ms).map(Parsed::V1),
-        Some(JsValue::Number(v)) if *v == CURRENT_VERSION => validate_v2(parsed).map(Parsed::V2),
+        Some(JsValue::Number(v)) if *v == CURRENT_VERSION => {
+            let root = validate_v2(parsed)?;
+            // A file past `MAX_FILE_BYTES`, which only revokes make: its
+            // text as the core writes it, and the room each granted site's
+            // revoke can still take, within the bound, so every revoke of
+            // it is written. Within `MAX_FILE_BYTES` the room always fits.
+            if bytes.len() > MAX_FILE_BYTES
+                && root.stringify_pretty().len() + revoke_room(&root) > MAX_HELD_BYTES
+            {
+                return Err(Unloadable::Corrupt);
+            }
+            Ok(Parsed::V2(root))
+        }
         _ => Err(Unloadable::Unsupported),
     }
+}
+
+/// The room every granted site's revoke can take: `false`'s 5 bytes past
+/// the truthy `feedGranted` each replaces, measured short (its compact
+/// text), so the room is never less than a revoke takes.
+fn revoke_room(root: &JsValue) -> usize {
+    props(root.get("origins").unwrap_or(&UNDEFINED))
+        .iter()
+        .filter_map(|(_, entry)| entry.get("feedGranted").filter(|g| g.truthy()))
+        .map(|granted| "false".len().saturating_sub(granted.stringify().len()))
+        .sum()
 }
 
 /// `migrateV1Store`.
@@ -2643,10 +2704,101 @@ mod tests {
         assert!(held.peak <= MAX_REFERENCES_HELD, "{held:?}");
     }
 
+    /// A pretty store of exactly `MAX_FILE_BYTES`, `https://a.example`
+    /// holding its feed grant (`true`) and a feed padded to the bound.
+    fn store_at_the_bound() -> FeedStore {
+        let store_of = |filler: usize| {
+            let text = format!(
+                r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"https://a.example":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{"big":{{"topic":"{}"}}}}}}}}}}"#,
+                "x".repeat(filler)
+            );
+            FeedStore::load(Some(text.as_bytes()), NOW, |_| false).store
+        };
+        let probe = store_of(0).text().unwrap().len();
+        let store = store_of(MAX_FILE_BYTES - probe);
+        assert_eq!(store.text().unwrap().len(), MAX_FILE_BYTES);
+        store
+    }
+
+    /// A feed grant's revoke is never refused for size: at the bound, its
+    /// `false` takes the byte past it that was kept for it, and the file
+    /// it writes loads again. Any other change still keeps the bound.
+    #[test]
+    fn a_revoke_at_the_bound_is_never_refused() {
+        let mut store = store_at_the_bound();
+        let site = key("https://a.example");
+        let changed = store
+            .revoke_feed_access(&site, Source::User)
+            .expect("a revoke at the bound is written");
+        let text = changed.write.unwrap();
+        assert_eq!(text.len(), MAX_FILE_BYTES + 1);
+        assert!(!store.has_feed_grant(&site));
+        let loaded = FeedStore::load(Some(text.as_bytes()), NOW, |_| false);
+        assert!(loaded.writes.is_empty(), "loaded, not kept aside");
+        assert!(loaded.store == store);
+        assert!(store.text().unwrap() == text);
+        // Any other change keeps the bound: a new feed is refused.
+        let more = FeedChange::SetFeed {
+            key: site,
+            name: key("more"),
+            data: js(r#"{"topic":"t"}"#),
+        };
+        assert!(matches!(more.apply(&mut store, NOW), Err(StoreError::Full)));
+    }
+
+    /// `REVOKE_ROOM` covers every revoke of a store within the bound: the
+    /// smallest granted entry the store keeps (its `feedGranted` the
+    /// shortest truthy value, `1`, whose revoke takes 4 bytes more) leaves
+    /// room for all of theirs. A file whose revokes wouldn't fit past it is
+    /// kept aside.
+    #[test]
+    fn the_revoke_room_covers_every_store_within_the_bound() {
+        let entry = r#"{"activeIdentityId":"x","identities":{"x":{"id":"x","mode":"bee-wallet"}},"feedGranted":1}"#;
+        let store_of = |origins: String| {
+            let text =
+                format!(r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{{origins}}}}}"#);
+            FeedStore::load(Some(text.as_bytes()), NOW, |_| false).store
+        };
+        let one = store_of(format!("\"\":{entry}"));
+        let two = store_of(format!("\"\":{entry},\"a\":{entry}"));
+        assert!(one.has_feed_grant(&key("")) && two.has_feed_grant(&key("a")));
+        assert_eq!(revoke_room(&one.root), 4);
+        // Each entry past the first, its one-byte key left out.
+        let per_entry = two.text().unwrap().len() - one.text().unwrap().len() - 1;
+        assert!(per_entry > 64, "{per_entry}");
+        assert!(4 * (MAX_FILE_BYTES / per_entry + 1) <= REVOKE_ROOM);
+        // Past `MAX_FILE_BYTES`, its `feedGranted` `1`: it loads while its
+        // revoke's 4 bytes fit within `MAX_HELD_BYTES`, and is kept aside
+        // past that.
+        let padded = |room: usize| {
+            let mut root = store_at_the_bound().root;
+            let mut text = String::new();
+            for pad in [0, 1] {
+                if let Some(entry) = root
+                    .get_mut("origins")
+                    .and_then(|origins| origins.get_mut("https://a.example"))
+                {
+                    entry.set("feedGranted", JsValue::Number(1.0));
+                    let fill = if pad == 0 {
+                        0
+                    } else {
+                        MAX_HELD_BYTES - room - text.len()
+                    };
+                    entry.set("pad", JsValue::string("y".repeat(fill)));
+                }
+                text = root.stringify_pretty();
+            }
+            assert_eq!(text.len(), MAX_HELD_BYTES - room);
+            FeedStore::load(Some(text.as_bytes()), NOW, |_| false).store
+        };
+        assert!(padded(4).has_feed_grant(&key("https://a.example")));
+        assert!(padded(3) == FeedStore::empty(), "its revoke wouldn't fit");
+    }
+
     #[test]
     fn a_file_past_the_bound_is_kept_aside() {
         let mut bytes = b"{}".to_vec();
-        bytes.resize(MAX_FILE_BYTES + 1, b' ');
+        bytes.resize(MAX_HELD_BYTES + 1, b' ');
         let loaded = FeedStore::load(Some(&bytes), NOW, |_| false);
         assert_eq!(loaded.store, FeedStore::empty());
         assert_eq!(

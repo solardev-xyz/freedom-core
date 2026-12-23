@@ -597,6 +597,10 @@ impl manifests::Reads for World<'_> {
     fn later(&self, key: &JsString, projection: Projection) -> Option<bool> {
         self.grants.later(key, projection)
     }
+
+    fn watched(&self, origin: &JsString) -> bool {
+        self.grants.watched(origin)
+    }
 }
 
 impl manifests::World for World<'_> {
@@ -730,6 +734,10 @@ impl manifests::Reads for Probe<'_> {
 
     fn later(&self, key: &JsString, projection: Projection) -> Option<bool> {
         self.grants.later(key, projection)
+    }
+
+    fn watched(&self, origin: &JsString) -> bool {
+        self.grants.watched(origin)
     }
 }
 

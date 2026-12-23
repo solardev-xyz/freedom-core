@@ -354,9 +354,12 @@ impl LoopConnects {
 /// store holds one journal; nothing while it holds none. From the hello
 /// until the thread has read the store, any site is (a journal from the
 /// last run, read later, was decided before every change of this one), at
-/// most [`MAX_ANY_NOTED`] projections: past that, a change goes unnoted,
-/// and a journal read later can undo it, as it can a change of the run
-/// that crashed, whose notes are gone.
+/// most [`MAX_ANY_NOTED`] projections. The notes live in memory: a journal
+/// this run didn't decide (read from the file, left by a run that crashed)
+/// isn't watched ([`JournalWatch::watched`]), as the user's changes after
+/// it in that run are gone, so it is replayed for its narrowings alone,
+/// and gives nothing back. A change past the bound goes unnoted, which then
+/// only a narrowing can undo.
 #[derive(Debug, Clone, Default)]
 pub struct JournalWatch(Arc<Mutex<Watch>>);
 
@@ -380,8 +383,12 @@ enum Open {
     /// Any site's: the store isn't read yet, so its journal's site isn't
     /// known.
     Any,
-    /// The journal's site's.
-    Site(String),
+    /// The journal's site's, since this run decided it: every change since
+    /// is noted.
+    Decided(String),
+    /// The journal's site's, since it was read: decided before, by a run
+    /// whose notes are gone.
+    Read(String),
 }
 
 impl JournalWatch {
@@ -398,17 +405,25 @@ impl JournalWatch {
         let mut watch = self.lock();
         match journal {
             Journal::Decided(site) => {
-                watch.open = Open::Site(site.as_str().to_owned());
+                watch.open = Open::Decided(site.as_str().to_owned());
                 watch.noted.clear();
             }
             Journal::Read(site) => {
-                let site = site.as_str();
-                // Noted since its site was known, or since the hello.
-                if !matches!(&watch.open, Open::Any) && watch.open != Open::Site(site.to_owned()) {
-                    watch.noted.clear();
+                let site = site.as_str().to_owned();
+                match &watch.open {
+                    // Read again, after a failed save unloaded the store:
+                    // still the one this run decided, noted throughout.
+                    Open::Decided(decided) | Open::Read(decided) if *decided == site => {}
+                    // Noted since the hello.
+                    Open::Any => {
+                        watch.noted.retain(|(noted, _, _)| *noted == site);
+                        watch.open = Open::Read(site);
+                    }
+                    Open::Closed | Open::Decided(_) | Open::Read(_) => {
+                        watch.noted.clear();
+                        watch.open = Open::Read(site);
+                    }
                 }
-                watch.noted.retain(|(noted, _, _)| noted == site);
-                watch.open = Open::Site(site.to_owned());
             }
             Journal::None => {
                 watch.open = Open::Closed;
@@ -425,8 +440,8 @@ impl JournalWatch {
         let any = match &watch.open {
             Open::Closed => return,
             Open::Any => true,
-            Open::Site(site) if site == key => false,
-            Open::Site(_) => return,
+            Open::Decided(site) | Open::Read(site) if site == key => false,
+            Open::Decided(_) | Open::Read(_) => return,
         };
         for &(projection, value) in changes {
             let full = any && watch.noted.len() >= MAX_ANY_NOTED;
@@ -450,6 +465,13 @@ impl JournalWatch {
             .iter()
             .find(|(site, noted, _)| site == key && *noted == projection)
             .map(|(_, _, value)| *value)
+    }
+
+    /// Whether every change the user made since the journal for `origin`
+    /// was decided is noted: this run decided it. Under the Swarm store's
+    /// lock.
+    pub fn watched(&self, origin: &str) -> bool {
+        matches!(&self.lock().open, Open::Decided(site) if site == origin)
     }
 
     /// Every projection of site `key` noted, with the value the user last
@@ -1257,8 +1279,10 @@ mod tests {
             "a connect leaves it off"
         );
         assert_eq!(watch.later(b.as_str(), rule), Some(true));
-        // The store read holds a's journal: b's notes go, and b isn't noted.
+        // The store read holds a's journal, decided by a run before this
+        // one: b's notes go, b isn't noted, and a's journal isn't watched.
         watch.journal(Journal::Read(&a));
+        assert!(!watch.watched(a.as_str()));
         assert_eq!(watch.later(b.as_str(), rule), None);
         watch.note(b.as_str(), &[(rule, true)]);
         assert_eq!(watch.noted(b.as_str()), []);
@@ -1276,6 +1300,11 @@ mod tests {
         watch.journal(Journal::Decided(&b));
         assert_eq!(watch.noted(b.as_str()), []);
         watch.note(b.as_str(), &[(rule, true)]);
+        assert_eq!(watch.noted(b.as_str()), [(rule, true)]);
+        assert!(watch.watched(b.as_str()) && !watch.watched(a.as_str()));
+        // Read again after a failed save: still the one this run decided.
+        watch.journal(Journal::Read(&b));
+        assert!(watch.watched(b.as_str()));
         assert_eq!(watch.noted(b.as_str()), [(rule, true)]);
         // From the hello, at most `MAX_ANY_NOTED` projections.
         watch.open_any();

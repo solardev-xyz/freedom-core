@@ -185,6 +185,12 @@ pub trait Grants {
     fn later(&self, _key: &JsString, _projection: Projection) -> Option<bool> {
         None
     }
+    /// Whether every change the user made since the manifest store's
+    /// journal for `origin` was decided is known
+    /// ([`crate::stores::manifests::Reads::watched`]). `true` by default.
+    fn watched(&self, _origin: &JsString) -> bool {
+        true
+    }
     /// The manifest store's journal decided, read or gone
     /// ([`crate::stores::manifests::World::journal`]). Nothing by default.
     fn journal(&mut self, _journal: Journal<'_>) {}

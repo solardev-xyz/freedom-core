@@ -455,7 +455,7 @@ fn taken(root: &Path) -> impl Fn(&str) -> bool + '_ {
 pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
     let path = root.join(feeds::FILE_NAME);
     let hooks = GrantWrite(FEEDS_HOOKS);
-    let bytes = match read_file(&path, feeds::MAX_FILE_BYTES + 1) {
+    let bytes = match read_file(&path, feeds::MAX_HELD_BYTES + 1) {
         Read::Missing => return FeedStore::empty(),
         Read::Bytes(bytes) => bytes,
         // Not a regular file the user owns, or past the bound by more than

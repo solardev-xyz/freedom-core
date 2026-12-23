@@ -58,7 +58,9 @@
 //!   (its transaction, a replay by any op or detach), leave every Swarm
 //!   projection the user changed since it was decided, which the loop
 //!   notes under the grants' lock ([`crate::grants::JournalWatch`]); a rule
-//!   a grant's revoke turns off with it is put back.
+//!   a grant's revoke turns off with it is put back. A journal this run
+//!   didn't decide (left by a run that crashed, whose notes died with it)
+//!   is replayed for its narrowings alone.
 
 use super::*;
 use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
@@ -1405,6 +1407,11 @@ impl ops::Grants for GrantsWorld<'_> {
     fn later(&self, key: &JsString, projection: Projection) -> Option<bool> {
         let _locked = self.store();
         self.watch.later(key.as_str(), projection)
+    }
+
+    fn watched(&self, origin: &JsString) -> bool {
+        let _locked = self.store();
+        self.watch.watched(origin.as_str())
     }
 
     fn journal(&mut self, journal: fc_swarm_provider::stores::manifests::Journal<'_>) {

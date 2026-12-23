@@ -73,7 +73,7 @@ fn feeds_load_as_load_feeds_reads_them() {
     let root = dir.path();
     let file = root.join(feeds::FILE_NAME);
     let mut big = b"{}".to_vec();
-    big.resize(feeds::MAX_FILE_BYTES + 1, b' ');
+    big.resize(feeds::MAX_HELD_BYTES + 1, b' ');
     std::fs::write(&file, &big).unwrap();
     assert_eq!(load_feeds(root, NOW), FeedStore::empty());
     assert_eq!(
@@ -87,7 +87,7 @@ fn feeds_load_as_load_feeds_reads_them() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let file = root.join(feeds::FILE_NAME);
-    big.resize(feeds::MAX_FILE_BYTES + 2, b' ');
+    big.resize(feeds::MAX_HELD_BYTES + 2, b' ');
     std::fs::write(&file, &big).unwrap();
     assert_eq!(load_feeds(root, NOW), FeedStore::empty());
     assert_eq!(names(root), ["swarm-feeds.corrupt.json"]);
