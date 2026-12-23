@@ -1025,6 +1025,20 @@ struct WordsParams {
     words: u8,
 }
 
+/// `host.lifecycle` (design 0018): what the app's process does now.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LifecycleParams {
+    state: Lifecycle,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Lifecycle {
+    Background,
+    Active,
+}
+
 #[derive(Deserialize)]
 struct MnemonicParams<'a> {
     #[serde(borrow)]
@@ -2178,7 +2192,8 @@ impl Vault {
     pub fn handles(method: &str) -> bool {
         matches!(
             method,
-            "vault.status"
+            "host.lifecycle"
+                | "vault.status"
                 | "vault.lock"
                 | "vault.touch"
                 | "vault.unlock"
@@ -2244,6 +2259,21 @@ impl Vault {
                 self.state.touch(now);
                 Ok(json_result(id, &serde_json::json!({})))
             }
+            // Design 0018, "Suspension". The loop applied what was due
+            // before this, by the clock that counts the time suspended.
+            "host.lifecycle" => params::<LifecycleParams>(raw).map(|p| {
+                let now = self.now_ms();
+                match p.state {
+                    Lifecycle::Background => self.state.away(now),
+                    Lifecycle::Active => {
+                        if let Some(locked) = self.state.back(now) {
+                            out.push(Out::Send(locked_event(locked)));
+                            self.revoke(&mut out);
+                        }
+                    }
+                }
+                json_result(id, &serde_json::json!({}))
+            }),
             "keys.generate_mnemonic" => self.generate(id, raw),
             "keys.validate_mnemonic" => params::<MnemonicParams>(raw).and_then(|p| {
                 let mnemonic = secret(p.mnemonic_b64)?;
@@ -6022,6 +6052,41 @@ pub(crate) mod tests {
         drop(vault);
         assert!(!bee.commit() && !job.commit());
         assert!(claimed.committed());
+    }
+
+    /// Design 0018: the app is suspended for five minutes, and so is the
+    /// core. Its first event after that finds the vault locked, whether the
+    /// app's word that it is back comes first or not.
+    #[test]
+    fn five_minutes_in_the_background_lock_it() {
+        let shell = Context::shell();
+        let lifecycle = |vault: &mut Vault, state: &str| {
+            vault.request(
+                1,
+                "host.lifecycle",
+                Some(&serde_json::json!({ "state": state }).to_string()),
+                &shell,
+            )
+        };
+        let mut vault = unlocked();
+        lifecycle(&mut vault, "background");
+        vault.clock.sleep(Duration::from_secs(4 * 60));
+        assert!(!locked_auto(&vault.tick()));
+        assert!(!locked_auto(&lifecycle(&mut vault, "active")));
+        // Five minutes in all, but not in one go.
+        vault.clock.sleep(Duration::from_secs(2 * 60));
+        assert!(!locked_auto(&vault.tick()));
+
+        lifecycle(&mut vault, "background");
+        vault.clock.sleep(Duration::from_secs(5 * 60));
+        assert!(locked_auto(&vault.tick()));
+        assert!(!vault.state.is_unlocked());
+
+        let mut vault = unlocked();
+        lifecycle(&mut vault, "background");
+        vault.clock.sleep(Duration::from_secs(5 * 60));
+        assert!(locked_auto(&lifecycle(&mut vault, "active")));
+        assert!(!vault.state.is_unlocked());
     }
 
     /// The one payload a request answered with.

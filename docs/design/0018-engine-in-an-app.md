@@ -14,8 +14,8 @@
   - Whatever would end `serve` ends the engine alone, and the app is told why. It opens a new engine, which starts locked.
   - A job past its commit point can outlive its engine, where on desktop it dies with the process. It keeps the profile's gate until it is done, so two engines never write one profile.
 - **What it costs:** the engine shares its address space with the app's other code. See [Threat model](#threat-model).
-- **`host.lifecycle`** will tell the core that the app went to the background or came back. The core locks after 5 minutes away, the app's rule today.
-- **In steps:** the library comes first ([Steps](#steps)). What the text says of `host.lifecycle` and of the Swift side holds once their steps are in.
+- **`host.lifecycle`** tells the core that the app went to the background or came back. The core locks after 5 minutes away, the app's rule today.
+- **In steps:** the library comes first ([Steps](#steps)). What the text says of the Swift side holds once it is in.
 
 ## Goals and non-goals
 
@@ -136,11 +136,13 @@ iOS stops the app's threads soon after it leaves the screen, and lets them run o
 - **`host.lifecycle`** (new; `shell` only; `{ "state": "background" | "active" }`, answered `{}`):
   - `background`, while the vault is unlocked, starts a second deadline 5 minutes away, on the vault's clock. A second `background` doesn't move it. Unlocking in the background starts it too.
   - `active` applies it if it has passed, and ends it.
+  - **The app waits for `background`'s answer** before it lets iOS suspend it (`beginBackgroundTask`): the deadline counts from when the core takes the message, and a message still on its way when everything stops is taken on the return. Where no answer comes in the time iOS gives, the app ends the engine (`stop`).
   - It locks as the idle timer does, with the same `vault.locked` event. `vault.touch` moves only the idle deadline.
 
   *Weighed:* the app calling `vault.lock` on its return, as it does today. Then every app has to get the order right between that call and the first request after the return.
 - **The app ends its own reads.** Requests to servers that were under way when it was suspended fail or pass their deadline, and are asked again.
 - **The gate is held while the app is suspended.** iOS ends an app that is suspended while it holds a lock on a file in a container it *shares* with other apps. The locks are in the app's own container. It has to be checked on a device before this ships.
+- **Desktop never calls it.** Its core runs on behind other windows, and its auto-lock counts the time the computer sleeps.
 
 ## iOS builds
 

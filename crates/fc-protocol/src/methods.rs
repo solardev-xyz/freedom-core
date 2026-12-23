@@ -231,6 +231,8 @@ use Deadline::{
 pub const METHODS: &[Method] = &[
     row("core.hello", SHELL, false, NOW),
     row("core.shutdown", SHELL, false, NOW),
+    // Design 0018, "Suspension": the app went to the background, or is back.
+    row("host.lifecycle", SHELL, false, NOW),
     row("vault.status", CS, false, NOW),
     row("vault.lock", CS, false, NOW),
     row("vault.touch", CS, false, NOW),
@@ -584,6 +586,7 @@ pub const REPLIES: &[(&str, Reply)] = {
         // The handshake settles the session; shutdown ends it.
         ("core.hello", CHANGE),
         ("core.shutdown", CHANGE),
+        ("host.lifecycle", CHANGE),
         ("vault.status", READ),
         ("vault.lock", CHANGE),
         ("vault.touch", CHANGE),
@@ -998,6 +1001,7 @@ mod tests {
         for name in [
             "core.hello",
             "core.shutdown",
+            "host.lifecycle",
             "vault.reconcile",
             "quick_unlock.enroll",
             "dweb.open",
@@ -1342,7 +1346,7 @@ mod tests {
         }
         assert_eq!(
             admit("vault.unlock", CallerKind::Chrome, V2),
-            Admission::Allowed(&METHODS[5])
+            Admission::Allowed(&METHODS[6])
         );
         assert_eq!(
             admit("vault.secret", CallerKind::Shell, V2),

@@ -373,6 +373,34 @@ fn a_process_runs_one_engine_at_a_time() {
     assert_eq!(shell.close(), End::Closed);
 }
 
+/// `host.lifecycle`, over the wire. When it locks: `src/vault.rs` and
+/// fc-vault, on a clock they hold.
+#[test]
+fn the_app_says_when_it_leaves_and_comes_back() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    shell.call("chrome", "vault.import", import());
+    for state in ["background", "background", "active", "active"] {
+        let reply = shell.call("shell", "host.lifecycle", json!({ "state": state }));
+        assert_eq!(reply["result"], json!({}), "{state}");
+    }
+    let status = shell.call("chrome", "vault.status", json!({}));
+    assert_eq!(status["result"]["unlocked"], true);
+    for params in [
+        json!({}),
+        json!({ "state": "suspended" }),
+        json!({ "state": "active", "since": 1 }),
+    ] {
+        let reply = shell.call("shell", "host.lifecycle", params);
+        assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
+    }
+    let reply = shell.call("chrome", "host.lifecycle", json!({ "state": "active" }));
+    assert_eq!(reply["error"]["code"], "forbidden", "{reply}");
+    assert_eq!(shell.close(), End::Closed);
+}
+
 #[test]
 fn dropping_the_handle_ends_the_engine() {
     let _alone = alone();

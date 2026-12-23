@@ -427,6 +427,7 @@ Main's proxy has to reproduce each JS handler: argument checks and defaults, the
 | `keys.generate_mnemonic`, `keys.validate_mnemonic` | see parity table | generate returns `{ mnemonic }` |
 | `vault.create`, `vault.import`, `vault.unlock`, `vault.lock`, `vault.verify_password`, `vault.change_password`, `vault.delete` | see parity table | create returns `{ mnemonic, addresses }`; import and unlock return `{ addresses }` |
 | `vault.touch` | → `{}` | restarts the auto-lock timer if unlocked |
+| `host.lifecycle` | `state`: `background` or `active` → `{}` | an app that runs the engine in its own process says where it is ([0018](0018-engine-in-an-app.md#suspension)): the vault locks 5 minutes after it left. Desktop never calls it |
 | `vault.export_mnemonic`, `vault.export_private_key` | see parity table | permanent, user-requested backup exports |
 | `keys.preview_import` | `{ mnemonic_b64, passphrase_b64?, path? }` → `{ address, path, main_wallet }` | `previewImport` (freedom-browser #1107): the address an import would give, at `path` or the main wallet's, before anything is saved. It is the only check there is on a [passphrase](#passphrases). Needs no vault and keeps nothing; its refusals are `vault.import`'s and [`accounts.add_at_path`](0013-profiles.md#vault-metajson)'s |
 | `keys.addresses` | `{ accounts?: [u32], publishers?: [u32] }` → `{ user_wallets, bee_wallet, publishers, radicle: { public_key, did, node_id } }` | public data only; needs an unlocked vault |

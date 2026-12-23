@@ -29,6 +29,11 @@ use crate::Error;
 /// Default auto-lock delay: 15 minutes, as freedom-browser's `vault.js`.
 pub const DEFAULT_AUTO_LOCK_MS: u64 = 15 * 60 * 1000;
 
+/// How long the vault stays unlocked while its app is in the background: 5
+/// minutes, as freedom-browser-ios's `Vault.swift` (design 0018,
+/// "Suspension").
+pub const AWAY_LOCK_MS: u64 = 5 * 60 * 1000;
+
 /// Identifies one unlocked period. Work started under an epoch may install
 /// results only while that epoch is still current.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -88,6 +93,8 @@ struct Unlocked {
     /// Zero disables auto-lock.
     auto_lock_ms: u64,
     deadline_ms: Option<u64>,
+    /// While the app is away, when that locks the vault.
+    away_deadline_ms: Option<u64>,
 }
 
 /// The vault's lock state. Dropping it, or locking, wipes the secrets it
@@ -97,6 +104,8 @@ pub struct VaultState {
     /// from it, so none ever repeats.
     generation: u64,
     unlocked: Option<Unlocked>,
+    /// Whether the app is in the background ([`VaultState::away`]).
+    away: bool,
 }
 
 impl Default for VaultState {
@@ -110,6 +119,7 @@ impl VaultState {
         VaultState {
             generation: 0,
             unlocked: None,
+            away: false,
         }
     }
 
@@ -140,6 +150,7 @@ impl VaultState {
             prepared,
             auto_lock_ms,
             deadline_ms: deadline(now_ms, auto_lock_ms),
+            away_deadline_ms: self.away.then(|| now_ms.saturating_add(AWAY_LOCK_MS)),
         });
         Ok(epoch)
     }
@@ -179,12 +190,43 @@ impl VaultState {
         }
     }
 
-    /// When the auto-lock timer fires, if it runs.
-    pub fn auto_lock_deadline(&self) -> Option<u64> {
-        self.unlocked.as_ref().and_then(|u| u.deadline_ms)
+    /// The app went to the background: the vault locks [`AWAY_LOCK_MS`]
+    /// from now, or from its next unlock, unless the app is
+    /// [back](VaultState::back) before. Said again while away, it moves
+    /// nothing. [`VaultState::touch`] doesn't move it either, and it runs
+    /// where the auto-lock is disabled.
+    pub fn away(&mut self, now_ms: u64) {
+        self.away = true;
+        if let Some(unlocked) = &mut self.unlocked {
+            unlocked
+                .away_deadline_ms
+                .get_or_insert(now_ms.saturating_add(AWAY_LOCK_MS));
+        }
     }
 
-    /// Applies the auto-lock if its deadline has passed.
+    /// The app is in front again. Applies whatever deadline has passed, then
+    /// ends the one [`VaultState::away`] started.
+    pub fn back(&mut self, now_ms: u64) -> Option<Locked> {
+        let locked = self.tick(now_ms);
+        self.away = false;
+        if let Some(unlocked) = &mut self.unlocked {
+            unlocked.away_deadline_ms = None;
+        }
+        locked
+    }
+
+    /// When the vault locks by itself, if it does: the earlier of the
+    /// auto-lock timer's deadline and the away deadline.
+    pub fn auto_lock_deadline(&self) -> Option<u64> {
+        let unlocked = self.unlocked.as_ref()?;
+        [unlocked.deadline_ms, unlocked.away_deadline_ms]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// Locks the vault if [its deadline](VaultState::auto_lock_deadline) has
+    /// passed.
     pub fn tick(&mut self, now_ms: u64) -> Option<Locked> {
         match self.auto_lock_deadline() {
             Some(deadline) if now_ms >= deadline => self.lock(LockReason::Auto),
@@ -345,6 +387,62 @@ mod tests {
     }
 
     #[test]
+    fn an_app_away_for_five_minutes_locks() {
+        let mut state = VaultState::new();
+        let hour = 60 * 60 * 1000;
+        // Back in time: nothing happens, then or later.
+        unlock(&mut state, 0, 0);
+        assert_eq!(state.auto_lock_deadline(), None);
+        state.away(1000);
+        assert_eq!(state.auto_lock_deadline(), Some(1000 + AWAY_LOCK_MS));
+        assert_eq!(state.back(1000 + AWAY_LOCK_MS - 1), None);
+        assert_eq!(state.auto_lock_deadline(), None);
+        assert_eq!(state.tick(hour), None);
+        // Too late: locked, as the timer locks.
+        state.away(hour);
+        let locked = state.back(hour + AWAY_LOCK_MS).unwrap();
+        assert_eq!(locked.reason, LockReason::Auto);
+        assert!(!state.is_unlocked());
+        // Without a word from the app, too: the timer runs while it's away.
+        unlock(&mut state, 0, hour);
+        state.away(hour);
+        assert_eq!(state.tick(hour + AWAY_LOCK_MS - 1), None);
+        assert!(state.tick(hour + AWAY_LOCK_MS).is_some());
+        assert_eq!(state.back(hour + AWAY_LOCK_MS), None);
+    }
+
+    #[test]
+    fn nothing_moves_the_away_deadline() {
+        let mut state = VaultState::new();
+        unlock(&mut state, DEFAULT_AUTO_LOCK_MS, 0);
+        state.away(0);
+        state.away(AWAY_LOCK_MS - 1);
+        state.touch(AWAY_LOCK_MS - 1);
+        assert_eq!(state.auto_lock_deadline(), Some(AWAY_LOCK_MS));
+        // The idle deadline still counts when it is the earlier one, and
+        // comes back with the app.
+        assert_eq!(state.back(AWAY_LOCK_MS - 1), None);
+        let idle = AWAY_LOCK_MS - 1 + DEFAULT_AUTO_LOCK_MS;
+        assert_eq!(state.auto_lock_deadline(), Some(idle));
+        state.away(idle - 1);
+        assert_eq!(state.auto_lock_deadline(), Some(idle));
+        assert!(state.back(idle).is_some());
+    }
+
+    #[test]
+    fn an_unlock_while_away_has_five_minutes() {
+        let mut state = VaultState::new();
+        state.away(0);
+        assert_eq!(state.auto_lock_deadline(), None);
+        unlock(&mut state, 0, 1000);
+        assert_eq!(state.auto_lock_deadline(), Some(1000 + AWAY_LOCK_MS));
+        state.lock(LockReason::Manual);
+        assert_eq!(state.back(2000), None);
+        unlock(&mut state, 0, 3000);
+        assert_eq!(state.auto_lock_deadline(), None);
+    }
+
+    #[test]
     fn epochs_never_repeat() {
         let mut state = VaultState::new();
         let first = unlock(&mut state, 0, 0);
@@ -360,6 +458,7 @@ mod tests {
         let mut state = VaultState {
             generation: u64::MAX,
             unlocked: None,
+            away: false,
         };
         let ticket = state.ticket();
         assert_eq!(
