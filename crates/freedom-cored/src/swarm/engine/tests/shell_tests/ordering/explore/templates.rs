@@ -113,6 +113,21 @@ const TEMPLATES: &[Template] = &[
         4,
     ),
     ("a split start's widening", split_starts_widening, 2),
+    (
+        "an allow and an earlier check",
+        allow_and_an_earlier_check_of_its_site,
+        6,
+    ),
+    (
+        "a queued manifest disconnect and a later grant",
+        queued_disconnect_and_a_later_direct_grant,
+        2,
+    ),
+    (
+        "an existing-grant acknowledgement",
+        existing_grant_acknowledgement_and_its_grant,
+        2,
+    ),
 ];
 
 /// Every template over its seeds.
@@ -1529,6 +1544,38 @@ fn split_starts_widening(seed: u64) {
     let mut rng = Rng::new(seed);
     let most = rng.below(3);
     split_start_refusal(&mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's ninth review: an allow waits for a check of its site that came
+/// before it, refused when that check finds the manifest changed, made
+/// when it doesn't; a check after the allow may take it away.
+fn allow_and_an_earlier_check_of_its_site(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let case = ["changed", "unchanged", "later check"][rng.below(3)];
+    let most = rng.below(3);
+    allow_and_an_earlier_check(case, &mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's ninth review: a manifest disconnect queued behind a check owes
+/// no revoke of a direct grant accepted after it, which ran first.
+fn queued_disconnect_and_a_later_direct_grant(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let most = rng.below(3);
+    queued_disconnect_and_a_later_grant(&mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's ninth review: an acknowledgement made by the grant on goes when
+/// a check takes that grant with another capability's last owner.
+fn existing_grant_acknowledgement_and_its_grant(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let most = rng.below(3);
+    existing_grant_acknowledgement(&mut |world: &mut World| {
         noise(&mut rng, world, SITES[2], most);
     });
 }

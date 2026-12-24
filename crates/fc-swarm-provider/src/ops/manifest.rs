@@ -290,6 +290,16 @@ impl Run {
         concluded(fetch, &fetched, stores)
     }
 
+    /// Whether it is a check, which reads its manifest from main.
+    pub(crate) fn checks(&self) -> bool {
+        matches!(self.op, Op::Check { .. })
+    }
+
+    /// Whether it is a decision on a consent.
+    pub(crate) fn is_decide(&self) -> bool {
+        matches!(self.op, Op::Decide { .. })
+    }
+
     /// Whether it is a decision that may turn grants on.
     pub(crate) fn decides(&self) -> bool {
         matches!(

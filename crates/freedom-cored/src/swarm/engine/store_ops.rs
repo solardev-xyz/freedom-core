@@ -349,10 +349,9 @@ impl Engine {
     /// Runs the op as far as it goes, once no user's grant change of its
     /// site that came before it waits to detach (D17).
     pub(super) fn op_start(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
-        let blocked = self
-            .ops
-            .get(&id)
-            .is_some_and(|op| self.detach_before(op.op.manifest_key(), op.op.ticket().0));
+        let blocked = self.ops.get(&id).is_some_and(|op| {
+            self.detach_before(op.op.manifest_key(), op.op.ticket().0) || self.check_before(id)
+        });
         if blocked {
             if let Some(op) = self.ops.get_mut(&id).filter(|op| {
                 matches!(
@@ -689,6 +688,7 @@ impl Engine {
     /// grants it changed are told after its answer, and it goes once
     /// nothing of it is open.
     fn op_end(&mut self, io: &mut impl Io, id: u64, answer: Answer) {
+        let blocked = self.ops.values().any(|op| op.phase == OpPhase::Blocked);
         let Some(op) = self.ops.get_mut(&id) else {
             return;
         };
@@ -697,8 +697,8 @@ impl Engine {
         }
         op.answered = true;
         op.phase = OpPhase::Ended;
-        // A detach may have waited for it (D17).
-        self.detach_due |= !self.detaches.is_empty();
+        // A detach may have waited for it (D17), or a decision (a check's).
+        self.detach_due |= !self.detaches.is_empty() || blocked;
         if let Some(rowid) = op.inserted {
             io.inserted(id, rowid);
         }
@@ -938,6 +938,26 @@ impl Engine {
             .any(|op| !op.answered && op.op.ticket().0 < seq && op.op.manifest_key() == Some(key))
     }
 
+    /// Whether op `id` is a decision on a consent and a check of its site
+    /// that came before it hasn't answered: the decision waits for it, as
+    /// the reference's origin lock puts the check first, so a consent that
+    /// check makes stale is refused rather than allowed and undone by the
+    /// check's reply (Codex's ninth review of #704). Within the decision's
+    /// own wait bound.
+    fn check_before(&self, id: u64) -> bool {
+        let Some(op) = self.ops.get(&id).filter(|op| op.op.is_decide()) else {
+            return false;
+        };
+        let (key, ticket) = (op.op.manifest_key(), op.op.ticket().0);
+        self.ops.iter().any(|(other, slot)| {
+            *other != id
+                && !slot.answered
+                && slot.op.checks()
+                && slot.op.ticket().0 < ticket
+                && slot.op.manifest_key() == key
+        })
+    }
+
     /// Whether a user's grant change of site `key` that came before
     /// `ticket` waits to detach.
     fn detach_before(&self, key: Option<&JsString>, ticket: u64) -> bool {
@@ -1064,7 +1084,7 @@ impl Engine {
                 .ops
                 .get(&id)
                 .and_then(|op| op.op.manifest_key().cloned());
-            if self.detach_before(key.as_ref(), ticket) {
+            if self.detach_before(key.as_ref(), ticket) || self.check_before(id) {
                 continue;
             }
             moved = true;

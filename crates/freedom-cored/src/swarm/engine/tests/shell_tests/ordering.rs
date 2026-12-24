@@ -6047,3 +6047,269 @@ fn eighth_5_a_check_never_counts_a_grant_it_removes() {
         "made again"
     );
 }
+
+// --- Codex's ninth review of #704 (617fd20) -----------------------------------
+
+/// Codex's ninth review, the blocker: A connected by the page; a check of
+/// A asks for publish consent (one document's sheet), and a second check
+/// of A (another document's) waits for its fetch when the allow comes. The
+/// allow waits for that earlier check, as the reference's origin lock
+/// puts it first: when the site's manifest changed (publish dropped), the
+/// consent is stale and refused, and nothing is turned on and undone; when
+/// it didn't, the allow is made. A check that comes after an allow may
+/// take the capability away.
+#[test]
+fn ninth_1_an_allow_waits_for_an_earlier_check_of_its_site() {
+    for case in ["changed", "unchanged", "later check"] {
+        allow_and_an_earlier_check(case, &mut |_| {});
+    }
+}
+
+/// [`ninth_1_an_allow_waits_for_an_earlier_check_of_its_site`]'s sequence.
+fn allow_and_an_earlier_check(case: &str, surroundings: &mut dyn FnMut(&mut World)) {
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
+    surroundings(&mut world);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+    let fetch = (case != "later check").then(|| world.check_out(2));
+    let admitted = world.accept();
+    world
+        .engine
+        .op_numbered(
+            &mut world.io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(&decide_params(&token)),
+            ops::Caller::Shell,
+            admitted,
+        )
+        .unwrap();
+    let waited = !world.io.answers.iter().any(|(id, _)| *id == 3);
+    match (case, fetch) {
+        ("later check", _) => {
+            assert!(!waited, "{case}: no check before it");
+            let text = result_of(world.io.answer_of(3));
+            world.engine.written(&mut world.io, 0, 3).unwrap();
+            assert!(
+                text.contains(r#"["allowed",{"boolean":true}]"#),
+                "{case}: {text}"
+            );
+            assert!(
+                world.file().flag(SITE_BZZ, SwarmFlag::Publish),
+                "{case}: made"
+            );
+            let fetch = world.check_out(4);
+            world.fetched(4, fetch, Some(FEEDS_MANIFEST));
+        }
+        (_, Some(fetch)) => {
+            assert!(waited, "{case}: the allow waits for the check");
+            let found = if case == "changed" {
+                FEEDS_MANIFEST
+            } else {
+                MANIFEST
+            };
+            world.fetched(2, fetch, Some(found));
+            let text = result_of(world.io.answer_of(3));
+            world.engine.written(&mut world.io, 0, 3).unwrap();
+            if case == "changed" {
+                assert!(text.contains("stale"), "{case}: refused: {text}");
+            } else {
+                assert!(
+                    text.contains(r#"["allowed",{"boolean":true}]"#),
+                    "{case}: {text}"
+                );
+            }
+        }
+        _ => unreachable!(),
+    }
+    let on = case == "unchanged";
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert_eq!(
+            store.flag(SITE_BZZ, SwarmFlag::Publish),
+            on,
+            "{case}: in {read}"
+        );
+        assert!(
+            store.entry(SITE_BZZ).is_some(),
+            "{case}: connected, in {read}"
+        );
+    }
+    let record = saved_record(&world.io, SITE_BZZ).unwrap_or_default();
+    assert_eq!(
+        record.contains(r#""autoApprove.publish""#),
+        on,
+        "{case}: the publish owner: {record}"
+    );
+    assert_eq!(
+        record.contains(r#""publish":{"decision""#),
+        on,
+        "{case}: the publish acknowledgement: {record}"
+    );
+    let saved = world.io.manifest_saves.last().unwrap().clone();
+    let (_engine, _io) = restart_over(&world, &saved, FeedStore::empty());
+    assert_eq!(
+        reloaded(world.dir.path()).flag(SITE_BZZ, SwarmFlag::Publish),
+        on,
+        "{case}: after a restart"
+    );
+}
+
+/// Codex's ninth review, a check's "ready" without a new allow: A's signing
+/// allow owns the feed grant, and the feeds rule is the user's own. A
+/// check of signing and feeds acknowledges feeds by the grant on
+/// (`existing-grant`); a later check dropping signing takes the grant with
+/// signing's last owner, so that acknowledgement goes too: the check asks
+/// for feeds again rather than answer ready, and the allow makes the grant.
+#[test]
+fn ninth_2_an_existing_grant_acknowledgement_goes_with_its_grant() {
+    existing_grant_acknowledgement(&mut |_| {});
+}
+
+/// [`ninth_2_an_existing_grant_acknowledgement_goes_with_its_grant`]'s
+/// sequence.
+fn existing_grant_acknowledgement(surroundings: &mut dyn FnMut(&mut World)) {
+    let key = JsString::from(SITE_BZZ);
+    let records = owning_record("signing");
+    let mut world = World::new(&records, site_feeds());
+    surroundings(&mut world);
+    world.io.manifest_saves.push(records.clone());
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    for rule in ["signing", "feeds"] {
+        let reported = world.approve(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "flag", "flag": rule })),
+            &page(SITE_BZZ),
+        );
+        if rule == "feeds" {
+            world.send(reported);
+        }
+    }
+    let text = check_site(
+        &mut world.engine,
+        &mut world.io,
+        1,
+        SITE_BZZ,
+        SIGNING_FEEDS_MANIFEST,
+    );
+    assert!(
+        text.contains(r#"["kind",{"string":"ready"}]"#),
+        "feeds acknowledged by the grant on: {text}"
+    );
+    let text = check_site(
+        &mut world.engine,
+        &mut world.io,
+        2,
+        SITE_BZZ,
+        FEEDS_MANIFEST,
+    );
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key),
+        "the grant went with signing"
+    );
+    assert!(
+        text.contains(r#"["kind",{"string":"consent"}]"#),
+        "asks again: {text}"
+    );
+    let token = token_of(&text).unwrap();
+    let text = op_text(&mut world.engine, &mut world.io, 3, &decide_params(&token));
+    assert!(!text.contains("error_typed"), "{text}");
+    assert!(
+        world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&key),
+        "made again"
+    );
+}
+
+/// Codex's ninth review, the early debt (found by the explorer, classic
+/// seed 132): the user's disconnect of A through `swarm.manifest` waits
+/// behind a check of A (and the detach of a rule off the user made while
+/// the check's fetch was out); main's direct feed grant, accepted after it, runs
+/// first. When the disconnect runs, it owes no revoke of that later grant
+/// and takes it back nowhere: A is disconnected, its grant on, no debt on
+/// disk, in effect and after a restart.
+#[test]
+fn ninth_3_a_queued_manifest_disconnect_owes_no_later_direct_grant() {
+    queued_disconnect_and_a_later_grant(&mut |_| {});
+}
+
+/// [`ninth_3_a_queued_manifest_disconnect_owes_no_later_direct_grant`]'s
+/// sequence.
+fn queued_disconnect_and_a_later_grant(surroundings: &mut dyn FnMut(&mut World)) {
+    let key = JsString::from(SITE_BZZ);
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds_granted(false));
+    surroundings(&mut world);
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "flag", "flag": "publish" })),
+        &page(SITE_BZZ),
+    );
+    let fetch = world.check_out(1);
+    // The user's rule off: its detach waits behind the check, and the
+    // disconnect behind it.
+    let reported = world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!({ "flag": "publish" })),
+        &Context::chrome(),
+    );
+    world.send(reported);
+    let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    let admitted = world.accept();
+    world
+        .engine
+        .op_numbered(
+            &mut world.io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&disconnect),
+            ops::Caller::Chrome,
+            admitted,
+        )
+        .unwrap();
+    assert!(
+        !world.io.answers.iter().any(|(id, _)| *id == 2),
+        "the disconnect waits behind the check"
+    );
+    let grant_a = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    let admitted = world.accept_for(ops::IDENTITIES);
+    let text = world.deliver_to(3, ops::IDENTITIES, &grant_a, admitted);
+    assert!(!text.contains("error_typed"), "{text}");
+    world.fetched(1, fetch, None);
+    let text = result_of(world.io.answer_of(2));
+    world.engine.written(&mut world.io, 0, 2).unwrap();
+    assert_eq!(text, r#"{"result_typed":{"boolean":true}}"#);
+    assert!(world.file().entry(SITE_BZZ).is_none(), "disconnected");
+    assert!(owed_on_disk(&world).is_empty(), "no debt incurred");
+    let store = world.engine.shared_mut().keeper.store().clone();
+    assert!(store.has_feed_grant(&key), "the later grant, in effect");
+    let on_disk = durable_feeds(&world.io, &site_feeds_granted(false));
+    assert!(on_disk.feed_granted_on_file(&key), "on disk");
+    let (mut engine, _, _) = restart(&world, on_disk);
+    assert!(
+        engine.shared_mut().keeper.store().has_feed_grant(&key),
+        "after a restart"
+    );
+}

@@ -455,6 +455,17 @@ impl Op {
     /// `origin`); `None` for `release`, which reads no record, and for
     /// every other method's op. A user's change of the site's Swarm grants
     /// detaches in order with these (D17).
+    /// Whether it is a manifest check, which reads its manifest from main
+    /// (design 0015, D17): a decision that came after it waits for it.
+    pub fn checks(&self) -> bool {
+        matches!(&self.run, Run::Manifest(run) if run.checks())
+    }
+
+    /// Whether it is a manifest decision on a consent.
+    pub fn is_decide(&self) -> bool {
+        matches!(&self.run, Run::Manifest(run) if run.is_decide())
+    }
+
     pub fn manifest_key(&self) -> Option<&JsString> {
         match &self.run {
             Run::Manifest(run) => run.key(),

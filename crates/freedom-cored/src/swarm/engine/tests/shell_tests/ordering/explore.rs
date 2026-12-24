@@ -240,8 +240,6 @@ struct Model {
     removed: BTreeMap<(&'static str, Access), u64>,
     /// When the user last turned it on.
     enabled: BTreeMap<(&'static str, Access), u64>,
-    /// When the last manifest decision for the site was accepted.
-    decided: BTreeMap<&'static str, u64>,
     /// When the page last connected each site (a connect the loop
     /// answered as made).
     connected: BTreeMap<&'static str, u64>,
@@ -257,6 +255,13 @@ struct Model {
     /// Main's direct feed grants found made (each when it was accepted),
     /// until the user removes that grant.
     grants: BTreeMap<&'static str, u64>,
+    /// What a quiet allow was found to have made (each when it was
+    /// accepted), until a later change supersedes it: a removal of the
+    /// user's, a check that came after it, a connect replacing the entry
+    /// (Codex's ninth review of #704).
+    allowed: BTreeMap<(&'static str, Access), u64>,
+    /// When a check of the site was last accepted.
+    checked: BTreeMap<&'static str, u64>,
 }
 
 impl Model {
@@ -277,14 +282,16 @@ impl Model {
         *slot = (*slot).max(at);
     }
 
-    fn decide(&mut self, site: &'static str, at: u64) {
-        let slot = self.decided.entry(site).or_default();
-        *slot = (*slot).max(at);
-    }
-
     fn connect(&mut self, site: &'static str, at: u64) {
         self.enable(site, Access::Connection, at);
         self.connected.insert(site, at);
+        for rule in [Access::Publish, Access::Feeds, Access::Signing] {
+            let slot = self.removed.entry((site, rule)).or_default();
+            *slot = (*slot).max(at);
+        }
+        self.allowed.retain(|(s, a), _| {
+            *s != site || !matches!(a, Access::Publish | Access::Feeds | Access::Signing)
+        });
         // A connect replaces the entry: its rules go.
         self.rules.retain(|(s, _), _| *s != site);
     }
@@ -294,6 +301,17 @@ impl Model {
         self.rules
             .iter()
             .filter(|((site, access), at)| !self.removed_since(site, *access, **at))
+            .map(|(key, _)| *key)
+            .collect()
+    }
+
+    fn standing_allowed(&self) -> Vec<(&'static str, Access)> {
+        self.allowed
+            .iter()
+            .filter(|((site, access), at)| {
+                !self.removed_since(site, *access, **at)
+                    && self.checked.get(site).is_none_or(|c| *c < **at)
+            })
             .map(|(key, _)| *key)
             .collect()
     }
@@ -322,9 +340,8 @@ impl Model {
         let Some(removed) = self.removed.get(&(site, access)) else {
             return true;
         };
-        let user = self.enabled.get(&(site, access)).copied().unwrap_or(0);
-        let decided = self.decided.get(site).copied().unwrap_or(0);
-        user.max(decided) > *removed
+        let enabled = self.enabled.get(&(site, access)).copied().unwrap_or(0);
+        enabled > *removed
     }
 
     /// Whether the user turned `access` of `site` on after its last
@@ -856,6 +873,9 @@ impl Run {
         if matches!(kind, Kind::Check | Kind::ManifestDisconnect) {
             self.model.may_disconnect(SITES[0], self.step);
         }
+        if matches!(kind, Kind::Check) {
+            self.model.checked.insert(SITES[0], self.step);
+        }
         self.mailbox.push_back(Mail::Own {
             id,
             method,
@@ -946,12 +966,34 @@ impl Run {
                 }
             }
             // A decision may have made what it made whatever it answered.
+            // A decision may have made what it asked for whatever it
+            // answered, unless it was refused before it ran (the door, a
+            // stale or expired consent): it justifies that, and nothing
+            // else (Codex's ninth review).
             Kind::Decide {
                 feeds,
                 publish,
                 signing,
             } => {
-                self.model.decide(SITES[0], accepted);
+                let ran = text
+                    .as_deref()
+                    .is_some_and(|t| !t.contains("stale") && !t.contains("expired"));
+                if ran {
+                    let site = SITES[0];
+                    let mut made = vec![Access::Connection];
+                    if feeds {
+                        made.extend([Access::Feeds, Access::FeedGrant]);
+                    }
+                    if publish {
+                        made.push(Access::Publish);
+                    }
+                    if signing {
+                        made.extend([Access::Signing, Access::FeedGrant]);
+                    }
+                    for access in made {
+                        self.model.enable(site, access, accepted);
+                    }
+                }
                 let allowed = text
                     .as_deref()
                     .is_some_and(|text| text.contains(r#"["allowed",{"boolean":true}]"#));
@@ -1096,6 +1138,9 @@ impl Run {
                 self.fail(&format!(
                     "an allow answered as made, nothing after it, but {site}'s {access:?} is off"
                 ));
+            }
+            if !self.faulted {
+                self.model.allowed.insert((site, access), accepted);
             }
         }
     }
@@ -1380,6 +1425,30 @@ impl Run {
                 if !file.flag(site, flag) {
                     self.fail(&format!(
                         "{site}'s {access:?} rule, turned on by the page with nothing since that supersedes it, is off in the file"
+                    ));
+                }
+            }
+            for (site, access) in self.model.standing_allowed() {
+                let on = match access {
+                    Access::Connection => file.entry(site).is_some(),
+                    Access::Publish => file.flag(site, SwarmFlag::Publish),
+                    Access::Feeds => file.flag(site, SwarmFlag::Feeds),
+                    Access::Signing => file.flag(site, SwarmFlag::Signing),
+                    Access::FeedGrant => self
+                        .world
+                        .engine
+                        .shared_mut()
+                        .keeper
+                        .store()
+                        .feed_granted_on_file(&JsString::from(site)),
+                };
+                // A rule lives in its entry (a connection the user made is
+                // checked on its own).
+                let gone = !matches!(access, Access::Connection | Access::FeedGrant)
+                    && file.entry(site).is_none();
+                if !on && !gone {
+                    self.fail(&format!(
+                        "{site}'s {access:?}, made by a quiet allow with nothing since that supersedes it, is off"
                     ));
                 }
             }
@@ -2120,23 +2189,31 @@ impl Run {
             }
             return;
         }
-        for _ in 0..16 {
-            if self.fetches.is_empty() {
-                break;
-            }
-            self.answer_fetch();
-            self.check_owned();
-        }
         while !self.holds.is_empty() {
             self.release(0, self.step);
             self.check_owned();
         }
-        for _ in 0..64 {
-            if self.mailbox.is_empty() {
+        // Fetches and the mailbox in turn until both are idle (a first
+        // miss sends the fallback, whose reply comes behind it: Codex's
+        // ninth review), within a bound.
+        for _ in 0..8 {
+            if self.fetches.is_empty() && self.mailbox.is_empty() {
                 break;
             }
-            self.thread_step();
-            self.check_owned();
+            for _ in 0..16 {
+                if self.fetches.is_empty() {
+                    break;
+                }
+                self.answer_fetch();
+                self.check_owned();
+            }
+            for _ in 0..64 {
+                if self.mailbox.is_empty() {
+                    break;
+                }
+                self.thread_step();
+                self.check_owned();
+            }
         }
         for _ in 0..8 {
             let Some(due) = self.world.engine.next_due() else {

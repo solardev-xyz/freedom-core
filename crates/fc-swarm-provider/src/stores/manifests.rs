@@ -1386,15 +1386,37 @@ impl ManifestStore {
                 removed.push(owner);
             }
         }
+        let mut record = existing.clone().unwrap_or_else(new_record);
+        let removal_operations = remove_owners(&mut record, &removed);
+        // A capability acknowledged only because its grants were on
+        // (`existing-grant`) loses that acknowledgement when this change
+        // takes one of them away: the check asks for it again, rather than
+        // answer ready with the grant gone (Codex's ninth review of #704).
+        // An individual choice the user made stays.
+        let stale: Vec<Capability> = next
+            .iter()
+            .copied()
+            .filter(|c| {
+                acknowledged
+                    .get(c.key())
+                    .and_then(|a| a.get("source"))
+                    .is_some_and(
+                        |source| matches!(source, JsValue::String(s) if s == "existing-grant"),
+                    )
+                    && c.projections().iter().any(|p| {
+                        removal_operations
+                            .iter()
+                            .any(|op| !op.enabled && op.projection == *p)
+                    })
+            })
+            .collect();
         let additions: Vec<Capability> = next
             .iter()
             .copied()
-            .filter(|c| !truthy(acknowledged.get(c.key())))
+            .filter(|c| !truthy(acknowledged.get(c.key())) || stale.contains(c))
             .collect();
-        let mut record = existing.clone().unwrap_or_else(new_record);
-        let removal_operations = remove_owners(&mut record, &removed);
         if let Some(acknowledged) = record.get_mut("acknowledged") {
-            for capability in &removed {
+            for capability in removed.iter().chain(&stale) {
                 remove(acknowledged, &JsString::from(capability.key()));
             }
         }
