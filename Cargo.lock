@@ -914,6 +914,7 @@ version = "0.47.0"
 dependencies = [
  "fc-chain",
  "fc-evm",
+ "fc-json",
  "serde_json",
 ]
 

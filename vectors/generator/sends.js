@@ -1,7 +1,7 @@
 'use strict';
 
-// vectors/sends.json (design 0022, SND-1): the rules a payment is sent by, as
-// the sends reference decides them. Its own src/main/wallet/
+// vectors/sends.json (design 0022, SND-1, SND-2): the rules a payment is sent
+// by, as the sends reference decides them. Its own src/main/wallet/
 // nonce-reservations.js, transaction-service.js and intent-ipc.js,
 // src/main/page/page-core-sends.js, and the renderer's
 // src/renderer/lib/wallet/held-payments.js, loaded whole and unpatched but
@@ -10,6 +10,7 @@
 
 const assert = require('node:assert/strict');
 const { loadWithInternals } = require('./naming');
+const { SOURCES, buildLabels, buildTracker } = require('./sends-follow');
 
 const WALLET = 'src/main/wallet/';
 const SENDER = `0x${'11'.repeat(20)}`;
@@ -261,6 +262,9 @@ async function buildSends(checkout, meta) {
       failures: buildFailures(service),
       paid: buildPaid(checkout),
       waiting: await buildWaiting(checkout),
+      sources: SOURCES,
+      labels: await buildLabels(checkout),
+      tracker: await buildTracker(checkout),
     };
   } finally {
     console.log = log;
