@@ -57,7 +57,7 @@
 - **`userPresence`, never `biometryCurrentSet`,** as 0013 has it: a new face or finger would destroy the item.
 - **Not `WhenPasscodeSetThisDeviceOnly`.** iOS deletes such an item when the user removes the passcode.
 - **`unattended` isn't `AfterFirstUnlock`.** The app does nothing in the background, so nothing needs a key while the phone is locked. Today's items are the same.
-- **Queries name no access group.** iOS then searches every group the app may read, so a group that is added later hides nothing. Moving the app to another developer team does, and nothing here can help that: not the keys, and not the copies.
+- **Queries name no access group.** iOS then searches every group the app may read, so a group that is added later hides nothing. An app that is signed for another developer team, or without its entitlements, does lose sight of its items, keys and copies alike, and `NotFound` looks the same then. Each release is installed over the one before it on a device, and has to open its wallet, before anyone gets it.
 - **The prompt is iOS's, with the app's name.** This binding can't give it a sentence of ours. The screen behind it says what it is for.
 - **No key made in the Secure Enclave.** An item with access control is already released by it, once it has checked the face or the passcode. A key of ours there that wraps this one would be one more step, and nothing an attacker with code in the app would have to get past. A signing key that never leaves the chip, as wallets for smart accounts have, can't be used: Ethereum's accounts sign with secp256k1, which the chip doesn't have.
 
@@ -72,12 +72,13 @@
 | `errSecNotAvailable` | `Unavailable("no_keychain")` |
 | `errSecMissingEntitlement` and anything else | `Backend("status")` |
 
-**Only `NotFound` counts as a key that is gone.** The others may be over in a minute, so nothing is replaced or removed because of them. What iOS answers while there is no passcode is [checked on a device](#to-check-on-a-device).
+**Only `NotFound` can mean a key that is gone,** and [one such answer isn't enough](#a-vault-whose-key-is-gone). The others may be over in a minute, so nothing is replaced or removed because of them. What iOS answers while there is no passcode is [checked on a device](#to-check-on-a-device).
 
 ### Prompts and deadlines
 
 - **A prompt holds the vault's worker,** as 0001 wants: nothing else can use a vault that is about to be opened. `vault.lock` and a cancel are the loop's, so they work during a prompt. The job is revoked, the prompt stays until the user answers, and its late answer opens nothing.
-- **In an app every vault job has 5 minutes** in place of 30 s, for the passcode may have to be looked up. It is one number for all of them, so they still run out in the order they came. As on desktop, a job can't commit in the last third.
+- **In an app every vault job has 5 minutes** in place of 30 s, for the passcode may have to be looked up. It is one number for all of them, so they still run out in the order they came. As on desktop, a job can't commit in the last third, counted from when it was let in. The protocol's own deadlines for these methods follow the host too.
+- **After a prompt the job looks again** whether it was cancelled, or has run out, before it writes anything.
 - **The app starts none while it isn't active,** and iOS ends a prompt when the app leaves the screen.
 
 ### Handing the stores to the engine
@@ -103,39 +104,48 @@ In an app the vault has these methods. A method that isn't here is unknown there
 - **Not there:** `vault.unlock`, `vault.verify_password`, `vault.change_password`, `vault.delete`, `vault.export_mnemonic`, `vault.export_private_key`, `vault.reconcile`, `quick_unlock.enroll`, `quick_unlock.disable`. Each takes a password nobody has, or would leave the vault without the only thing that opens it.
 - **No overwrite.** `vault.create` and `vault.import` answer `vault_exists` where there is one. A user who wants another wallet deletes the first, and is asked about it there.
 - **`fingerprint`** is `vault.status`'s, of the vault the user was asked about. If it is another by then, the answer is `vault_changed` and nothing happens. So a request that waited, or came twice, never removes a newer wallet.
-- **`policy`** is `"user_presence"` or `"unattended"`, and is required. The Keychain can do both. Whether the phone *has* a passcode only Apple's `LocalAuthentication` says, so Swift asks it. `unattended` is for a phone that surely has none (`passcodeNotSet`, no other failure), and the app says what that means before it makes the wallet. Once such a phone has a passcode, the app asks for Face ID itself before `quick_unlock.unlock`, which is more than today.
+- **`policy`** is `"user_presence"` or `"unattended"`, and is required. The Keychain can do both. Whether the phone *has* a passcode only Apple's `LocalAuthentication` says, so Swift asks it. `unattended` is for a phone that surely has none (`passcodeNotSet`, no other failure), and the app says what that means before it makes the wallet. Once such a phone has a passcode, [the app asks by itself](#who-asks-for-face-id), which is more than today.
 - **`vault-meta.json`** is the core's, as with `vault_meta` moved. `userKnowsPassword` is false.
+- **`durable: false`** can stand in the answer of every method that writes, as on desktop: it happened, but the flush after it failed, and a power cut could undo it. After that the app shows no address and removes nothing old until a `quick_unlock.unlock` has worked. Each vault job first settles what stands, and fails if it can't, so one that worked says that the wallet is on the disk.
 
 ### Making a wallet
 
 For `vault.create` and `vault.import`:
 
-1. The phrase is made, decoded or read from its copy, and its addresses derived.
+1. The phrase is made, decoded or read from its copy, and its addresses derived. The copy's text is written in memory, and must fit.
 2. The core makes the password, 32 random bytes in hex, as desktop's Quick Setup does. The vault's file is sealed in memory.
-3. **The credential** is staged, as [0013's re-wrap](0013-profiles.md#the-re-wraps-two-entries) has it: a new key in the Keychain, and an entry under it.
+3. **The credential** is staged under the `policy` asked for, as [0013's re-wrap](0013-profiles.md#the-re-wraps-two-entries) has it: a new key in the Keychain, and an entry under it.
 4. **The credential is opened once,** out of the Keychain, and must give the password back. iOS asks here. So no wallet depends on a key that was never read.
 5. **The copy,** where one is wanted, is [made](#making-one).
 6. **The vault and its metadata** are written by [0013's one journal](0013-profiles.md#the-vault-and-its-metadata-one-write), whose write is the commit.
 
-- **Until 6 there is no wallet.** A failure or a crash in 1 to 4 leaves nothing, by 0013's rules for a staged entry. After 5 it can leave a copy, of a wallet that has never been used or of one the user has just typed in. It stays, shows in the list, and the error names it (`data.copy`).
-- **A power cut can't keep the vault and lose the credential.** Nothing is installed before the journal's directory flush has succeeded, and the secrets file is in the same directory.
-- **After an answer that never came,** because the app was ended, the app looks at what is there: `vault.status` and the addresses in the metadata, and an unlock. There is a wallet, or there is none and the user begins again. No request can have replaced another's.
+- **Until 6 there is no wallet.** A failure, a cancel or a crash in 1 to 4 leaves nothing, by 0013's rules for a staged entry. After 5 it can leave a copy, of a wallet that has never been used or of one the user has just typed in. It stays, shows in the list, and the error names it (`data.copy`). A cancel counts right before 5 and at 6, so one that comes between them leaves such a copy too.
+- **A power cut can't keep the vault and lose the credential.** Nothing is installed before the journal's directory flush has succeeded, and the secrets file is in the same directory. That is about files: what the Keychain has kept shows when it is read.
+- **After an answer that never came,** because the app was ended, the app waits until the vault is free, looks at `vault.status` and the metadata's addresses, unlocks, and reads the list of copies. There is a wallet, or there is none and the user begins again. No request can have replaced another's. An unlock that is cancelled, or a file that can't be read, says neither: the app tries again, and shows no address before.
+- **The app sends one of these at a time,** and the next only after that look.
 
 ### Deleting a wallet
 
-`quick_unlock.delete` opens the credential, which asks the user, and it must open the vault. Then the vault, the credential and its key go in [0013's journaled delete](0013-profiles.md#the-vault-deletes-journal). **It removes the wallet from this phone and nothing else.** The copy stays, and the answer says so: `{ copy }`, as the list has it. The app asks about it in a question of its own, since the other answer deletes it on all of the user's devices.
+`quick_unlock.delete` opens the credential, which asks the user, and it must open the vault. Then the vault, the credential and its key go in [0013's journaled delete](0013-profiles.md#the-vault-deletes-journal). **It removes the wallet from this phone and nothing else.** A copy stays. The app looks for one in the list, and asks about it in a question of its own, since the other answer deletes it on all of the user's devices.
 
 ## A vault whose key is gone
 
 A phone set up from a backup gets the app's files, but no Keychain item of the old phone. So there is a vault, and `quick_unlock.unlock` answers `key_store_unavailable` with `not_found`. The names and accounts in `vault-meta.json` are there, and worth keeping.
 
-Both methods below first open the credential as an unlock would. They go on only if there is none, or its key is `NotFound`. A vault that opens, or might on another day, is `key_present`.
+**A key is gone only if** all of this holds. Otherwise the answer is `key_present`, or the key store's error, and nothing changes:
 
-- **`vault.recover`** writes the vault anew, with a new password and a new key, in the steps above.
+1. **It is `NotFound` twice:** in the unlock the user tried, after which the app offers these methods, and again in the method's own job. No credential at all counts as well.
+2. **The Keychain works.** The job adds an item of its own, reads it and removes it.
+3. **There is a passcode,** where the key was made under `user_presence`. Swift asks, and offers neither method before there is one.
+
+It can't be proved, though: [an app signed otherwise](#the-backend) sees the same. So for a wallet whose key is there after all, `vault.recover` loses nothing, since it takes the wallet's own phrase, and `vault.discard` is for a user who was told that this phone's wallet can then only come back from its phrase or a copy.
+
+- **`vault.recover`** writes the vault anew, with a new password and a new key, in the steps above. All that can be checked is, before the first write. That write takes the old entry off, for the secrets file has room for one key of a policy: a user who then cancels has a vault without a credential, and can call it again.
   - **For the same wallet only.** The address the phrase gives must be the metadata's `addresses.userWallet`, and `beeWallet` where that is recorded. Otherwise it is `other_wallet`, and nothing is written.
   - **The metadata stays as it is.** It goes through the journal unchanged, beside the vault. A record that is missing or doesn't read is `no_record`: `vault.discard`, then `vault.import`.
   - **Nothing is lost by writing over the old file.** Its key is gone, so it is bytes that nobody can open.
-- **`vault.discard`** removes the vault and the dead credential by the same journal as a delete. The app asks twice, and says that only the phrase or a copy brings that wallet back.
+- **`vault.discard`** removes the vault and what is left of its credential, as a delete does: by the journal if there is an entry, else by one unlink. Like a delete it locks the vault and ends what waits for it.
+- **The fingerprint is compared again** in the job and right before the commit, for both and for `quick_unlock.delete`. A vault that has vanished isn't the one that was asked about: `vault_changed`, where desktop's delete is content.
 
 **Whether the app's files go into backups** is the app's choice. They hold the sealed vault and no key.
 
@@ -153,9 +163,9 @@ One generic-password item per wallet:
 | Data | `{"version":1,"id":…,"address":…,"made_at_ms":…,"mnemonic":…,"passphrase":…}`, at most 4 KiB |
 | Place | with `user_presence`, `icloud`: synchronized, readable while a device is unlocked. With `unattended`, `device`: this device only |
 
-- **The policy decides the place.** iCloud Keychain needs a passcode, so a phone without one can't have a copy there. A copy on the phone alone beside a wallet that Face ID guards would only be a way around it. Without a passcode it is what today's app has: it outlives the app's files, not the phone.
+- **The policy decides the place.** iCloud Keychain needs a passcode, so a phone without one can't have a copy there. Without a passcode it is what today's app has: it outlives the app's files, not the phone. Beside a wallet that Face ID guards, a copy on the phone alone would only be a way around it, so none is made there. One can be left from before the passcode, if the wallet was restored from it: the app then offers to [make](#making-one) one in iCloud and to [delete](#deleting-one) the old one.
 - **One item, not three.** iCloud Keychain brings items one by one. Today's three can arrive with a gap, or as a mix of two phones' writes.
-- **An id of its own,** not the address or a fixed name. No two phones, and no two wallets, ever write to the same item, and an add never meets an old one.
+- **An id of its own,** not the address or a fixed name, so that no two phones, and no two wallets, ever write to the same item. An add never writes over one: the call the core has for it would, so an id that is taken already is drawn again.
 - **Its address is what makes it a wallet's copy.** The phrase and passphrase in it give an address, which must be the one that stands beside them. A copy whose address is this vault's is this vault's copy, whoever made it, and also after the wallet was deleted and came back.
 - **The passphrase** is there, `""` for none. The words alone would be another wallet (0001, [Passphrases](0001-freedom-cored.md#passphrases)). One that doesn't fit into 4 KiB is refused before anything is written (`copy_too_large`).
 
@@ -185,7 +195,7 @@ pub trait CopyStore {
 }
 ```
 
-`remove` has one caller in the core, `wallet_copy.delete`.
+Each call names the service, the place and the id, and never less: a delete takes all that match. `remove` has one caller in the core, `wallet_copy.delete`.
 
 ### Making one
 
@@ -197,16 +207,18 @@ A failure is `copy_failed` with the key store's reason, and no wallet is made: t
 
 **It says nothing about iCloud.** The read is from this phone's Keychain. Whether iCloud Keychain is on, and has the item yet, no app can see. The app says "saved to iCloud Keychain, if that is on", and never that it has arrived.
 
-**`wallet_copy.make {}`** makes one later. It takes the phrase as an export does, through the credential, so iOS asks for Face ID, also while the wallet is unlocked.
+**Two phones that make one at the same time,** or while one is offline, make two. Both are the wallet's, and the list shows both.
+
+**`wallet_copy.make {}`** makes one later. It takes the phrase as an export does, through the credential, so iOS asks for Face ID, also while the wallet is unlocked. A cancel counts until right before the add.
 
 ### The list
 
-`wallet_copy.list {}` answers `{ copies: [ … ], failed: [ … ] }`. It needs no vault: a new phone calls it first.
+`wallet_copy.list { after? }` answers `{ copies: [ … ], failed: [ … ], next? }`. It needs no vault: a new phone calls it first.
 
 - **A copy** is `{ id, place, address, made_at_ms, is_this_wallets }`. The core has read it and derived its address from the phrase.
-- **What it couldn't read** is in `failed`, as `{ id, place, reason }`: `version`, `form`, `mismatch` (the address isn't the phrase's, or the id isn't the item's), or the key store's. One bad item hides no good one. An unknown `version` is a newer app's.
-- **At most 64 a place,** by id; past that `more: true`.
-- **What the app makes of it:** this wallet's copy is there and readable; it is there but unreadable; or this phone has none. "None" can mean that it was deleted on another device, that iCloud Keychain is off, or, on a new phone, that it hasn't arrived. The app says that, offers to look again, and to make one. The core never makes one by itself, since it can't tell an accident from a wish.
+- **What it couldn't read** is in `failed`, as `{ id, place, reason }`: `version`, `form`, `mismatch` (the address isn't the phrase's, or the id isn't the item's), or the key store's. One bad item hides no good one. An unknown `version` is a newer app's. Which wallet such an item belongs to, nobody can say.
+- **At most 64 in one answer,** in the order of place and id. `next` is the last one's, for `after`.
+- **It says what this phone can read now,** and nothing about iCloud or the other devices. The app says either that this phone has a readable copy of this wallet, or that it has none, and that this can mean it was deleted on another device, that iCloud Keychain is off, or, on a new phone, that it hasn't arrived. It offers to look again, and to make one. The core never makes one by itself, since it can't tell an accident from a wish.
 
 ### Restoring
 
@@ -214,11 +226,19 @@ A failure is `copy_failed` with the key store's reason, and no wallet is made: t
 
 ### Deleting one
 
-`wallet_copy.delete { id, place, address }` removes one item, which is read again first. `address` is the one the user saw, or null for one that is unreadable; if it is another by then, the answer is `copy_changed`. **For `icloud` it is gone on all of the user's devices,** and the app says so. Nothing is written down about it: if it fails, or the app ends, the item is still in the list.
+`wallet_copy.delete { id, place, address }` removes one item, which is read again right before. `address` is the one the user saw; if it is another by then, the answer is `copy_changed`. **For `icloud` it is gone on all of the user's devices,** also where another phone counts on it, and the app says so.
+
+- **One that can't be read can't be deleted here.** It may be a newer app's, or a wallet nobody knows of.
+- **Nothing is written down about it.** After a failure, or an answer that never came, the list says whether it is still there. The app never sends a deletion again by itself.
 
 ### Who asks for Face ID
 
-iOS asks where a key of the wallet is used: unlock, export, delete, `wallet_copy.make`, and at the end of making one. For `from_copy` and `wallet_copy.delete` there may be no such key. There the app asks by itself first, as it does today before it reads its items. That guards a function and not the item, and [the costs](#what-it-costs) say what follows.
+- **iOS,** where a key under `user_presence` is used: unlock, both exports, delete, `wallet_copy.make`, and at the end of making a wallet.
+- **The app by itself, before it sends the request,** as it does today before it reads its items:
+  - for `from_copy`, `wallet_copy.delete` and `vault.discard`, where there may be no such key;
+  - for all that iOS asks for above, where the wallet's key is `unattended` and the phone has a passcode by now.
+
+  Only a phone that surely has no passcode (`passcodeNotSet`) goes without. This guards a function and not the item, and [the costs](#what-it-costs) say what follows.
 
 ## Errors
 
@@ -230,17 +250,19 @@ New ones: `vault_changed`, `key_present`, `other_wallet`, `no_record`, `copy_fai
 |---|---|
 | Phone lost | the copy in iCloud Keychain, or the phrase they wrote down. Without a passcode, only the phrase |
 | Phone replaced from a backup | the vault without its key: `vault.recover`, from the copy or the phrase |
-| Passcode removed | iOS keeps the key back until there is one again. The vault and the copy stay |
+| Passcode removed | the vault and the copy. Whether iOS only keeps the key back until there is a passcode again, or destroys it, is [checked first](#to-check-on-a-device). Until then the app says before setup that the phrase or the copy may be needed |
 | Copy deleted on another device | the wallet as before, and a list without its copy |
 | App deleted | the files go. As a rule iOS keeps the Keychain's items, though Apple doesn't promise it: the copy then is in the list when the app is installed again |
-| Two phones with one wallet | one copy, which both find by its address. Deleted on one, it is gone from both lists |
+| Two phones with one wallet | one copy, which both find by its address, or two if both made one at once. Deleted on one phone, it is gone from both |
 | A crash while a wallet is made | none, or the whole wallet. Perhaps a copy of one that never came to be |
 | A crash between deleting a wallet and its copy | the copy, in the list |
 
 ## Tests
 
 - **Stores in memory, two phones on one:** a model of iCloud Keychain that delays, reorders and drops. Every step of every method fails, and is crashed after, with a new engine started each time. Always: a wallet that was made opens; one that wasn't left no vault; and no item was removed that `wallet_copy.delete` didn't name.
-- **`vault.recover` and `vault.discard`** against every answer of the key store but `NotFound`: nothing changes.
+- **`vault.recover` and `vault.discard`** against every answer of the key store but `NotFound`, against one `NotFound`, and against a Keychain that keeps nothing: nothing changes.
+- **An id that is taken:** the item there stays as it was.
+- **A cancel at each step,** also while iOS asks.
 - **The two hosts:** each refuses the other's methods and members.
 - **Vectors** for the copy's text (`vectors/wallet-copy.json`), by a generator of their own, since desktop has no such thing: a passphrase, an address and an id that don't match, an unknown version, a text at the bound and past it.
 - **The answers and the log hold no word** of the phrase, but for `quick_unlock.export_mnemonic`.
@@ -249,7 +271,7 @@ New ones: `vault_changed`, `key_present`, `other_wallet`, `no_record`, `copy_fai
 ### To check on a device
 
 1. Unlock with Face ID, with the passcode after failures, cancelled, and with the app sent away in between.
-2. The passcode removed and set again: what an open answers, and that the key opens afterwards.
+2. The passcode removed and set again: what an open answers in between, and whether the key opens afterwards.
 3. A wallet made without a passcode, before and after there is one.
 4. A second phone with the same account: the copy arrives, restores, and is gone on both when deleted.
 5. A phone set up from an encrypted backup and from iCloud's, and the same phone restored: `vault.recover`, or an unlock.
@@ -276,7 +298,7 @@ None is wired into an app before the last: the app switches once.
 ## Later
 
 - **A wallet made without a passcode moves under `user_presence`** once the phone has one. The old credential has to stay until the new one has been opened and gives the same password; today's `quick_unlock.enroll` takes it off first, which is safe only where someone knows the password.
-- **Other secrets under a dead key.** After a restore, the server keys and node keys kept under the old phone's `unattended` key are as lost as the wallet's. The design that brings them to the phone has to say how they leave, since the secrets file keeps a key that has entries.
+- **Other secrets under a dead key.** After a restore, the server keys and node keys kept under the old phone's `unattended` key are as lost as the wallet's. The design that brings them to the phone has to say how they leave, since the secrets file keeps a key that has entries. Until then nothing else is kept in a phone's secrets file, or a wallet without a passcode couldn't be recovered.
 
 ## Options weighed
 
