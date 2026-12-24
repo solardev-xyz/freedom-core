@@ -10,6 +10,9 @@
 //! - `rad://rid/…` is `rad://rid`; `web3://0x…` its chain-scoped key;
 //! - any other URL is the WHATWG origin, or the trimmed text where that is
 //!   opaque (`null`) or the text isn't a URL.
+//!
+//! A page itself has the key [`page_key`] gives it (design 0011, "Keys"):
+//! none for an opaque URL. `vectors/origin-keys.json` has both.
 
 /// `normalizeOrigin(url)`: [`permission_key`], or `""` for none.
 pub fn normalize_origin(url: &str) -> String {
@@ -25,6 +28,36 @@ pub fn permission_key(display_url: &str) -> Option<String> {
     if let Some(name) = bare_name(trimmed) {
         return Some(name);
     }
+    if let Some(key) = dweb_key(trimmed) {
+        return Some(key);
+    }
+    let origin = url::Url::parse(trimmed)
+        .ok()
+        .map(|url| url.origin())
+        .filter(url::Origin::is_tuple);
+    Some(origin.map_or_else(|| trimmed.to_owned(), |origin| origin.ascii_serialization()))
+}
+
+/// The permission key of the page at `url`, the address an app shows it
+/// under: [`permission_key`], but for design 0011's rules. `None`, for a
+/// page without a key: an opaque URL's (`data:`, `about:`, an app's own),
+/// and any that isn't `http(s)` or a dweb form. `tez://name.tez/…`, how a
+/// phone shows a Tezos website, has the name's key.
+pub fn page_key(url: &str) -> Option<String> {
+    let trimmed = url.trim_matches(crate::js::is_js_whitespace);
+    if let Some(rest) = strip_scheme(trimmed, "tez") {
+        let name = authority(rest)?;
+        return is_tezos_host(name).then(|| name.to_lowercase());
+    }
+    if let Some(key) = dweb_key(trimmed) {
+        return Some(key);
+    }
+    let url = url::Url::parse(trimmed).ok()?;
+    matches!(url.scheme(), "http" | "https").then(|| url.origin().ascii_serialization())
+}
+
+/// The key of a dweb address, `scheme://` and all.
+fn dweb_key(trimmed: &str) -> Option<String> {
     if let Some(host) = strip_scheme(trimmed, "ens").and_then(authority) {
         return Some(host.to_lowercase());
     }
@@ -39,20 +72,7 @@ pub fn permission_key(display_url: &str) -> Option<String> {
     if let Some(rid) = strip_scheme(trimmed, "rad").and_then(authority) {
         return Some(format!("rad://{rid}"));
     }
-    if let Some(key) = web3_key(trimmed) {
-        return Some(key);
-    }
-    match url::Url::parse(trimmed) {
-        Ok(url) => {
-            let origin = url.origin().ascii_serialization();
-            if origin == "null" {
-                Some(trimmed.to_owned())
-            } else {
-                Some(origin)
-            }
-        }
-        Err(_) => Some(trimmed.to_owned()),
-    }
+    web3_key(trimmed)
 }
 
 /// JavaScript's `\s`: WhiteSpace and LineTerminator.
@@ -103,8 +123,13 @@ fn is_dweb_name_host(host: &str) -> bool {
     let ens = [".eth", ".box", ".wei", ".gwei"]
         .iter()
         .any(|tld| lower.ends_with(tld));
-    let tezos = lower.ends_with(".tez") && lower.split('.').all(|label| !label.is_empty());
-    ens || tezos
+    ens || is_tezos_host(host)
+}
+
+/// `isTezosDomainHost(host)`.
+fn is_tezos_host(host: &str) -> bool {
+    let lower = host.to_lowercase();
+    lower.ends_with(".tez") && lower.split('.').all(|label| !label.is_empty())
 }
 
 /// The ERC-8244 key: `/^web3:\/\/(0x[0-9a-f]{40})\.eip155-([0-9]+)(?:[/?#]|$)/i`
