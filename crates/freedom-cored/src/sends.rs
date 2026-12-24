@@ -17,14 +17,20 @@
 //!   history, before the request is answered.
 //! - **A cancel** ends a request until its payment is signed, and does nothing
 //!   after. A presented token is burnt however the request ends.
+//! - **A page's payment** (SND-4) comes from its own request
+//!   ([`crate::eip1193`]), once nothing is left to ask. Between the count and
+//!   the signature that request looks at the page one last time, and every
+//!   answer goes back through it ([`page`]).
 //! - Nothing here logs an address, a hash or a node's text.
 
 mod held;
 mod history;
+mod page;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use fc_eip1193::Answer;
 use fc_evm::Transaction;
 use fc_json::JsValue;
 use fc_protocol::error::{ErrorBody, ErrorCode};
@@ -43,6 +49,7 @@ use crate::vault::{Out, SUSPEND_CHECK, Vault};
 use held::Record;
 pub use held::replacement;
 use history::Asset;
+pub use page::{FromPage, Page, Payment, ToPage};
 
 pub const METHODS: &[&str] = &[
     "send.start",
@@ -61,13 +68,15 @@ pub const SENDS_TAG: u64 = 1 << 60;
 /// The most sends under way at once; past it `busy` (design 0022, Bounds).
 const MAX_UNDER_WAY: usize = 64;
 
-/// The most that wait for an account's turn; past it `send_waiting`.
-const MAX_WAITING: usize = 8;
+/// The most that wait for an account's turn, or a site's; past it
+/// `send_waiting`.
+pub const MAX_WAITING: usize = 8;
 
 /// How long one waits for its turn: as long as a token lives.
 const TURN_MS: u64 = 120_000;
 
-/// The nonce's read, and a replacement's fee quote.
+/// The nonce's read and a page's last look, together; and a replacement's fee
+/// quote.
 const READ_MS: u64 = 30_000;
 
 /// A broadcast's deadline, its reconciliation included.
@@ -116,8 +125,18 @@ enum Step {
         until: u64,
         work: Work,
     },
-    /// It has the turn, and the account's count is being read.
-    Count { account: Account, start: Start },
+    /// It has the turn, and the account's count is being read, since then.
+    Count {
+        account: Account,
+        start: Start,
+        since: Instant,
+    },
+    /// A page's: the account's count is this, and the page is being looked at.
+    Look {
+        account: Account,
+        start: Start,
+        pending: u64,
+    },
     /// Today's fees are being read, for a replacement of what pays these.
     Fees(Fees),
     /// Handed over: its broadcast is out.
@@ -144,7 +163,7 @@ enum Work {
 impl Work {
     fn token(&self) -> Option<&str> {
         match self {
-            Work::Start(start) => Some(&start.token),
+            Work::Start(start) => start.token(),
             Work::Replace { token, .. } => Some(token),
             Work::Again { .. } | Work::Discard { .. } => None,
         }
@@ -152,13 +171,41 @@ impl Work {
 }
 
 /// A new payment, as it was approved: everything but its nonce.
-struct Start {
+pub struct Start {
     index: u32,
     expect: Value,
     /// `sign.transaction`'s `tx`, without a nonce.
     tx: Map<String, Value>,
-    token: Zeroizing<String>,
+    yes: Yes,
     asset: Option<Asset>,
+}
+
+/// What lets a new payment be signed.
+enum Yes {
+    /// The wallet's own: its `wallet-send` token.
+    Wallet(Zeroizing<String>),
+    /// A page's: the user's yes, good until then by the vault's clock.
+    Page { approved: Approved, until: u64 },
+    /// A page's, which its site's rule answers.
+    Rule,
+}
+
+/// A yes to a page's payment: its token is made and spent as it is signed, as
+/// a page's signature's is.
+struct Approved {
+    /// The prompt it was given on.
+    handle: String,
+    /// What a `dapp-send` token binds.
+    payload: String,
+}
+
+impl Start {
+    fn token(&self) -> Option<&str> {
+        match &self.yes {
+            Yes::Wallet(token) => Some(token),
+            Yes::Page { .. } | Yes::Rule => None,
+        }
+    }
 }
 
 /// A payment handed over, whose broadcast is out.
@@ -171,12 +218,36 @@ pub struct Sent {
     /// It has gone out before, or an earlier version of it has, so the
     /// history may have its row.
     earlier: bool,
+    /// The site whose rule answered it.
+    ruled: Option<String>,
 }
 
 /// What [`Hold::hand_over`] gives: what goes to the broadcaster.
 struct Handed {
     sent: Sent,
     raw: String,
+}
+
+/// Why a payment isn't sent.
+struct Refusal {
+    /// What the app is told.
+    error: Box<ErrorBody>,
+    /// What a page hears, in the reference's words.
+    text: String,
+}
+
+impl From<ErrorBody> for Refusal {
+    fn from(error: ErrorBody) -> Self {
+        let text = if error.code == ErrorCode::NotAuthorized {
+            format!("Signing was not confirmed: {}", error.message)
+        } else {
+            failure::page_text(&error.message, false)
+        };
+        Refusal {
+            error: Box::new(error),
+            text,
+        }
+    }
 }
 
 impl Sends {
@@ -297,6 +368,23 @@ impl Sends {
             }
             _ => return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method")),
         };
+        let until = hold.clocks.vault_ms.saturating_add(TURN_MS);
+        self.enter(id, context, account, until, work, hold, outs)
+            .map_err(|refusal| *refusal.error)
+    }
+
+    /// Puts `work` behind the others of its account.
+    #[allow(clippy::too_many_arguments)]
+    fn enter(
+        &mut self,
+        id: u64,
+        context: &Context,
+        account: Account,
+        until: u64,
+        work: Work,
+        hold: &mut Hold<'_>,
+        outs: &mut Vec<Out>,
+    ) -> Result<(), Refusal> {
         self.room()?;
         let behind = self.turns.get(&account).map_or(0, VecDeque::len);
         if behind > MAX_WAITING {
@@ -308,7 +396,7 @@ impl Sends {
                 context: context.clone(),
                 step: Step::Turn {
                     account: account.clone(),
-                    until: hold.clocks.vault_ms.saturating_add(TURN_MS),
+                    until,
                     work,
                 },
             },
@@ -316,6 +404,78 @@ impl Sends {
         self.turns.entry(account.clone()).or_default().push_back(id);
         self.run(&account, hold, outs);
         Ok(())
+    }
+
+    /// What a page's request says of its payment.
+    pub fn page(&mut self, message: FromPage, vault: &mut Vault) -> Vec<Out> {
+        let mut outs = Vec::new();
+        let mut hold = vault.sends();
+        match message {
+            FromPage::Pay(page) => {
+                let Page {
+                    id,
+                    context,
+                    account,
+                    until,
+                    start,
+                } = *page;
+                let work = Work::Start(start);
+                if let Err(refusal) =
+                    self.enter(id, &context, account, until, work, &mut hold, &mut outs)
+                {
+                    outs.push(answer(id, &context, Err(refusal)));
+                }
+            }
+            FromPage::Sign(id) => match self.open.remove(&id) {
+                Some(Open {
+                    context,
+                    step:
+                        Step::Look {
+                            account,
+                            start,
+                            pending,
+                        },
+                }) => self.pays(
+                    id,
+                    context,
+                    &account,
+                    &start,
+                    Ok(pending),
+                    &mut hold,
+                    &mut outs,
+                ),
+                _ => outs.push(refuse(id, &crate::vault::internal())),
+            },
+            FromPage::Ended(id) => {
+                if let Some(open) = self.open.remove(&id) {
+                    self.over(id, &open.step, &mut hold, &mut outs);
+                }
+            }
+        }
+        vault.after_send(&mut outs);
+        outs
+    }
+
+    /// The one step of request `id`'s new payment, with the account's count,
+    /// and then the account's next.
+    #[allow(clippy::too_many_arguments)]
+    fn pays(
+        &mut self,
+        id: u64,
+        context: Context,
+        account: &Account,
+        start: &Start,
+        pending: Result<u64, Refusal>,
+        hold: &mut Hold<'_>,
+        outs: &mut Vec<Out>,
+    ) {
+        let done = pending.and_then(|pending| hold.pay(&context, account, start, pending));
+        if let Some(token) = start.token() {
+            hold.approvals.burn(token);
+        }
+        self.leave(account, id);
+        self.acted(id, context, done.map(Some), outs);
+        self.run(account, hold, outs);
     }
 
     fn room(&self) -> Result<(), ErrorBody> {
@@ -352,8 +512,11 @@ impl Sends {
                 let params = json!([account.1, "pending"]).to_string();
                 let method = "eth_getTransactionCount";
                 outs.push(self.read(id, account.0, method, params, READ_MS));
-                let account = account.clone();
-                let step = Step::Count { account, start };
+                let step = Step::Count {
+                    account: account.clone(),
+                    start,
+                    since: Instant::now(),
+                };
                 self.open.insert(id, Open { context, step });
                 return;
             }
@@ -373,7 +536,7 @@ impl Sends {
         context: &Context,
         work: &Work,
         hold: &mut Hold<'_>,
-    ) -> Result<Option<Handed>, ErrorBody> {
+    ) -> Result<Option<Handed>, Refusal> {
         let broadcasting = self.broadcasting();
         match work {
             Work::Again { intent, hash } => {
@@ -390,9 +553,10 @@ impl Sends {
             }
             Work::Discard { intent } => {
                 hold.offered(intent, &broadcasting, |may| may.discard)?;
-                hold.discard(intent).map(|()| None)
+                hold.discard(intent)?;
+                Ok(None)
             }
-            Work::Start(_) => Err(crate::vault::internal()),
+            Work::Start(_) => Err(crate::vault::internal().into()),
         }
     }
 
@@ -401,7 +565,7 @@ impl Sends {
         &mut self,
         id: u64,
         context: Context,
-        done: Result<Option<Handed>, ErrorBody>,
+        done: Result<Option<Handed>, Refusal>,
         outs: &mut Vec<Out>,
     ) {
         match done {
@@ -412,8 +576,8 @@ impl Sends {
                 let step = Step::Broadcast(sent);
                 self.open.insert(id, Open { context, step });
             }
-            Ok(None) => outs.push(reply(id, &json!({}))),
-            Err(error) => outs.push(refuse(id, &error)),
+            Ok(None) => outs.push(answer(id, &context, Ok(json!({})))),
+            Err(refusal) => outs.push(answer(id, &context, Err(refusal))),
         }
     }
 
@@ -467,52 +631,86 @@ impl Sends {
             return Vec::new();
         };
         let mut outs = Vec::new();
+        let mut used = None;
         let mut hold = vault.sends();
         match step {
-            Step::Count { account, start } => {
-                let done = hold.pay(&context, &account, &start, payload).map(Some);
-                hold.approvals.burn(&start.token);
-                self.leave(&account, id);
-                self.acted(id, context, done, &mut outs);
-                self.run(&account, &mut hold, &mut outs);
-            }
+            Step::Count {
+                account,
+                start,
+                since,
+            } => match counted(account.0, payload) {
+                Ok(pending) if context.page.is_some() => {
+                    let spent = u64::try_from(since.elapsed().as_millis()).unwrap_or(READ_MS);
+                    let left_ms = crate::testhooks::send_look_ms(READ_MS).saturating_sub(spent);
+                    outs.push(Out::Page(ToPage::Look { id, left_ms }));
+                    let step = Step::Look {
+                        account,
+                        start,
+                        pending,
+                    };
+                    self.open.insert(id, Open { context, step });
+                }
+                count => self.pays(id, context, &account, &start, count, &mut hold, &mut outs),
+            },
             Step::Fees(old) => {
                 let today = held::quoted(payload);
                 outs.push(match fees::offer(&old, today.as_ref()) {
                     Some(offer) => reply(id, &json!({ "fees": held::fees_json(&offer) })),
-                    None => refuse(id, &unsent(Reason::Fees)),
+                    None => refuse(id, &unsent(Reason::Fees).error),
                 });
             }
-            Step::Broadcast(sent) => outs.push(hold.ended(id, &sent, payload)),
-            step @ Step::Turn { .. } => {
+            Step::Broadcast(sent) => {
+                let ended = hold.ended(&sent, payload);
+                // A rule's payment marks the site's last use, once it may be
+                // out.
+                used = sent.ruled.filter(|_| ended.is_ok());
+                outs.push(answer(id, &context, ended));
+            }
+            step @ (Step::Turn { .. } | Step::Look { .. }) => {
                 self.open.insert(id, Open { context, step });
             }
         }
         vault.after_send(&mut outs);
+        if let Some(site) = used {
+            outs.extend(vault.eip1193_touch(&site, None));
+        }
         outs
     }
 
     /// A cancel of request `id`: it ends if nothing of it is signed yet, and
-    /// goes on otherwise.
+    /// goes on otherwise. A page's is its own request's to end.
     pub fn cancel(&mut self, id: u64, vault: &mut Vault) -> Vec<Out> {
-        let error = ErrorBody::new(ErrorCode::Cancelled, "Cancelled");
-        match self.open.get(&id).map(|open| &open.step) {
-            None | Some(Step::Broadcast(_)) => Vec::new(),
-            Some(_) => self.end(id, &error, vault),
+        match self.open.get(&id) {
+            Some(open) if open.context.page.is_none() => match open.step {
+                Step::Broadcast(_) => Vec::new(),
+                _ => {
+                    let error = ErrorBody::new(ErrorCode::Cancelled, "Cancelled");
+                    self.end(id, error.into(), vault)
+                }
+            },
+            _ => Vec::new(),
         }
     }
 
-    /// Ends request `id`, of which nothing is signed, with `error`.
-    fn end(&mut self, id: u64, error: &ErrorBody, vault: &mut Vault) -> Vec<Out> {
-        let mut outs = Vec::new();
+    /// Ends request `id`, of which nothing is signed, with `refusal`.
+    fn end(&mut self, id: u64, refusal: Refusal, vault: &mut Vault) -> Vec<Out> {
         let Some(open) = self.open.remove(&id) else {
-            return outs;
+            return Vec::new();
         };
-        let mut hold = vault.sends();
-        outs.push(refuse(id, error));
-        let (token, account) = match &open.step {
+        let mut outs = vec![answer(id, &open.context, Err(refusal))];
+        self.over(id, &open.step, &mut vault.sends(), &mut outs);
+        vault.after_send(&mut outs);
+        outs
+    }
+
+    /// Request `id` ended at `step`, with nothing of it signed: its token is
+    /// burnt, and its turn passed on.
+    fn over(&mut self, id: u64, step: &Step, hold: &mut Hold<'_>, outs: &mut Vec<Out>) {
+        let (token, account) = match step {
             Step::Turn { account, work, .. } => (work.token(), Some(account)),
-            Step::Count { account, start } => (Some(start.token.as_str()), Some(account)),
+            Step::Count { account, start, .. } | Step::Look { account, start, .. } => {
+                (start.token(), Some(account))
+            }
             Step::Fees(_) | Step::Broadcast(_) => (None, None),
         };
         if let Some(token) = token {
@@ -520,10 +718,8 @@ impl Sends {
         }
         if let Some(account) = account {
             self.leave(account, id);
-            self.run(account, &mut hold, &mut outs);
+            self.run(account, hold, outs);
         }
-        vault.after_send(&mut outs);
-        outs
     }
 
     /// When the first of those that wait for a turn has waited long enough.
@@ -547,7 +743,7 @@ impl Sends {
             .collect();
         let mut outs = Vec::new();
         for id in due {
-            outs.extend(self.end(id, &waiting(), vault));
+            outs.extend(self.end(id, waiting(), vault));
         }
         outs
     }
@@ -588,7 +784,7 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         index,
         expect: fields["expect"].clone(),
         tx: tx.clone(),
-        token: Zeroizing::new(text(fields, "token")?.to_owned()),
+        yes: Yes::Wallet(Zeroizing::new(text(fields, "token")?.to_owned())),
         asset: fields.get("asset").map(asset).transpose()?,
     };
     hold.unlocked()?;
@@ -622,12 +818,42 @@ fn at_nonce(tx: &Map<String, Value>, nonce: u64) -> Value {
 struct Signed {
     raw: String,
     hash: String,
+    /// What became of a ticked "Always allow".
+    #[serde(default)]
+    rule: Value,
+}
+
+/// The account's `pending` count, from its read's whole response.
+fn counted(chain_id: u64, payload: &[u8]) -> Result<u64, Refusal> {
+    let answer = crate::eip1193::read_outcome(payload, true);
+    let count = answer.as_ref().ok().and_then(JsValue::as_str);
+    if let Some(count) = count.and_then(nonce::pending_count) {
+        return Ok(count);
+    }
+    crate::log::warn(
+        "an account's count couldn't be read, so its payment isn't sent",
+        json!({ "chain_id": chain_id }),
+    );
+    let mut refusal = unsent(Reason::Provider);
+    refusal.text = match answer {
+        // The node's answer, though it is no count.
+        Ok(_) => failure::page_text("", true),
+        Err(_) => heard(payload),
+    };
+    Err(refusal)
+}
+
+/// What a page hears of a chain call that failed with `payload`, its whole
+/// response.
+fn heard(payload: &[u8]) -> String {
+    let message = crate::eip1193::read_outcome(payload, true).err();
+    failure::page_text(&message.unwrap_or_default(), false)
 }
 
 impl Hold<'_> {
     /// `not_moved` until the hello hands the app's journal and its history to
     /// the core: neither is ever written by two.
-    fn moved(&mut self) -> Result<(), ErrorBody> {
+    pub fn moved(&mut self) -> Result<(), ErrorBody> {
         self.intents.own_state(self.clocks.wall_ms)?;
         self.payments.moved()
     }
@@ -641,33 +867,21 @@ impl Hold<'_> {
     }
 
     /// A new payment's one step (design 0022, "One send, step by step", 5):
-    /// its nonce from `payload`, the count's answer; signed, written down and
+    /// its nonce, from the account's count `pending`; signed, written down and
     /// handed over.
     fn pay(
         &mut self,
         context: &Context,
         account: &Account,
         start: &Start,
-        payload: &[u8],
-    ) -> Result<Handed, ErrorBody> {
+        pending: u64,
+    ) -> Result<Handed, Refusal> {
         let (chain_id, sender) = account;
-        let answer = crate::eip1193::read_outcome(payload, true).ok();
-        let pending = answer
-            .as_ref()
-            .and_then(JsValue::as_str)
-            .and_then(nonce::pending_count)
-            .ok_or_else(|| {
-                crate::log::warn(
-                    "an account's count couldn't be read, so its payment isn't sent",
-                    json!({ "chain_id": chain_id }),
-                );
-                unsent(Reason::Provider)
-            })?;
         let (intents, _) = self.intents.own_state(self.clocks.wall_ms)?;
         let held = intents.held_nonces(*chain_id as f64, sender);
         let nonce = nonce::next(pending, held.into_iter().map(|nonce| nonce as u64))
             .ok_or_else(|| unsent(Reason::Nonce))?;
-        let authorization = json!({ "token": *start.token, "kind": "wallet-send" });
+        let authorization = self.authorization(context, start)?;
         let signed = self.sign(
             context,
             start.index,
@@ -675,6 +889,22 @@ impl Hold<'_> {
             &authorization,
             &start.expect,
         )?;
+        if signed.rule["added"] == false {
+            let reason = &signed.rule["reason"];
+            crate::log::warn(
+                "\"Always allow\" couldn't be saved",
+                json!({ "reason": reason }),
+            );
+        }
+        let site = context.page.as_ref().map(|page| page.origin.as_str());
+        let mut from = vec![
+            (
+                "kind",
+                JsValue::string(site.map_or("wallet-send", |_| "dapp-send")),
+            ),
+            ("walletIndex", JsValue::Number(f64::from(start.index))),
+        ];
+        from.extend(site.map(|site| ("origin", JsValue::string(site))));
         let args = object_of(vec![
             ("chainId", JsValue::Number(*chain_id as f64)),
             ("sender", JsValue::string(sender.as_str())),
@@ -682,16 +912,43 @@ impl Hold<'_> {
             ("hash", JsValue::string(signed.hash)),
             ("raw", JsValue::string(signed.raw)),
             ("via", JsValue::string("original")),
-            (
-                "context",
-                object_of(vec![
-                    ("kind", JsValue::string("wallet-send")),
-                    ("walletIndex", JsValue::Number(f64::from(start.index))),
-                ]),
-            ),
+            ("context", object_of(from)),
         ]);
         let intent = self.commit(args, None)?;
-        self.hand_over(&intent, None, start.asset.clone())
+        let mut handed = self.hand_over(&intent, None, start.asset.clone())?;
+        if let (Yes::Rule, Some(site)) = (&start.yes, site) {
+            handed.sent.ruled = Some(site.to_owned());
+        }
+        Ok(handed)
+    }
+
+    /// `sign.transaction`'s `authorization` for `start`.
+    fn authorization(&mut self, context: &Context, start: &Start) -> Result<Value, Refusal> {
+        let (approved, until) = match &start.yes {
+            Yes::Wallet(token) => return Ok(json!({ "token": **token, "kind": "wallet-send" })),
+            // Its turn is the payment's own.
+            Yes::Rule => return Ok(json!({ "standing": { "paused": false } })),
+            Yes::Page { approved, until } => (approved, *until),
+        };
+        // The phone may have slept since the yes.
+        if until <= self.clocks.vault_ms {
+            let error = ErrorBody::new(ErrorCode::NotAuthorized, "confirmation expired");
+            return Err(error.into());
+        }
+        let page = context.page.as_ref().ok_or_else(crate::vault::internal)?;
+        let payload =
+            fc_evm::parse_json(&approved.payload).map_err(|_| crate::vault::internal())?;
+        let signer = crate::accounts::Expect::parse(&start.expect)?.address;
+        let token = self.approvals.page_token(
+            page,
+            &approved.handle,
+            fc_approval::Kind::DappSend,
+            start.index,
+            &payload,
+            Some(signer),
+            self.clocks,
+        )?;
+        Ok(json!({ "token": *token, "kind": "dapp-send", "handle": approved.handle }))
     }
 
     /// The same payment at the same nonce, with higher fees: signed under the
@@ -702,7 +959,7 @@ impl Hold<'_> {
         intent: &str,
         fees: &Fees,
         token: &str,
-    ) -> Result<Handed, ErrorBody> {
+    ) -> Result<Handed, Refusal> {
         let record = self.record(intent)?;
         let payment = record.payment()?;
         if fees::check(&payment.fees, fees).is_err() {
@@ -755,18 +1012,23 @@ impl Hold<'_> {
 
     /// Writes a signed payment down. Its id, or why it isn't sent: `intent`
     /// is the held one it belongs to, if there is one.
-    fn commit(&mut self, args: JsValue, intent: Option<&str>) -> Result<String, ErrorBody> {
-        self.intents
+    fn commit(&mut self, args: JsValue, intent: Option<&str>) -> Result<String, Refusal> {
+        let committed = self
+            .intents
             .own_write("intents.commit", args, self.clocks.wall_ms)
-            .map_err(|error| match intent {
-                Some(intent) => self.held_unsent(unwritten(&error), intent),
-                None => unsent(unwritten(&error)),
-            })?
+            .map_err(|error| {
+                let reason = unwritten(&error);
+                let refusal = match intent {
+                    Some(intent) => self.held_unsent(reason, intent),
+                    None => unsent(reason),
+                };
+                refusal.saying(&error)
+            })?;
+        let intent = committed
             .get("intent")
-            .and_then(|view| view.get("intentId"))
-            .and_then(JsValue::as_str)
-            .map(str::to_owned)
-            .ok_or_else(crate::vault::internal)
+            .and_then(|view| view.get("intentId"));
+        let intent = intent.and_then(JsValue::as_str).map(str::to_owned);
+        Ok(intent.ok_or_else(crate::vault::internal)?)
     }
 
     /// Writes down that a held payment goes out, by its latest transaction or
@@ -776,14 +1038,14 @@ impl Hold<'_> {
         intent: &str,
         hash: Option<&str>,
         asset: Option<Asset>,
-    ) -> Result<Handed, ErrorBody> {
+    ) -> Result<Handed, Refusal> {
         let record = self.record(intent)?;
         let mut args = vec![("intentId", JsValue::string(intent))];
         args.extend(hash.map(|hash| ("hash", JsValue::string(hash))));
         let answer = self
             .intents
             .own_write("intents.handoff", object_of(args), self.clocks.wall_ms)
-            .map_err(|error| self.held_unsent(unwritten(&error), intent))?;
+            .map_err(|error| self.held_unsent(unwritten(&error), intent).saying(&error))?;
         let member = |name| {
             answer
                 .get("handoff")
@@ -801,6 +1063,7 @@ impl Hold<'_> {
                 hash,
                 asset,
                 earlier,
+                ruled: None,
             },
             raw,
         })
@@ -808,13 +1071,13 @@ impl Hold<'_> {
 
     /// `send_failed` for the held payment `intent`, which wasn't handed over
     /// now.
-    fn held_unsent(&mut self, reason: Reason, intent: &str) -> ErrorBody {
+    fn held_unsent(&mut self, reason: Reason, intent: &str) -> Refusal {
         self.failed("not_sent", reason, intent, 0)
     }
 
     /// `send_failed` for the held payment `intent`: `tried` of its handoffs
     /// ended so now, and one before them may be out all the same.
-    fn failed(&mut self, outcome: &str, reason: Reason, intent: &str, tried: usize) -> ErrorBody {
+    fn failed(&mut self, outcome: &str, reason: Reason, intent: &str, tried: usize) -> Refusal {
         let earlier_out = self
             .intents
             .own_state(self.clocks.wall_ms)
@@ -834,9 +1097,9 @@ impl Hold<'_> {
     }
 
     /// A broadcast ended with `payload`, its whole response: the outcome goes
-    /// to the journal, the payment to the history, and the request is
+    /// to the journal, and the payment to the history. What the request is
     /// answered.
-    fn ended(&mut self, id: u64, sent: &Sent, payload: &[u8]) -> Out {
+    fn ended(&mut self, sent: &Sent, payload: &[u8]) -> Result<Value, Refusal> {
         let Broadcast {
             outcome,
             source,
@@ -868,16 +1131,15 @@ impl Hold<'_> {
             json!({ "chain_id": sent.record.chain_id, "outcome": outcome, "source": source, "class": class }),
         );
         if matches!(outcome, "rejected" | "not_sent") {
-            return refuse(id, &self.failed(outcome, reason, intent, 1));
+            let mut refusal = self.failed(outcome, reason, intent, 1);
+            refusal.text = heard(payload);
+            return Err(refusal);
         }
         let payment = self.write_history(sent, outcome);
-        reply(
-            id,
-            &json!({
-                "outcome": outcome, "hash": sent.hash, "nonce": sent.record.nonce,
-                "intent_id": intent, "payment_id": payment,
-            }),
-        )
+        Ok(json!({
+            "outcome": outcome, "hash": sent.hash, "nonce": sent.record.nonce,
+            "intent_id": intent, "payment_id": payment,
+        }))
     }
 }
 
@@ -949,12 +1211,26 @@ fn broadcast(payload: &[u8], hash: &str) -> Broadcast {
 
 /// `send_failed` (design 0022, Answers) for a payment that ended before it was
 /// written down: nothing is held.
-fn unsent(reason: Reason) -> ErrorBody {
+fn unsent(reason: Reason) -> Refusal {
     send_failed(json!({ "outcome": "not_sent", "reason": reason.as_str() }))
 }
 
-fn send_failed(data: Value) -> ErrorBody {
-    ErrorBody::new(ErrorCode::SendFailed, "The payment wasn't sent").with_data(data)
+fn send_failed(data: Value) -> Refusal {
+    Refusal {
+        error: Box::new(
+            ErrorBody::new(ErrorCode::SendFailed, "The payment wasn't sent").with_data(data),
+        ),
+        text: "Transaction failed".to_owned(),
+    }
+}
+
+impl Refusal {
+    /// The same, a page hearing what the journal said: its refusals are the
+    /// reference's, and reach a page as they are.
+    fn saying(mut self, error: &ErrorBody) -> Self {
+        self.text.clone_from(&error.message);
+        self
+    }
 }
 
 /// Why the journal didn't take a line, so that nothing goes out.
@@ -980,11 +1256,14 @@ fn unwritten(error: &ErrorBody) -> Reason {
     }
 }
 
-fn waiting() -> ErrorBody {
-    ErrorBody::new(
-        ErrorCode::SendWaiting,
-        "Another payment of this account is being sent",
-    )
+fn waiting() -> Refusal {
+    Refusal {
+        error: Box::new(ErrorBody::new(
+            ErrorCode::SendWaiting,
+            "Another payment of this account is being sent",
+        )),
+        text: "Another transaction from this account is waiting for approval.".to_owned(),
+    }
 }
 
 /// A held payment's method that `may` doesn't name now.
@@ -1019,6 +1298,22 @@ fn object_of(members: Vec<(&str, JsValue)>) -> JsValue {
             .map(|(name, value)| (name.into(), value))
             .collect(),
     )
+}
+
+/// The end of request `id`: a page's goes through its own request, and is a
+/// hash or the reference's words.
+fn answer(id: u64, context: &Context, result: Result<Value, Refusal>) -> Out {
+    if context.page.is_none() {
+        return match result {
+            Ok(result) => reply(id, &result),
+            Err(refusal) => refuse(id, &refusal.error),
+        };
+    }
+    let answer = match result {
+        Ok(result) => Answer::sent(result["hash"].as_str().unwrap_or_default()),
+        Err(refusal) => Answer::unsent(&refusal.text),
+    };
+    Out::Page(ToPage::Answer { id, answer })
 }
 
 fn reply(id: u64, result: &Value) -> Out {

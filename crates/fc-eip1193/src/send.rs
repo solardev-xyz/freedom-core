@@ -54,6 +54,11 @@
 //!   `sign.transaction` with no other field changed, record it and
 //!   broadcast it. "Always allow" rides in the token: `sign.transaction`
 //!   writes Q9's limited rule once it has signed (`token-remember`).
+//! - **In an app** (design 0022, "Pages") the core sends the payment itself,
+//!   and the answer is its hash. The site's pause is the core's own
+//!   ([`Send::replace_paused`]), and once the payment's turn has come, the
+//!   page is looked at one last time ([`Prepared::looked`]; for a rule's,
+//!   [`Rule::rechecked`]).
 //! - **No "Always allow" in Agent custody** (APR-7): while
 //!   `PageContext.agent` isn't `false` (a missing one counting as custody),
 //!   the view shows `alwaysAllow: false` and the choices offer it unticked
@@ -101,6 +106,8 @@ const INTERNAL_ERROR_CODE: i64 = -32603;
 const NOT_CONNECTED: (i64, &str) = (4100, "Not connected. Call eth_requestAccounts first.");
 const USER_REJECTED: (i64, &str) = (4001, "User rejected the request");
 const BUSY: (i64, &str) = (-32002, "Another wallet request is already pending");
+/// Custody ended after an approve in a tab the Agent holds (A7-6).
+const CUSTODY_LOST: &str = "Signing was not confirmed: the Agent no longer holds this tab";
 const SAFE_OFF_GNOSIS: &str = "This multi-owner account can only transact on Gnosis Chain \u{2014} switch the app to Gnosis first.";
 const INVALID_INDEX: &str = "Invalid wallet index";
 /// v1 Safes live on Gnosis.
@@ -235,6 +242,8 @@ pub struct Prepared {
     remember: bool,
     /// The account's address as the prompt showed it.
     shown: Shown,
+    /// Asked in a tab the Agent holds.
+    custody: bool,
 }
 
 /// `quantityOf`: a quantity as decimal text, `None` when absent; `Err` for
@@ -338,6 +347,12 @@ impl Send {
     /// for [`Send::prepare`] to read (G20b; [`World::replace_wallets`]).
     pub fn replace_wallets(&mut self, wallets: Vec<JsValue>, active: Option<JsValue>) {
         self.world.replace_wallets(wallets, active);
+    }
+
+    /// Puts D12's pause as the core knows it in place of main's
+    /// ([`World::replace_paused`]).
+    pub fn replace_paused(&mut self, paused: bool) {
+        self.world.replace_paused(paused);
     }
 
     /// The transaction's form alone (`txOf`): the reference checks it
@@ -896,6 +911,7 @@ impl Judge {
             handle: self.handle,
             remember,
             shown: self.prepare.shown(),
+            custody: self.prepare.custody,
         })
     }
 }
@@ -1231,6 +1247,25 @@ impl Prepared {
     /// Whether the token carries "Always allow".
     pub fn remember(&self) -> bool {
         self.remember
+    }
+
+    /// The last look before the payment is signed, in an app (design 0022,
+    /// "One send, step by step"), in the reference's order (`stillHeld`): the
+    /// key's grant, as `grant` gives it now, still exposes the account; the
+    /// document is there and holds its key; and the Agent holds the tab, if it
+    /// did when the payment was asked for. The refusal, if there is one.
+    pub fn looked(&self, recheck: &Recheck, grant: Option<&JsValue>) -> Option<Answer> {
+        let account = JsValue::Number(f64::from(self.account));
+        let exposed = grant.is_some_and(|grant| {
+            strictly_equal(grant.get("walletIndex").unwrap_or(&UNDEFINED), &account)
+        });
+        if !exposed {
+            return Some(Answer::error(NOT_CONNECTED.0, NOT_CONNECTED.1));
+        }
+        if !recheck.live {
+            return Some(Answer::error(NO_ADDRESS.0, NO_ADDRESS.1));
+        }
+        (self.custody && !recheck.agent).then(|| Answer::error(INTERNAL_ERROR_CODE, CUSTODY_LOST))
     }
 
     /// The `dapp-send` token's payload: `{ tx, remember }`.
@@ -1735,19 +1770,88 @@ mod tests {
         );
     }
 
+    fn prepared(account: u32, custody: bool) -> Prepared {
+        Prepared {
+            account,
+            handle: "ab".repeat(32),
+            tx: r#"{"type":2,"chain_id":"100","to":"0x5555555555555555555555555555555555555555","value":"0","data":"0x","gas_limit":"25200","max_fee_per_gas":"30000000000","max_priority_fee_per_gas":"2000000000"}"#.to_owned(),
+            remember: false,
+            shown: Shown::None,
+            custody,
+        }
+    }
+
+    /// The last look's refusals, the grant's before the document's before
+    /// custody's; a payment asked for in the user's own tab isn't refused for
+    /// one the Agent has taken since, as the user has seen it.
+    #[test]
+    fn a_page_is_looked_at_before_its_payment_is_signed() {
+        let grant = |index: &str| fc_json::parse(&format!(r#"{{"walletIndex":{index}}}"#)).unwrap();
+        let look = |live, agent| Recheck { live, agent };
+        let refused = |answer: Option<Answer>| answer.map(|answer| answer.as_str().to_owned());
+        let error = |(code, text): (i64, &str)| Some(Answer::error(code, text).as_str().to_owned());
+        let mine = prepared(1, false);
+        for agent in [false, true] {
+            assert_eq!(mine.looked(&look(true, agent), Some(&grant("1"))), None);
+        }
+        for held in [
+            None,
+            Some(grant("0")),
+            Some(grant("\"1\"")),
+            Some(grant("null")),
+        ] {
+            assert_eq!(
+                refused(mine.looked(&look(false, false), held.as_ref())),
+                error(NOT_CONNECTED)
+            );
+        }
+        assert_eq!(
+            refused(mine.looked(&look(false, false), Some(&grant("1")))),
+            error(NO_ADDRESS)
+        );
+        let agents = prepared(1, true);
+        assert_eq!(agents.looked(&look(true, true), Some(&grant("1"))), None);
+        assert_eq!(
+            refused(agents.looked(&look(true, false), Some(&grant("1")))),
+            error((INTERNAL_ERROR_CODE, CUSTODY_LOST))
+        );
+        assert_eq!(
+            refused(agents.looked(&look(false, false), Some(&grant("1")))),
+            error(NO_ADDRESS)
+        );
+    }
+
+    /// The core's own pause takes the place of main's word, either way.
+    #[test]
+    fn the_cores_pause_replaces_mains() {
+        for (word, own) in [
+            (r#""paused":true,"#, false),
+            (r#""paused":false,"#, true),
+            ("", true),
+        ] {
+            let text = format!(
+                r#"{{"method":"eth_sendTransaction","params":[{{"to":"0x5555555555555555555555555555555555555555","data":"0xa9059cbb00"}}],"world":{{"enabled":true,"window_chain":100,{word}"wallets":[{{"index":1,"address":"0x4444444444444444444444444444444444444444","type":"mnemonic"}}],"networks":{{}}}}}}"#
+            );
+            let request = Request::parse(&text).unwrap();
+            let crate::Step::Send(mut send) = crate::start(&request, Some("k"), |_| None) else {
+                panic!("{word}")
+            };
+            send.replace_paused(own);
+            let grant = fc_json::parse(r#"{"walletIndex":1}"#).unwrap();
+            let prepare = send
+                .prepare(Some(false), |_| Some(grant.clone()), |_| true)
+                .unwrap();
+            assert_eq!(prepare.rule_query(Some(false)).unwrap().paused, Some(own));
+        }
+    }
+
     /// A `{ send }` answer's token goes only into the reply's buffer: no
     /// Debug output shows it, the answer's, the prepared send's or the
     /// verdict's. A token that isn't plain hex is refused, never quoted.
     #[test]
     fn a_send_token_is_in_no_debug_output() {
         const MARKER: &str = "feedfacecafebeef0123456789abcdef";
-        let prepared = Prepared {
-            account: 0,
-            handle: "ab".repeat(32),
-            tx: r#"{"type":2,"chain_id":"100","to":"0x5555555555555555555555555555555555555555","value":"0","data":"0x","gas_limit":"25200","max_fee_per_gas":"30000000000","max_priority_fee_per_gas":"2000000000"}"#.to_owned(),
-            remember: false,
-            shown: Shown::None,
-        };
+        let prepared = prepared(0, false);
         let answer = prepared.answer(MARKER).unwrap();
         let judged = Judged::Send(prepared.clone());
         for debug in [

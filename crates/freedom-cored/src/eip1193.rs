@@ -109,8 +109,18 @@
 //!   by main's last recheck. The reference's checks after the site's turn
 //!   (D12), after the signature and before the last use or "Always allow"
 //!   are written are main's, which holds those steps (APB-4c).
+//! - **A payment in an app** (design 0022, "Pages"): the core sends it
+//!   itself, and answers with its hash. Once nothing is left to ask, it waits
+//!   behind the site's others ([`Connects::sites`]), and then goes to
+//!   [`crate::sends`], which gives it the account's turn and its nonce. That
+//!   asks for the last look ([`ToPage::Look`]): main's recheck, the name, and
+//!   main's recheck once more, each as above. The payment is signed in the
+//!   same step of the loop as the answer that lets it ([`FromPage::Sign`]),
+//!   and from then on nothing here ends it. A payment that a rule answers has
+//!   the site's turn from the moment the rule is chosen, and no rule answers
+//!   while another has it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
@@ -130,8 +140,9 @@ use zeroize::Zeroizing;
 use crate::requests::{self, Dispatch, Owner, Requests, Start};
 use crate::safe::evidence::{Evidence, Progress, SAFE_TAG, Tags};
 use crate::safe::methods::page::PageSafe;
+use crate::sends::{self, FromPage, Payment, ToPage};
 use crate::transport::{self, Allowance};
-use crate::vault::{Out, Vault};
+use crate::vault::{Out, SUSPEND_CHECK, Vault};
 
 /// The most `approval.request`s open at main at once (*inferred*): room
 /// is left for the naming, chain and dweb threads' requests.
@@ -145,6 +156,10 @@ pub const SEND_TAG: u64 = 1 << 63;
 /// The fee evidence's own deadline (`fee-check.js`'s
 /// `EVIDENCE_DEADLINE_MS`), within what is left of the request's time.
 const EVIDENCE_DEADLINE_MS: u64 = 15_000;
+
+/// What a page hears when its site's turn didn't come (`turnBusyError`).
+const SITE_BUSY: &str =
+    "Another payment for this site is waiting for approval. Try again once it is done.";
 
 /// The page's answer when its time ran out outside its prompt.
 const DEADLINE: &str = r#"{"error":{"code":-32603,"message":"The request's deadline passed"}}"#;
@@ -230,6 +245,11 @@ pub struct Connects {
     next_tag: u64,
     /// A Safe send's reads' tags under SAFE-3's field (design 0016, C1).
     safe_tags: Tags,
+    /// Whose turn it is to pay for each site, in an app (D12): the first of
+    /// its requests has it, and the others wait.
+    sites: BTreeMap<String, VecDeque<u64>>,
+    /// The page requests whose payment [`crate::sends`] has.
+    paying: BTreeSet<u64>,
 }
 
 /// Which of a send's chain reads a tag names.
@@ -288,6 +308,16 @@ struct SafeReads {
     prepare: send::Prepare,
     safe: PageSafe,
     evidence: Evidence,
+}
+
+/// A page's payment in an app, with nothing left to ask (design 0022).
+struct Paying {
+    payment: Payment,
+    /// What [`crate::sends`] gets once the site's turn has come; `None` from
+    /// then on.
+    page: Option<Box<sends::Page>>,
+    /// What was left of the request's time: the wait isn't the page's.
+    left: u64,
 }
 
 struct Open {
@@ -361,6 +391,11 @@ enum Pending {
     /// A send the site's rule answers, quoted and within the fee check,
     /// waiting on main's recheck (APR-5e-2).
     SendRule(send::Rule),
+    /// A payment in an app, waiting for the site's turn, or for the account's
+    /// and its nonce (design 0022). No request to main is open for it.
+    Pay(Box<Paying>),
+    /// That payment, its turn come, waiting on main's recheck.
+    Look(Box<Paying>),
     /// The page's name being resolved by the core's naming (APR-5f): what
     /// follows once it still serves the document's IPNS key.
     Name(Then),
@@ -385,6 +420,8 @@ enum Last {
     /// A rule's send (APR-5f-2), judged again with that recheck's custody
     /// and the fee check now, then `{ send }` under the rule.
     SendRule(Box<send::Rule>),
+    /// A payment in an app, its turn come (design 0022): signed.
+    Pay(Box<Paying>),
 }
 
 /// What follows one of the reference's name checks once it passes
@@ -448,6 +485,8 @@ enum Then {
     Safe(Box<send::SafeSend>),
     /// A rule's send past main's recheck: main's last recheck ([`Last`]).
     SendRuled(Box<send::Rule>),
+    /// A payment in an app past main's recheck: main's last ([`Last`]).
+    Looked(Box<Paying>),
 }
 
 /// What a prompt asks.
@@ -520,6 +559,8 @@ impl Connects {
             reads: BTreeMap::new(),
             next_tag: 1,
             safe_tags: Tags::default(),
+            sites: BTreeMap::new(),
+            paying: BTreeSet::new(),
         }
     }
 
@@ -645,6 +686,13 @@ impl Connects {
     /// The request asks main `ask`, under a new prompt id: never a
     /// signature's or a send's that shows no address ([`unshown`]).
     fn prompt(&mut self, id: u64, held: Held, ask: Asking, vault: &mut Vault) -> Vec<Out> {
+        // A payment a rule answered until now: the site's others needn't wait
+        // for the user.
+        if matches!(ask, Asking::Send(_))
+            && let Some(turn) = self.sites.get_mut(&held.key)
+        {
+            turn.retain(|other| *other != id);
+        }
         if let Some(answer) = unshown(&ask, vault) {
             return vec![reply(id, &answer)];
         }
@@ -839,6 +887,10 @@ impl Connects {
                 if let Some((wallets, active)) = vault.own_wallets() {
                     send.replace_wallets(wallets, active);
                 }
+                if vault.sends_itself() {
+                    let busy = self.sites.contains_key(&held.key);
+                    send.replace_paused(busy || vault.holds_payment_of(&held.key));
+                }
                 let prepared = send.prepare(
                     held.context.agent,
                     |key| vault.dapp_entry(key),
@@ -853,7 +905,12 @@ impl Connects {
                         });
                         let (shown, prepare_index) = (prepare.shown(), prepare.index());
                         let sending = match chosen.then(|| prepare.clone().ruled()).flatten() {
-                            Some(rule) => Sending::Rule(rule),
+                            Some(rule) => {
+                                if vault.sends_itself() {
+                                    self.sites.insert(held.key.clone(), VecDeque::from([id]));
+                                }
+                                Sending::Rule(rule)
+                            }
                             None => Sending::Prompt(prepare),
                         };
                         // What the prompt would show of the account, before
@@ -869,16 +926,150 @@ impl Connects {
             }
             Then::Sending(sending) => self.sending(id, held, sending, vault),
             Then::Asked(ask) => self.prompt(id, held, Asking::Send(*ask), vault),
-            Then::Confirmed(judge) => {
-                let judged = judge.confirmed(|key| vault.dapp_entry(key));
-                minted(id, &held.context, judged, vault)
-            }
+            Then::Confirmed(judge) => match judge.confirmed(|key| vault.dapp_entry(key)) {
+                send::Judged::Send(prepared) if vault.sends_itself() => {
+                    self.pay(id, held, Payment::Approved(prepared), vault)
+                }
+                judged => minted(id, &held.context, judged, vault),
+            },
             Then::Safe(safe) => {
                 let judged = safe.judged(|key| vault.dapp_entry(key));
                 minted(id, &held.context, judged, vault)
             }
             Then::SendRuled(rule) => self.go(id, held, Pending::Last(Last::SendRule(rule)), vault),
+            Then::Looked(paying) => self.go(id, held, Pending::Last(Last::Pay(paying)), vault),
         }
+    }
+
+    /// Page request `id`'s payment, with nothing left to ask, in an app
+    /// (design 0022): behind the site's others, and then the account's
+    /// ([`crate::sends`]).
+    fn pay(&mut self, id: u64, mut held: Held, payment: Payment, vault: &mut Vault) -> Vec<Out> {
+        let page = match sends::Page::of(id, &held.context, &payment, vault) {
+            Ok(page) => page,
+            Err(answer) => return vec![reply(id, &answer)],
+        };
+        let turn = self.sites.entry(held.key.clone()).or_default();
+        if !turn.contains(&id) {
+            if turn.len() > sends::MAX_WAITING {
+                return vec![reply(id, &Answer::unsent(SITE_BUSY))];
+            }
+            turn.push_back(id);
+        }
+        let now = self.now_ms();
+        let left = held.budget.left(now);
+        held.budget.prompt_opened(now);
+        let paying = Paying {
+            payment,
+            page: Some(Box::new(page)),
+            left,
+        };
+        self.open.insert(
+            id,
+            Open {
+                held,
+                step: Pending::Pay(Box::new(paying)),
+                asked: None,
+            },
+        );
+        self.pump()
+    }
+
+    /// What [`crate::sends`] says of a page's payment it has: its turn has
+    /// come, for the last look, or its answer.
+    pub fn payment(&mut self, message: ToPage) -> Vec<Out> {
+        match message {
+            ToPage::Look { id, left_ms } => {
+                let now = self.now_ms();
+                let Some(mut open) = self.open.remove(&id) else {
+                    return Vec::new();
+                };
+                if let Pending::Pay(paying) = open.step {
+                    open.step = Pending::Look(paying);
+                    open.held.budget = Budget::with_left(now, left_ms);
+                    self.queued.push_back(id);
+                }
+                self.open.insert(id, open);
+                self.pump()
+            }
+            ToPage::Answer { id, answer } => {
+                self.open.remove(&id);
+                self.paying.remove(&id);
+                let mut outs = vec![reply(id, &answer)];
+                outs.extend(self.pump());
+                outs
+            }
+        }
+    }
+
+    /// Main's recheck of a page whose payment's turn has come: refused, asked
+    /// after all, or on to the name and main's last recheck; past that (`last`),
+    /// signed.
+    fn looked(
+        &mut self,
+        id: u64,
+        mut held: Held,
+        paying: Box<Paying>,
+        recheck: &Recheck,
+        last: bool,
+        vault: &mut Vault,
+    ) -> Vec<Out> {
+        let refused = match &paying.payment {
+            Payment::Approved(prepared) => {
+                let grant = vault.dapp_entry(&held.key);
+                prepared.looked(recheck, grant.as_ref())
+            }
+            Payment::Ruled(rule) => match send_rechecked((**rule).clone(), recheck, vault) {
+                send::RuleRechecked::Answer(answer) => Some(answer),
+                send::RuleRechecked::Send(_) => None,
+                send::RuleRechecked::Ask(ask) => {
+                    held.budget = Budget::with_left(self.now_ms(), paying.left);
+                    self.paying.remove(&id);
+                    let mut outs = vec![Out::Payment(FromPage::Ended(id))];
+                    outs.extend(self.prompt(id, held, Asking::Send(*ask), vault));
+                    return outs;
+                }
+            },
+        };
+        if let Some(answer) = refused {
+            return vec![reply(id, &answer)];
+        }
+        if !last && held.binding.is_some() {
+            return self.go(id, held, Pending::Name(Then::Looked(paying)), vault);
+        }
+        self.paying.remove(&id);
+        vec![Out::Payment(FromPage::Sign(id))]
+    }
+
+    /// Passes each site's turn on, and says which payments have ended here.
+    fn turns(&mut self) -> Vec<Out> {
+        let mut outs = Vec::new();
+        let open = &self.open;
+        self.paying.retain(|id| {
+            let there = open.contains_key(id);
+            if !there {
+                outs.push(Out::Payment(FromPage::Ended(*id)));
+            }
+            there
+        });
+        let mut first = Vec::new();
+        self.sites.retain(|_, turn| {
+            turn.retain(|id| open.contains_key(id));
+            first.extend(turn.front());
+            !turn.is_empty()
+        });
+        for id in first {
+            if let Some(Open {
+                step: Pending::Pay(paying),
+                ..
+            }) = self.open.get_mut(&id)
+                && let Some(page) = paying.page.take()
+            {
+                self.paying.insert(id);
+                outs.push(Out::Payment(FromPage::Pay(page)));
+            }
+        }
+        outs
     }
 
     /// Main's last recheck of an effect (APR-5f), `recheck.live` already
@@ -913,6 +1104,7 @@ impl Connects {
                 // Past its rate, or its fee needing the user, by now: asked.
                 send::RuleRechecked::Ask(ask) => self.prompt(id, held, Asking::Send(*ask), vault),
             },
+            Last::Pay(paying) => self.looked(id, held, paying, recheck, true, vault),
         }
     }
 
@@ -984,7 +1176,9 @@ impl Connects {
             send: Box::new(send),
             left: names::SEND_FIRST,
         };
-        self.go(id, held, Pending::Name(then), vault)
+        let mut outs = self.go(id, held, Pending::Name(then), vault);
+        outs.extend(self.pump());
+        outs
     }
 
     /// Page request `id`'s send, past its checks (APR-5e-1): the core's
@@ -1292,7 +1486,7 @@ impl Connects {
             outs.extend(self.pump());
             return outs;
         }
-        match (&mut open.step, part) {
+        let mut outs = match (&mut open.step, part) {
             (Pending::Quote(quoting), _) => {
                 match part {
                     Part::Estimate => quoting.estimate = Some(read_outcome(payload, true)),
@@ -1311,7 +1505,9 @@ impl Connects {
             (Pending::Judge(_), Part::Reference) => self.judge_for(id, vault),
             (Pending::Safe(_), Part::Safe) => self.safe_answered(id, tag, payload, past_due, vault),
             _ => Vec::new(),
-        }
+        };
+        outs.extend(self.pump());
+        outs
     }
 
     /// Page request `id`'s send, its reads all answered: its prompt, with
@@ -1351,6 +1547,9 @@ impl Connects {
                     // back to (APR-5f-2).
                     send::Ruled::Ask(ask) => {
                         self.go(id, held, Pending::Name(Then::Asked(ask)), vault)
+                    }
+                    send::Ruled::Recheck(rule) if vault.sends_itself() => {
+                        self.pay(id, held, Payment::Ruled(rule), vault)
                     }
                     send::Ruled::Recheck(rule) => {
                         self.go(id, held, Pending::SendRule(*rule), vault)
@@ -1504,7 +1703,8 @@ impl Connects {
         self.ended.clone()
     }
 
-    /// Sends what waits for room, in order, while there is room.
+    /// Sends what waits for room, in order, while there is room, and passes
+    /// each site's turn on.
     pub fn pump(&mut self) -> Vec<Out> {
         let mut outs = Vec::new();
         let mut kept = VecDeque::new();
@@ -1521,7 +1721,10 @@ impl Connects {
             let (method, params) = match &open.step {
                 // A send's own reads go to the chain thread, never here.
                 Pending::Quote(_) | Pending::Judge(_) | Pending::Safe(_) => continue,
-                Pending::Recheck(_)
+                // Nor a payment's turn.
+                Pending::Pay(_) => continue,
+                Pending::Look(_)
+                | Pending::Recheck(_)
                 | Pending::Switch(_)
                 | Pending::Rule(_)
                 | Pending::SendRule(_)
@@ -1594,6 +1797,7 @@ impl Connects {
             .filter(|asked| matches!(asked, Asked::Ended(_)))
             .count();
         crate::testhooks::eip1193_retained(live, handles, ended);
+        outs.extend(self.turns());
         outs
     }
 
@@ -1642,9 +1846,13 @@ impl Connects {
         };
         let mut outs = match step {
             // No request to main is open for these.
-            Pending::Quote(_) | Pending::Judge(_) | Pending::Safe(_) => {
+            Pending::Quote(_) | Pending::Judge(_) | Pending::Safe(_) | Pending::Pay(_) => {
                 vec![error(id, internal())]
             }
+            Pending::Look(paying) => match text.ok_or(Crossed).and_then(Recheck::parse) {
+                Ok(recheck) => self.looked(id, held, paying, &recheck, false, vault),
+                Err(Crossed) => vec![error(id, crossed())],
+            },
             Pending::Recheck(connected) => match text.ok_or(Crossed).and_then(Recheck::parse) {
                 Ok(recheck) => {
                     let rechecked = connected.answer(recheck.live);
@@ -1894,6 +2102,8 @@ impl Connects {
             | Pending::Select(_)
             | Pending::Rule(_)
             | Pending::SendRule(_)
+            | Pending::Pay(_)
+            | Pending::Look(_)
             | Pending::Quote(_)
             | Pending::Judge(_)
             | Pending::Safe(_)
@@ -1913,32 +2123,57 @@ impl Connects {
     }
 
     /// When the next request's time runs out.
-    pub fn next_wakeup(&self) -> Option<Instant> {
+    pub fn next_wakeup(&self, vault: &Vault) -> Option<Instant> {
         let now = self.now_ms();
-        self.open
+        let running = self
+            .open
             .values()
             .filter(|open| Self::running(open))
-            .map(|open| open.held.budget.left(now))
+            .map(|open| Duration::from_millis(open.held.budget.left(now)));
+        // The vault's clock counts sleep, and the loop's wait may not.
+        let waited = vault.approval_ms();
+        let waiting = self
+            .waiting()
+            .map(|(_, until)| Duration::from_millis(until.saturating_sub(waited)))
+            .map(|left| left.min(SUSPEND_CHECK));
+        running
+            .chain(waiting)
             .min()
-            .map(|left| Instant::now() + Duration::from_millis(left))
+            .map(|left| Instant::now() + left)
+    }
+
+    /// Those that wait for their site's turn, and until when by the vault's
+    /// clock.
+    fn waiting(&self) -> impl Iterator<Item = (u64, u64)> {
+        self.open.iter().filter_map(|(id, open)| match &open.step {
+            Pending::Pay(paying) => paying.page.as_ref().map(|page| (*id, page.until)),
+            _ => None,
+        })
     }
 
     /// Ends each request whose time has run out.
-    pub fn tick(&mut self) -> Vec<Out> {
+    pub fn tick(&mut self, vault: &Vault) -> Vec<Out> {
         let now = self.now_ms();
-        let due: Vec<u64> = self
-            .open
-            .iter()
-            .filter(|(_, open)| Self::running(open) && open.held.budget.left(now) == 0)
-            .map(|(id, _)| *id)
-            .collect();
+        let waited = vault.approval_ms();
+        let due = |(id, open): (&u64, &Open)| {
+            (Self::running(open) && open.held.budget.left(now) == 0).then_some((*id, None))
+        };
+        let mut due: Vec<(u64, Option<Answer>)> = self.open.iter().filter_map(due).collect();
+        due.extend(
+            self.waiting()
+                .filter(|(_, until)| *until <= waited)
+                .map(|(id, _)| (id, Some(Answer::unsent(SITE_BUSY)))),
+        );
         if due.is_empty() {
             return Vec::new();
         }
         let mut outs = Vec::new();
-        for id in due {
+        for (id, answer) in due {
             outs.extend(self.end(id));
-            outs.push(raw_reply(id, DEADLINE));
+            outs.push(match answer {
+                Some(answer) => reply(id, &answer),
+                None => raw_reply(id, DEADLINE),
+            });
         }
         outs.extend(self.pump());
         outs

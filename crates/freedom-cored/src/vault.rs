@@ -173,6 +173,10 @@ pub enum Out {
     /// the pending SafeTx or the session's SafeMessage, for the device lane:
     /// [`Vault::safe_ledger_ended`] answers it however it ends.
     SafeLedger(u64, Box<fc_ledger::Operation>),
+    /// A page's payment in an app (design 0022, "Pages"): from its request to
+    /// the payments, and back.
+    Payment(crate::sends::FromPage),
+    Page(crate::sends::ToPage),
 }
 
 /// Where a backup copy is: its id, and the place.
@@ -1647,6 +1651,21 @@ impl Vault {
             payments: &mut self.payments,
             clocks,
         }
+    }
+
+    /// Whether the core sends the payments itself (design 0022): in an app.
+    pub fn sends_itself(&self) -> bool {
+        self.host == Host::App
+    }
+
+    /// Whether a payment the site `key` asked for is held, in an app, so that
+    /// no rule of the site's answers the next one (D12). Records that can't be
+    /// read count as one.
+    pub fn holds_payment_of(&mut self, key: &str) -> bool {
+        let wall_ms = self.clocks().wall_ms;
+        self.intents
+            .own_state(wall_ms)
+            .map_or(true, |(intents, _)| intents.holds_from(key))
     }
 
     /// What follows a step of [`Vault::sends`]: the events of what it changed.

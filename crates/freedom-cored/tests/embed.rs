@@ -19,6 +19,8 @@ mod old_histories;
 mod old_sites;
 #[path = "embed/old_wallet.rs"]
 mod old_wallet;
+#[path = "embed/page_sends.rs"]
+mod page_sends;
 #[path = "embed/sends.rs"]
 mod sends;
 

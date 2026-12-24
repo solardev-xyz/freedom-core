@@ -800,7 +800,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
             [
                 core.vault.next_wakeup(),
                 core.outbox.deadline(),
-                core.connects.next_wakeup(),
+                core.connects.next_wakeup(&core.vault),
                 core.sends.next_wakeup(&core.vault),
                 core.ledger.next_wakeup(),
                 core.requests.next_overdue(),
@@ -846,7 +846,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         // a busy queue must not postpone either, nor a writer without room.
         if core.hello_done {
             let mut outs = core.vault.tick();
-            outs.extend(core.connects.tick());
+            outs.extend(core.connects.tick(&core.vault));
             outs.extend(core.sends.tick(&mut core.vault));
             if let Flow::Exit(exit) = core.dispatch(outs) {
                 break exit;
@@ -2563,6 +2563,13 @@ impl Core {
                 if let Some(refused) = self.dapp_unmoved(id) {
                     return refused;
                 }
+                // An app's core sends it (design 0022), so its records are
+                // the core's too.
+                if self.vault.sends_itself()
+                    && let Err(error) = self.vault.sends().moved()
+                {
+                    return self.error(id, error);
+                }
                 if let Err(answer) = send.form() {
                     return match RawValue::from_string(answer.into_string()) {
                         Ok(answer) => self.result(id, &answer),
@@ -2995,6 +3002,16 @@ impl Core {
                     }
                     _ => Flow::Continue,
                 },
+                // A page's payment in an app (design 0022): each side answers
+                // the other at once, in the same step of the loop.
+                Out::Payment(message) => {
+                    let outs = self.sends.page(message, &mut self.vault);
+                    self.dispatch(outs)
+                }
+                Out::Page(message) => {
+                    let outs = self.connects.payment(message);
+                    self.dispatch(outs)
+                }
                 Out::ChainRead(read) => {
                     if self.chain.send(
                         chain::In::Internal {
