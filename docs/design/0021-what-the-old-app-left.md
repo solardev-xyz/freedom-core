@@ -8,14 +8,14 @@
 
 - **The old wallet is one more place a wallet can come from,** beside a phrase and a [backup copy](0019-phone-wallet.md#the-backup-copy). The core reads it out of the Keychain, so no Swift code sees the phrase. Making the new wallet is 0019's import, with all it checks.
 - **Everything else holds no secret.** Swift reads its old rows and hands them over, one request for each store. The core checks each row, derives and compares what follows from the wallet, and writes its own file.
-- **A file of the core says what has been taken.** Until all of it has, nothing new is written to those stores. So a crash at any point only means that the step is done again.
-- **Nothing old goes before that.** What iCloud holds of the old wallet goes only if the user asks for it.
+- **A file of the core says what has been taken.** Until all of it has, those stores aren't loaded: nothing reads them, and nothing writes to them. So a crash at any point only means that a step is done again.
+- **Nothing old goes before the new wallet has opened in a later start.** What iCloud holds of the old wallet goes only if the user asks for it.
 
 ## Goals and non-goals
 
 **Goals**
-- No interrupted step, lost answer or second device costs a wallet, a feed's owner or a paid batch.
-- A row that can't be right isn't taken, and the user can be told so.
+- No interrupted step, lost answer or second device costs a wallet, a node's identity, a feed's owner or a paid batch.
+- A row that can't be right isn't taken, and the user is told which.
 - Once it is done, the code for it is small and out of the way. It has to stay: a user may skip this version, or not open the wallet for months.
 
 **Non-goals**
@@ -28,51 +28,58 @@ Three generic-password items of the service `com.freedom.wallet`:
 
 | Account | Data |
 |---|---|
+| `level` | `cloud-synced` or `device-bound` |
 | `blob` | AES-256-GCM, as nonce, ciphertext and tag, of `{"version":1,"mnemonic":"…"}`. No additional data |
 | `dek` | its key, 32 bytes |
-| `level` | `cloud-synced` or `device-bound` |
 
 - **All three are in one place,** `icloud` (synchronized) or `device`. The core looks at each place by itself. The old app took whatever it found first, and so could mix them.
 - **There is no passphrase.** The old app had none.
 - **A third level, `protected`,** wrapped the key by the Secure Enclave. No released app used it.
 
-**`old_wallet.list {}`** (the chrome; needs no vault) answers `{ wallets: [{ place, address }], failed: [{ place, reason }] }`. A place without any of the three isn't mentioned. Reasons: `incomplete` (one or two of them, which iCloud may still bring), `form` (the seal doesn't open, or what is in it is no phrase), `level`, or the key store's.
+**`old_wallet.list {}`** (the chrome; needs no vault) answers `{ wallets: [{ place, address }], failed: [{ place, reason }] }`. A place without any of the three isn't mentioned. Reasons: `incomplete` (one or two of them, which iCloud may still bring), `form` (the seal doesn't open, or what is in it is no phrase), `level`, or the key store's. Both places can have a wallet, and not the same one. The user picks.
 
 **`from_old: { place, address }`** stands on `vault.import` and `vault.recover` in place of the phrase and of `from_copy`. The three are read again, and must give that address (`copy_changed`), for another phone may have written its wallet there since.
 
 - **The policy** follows 0019: one from `icloud` needs `user_presence`. One from `device` takes what the phone has now.
 - **`copy: true | false`** is required beside it, since the old items aren't the new wallet's copy. For a wallet from `icloud` the app says that it stays in iCloud Keychain, and sends `true`. For one from `device`, where the phone has a passcode by now, a copy would be the first that leaves the phone. So the app asks.
-- **Two phones that each take the same wallet** end up with one copy: the second finds the first's by its address.
+- **Two phones that each take the same wallet** end up with one copy, or with two if neither has seen the other's yet. Both have the same address and phrase, and the app shows them as one.
 
-**`old_wallet.delete { place, address }`** removes the three of one place, read again right before. The app calls it by itself for `device`, once [all is taken](#in-which-order) and the vault has a copy. For `icloud` it is a question of its own, which names the address and says that phones with the old app lose their wallet.
+**`old_wallet.delete { place, address }`** removes the three of one place, read again right before, in the order of the table: so until `blob` goes, what is left still says whose it is. A `dek` alone opens nothing. On `device`, where nothing is synchronized, it can only be the rest of such a deletion, and the next call takes it off.
+
+- **`device`:** the app calls it by itself, but only for the wallet it has now, and [last of all](#in-which-order). If it is another wallet, that is a question of its own, which names the address.
+- **`icloud`:** always a question of its own. It says that phones with the old app lose their wallet. The Keychain can't delete on a condition: an old phone that writes another wallet there in the same moment would lose that one. So the app never offers it by itself. It stands beside the copies, for a user who wants everything gone. Leaving it costs nothing, since the new copy lies in the same place under the same guard.
 
 ## What has been taken
 
 `old-app.json`, beside the secrets file, atomic like the rest:
 
 ```json
-{ "version": 1, "wallet": "0x…" , "taken": ["accounts", "dapp"], "done": false }
+{ "version": 1, "wallet": "0x…", "taken": { "accounts": { "taken": 3, "left": [] } }, "done": false }
 ```
 
-- **`wallet`** is the address of the wallet that came by `from_old`, or `null`. It is written before the vault's journal commits. So where a vault is there, it counts only if it is that vault's address.
-- **`done`** ends it for good. Nothing below can be called after that, and the old wallet is then one the user may restore, like a copy, and no longer one the app is waiting for.
-- **Without `done`, the stores are closed.** Each method that would write to one of them answers `old_app_pending`: a new account, a site that connects, a feed, a claim, a payment. Reading works. So nobody can write what the taking would write over, and the app needn't be trusted to keep the order.
-- **A new install** has nothing to take and calls `old_app.done {}` at its first start.
+- **`wallet`** is the address of the wallet whose data is taken, or `null` where the user goes on without one. The first `old_app.take` writes it down, by the vault that is there. A vault made just before a crash needs no record: the old wallet is still there to compare it with.
+- **One wallet all the way.** Until `done`, `quick_unlock.delete` and `vault.discard` answer `old_app_pending`, or the rows of one wallet could end up beside another. If the vault is another's all the same, as after files were moved, each store that depends on it answers `other_wallet`.
+- **`taken`** has the answer each store gave. The same request again gets that answer, and writes nothing.
+- **`done`** ends it for good, over a restored backup too. An old wallet that is still in the Keychain is then one the user may restore, like a copy, and no longer one the app is waiting for.
+- **Without `done`, or without the file, the stores are closed:** the core hasn't loaded them. What would read or write one answers `old_app_pending`: accounts, a site that connects, a feed, a claim, a payment. `old_app.done` loads them, with the same code that `core.hello` runs otherwise. So nobody ever works on what the memory held before.
+- **A new install** says `old_app.done { new: true }` at its first start. That is taken only where there is neither the file nor a vault.
 - **A file that doesn't read** closes the stores as well, with `storage`.
+
+**`old_app.status {}`** answers the file.
 
 ## The stores
 
-**`old_app.take { store, … }`** (the chrome) writes one store whole, over whatever is there, then adds its name to `taken`. A crash in between means that it is asked for again, and comes to the same. A store that is in `taken` isn't written again, and answers what it is: `{ already: true }`.
+**`old_app.take { store, … }`** (the chrome) writes one store whole, over whatever is there. It reads it back with the store's own loader, compares, and then adds its answer to `taken`. A crash in between means that it is asked for again, and comes to the same.
 
 It answers `{ taken: n, left: [{ row, reason }] }`, with `row` the number in the request. The core logs the counts and the reasons, and no row.
 
 | Store | Rows | Written to |
 |---|---|---|
 | `accounts` | `index`, `name`, `hidden`, in the user's order, and the active one's index | `vault-meta.json` |
-| `dapp` | `origin`, `account`, `granted_at_ms`, `last_used_at_ms`, and the chain that is selected | `dapp-permissions.json` |
-| `swarm` | `origin`, `connected_at_ms`, `last_used_at_ms`, and when messaging, feeds and storage were granted | `swarm-permissions.json` |
-| `storage_claims` | `batch`, `origin`, `relay`, `added_at_ms` | `swarm-permissions.json` for a site that is connected, `swarm-storage-claims.json` for any other |
-| `feeds` | per site: which of its keys it uses, when granted, and each feed | `swarm-feeds.json` |
+| `dapp` | `origin`, `account`, `chain_id`, `granted_at_ms`, `last_used_at_ms` | `dapp-permissions.json` |
+| `swarm` | the sites: `origin`, `connected_at_ms`, `last_used_at_ms`, and when messaging, feeds and storage were granted. The claims: `batch`, `origin`, `relay`, `added_at_ms` | `swarm-permissions.json`, and `swarm-storage-claims.json` for the claims of a site that isn't connected |
+| `manifests` | the records, as the old file has them | `swarm-manifest-grants.json` |
+| `feeds` | per site: which of its keys it uses, and each feed | `swarm-feeds.json` |
 | `radicle` | `origin`, `connected_at_ms`, `last_used_at_ms` | `radicle-permissions.json` |
 | `published` | the old history's rows | `publish-history.sqlite`, in one transaction |
 | `payments` | the old history's rows | `payment-history.sqlite`, in one transaction |
@@ -81,64 +88,76 @@ It answers `{ taken: n, left: [{ row, reason }] }`, with `row` the number in the
 - **An origin** must be what [`permission_key`](0012-connections-and-approvals.md) gives for it, or the row is left (`origin`). So no grant ends up under a key no page has, or another page has.
 - **No rule** ("Always allow") is taken.
 - **A row that doesn't have its form** is left (`form`). Two rows for one key are the app's mistake: `invalid_argument`, and nothing is written.
+- **The app reads its old stores strictly.** In several places the old code makes an empty or a default list out of one that can't be read. Here that is an error, which the app shows, and offers to try again.
+- **The old files stay where a row was left.** No code reads them again.
 
-**Accounts.** Only for the wallet that came by `from_old`, since the old list doesn't say which phrase it goes with; for another wallet the answer is `other_wallet`, and the app goes on without. The core derives each address, which needs the wallet open. All indices are kept, hidden ones too, or a new account would get the address of an old one. A name is cut to 32 characters. `hidden` and the order are new in the file:
-- `accounts.set_hidden { index, hidden }` and `accounts.reorder { indices }` write them. The first account can't be hidden, nor the active one.
+**Accounts.** All indices are kept, hidden ones too, or a new account would get the address of an old one. The core derives each address, which needs the wallet open.
+- The old list doesn't say which phrase it goes with. An old wallet with this vault's address does. If there is none that reads, the app has asked the user whether it is the same phrase, and says `same_phrase: true`. Otherwise `other_wallet`, and the app goes on without the list.
+- A name is cut to 32 characters. `hidden` and the order are new in the file. `accounts.set_hidden { index, hidden }` and `accounts.reorder { indices }` write them. The first account can't be hidden, nor the active one.
 - **Hiding an account disconnects its sites,** as removing one does.
 - **An index is never used again.** Desktop gives the highest one out again once its account is removed. On a phone accounts are hidden and not removed, so `accounts.remove` isn't there.
 
-**`dapp`.** `account` must be the address of one of the wallet's accounts, by which the core finds its index. If not, it is left (`account`), and the site asks again. If the account is hidden, too (`hidden`).
+**`dapp`.** `account` must be the address of one of the wallet's accounts, by which the core finds its index. If not, it is left (`account`), and the site asks again. If the account is hidden, too (`hidden`). The old app kept no chain for a site: `chain_id` is the site's own where it lives in a contract, and otherwise the one that is selected.
 
-**`swarm` and `storage_claims`.** A claim binds a batch the user has paid for to one site. So here **nothing is left out:** one bad row refuses the request, and an old file that doesn't read is an error the app shows, never an empty list. `swarm` comes first.
+**`swarm`.** A claim binds a batch the user has paid for to one site. So here **nothing is left out:** one bad row refuses the request, and sites and claims come together, as one can't be judged without the other. No claim grants storage, not even to its own site. Where the old file with the claims can't be read, the app asks the user before it goes on with none: the sites then have to be given their storage again.
+
+**`manifests`.** What a manifest manages for a site, what the user has changed by hand, and the receipts. Without them the core couldn't take a grant back when the site's manifest no longer asks for it. What a manifest has set to "Always allow" isn't taken here either.
 
 **`feeds`.** This one can go wrong without anyone noticing: a feed under another key has another owner, and the site's readers never see an update again.
-- A site's key is one of three: the node's (`bee-wallet`), the site's own number (`app-scoped:site:<n>`), or the old counter's (`app-scoped:<n>`). The core derives each one's address, and compares it with the owner that is written beside each feed. A feed with another owner is left (`owner`): it is from an earlier wallet, and this one can't sign for it.
+- A site's key is one of three: the node's (`bee-wallet`), the site's own number (`app-scoped:site:<n>`), or the old counter's (`app-scoped:<n>`). Where the old row has two, the app sends the one the old app signs with, which is the site's own number. The core derives each one's address, and compares it with the owner that is written beside each feed. A feed with another owner is left (`owner`): it is from an earlier wallet, and this one can't sign for it.
+- **Whether a site may write feeds** is what `swarm` says. That a site has a key isn't a grant: it outlives one that was taken back.
 - The counter goes past every number that is in the request, also one that was left.
+
+**`published`.** The core keeps the newest 10,000 rows. Older ones are left (`limit`).
 
 **`payments`.** Kinds and states have the same names in both. The token goes to `asset` by its contract, its symbol and decimals to the row's metadata, with the reason of a failure. A payment that is `pending` is looked for on its chain like any other. One the old app wasn't sure about is `pending` too, and never `failed`. Payments of an earlier wallet are taken: they are history.
 
 ## The nodes until then
 
 - **Swarm** starts with `Own` on its old `identity.json`, whosever key that is. If it is the wallet's, the import [removes it](0020-app-node-keys.md#the-identity-file-of-the-old-app), and the node runs on. Ant's folder stays where it is.
-- **Radicle's old key** is a Keychain item, service `freedom.radicle`, account `radicle.node-key`, on this device only. It was the wallet's. While there is no vault and `old-app.json` isn't `done`, `node_start` answers `Wallet` with it. Once the core keeps the wallet's own, it removes the item.
+- **Radicle's old key** is a Keychain item, service `freedom.radicle`, account `radicle.node-key`, on this device only. It is an identity others know, and can be from another wallet than the one the user picks, where a change was interrupted. So:
+  - Without a vault, and as long as the item is there, `node_start` answers a fourth thing: `Kept(NodeKey)`, and `nodes.identities` says `old_app`, with its DID.
+  - A job that has the phrase removes the item if its key is the wallet's own, once the core keeps that one.
+  - If it is another's, the item stays, and the node goes on with it. `nodes.identities` says so (`other: did`), and the app asks before it changes to the wallet's, as for [a Swarm node with money](0020-app-node-keys.md#when-the-identity-changes). `nodes.use_wallet {}` is the answer. The item stays even then, for whoever wants it back.
 
 ## In which order
 
-1. The app starts, and `old_wallet.list` finds a wallet. It says that the wallet has to be opened once for the new version. Sites, pages and nodes work meanwhile, and what needs a store that is closed says why.
+1. The app starts, and `old_wallet.list` finds a wallet. It says that the wallet has to be opened once for the new version. Pages and nodes work meanwhile, and what needs a store that is closed says why.
 2. `vault.import` with `from_old`. iOS asks for Face ID, as it does for an unlock.
-3. `old_app.take` for each store, `accounts` first, for the rest go by them.
-4. `old_app.done`. It checks that each store is in `taken` or named in `skipped: […]`, so none is forgotten.
-5. The app removes its old rows, and the `device` place of the old wallet.
+3. `old_app.take` for each store: `accounts` first, for the rest go by them, and `swarm` before `manifests` and `feeds`.
+4. `old_app.done { without: […] }`. Each store is in `taken` or named in `without`, so none is forgotten. `swarm` can't be.
+5. In a later start, once `quick_unlock.unlock` has worked: the app removes its old rows, and the `device` place of this wallet. That the wallet opens from what is on the disk is the only proof that counts, whatever the answers said about `durable`.
 
-- **Without an old wallet** it goes straight to 3, and `accounts` is skipped.
-- **A wallet that can't be read** doesn't lock the user out. The app shows the reason, offers to look again, and to type the phrase in. With the same phrase nothing is lost but the accounts' names: their addresses come back by adding them. To go on without the wallet is the last choice, after a warning, and deletes nothing.
+- **Without an old wallet** it goes straight to 3, with `accounts`, `dapp` and `feeds` in `without`.
+- **A wallet that can't be read** doesn't lock the user out. The app shows the reason, offers to look again, and to type the phrase in. To go on without the wallet is the last choice, after a warning that names what is lost with it: which key a site's feeds are signed with. It deletes nothing.
 - **The old app wiped Ant's folder** where the Keychain item of a password was missing that Bee once needed. That goes with the item: a phone set up from a backup has the folder and not the item.
-- **After `durable: false`** in any answer, the app removes nothing old until a `quick_unlock.unlock` after its next start has worked.
-- **Step 5 can be repeated.** It is done at each start after `done`, until nothing is left.
+- **Step 5 can be repeated.** It is done at each start until nothing is left.
 
 ## Tests
 
-- **Old items as the old app writes them,** made by CryptoKit and recorded, with every way to be broken: each one missing, in different places, another key, a bad tag, no phrase, `protected`.
+- **Old items as the old app writes them,** made by CryptoKit and recorded, with every way to be broken: each one missing, in different places, another key, a bad tag, no phrase, `protected`. Two different wallets in the two places.
 - **Two phones and an old one** on one iCloud Keychain in memory: the old one writes another wallet between the list and the import, before the delete, and after everything.
-- **A crash after every write** of steps 2 to 4, and the whole run once more. The files then equal those of a run without one, byte for byte.
-- **Each store:** every reason a row is left, and that a closed store takes no write by any method that has one.
-- **Feeds of all three kinds,** with owners from the old app's own derivation.
+- **A crash after every write** of steps 2 to 5, and the whole run once more. The files then equal those of a run without one, byte for byte, and every answer comes a second time.
+- **Each store:** every reason a row is left, and that a closed store takes no read and no write by any method that has one. After `done` each method sees what was taken, in the same engine.
+- **A right that was taken back stays so:** feeds, storage, messaging, with a key, a claim and a manifest left behind.
+- **Feeds of all three kinds,** and of a row with two, with owners from the old app's own derivation.
+- **Radicle's key** of this wallet, and of another, with and without a vault.
 - **Desktop reads the files:** its own loaders over what `take` wrote, `hidden` and the order included.
 - **In the app:** its real stores of a phone with the old version, taken over in the simulator, with a test phrase.
 
 ## Amendments
 
-- **AGENTS.md, rule 3:** the core reads the old app's items on iOS and never writes them. Radicle's old key goes the way of 0020's.
+- **AGENTS.md, rule 3:** the core reads the old app's items on iOS, removes them, and never writes them. Radicle's old key goes the way of 0020's.
 - **0018, `embed::Stores`:** an `OldApp` beside the others, on iOS only.
 - **0019:** `from_old` beside `from_copy`. The non-goal about the old stores is answered here.
-- **0020, `node_start`:** Radicle's old key.
+- **0020:** `Kept` in `NodeStart`, and `nodes.use_wallet`.
 - **0013, the vault's metadata:** `hidden` and the order.
 
 ## Steps
 
 1. **OLD-1:** `old_wallet.*`, `from_old`, `old-app.json`, the closed stores, Radicle's old key.
 2. **OLD-2:** accounts, with `hidden` and the order.
-3. **OLD-3:** `dapp`, `swarm`, `storage_claims`, `radicle`.
+3. **OLD-3:** `dapp`, `swarm`, `manifests`, `radicle`.
 4. **OLD-4:** `feeds`, `published`, `payments`.
 
 ## Options weighed
@@ -146,4 +165,5 @@ It answers `{ taken: n, left: [{ row, reason }] }`, with `row` the number in the
 - **Swift reads the old wallet and sends the phrase.** The import takes one anyway, from a user who types it. But this one would come from the Keychain into Swift's memory on every phone, which is what this whole move is to end.
 - **The core reads the old app's database.** It would have to know SwiftData's tables, which Apple may change.
 - **One request with everything.** One bad row would hold up the wallet, and the answer to a crash would be to do it all again.
+- **The stores loaded and only closed to writes.** Then the memory would have to follow each file that is written under it, in eight ways. One load, later, is what every start does.
 - **Everything at the next use of each store.** Then old and new are there side by side for months, and each store has two ways to be read. The user decided against that.
