@@ -851,8 +851,9 @@ async function main() {
       nodeVersion: process.version,
       generator: 'vectors/generator/generate.js',
     }, safePhoneReference)],
-    // Design 0022's sends (SND-1): the rules of the sends reference's own
-    // src/main/wallet/ modules, its page sends and its list of held payments.
+    // Design 0022's sends (SND-1, SND-2): the rules of the sends reference's
+    // own src/main/wallet/ modules, its page sends, its list of held payments,
+    // and its labels and tracker over a scripted chain.
     ['sends.json', () => buildSends(swarmReference.checkout, {
       freedomBrowserCommit: checkedCommit(swarmReference.checkout, SENDS_REFERENCE_COMMIT, 'sends reference'),
       nodeVersion: process.version,

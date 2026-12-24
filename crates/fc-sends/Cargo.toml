@@ -18,6 +18,9 @@ fc-chain = { path = "../fc-chain" }
 # Amounts and fees (`U256`): a workspace logic crate, no new external
 # dependency.
 fc-evm = { path = "../fc-evm" }
+# A read's answer, as the chain thread gives it: a workspace logic crate, no
+# new external dependency.
+fc-json = { path = "../fc-json" }
 
 [dev-dependencies]
 # The replay reads vectors/sends.json.
