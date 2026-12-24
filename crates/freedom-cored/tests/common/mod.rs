@@ -1128,11 +1128,27 @@ impl Unreadable {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            let held = std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(path)
-                .unwrap();
+            // A scanner may hold a file just written for a moment (a
+            // sharing violation, as `fc_store::file` waits out on a read):
+            // the open waits for it, a few seconds at most.
+            const ERROR_SHARING_VIOLATION: i32 = 32;
+            let mut tries = 0;
+            let held = loop {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(path)
+                {
+                    Ok(held) => break held,
+                    Err(error)
+                        if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) && tries < 50 =>
+                    {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    Err(error) => panic!("{}: {error}", path.display()),
+                }
+            };
             Some(Unreadable { _held: held })
         }
     }
