@@ -95,6 +95,10 @@ const MANIFEST: &str = r#"{"schema":"swarm-manifest/1","name":"Notes","descripti
 const CHAT: &str = "bzz://c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0";
 const DRIVE: &str = "bzz://d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0";
 
+/// Sites of their own for the rule-only-journal template.
+const CHAT_ALONE: &str = "bzz://c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
+const DRIVE_ALONE: &str = "bzz://d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1";
+
 /// Their manifests: the messaging grant and its rule, the storage grant
 /// and its rule.
 const CHAT_MANIFEST: &str = r#"{"schema":"swarm-manifest/1","name":"Chat","description":"Chat on Swarm","capabilities":{"swarm":{"messaging":{"why":"To chat"}}}}"#;
@@ -296,10 +300,12 @@ struct World {
     changed_entry: bool,
     /// Whether the seed ran its turn's-share template.
     starved: bool,
-    /// Whether the seed ran its grant-given-back-alone template.
+    /// Whether the seed ran its grant-given-back template.
     alone: bool,
     /// Whether the seed ran its feed-store-at-its-bound template.
     bounded: bool,
+    /// Whether the seed ran its rule-only-journal template.
+    rule_only: bool,
     /// What the users took away, held off until they give it back.
     off: BTreeSet<(&'static str, Access)>,
     /// What the users gave, held on until they take it away.
@@ -367,6 +373,7 @@ impl World {
             starved: false,
             alone: false,
             bounded: false,
+            rule_only: false,
             off: BTreeSet::new(),
             on: BTreeSet::new(),
             awaiting: BTreeSet::new(),
@@ -711,7 +718,7 @@ impl World {
         let snapshot_before = snapshot(&self.engine.shared().grants);
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
-        const WEIGHTS: [(u64, u64); 23] = [
+        const WEIGHTS: [(u64, u64); 24] = [
             (0, 3),  // the loop takes access away
             (3, 3),  // a page gives it back
             (6, 1),  // a feed revoke
@@ -733,8 +740,9 @@ impl World {
             (25, 2), // a site connected from the page, then its allow
             (26, 1), // a turn's share of other sites waiting for a journal
             (27, 2), // a read between a rule-off and the rule given back
-            (28, 1), // a grant given back alone, its rule taken with it
-            (29, 1), // the feed store a byte below its bound
+            (28, 1), // a grant and its rule given back, in either order
+            (29, 1), // the feed store at its bound
+            (30, 1), // a rule-only journal replayed after a revoke
         ];
         let total: u64 = WEIGHTS.iter().map(|(_, w)| w).sum();
         let mut pick = rng.below(total);
@@ -1244,30 +1252,46 @@ impl World {
                     }
                 }
             }
-            // A grant given back alone (the fourteenth look's last P1): a
-            // site of its own connected from the page; its allow of a
-            // messaging (or storage) manifest journaled, the grant and its
-            // rule made, its commit failing, a second check out; the user
-            // revokes the grant, the rule with it; maybe the site's read;
-            // then a page gives the grant back alone, or with its rule. Once
-            // the check answers and the journal is replayed, the grant is on
-            // and the rule as the user left it.
+            // A grant and its rule given back (the fourteenth look's last
+            // P1, the fifteenth's P2): a site of its own connected from the
+            // page; its allow of a messaging (or storage) manifest
+            // journaled, the grant and its rule made, its commit failing, a
+            // second check out; the user revokes the grant, the rule with
+            // it; maybe the site's read; then a page gives back the grant,
+            // the rule, or both in either order; maybe the user revokes
+            // once more. Once the check answers and the journal is
+            // replayed, the pair is as the user left it, in memory and in
+            // the file. Tried each time until it runs, once a seed.
             28 => {
-                if !std::mem::replace(&mut self.alone, true) {
-                    self.grant_alone(rng);
+                if !self.alone {
+                    self.alone = self.grant_back(rng);
                 }
             }
-            // The feed store a byte below its bound (the fourteenth look's
-            // feed P1), once a seed (the rest of the seed at the bound one
-            // time in eight), both sites connected and granted: a site's
-            // Disconnect saves its journal and fails its feed write; the
-            // loop's revoke of the other takes the last byte at once, and
-            // its detach replays the journal, whose revoke no longer fits as
-            // the reference writes it. Both revokes are made, in memory and
-            // in the file, and the journal commits.
+            // The feed store at its bound exactly (the fourteenth look's
+            // feed P1, the fifteenth's P3), once a seed (the rest of the
+            // seed at the bound one time in eight), both sites connected
+            // and granted: a site's Disconnect saves its journal and fails
+            // its feed write; the loop's revoke of the other is written
+            // compact, and its detach replays the journal, whose revoke is
+            // too. Both revokes are made, in memory and in the file, and
+            // the journal commits; then a feed update of the same length is
+            // made, compact, and both grants given back, the second
+            // bringing the reference's text back at the bound.
             29 => {
-                if !std::mem::replace(&mut self.bounded, true) {
-                    self.feeds_at_bound(rng, site);
+                if !self.bounded {
+                    self.bounded = self.feeds_at_bound(rng, site);
+                }
+            }
+            // A rule-only journal replayed after a revoke (the fifteenth
+            // look's P1): a site of its own connected and given the
+            // messaging (or storage) grant from the page; its allow manages
+            // only the rule, journaled, its commit failing; the user
+            // revokes the grant, and its detach replays the journal: both
+            // off, then the grant given back alone, the rule still off, in
+            // memory and in the file.
+            30 => {
+                if !self.rule_only {
+                    self.rule_only = self.rule_only_journal(rng);
                 }
             }
             // A restart from the files.
@@ -1783,8 +1807,37 @@ impl World {
         }
     }
 
-    /// Template 28: a grant given back alone, its rule taken with it.
-    fn grant_alone(&mut self, rng: &mut Rng) {
+    /// The site's messaging (or storage) grant and its rule, in memory and
+    /// in the permission file (`None` where the file can't be read now or
+    /// is behind memory).
+    fn grant_pair(
+        &self,
+        site: &str,
+        messaging: bool,
+        flag: SwarmFlag,
+    ) -> ((bool, bool), Option<(bool, bool)>) {
+        let of = |store: &SwarmStore| {
+            let granted = if messaging {
+                store.has_messaging(site)
+            } else {
+                store.has_storage(site)
+            };
+            (granted, store.flag(site, flag))
+        };
+        let shared = self.engine.shared();
+        let memory = of(&shared.grants.lock().unwrap());
+        let behind = shared
+            .grants_writer
+            .as_deref()
+            .is_some_and(|writer| writer.behind());
+        let file = (self.held.is_none() && self.broken.is_none() && !behind)
+            .then(|| of(&self.on_file().view::<SwarmStore>(0)));
+        (memory, file)
+    }
+
+    /// Template 28: a grant and its rule given back, in either order.
+    /// Whether it ran (else it waits for a quiet turn).
+    fn grant_back(&mut self, rng: &mut Rng) -> bool {
         let messaging = rng.one_in(2);
         let (site, manifest, grant, flag) = if messaging {
             (CHAT, CHAT_MANIFEST, "messaging", SwarmFlag::Messaging)
@@ -1792,31 +1845,25 @@ impl World {
             (DRIVE, DRIVE_MANIFEST, "storage", SwarmFlag::Storage)
         };
         let with_read = rng.one_in(2);
-        let both = rng.one_in(2);
+        // The grant, the rule, the grant then the rule, the rule first.
+        let order = rng.below(4);
+        let again = order >= 2 && rng.one_in(2);
         self.publish();
         if !self.quiet(site) || self.refused_for().is_some() {
-            return;
+            return false;
         }
         self.log.push(format!(
-            "template: {site}'s {grant} given back alone (read {with_read}, rule too {both})"
+            "template: {site}'s {grant} given back (read {with_read}, order {order}, again {again})"
         ));
-        let has = |world: &World| {
-            let memory = world.engine.shared().grants.lock().unwrap();
-            let granted = if messaging {
-                memory.has_messaging(site)
-            } else {
-                memory.has_storage(site)
-            };
-            (granted, memory.flag(site, flag))
-        };
+        let pair = |world: &World| world.grant_pair(site, messaging, flag).0;
         let connect = serde_json::json!({ "store": "swarm", "change": { "op": "connect" } });
         self.loop_plain("approval.grant", &connect, &Self::page(site));
         self.deliver(usize::MAX);
         if !self.holds_now(site, Access::Connection) {
-            return;
+            return true;
         }
         let Some(token) = self.consent_with(site, manifest) else {
-            return;
+            return true;
         };
         let params = format!(
             r#"{{"op":"check","key":{{"string":"{site}"}},"url":{{"string":"{site}/index.html"}},"eager":{{"boolean":true}}}}"#
@@ -1824,7 +1871,7 @@ impl World {
         let check = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
         self.checks.push((check, site));
         let Some(fetch) = self.fetches_out().last().copied() else {
-            return;
+            return true;
         };
         // The allow: its journal saved, its commit failing.
         self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
@@ -1835,26 +1882,39 @@ impl World {
         );
         self.pending_ops.push((id, Effect::Neither));
         self.io.fail_saves_from = None;
-        let journaled = self.journal_left() && has(self) == (true, true);
-        // The user revokes the grant, and the rule with it.
+        let mut held = self.journal_left() && pair(self) == (true, true);
         let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": grant });
+        let give_grant = serde_json::json!({ "store": "swarm", "change": { "op": grant } });
+        let give_rule =
+            serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": grant } });
+        // The user revokes the grant, and the rule with it.
         self.loop_plain("approval.revoke", &revoke, &Context::chrome());
         self.deliver(usize::MAX);
-        let revoked = has(self) == (false, false);
+        held &= pair(self) == (false, false);
         if with_read {
             let get = format!(r#"{{"op":"get","origin":{{"string":"{site}"}}}}"#);
             self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
         }
-        // A page gives the grant back alone, or with its rule.
-        let give = serde_json::json!({ "store": "swarm", "change": { "op": grant } });
-        self.loop_plain("approval.grant", &give, &Self::page(site));
-        if both {
-            let rule =
-                serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": grant } });
-            self.loop_plain("approval.grant", &rule, &Self::page(site));
+        // A page gives back what `order` says, each reported at once.
+        let steps: &[(&serde_json::Value, (bool, bool))] = match order {
+            0 => &[(&give_grant, (true, false))],
+            1 => &[(&give_rule, (false, true))],
+            2 => &[(&give_grant, (true, false)), (&give_rule, (true, true))],
+            _ => &[(&give_rule, (false, true)), (&give_grant, (true, true))],
+        };
+        let mut left = (false, false);
+        for (give, then) in steps {
+            self.loop_plain("approval.grant", give, &Self::page(site));
+            self.deliver(usize::MAX);
+            held &= pair(self) == *then;
+            left = *then;
         }
-        self.deliver(usize::MAX);
-        let given = has(self) == (true, both);
+        if again {
+            self.loop_plain("approval.revoke", &revoke, &Context::chrome());
+            self.deliver(usize::MAX);
+            held &= pair(self) == (false, false);
+            left = (false, false);
+        }
         let reply = serde_json::json!({
             "status": 200,
             "body_base64": fc_swarm_provider::value::encode_base64(manifest.as_bytes()),
@@ -1867,26 +1927,149 @@ impl World {
             .detaches
             .iter()
             .any(|detach| detach.site().as_str() == site);
-        if journaled && revoked && given && !site_waits && !self.journal_left() {
-            self.note("template: a grant given back alone");
+        if held && !site_waits && !self.journal_left() {
+            self.note("template: a grant and its rule given back");
+            let (memory, file) = self.grant_pair(site, messaging, flag);
             assert_eq!(
-                has(self),
-                (true, both),
-                "{site}'s {grant} given back alone: its rule as the user left it"
+                memory, left,
+                "{site}'s {grant} and its rule given back (order {order}, again {again}): as the user left them, in memory"
             );
+            if let Some(file) = file {
+                assert_eq!(
+                    file, left,
+                    "{site}'s {grant} and its rule given back (order {order}, again {again}): as the user left them, in the file"
+                );
+            }
         }
+        true
     }
 
-    /// Template 29: the feed store a byte below its bound, both sites
-    /// connected and granted (given here where they aren't); `site`'s
-    /// Disconnect saves its journal and fails its feed write, the loop
-    /// revokes the other.
-    fn feeds_at_bound(&mut self, rng: &mut Rng, site: &'static str) {
-        use fc_swarm_provider::stores::feeds::MAX_FILE_BYTES;
+    /// Template 30: a rule-only journal replayed after a revoke. Whether it
+    /// ran (else it waits for a quiet turn).
+    fn rule_only_journal(&mut self, rng: &mut Rng) -> bool {
+        let messaging = rng.one_in(2);
+        let (site, manifest, grant, flag) = if messaging {
+            (CHAT_ALONE, CHAT_MANIFEST, "messaging", SwarmFlag::Messaging)
+        } else {
+            (DRIVE_ALONE, DRIVE_MANIFEST, "storage", SwarmFlag::Storage)
+        };
+        self.publish();
+        if !self.quiet(site) || self.refused_for().is_some() {
+            return false;
+        }
+        self.log.push(format!(
+            "template: {site}'s rule-only journal after a revoke"
+        ));
+        let pair = |world: &World| world.grant_pair(site, messaging, flag).0;
+        // Connected and given the grant from the page, each reported.
+        for change in [
+            serde_json::json!({ "op": "connect" }),
+            serde_json::json!({ "op": grant }),
+        ] {
+            let params = serde_json::json!({ "store": "swarm", "change": change });
+            self.loop_plain("approval.grant", &params, &Self::page(site));
+            self.deliver(usize::MAX);
+        }
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        if pair(self) != (true, false) || !self.engine.detaches.is_empty() {
+            return true;
+        }
+        let Some(token) = self.consent_with(site, manifest) else {
+            return true;
+        };
+        // The allow: only the rule is the manifest's; its journal saved,
+        // the rule made, its commit failing.
+        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        let id = self.worker_op(
+            ops::MANIFEST,
+            &Self::decide_params(site, &token),
+            ops::Caller::Shell,
+        );
+        self.pending_ops.push((id, Effect::Neither));
+        self.io.fail_saves_from = None;
+        let journal = self
+            .io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .map(|doc| doc["pending"].clone())
+            .unwrap_or_default();
+        if journal["origin"] != site || pair(self) != (true, true) {
+            return true;
+        }
+        assert_eq!(
+            journal["operations"],
+            serde_json::json!([{ "projection": format!("autoApprove.{grant}"), "enabled": true }]),
+            "{site}'s journal holds just the rule"
+        );
+        // The user revokes the grant, the rule with it; its detach replays
+        // the journal.
+        let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": grant });
+        self.loop_plain("approval.revoke", &revoke, &Context::chrome());
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        let drained = |world: &World| {
+            !world
+                .engine
+                .detaches
+                .iter()
+                .any(|detach| detach.site().as_str() == site)
+                && !world.journal_left()
+        };
+        if !drained(self) {
+            return true;
+        }
+        self.note("template: a rule-only journal after a revoke");
+        let (memory, file) = self.grant_pair(site, messaging, flag);
+        assert_eq!(
+            memory,
+            (false, false),
+            "{site}'s {grant} and its rule off after the revoke, in memory"
+        );
+        if let Some(file) = file {
+            assert_eq!(
+                file,
+                (false, false),
+                "{site}'s {grant} and its rule off after the revoke, in the file"
+            );
+        }
+        // The grant given back alone: the rule stays off.
+        let give = serde_json::json!({ "store": "swarm", "change": { "op": grant } });
+        self.loop_plain("approval.grant", &give, &Self::page(site));
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        if drained(self) && pair(self).0 {
+            let (memory, file) = self.grant_pair(site, messaging, flag);
+            assert_eq!(
+                memory,
+                (true, false),
+                "{site}'s {grant} given back alone, in memory"
+            );
+            if let Some(file) = file {
+                assert_eq!(
+                    file,
+                    (true, false),
+                    "{site}'s {grant} given back alone, in the file"
+                );
+            }
+        }
+        true
+    }
+
+    /// Template 29: the feed store at its bound, both sites connected and
+    /// granted (given here where they aren't); `site`'s Disconnect saves
+    /// its journal and fails its feed write, the loop revokes the other;
+    /// then a feed update of the same length, and both grants given back.
+    /// Whether it ran (else it waits for a quiet turn).
+    fn feeds_at_bound(&mut self, rng: &mut Rng, site: &'static str) -> bool {
+        use fc_swarm_provider::machine::keeper::{Ran, Ticket};
+        use fc_swarm_provider::stores::feeds::{FeedChange, MAX_FILE_BYTES};
         let other = if site == SITES[0] { SITES[1] } else { SITES[0] };
         self.publish();
         if !self.quiet(site) || !self.quiet(other) || self.refused_for().is_some() {
-            return;
+            return false;
         }
         // Both sites connected from the page and granted on the worker,
         // where they aren't, as the steps that give them do.
@@ -1915,23 +2098,26 @@ impl World {
             }
         }
         self.collect_answers();
+        // The file as memory holds it (parsed: a fixture's text is compact).
+        let parsed = |text: &String| serde_json::from_str::<serde_json::Value>(text).ok();
         let text = self.engine.shared().keeper.store().text().ok();
         let ready = self.quiet(site)
             && self.quiet(other)
             && self.refused_for().is_none()
             && self.pending_ops.is_empty()
-            && text.as_ref() == self.io.feed_texts.last()
+            && text.as_ref().and_then(parsed) == self.io.feed_texts.last().and_then(parsed)
             && [site, other].iter().all(|s| {
                 self.holds_now(s, Access::Connection) && self.holds_now(s, Access::FeedGrant)
             });
         let Some(text) = text.filter(|_| ready) else {
-            return;
+            return false;
         };
         self.log.push(format!(
             "template: the feed store at its bound, {site} disconnects"
         ));
-        // The padding: a site of its own, with a feed whose topic fills
-        // the store to a byte below its bound, as written.
+        // The padding: a site of its own, with a feed updated once (a
+        // 64-digit reference, a 13-digit time) whose topic fills the store
+        // to its bound exactly, as written.
         let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
         doc["origins"][PAD_SITE] = doc["origins"][site].clone();
         doc["origins"][PAD_SITE]["feedGranted"] = serde_json::Value::Bool(false);
@@ -1940,15 +2126,18 @@ impl World {
         let name = JsString::from("pad");
         let mut data = fc_json::JsValue::Object(Vec::new());
         data.set("topic", fc_json::JsValue::string(String::new()));
-        store.set_feed(&pad, &name, &data, 1).unwrap();
+        store.set_feed(&pad, &name, &data, WALL).unwrap();
+        store
+            .update_feed_reference(&pad, &name, &fc_json::JsValue::string("a".repeat(64)), WALL)
+            .unwrap();
         let base = store.text().unwrap().len();
         data.set(
             "topic",
-            fc_json::JsValue::string("x".repeat(MAX_FILE_BYTES - 1 - base)),
+            fc_json::JsValue::string("x".repeat(MAX_FILE_BYTES - base)),
         );
-        store.set_feed(&pad, &name, &data, 1).unwrap();
+        store.set_feed(&pad, &name, &data, WALL).unwrap();
         let padded = store.text().unwrap();
-        assert_eq!(padded.len(), MAX_FILE_BYTES - 1);
+        assert_eq!(padded.len(), MAX_FILE_BYTES);
         self.io.feed_texts.push(padded);
         self.engine.shared_mut().keeper = Keeper::new(store);
         // `site`'s Disconnect: its journal saved, its feed write failing.
@@ -1989,6 +2178,71 @@ impl World {
                     "{s}'s feed grant revoked at the bound, in memory and in the file"
                 );
             }
+            // The fifteenth look's P3: a feed update of the same length,
+            // the reference's text two bytes past the bound, is made
+            // compact, as the feed-write path saves one.
+            let reference = fc_json::JsValue::string("b".repeat(64));
+            let change = FeedChange::UpdateFeedReference {
+                key: pad.clone(),
+                name: name.clone(),
+                reference: reference.clone(),
+            };
+            let now = self.clocks().wall_ms;
+            let io = &mut self.io;
+            let mut write = |text: &str| super::Io::write_feeds(io, text);
+            let ran =
+                self.engine
+                    .shared_mut()
+                    .keeper
+                    .change(Ticket(u64::MAX), change, now, &mut write);
+            assert!(
+                matches!(ran, Ran::Applied(Ok(_))),
+                "a feed update of the same length made at the bound"
+            );
+            let file = self.io.feed_texts.last().unwrap();
+            assert!(!file.contains('\n'), "the update written compact");
+            let reloaded = FeedStore::load(Some(file.as_bytes()), 0, |_| false).store;
+            assert_eq!(
+                reloaded
+                    .feed(&pad, &name)
+                    .and_then(|feed| feed.get("lastReference").cloned()),
+                Some(reference),
+                "the update in the file"
+            );
+            // Both grants given back on the worker: the first still
+            // compact, a byte past; the second the reference's text, at
+            // the bound exactly.
+            for (s, pretty) in [(other, false), (site, true)] {
+                let feeds = self.feeds_before(s);
+                let params = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{s}"}}}}"#);
+                let id = self.worker_op(ops::IDENTITIES, &params, ops::Caller::Shell);
+                self.pending_ops
+                    .push((id, Effect::Gives(s, Access::FeedGrant)));
+                self.refused_wrote_nothing(id, s, &feeds);
+                self.collect_answers();
+                if !self.holds_now(s, Access::FeedGrant) {
+                    break;
+                }
+                let file = self.io.feed_texts.last().unwrap();
+                let reloaded = FeedStore::load(Some(file.as_bytes()), 0, |_| false).store;
+                assert!(
+                    reloaded.has_feed_grant(&JsString::from(s)),
+                    "{s}'s feed grant given back at the bound, in the file"
+                );
+                assert_eq!(
+                    file.contains('\n'),
+                    pretty,
+                    "{s}'s grant written {}",
+                    if pretty {
+                        "as the reference writes it"
+                    } else {
+                        "compact"
+                    }
+                );
+                if pretty {
+                    assert_eq!(file.len(), MAX_FILE_BYTES, "at the bound exactly");
+                }
+            }
             // The padding taken out again, seven times in eight, as a file
             // mended: the rest of the seed runs faster, the eighth at the
             // bound.
@@ -2005,6 +2259,7 @@ impl World {
                     .push("the feed store's padding taken out".to_owned());
             }
         }
+        true
     }
 
     /// Whether no fault is pending, the stores read, and nothing of `site`

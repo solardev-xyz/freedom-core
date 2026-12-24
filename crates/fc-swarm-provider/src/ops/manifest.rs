@@ -617,6 +617,22 @@ pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Project
     }
 }
 
+/// [`close`] of the messaging or the storage grant alone: taken back where
+/// it still grants, its automatic-approval rule left as it stands, where
+/// the user's revoke no longer owes the rule (the user gave it back since).
+/// Any other projection as [`close`] takes it.
+pub(crate) fn close_alone(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
+    let capability = match projection {
+        Projection::MessagingGrant => manifests::Capability::Messaging,
+        Projection::StorageGrant => manifests::Capability::Storage,
+        _ => return close(stores, key, projection),
+    };
+    let (_, world) = split(stores);
+    if manifests::take_back(&world, key, projection).is_some() {
+        let _ = world.grants.revoke_alone(key, capability);
+    }
+}
+
 /// Whether SW-1's hold would defer a feed-store change [`detach`] makes
 /// (a disconnect's revoke of a held site's feed grant, or a journal it
 /// replays): tried on a copy, nothing made. A store that can't be read

@@ -3059,8 +3059,9 @@ mod tests {
             let got = store.get_record(&site(), &mut world).unwrap();
             let managed = got.get("managed").cloned().unwrap_or(JsValue::Null);
             for projection in ["connection", "autoApprove.publish"] {
-                assert!(
-                    managed.get(projection).is_some_and(JsValue::truthy),
+                assert_eq!(
+                    managed.get(projection).map(JsValue::stringify).as_deref(),
+                    Some(r#"["publish"]"#),
                     "{projection} still owned: {}",
                     got.stringify()
                 );
@@ -3070,8 +3071,14 @@ mod tests {
         // in a fresh load too.
         world.refuse_preflight = false;
         store.prune_record(&mut world, &site()).unwrap();
+        // The rule taken back, then the connection.
+        let flag_off = Effect::Flag {
+            capability: Capability::Publish,
+            enabled: false,
+        };
+        let at = |effect: &Effect| world.effects.iter().position(|e| e == effect);
         assert!(
-            world.effects.contains(&Effect::Disconnect),
+            matches!((at(&flag_off), at(&Effect::Disconnect)), (Some(off), Some(gone)) if off < gone),
             "{:?}",
             world.effects
         );

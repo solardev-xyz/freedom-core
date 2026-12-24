@@ -63,7 +63,7 @@ use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
 /// in the core"): well inside main's 15 s hang watchdog for the immediate
 /// `swarm.identities` and `swarm.manifest`.
 pub const HOLD_WAIT_MS: Ms = 10_000;
-use fc_swarm_provider::stores::manifests::{Effect as Projected, Projection};
+use fc_swarm_provider::stores::manifests::{Capability, Effect as Projected, Projection};
 
 /// `shell.swarm_manifest`'s body at most: the manifest's 8 KiB and a byte,
 /// so the check sees one past its bound (`permission-manifests.js:20`).
@@ -151,17 +151,17 @@ pub(super) struct Detach {
     /// until the queue moves (that narrowing's detach replays the journal)
     /// or the held sites change.
     parked: bool,
-    /// A narrowing of the messaging or storage grant the user's later grant
-    /// of the grant alone superseded: the grant's take-back is gone, but
-    /// the rule's, which that narrowing took with the grant, is still owed
-    /// ([`Detach::owed`]), until a grant of the rule supersedes it too.
+    /// A narrowing of the messaging or the storage grant: the user's revoke
+    /// took the grant's automatic-approval rule with it, and that is owed
+    /// apart from the grant ([`Detach::owed`]): from the revoke on, until
+    /// the user gives the rule back; giving the grant back alone leaves it
+    /// owed, and a later revoke owes it again.
     rule_owed: bool,
 }
 
 /// The rule a narrowing of `projection` takes with it: the messaging
 /// grant's and the storage grant's auto-approve rule ([`ops::close`]).
 fn rule_of(projection: Projection) -> Option<Projection> {
-    use fc_swarm_provider::stores::manifests::Capability;
     match projection {
         Projection::MessagingGrant => Some(Projection::AutoApprove(Capability::Messaging)),
         Projection::StorageGrant => Some(Projection::AutoApprove(Capability::Storage)),
@@ -170,16 +170,18 @@ fn rule_of(projection: Projection) -> Option<Projection> {
 }
 
 impl Detach {
-    /// What its take-back makes again: its projection, a narrowing's; the
-    /// rule a superseded narrowing of a grant still owes; else nothing.
-    fn owed(&self) -> Option<Projection> {
-        if self.narrowed {
-            Some(self.projection)
-        } else if self.rule_owed {
-            rule_of(self.projection)
-        } else {
-            None
-        }
+    /// What its take-back makes again, each on its own: its projection
+    /// while it's a narrowing; the rule a narrowing of a grant took with
+    /// it, while that is owed.
+    fn owed(&self) -> Vec<Projection> {
+        let grant = self.narrowed.then_some(self.projection);
+        let rule = rule_of(self.projection).filter(|_| self.rule_owed);
+        grant.into_iter().chain(rule).collect()
+    }
+
+    /// Whether its take-back still makes anything again.
+    fn owes(&self) -> bool {
+        !self.owed().is_empty()
     }
 }
 
@@ -1111,7 +1113,7 @@ impl Engine {
             .detaches
             .iter()
             .skip(at + 1)
-            .filter(|detach| detach.owed().is_some() && detach.key == key)
+            .filter(|detach| detach.owes() && detach.key == key)
             .cloned()
             .collect();
         self.close_each(io, later, changed);
@@ -1140,7 +1142,7 @@ impl Engine {
         let queued: Vec<Detach> = self
             .detaches
             .iter()
-            .filter(|detach| detach.owed().is_some() && written.contains(&detach.key))
+            .filter(|detach| detach.owes() && written.contains(&detach.key))
             .cloned()
             .collect();
         let mut closed = Vec::new();
@@ -1160,16 +1162,14 @@ impl Engine {
     /// ([`ops::close`]).
     fn close_each(&mut self, io: &mut impl Io, detaches: Vec<Detach>, changed: &mut Vec<JsString>) {
         for detach in detaches {
-            let Some(owed) = detach.owed() else {
-                continue;
-            };
+            let owed = detach.owed();
             with_stores(
                 &mut self.shared,
                 io,
                 changed,
                 &mut None,
                 Some((detach.since, &detach.key)),
-                |stores| ops::close(stores, &detach.key, owed),
+                |stores| close_owed(stores, &detach.key, &owed),
             );
         }
     }
@@ -1183,7 +1183,7 @@ impl Engine {
         self.shared.held_replays = self
             .detaches
             .iter()
-            .filter(|detach| detach.owed().is_some())
+            .filter(|detach| detach.owes())
             .map(|detach| detach.key.clone())
             .collect();
     }
@@ -1297,28 +1297,29 @@ impl Engine {
                     !op.answered && op.op.ticket().0 > seq && op.op.manifest_key() == Some(&key)
                 })
             });
-            // A grant supersedes the take-backs of the projection's earlier
-            // narrowings (the user gave it again), folded or queued behind
-            // an op: each keeps its place and its record work. A grant of
-            // the messaging or storage grant alone leaves the rule's
-            // take-back owed; a grant of a rule clears what a superseded
-            // narrowing of its grant still owes.
+            // A grant supersedes the take-backs of what it gives back in the
+            // site's earlier narrowings (the user gave it again), folded or
+            // queued behind an op: each keeps its place and its record work.
+            // The two a revoke of the messaging or the storage grant owes go
+            // apart: the grant given back clears the grant's alone, the rule
+            // given back the rule's alone, in whichever order they come.
             if !narrowed {
                 for earlier in self.detaches.iter_mut().filter(|d| d.key == key) {
-                    if earlier.projection == projection && earlier.narrowed {
+                    if earlier.projection == projection {
                         earlier.narrowed = false;
-                        earlier.rule_owed = rule_of(projection).is_some();
                     }
                     if rule_of(earlier.projection) == Some(projection) {
                         earlier.rule_owed = false;
                     }
                 }
             }
+            // A revoke of a grant owes its rule too, from the revoke on.
+            let rule_owed = narrowed && rule_of(projection).is_some();
             if let Some(pending) = foldable.and_then(|at| self.detaches.get_mut(at)) {
                 pending.since = since;
                 pending.narrowed = narrowed;
                 if narrowed {
-                    pending.rule_owed = false;
+                    pending.rule_owed = rule_owed;
                 }
                 pending.settling = false;
                 pending.unread = false;
@@ -1333,7 +1334,7 @@ impl Engine {
                     settling: false,
                     unread: false,
                     parked: false,
-                    rule_owed: false,
+                    rule_owed,
                 });
             }
             // A narrowing made again at once where memory grants it: a
@@ -1342,13 +1343,16 @@ impl Engine {
             // its own number of the loop's last connect (D17).
             if narrowed && self.stores_ready(io).is_ok() {
                 let mut changed = Vec::new();
+                let owed: Vec<Projection> = std::iter::once(projection)
+                    .chain(rule_of(projection))
+                    .collect();
                 with_stores(
                     &mut self.shared,
                     io,
                     &mut changed,
                     &mut None,
                     Some((since, &key)),
-                    |stores| ops::close(stores, &key, projection),
+                    |stores| close_owed(stores, &key, &owed),
                 );
                 for key in changed {
                     io.changed(key.as_str());
@@ -1746,14 +1750,12 @@ fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
         // wait. It is taken back now, the feed grant through the hold as a
         // narrowing whose wait has run out is, so nothing a page does
         // meanwhile reads it; it is made again after the hold.
-        if let Some(owed) = detach.owed() {
-            ops::close(stores, &detach.key, owed);
-        }
+        close_owed(stores, &detach.key, &detach.owed());
         return DetachStep::Held;
     }
-    if let Some(owed) = detach.owed() {
+    if detach.owes() {
         let replayed = ops::recover(stores);
-        ops::close(stores, &detach.key, owed);
+        close_owed(stores, &detach.key, &detach.owed());
         if !replayed {
             return DetachStep::Unread;
         }
@@ -1765,10 +1767,23 @@ fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
     if detached == ops::Detached::Held {
         return DetachStep::Held;
     }
-    if let Some(owed) = detach.owed() {
-        ops::close(stores, &detach.key, owed);
-    }
+    close_owed(stores, &detach.key, &detach.owed());
     DetachStep::Ran(detached)
+}
+
+/// A detach's take-backs (`owed`), each made again where it still grants
+/// ([`ops::close`]): a grant whose rule is owed too takes the rule with it,
+/// in one write; a grant owed alone goes alone ([`ops::close_alone`]), its
+/// rule as the user left it; a rule owed alone goes by itself, whether or
+/// not the grant is there.
+fn close_owed(stores: &mut ops::Stores<'_>, key: &JsString, owed: &[Projection]) {
+    for projection in owed {
+        if rule_of(*projection).is_some_and(|rule| !owed.contains(&rule)) {
+            ops::close_alone(stores, key, *projection);
+        } else {
+            ops::close(stores, key, *projection);
+        }
+    }
 }
 
 /// The files a failed write left behind memory, written as memory holds
@@ -1836,6 +1851,54 @@ impl ops::Grants for GrantsWorld<'_> {
     /// a disconnect, a rule, the messaging grant, the storage grant (its
     /// batch claims kept either way).
     fn apply(&mut self, key: &JsString, effect: Projected) -> Result<(), JsString> {
+        self.make(key, Made::Projected(effect))
+    }
+
+    /// The grant taken away alone, written as [`ops::Grants::apply`]'s.
+    fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString> {
+        self.make(key, Made::GrantAlone(capability))
+    }
+
+    /// The grants are the core's once they have moved: there is a writer.
+    fn ready(&self) -> bool {
+        self.writer.is_some()
+    }
+
+    /// Held where a user's narrowing of `origin` waits to replay its
+    /// journal itself, unless this is that narrowing's own detach; noted,
+    /// so the narrowing goes at once.
+    fn replay_held(&self, origin: &JsString) -> bool {
+        if self.own.as_ref() == Some(origin) || !self.held.contains(origin) {
+            return false;
+        }
+        self.refused.set(true);
+        true
+    }
+
+    fn settle(&mut self) -> Result<(), JsString> {
+        match self
+            .writer
+            .as_deref_mut()
+            .and_then(|w| w.settle(self.grants))
+        {
+            Some(text) => Err(text),
+            None => Ok(()),
+        }
+    }
+}
+
+/// What a write of the Swarm grants for a manifest makes: a projection's
+/// effect, or a grant taken back alone ([`ops::Grants::revoke_alone`]).
+#[derive(Clone, Copy)]
+enum Made {
+    Projected(Projected),
+    GrantAlone(Capability),
+}
+
+impl GrantsWorld<'_> {
+    /// `made`, written as main's own change through the thread's writer,
+    /// under D17's rule for a site the loop connected since.
+    fn make(&mut self, key: &JsString, made: Made) -> Result<(), JsString> {
         let Some(writer) = self.writer.as_deref_mut() else {
             // The door lets no manifest op in before the grants move.
             return Err(JsString::from("Internal error"));
@@ -1844,6 +1907,16 @@ impl ops::Grants for GrantsWorld<'_> {
         let now = self.now_ms;
         let (connects, detach) = (self.connects, self.detach);
         let project = |store: &mut SwarmStore| -> GrantEffect {
+            let effect = match made {
+                Made::Projected(effect) => effect,
+                Made::GrantAlone(Capability::Messaging) => {
+                    return store.revoke_messaging_alone(site).effect;
+                }
+                Made::GrantAlone(Capability::Storage) => {
+                    return store.revoke_storage_alone(site).effect;
+                }
+                Made::GrantAlone(_) => return GrantEffect::Unchanged,
+            };
             match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
                 Projected::Connect => store.connect(site, now).effect,
@@ -1877,7 +1950,7 @@ impl ops::Grants for GrantsWorld<'_> {
             // change, then the connect) what a manifest op that came
             // before the change projected since is gone (#689).
             if detach.is_some_and(|since| connects.after(site, since)) {
-                if matches!(effect, Projected::Disconnect) {
+                if matches!(made, Made::Projected(Projected::Disconnect)) {
                     return Applied {
                         value: (),
                         effect: GrantEffect::Unchanged,
@@ -1911,33 +1984,6 @@ impl ops::Grants for GrantsWorld<'_> {
             self.changed.push(key.clone());
         }
         match written.error {
-            Some(text) => Err(text),
-            None => Ok(()),
-        }
-    }
-
-    /// The grants are the core's once they have moved: there is a writer.
-    fn ready(&self) -> bool {
-        self.writer.is_some()
-    }
-
-    /// Held where a user's narrowing of `origin` waits to replay its
-    /// journal itself, unless this is that narrowing's own detach; noted,
-    /// so the narrowing goes at once.
-    fn replay_held(&self, origin: &JsString) -> bool {
-        if self.own.as_ref() == Some(origin) || !self.held.contains(origin) {
-            return false;
-        }
-        self.refused.set(true);
-        true
-    }
-
-    fn settle(&mut self) -> Result<(), JsString> {
-        match self
-            .writer
-            .as_deref_mut()
-            .and_then(|w| w.settle(self.grants))
-        {
             Some(text) => Err(text),
             None => Ok(()),
         }

@@ -33,7 +33,10 @@
 //! - The bound (design 0015, Budgets): a change whose text would pass
 //!   [`MAX_FILE_BYTES`] is refused (`store_full`), but a feed revoke, which
 //!   only takes access away, is then written compact instead, so it always
-//!   fits ([`FeedStore::revoke_feed_access`]). A file past it is kept
+//!   fits ([`FeedStore::revoke_feed_access`]); and while revokes leave the
+//!   reference's text past it, a change that doesn't grow the store compact
+//!   is written compact too, a byte kept for each grant still on. A file
+//!   past it is kept
 //!   aside as one that doesn't parse (the design says nothing of reading
 //!   one; the reference reads any size).
 //! - A site whose `feeds` isn't an object of objects is rebuilt as
@@ -707,14 +710,14 @@ impl FeedStore {
     // --- changes -------------------------------------------------------------
 
     /// Runs `change` on a copy of the store, and keeps the copy only once
-    /// its text is within the bound.
+    /// its text is within the bound ([`change_text`]).
     fn change<T>(
         &mut self,
         change: impl FnOnce(&mut JsValue) -> Result<T, Thrown>,
     ) -> Result<(T, String), StoreError> {
         let mut next = self.root.clone();
         let value = change(&mut next)?;
-        let text = file_text(&next, MAX_FILE_BYTES)?;
+        let text = change_text(&self.root, &next)?;
         self.root = next;
         Ok((value, text))
     }
@@ -1435,8 +1438,6 @@ impl FeedChange {
     }
 }
 
-/// Unreachable: the store has `origins`, and the entry was found before
-/// the change copied the store.
 /// The store's text as the reference writes it (`JSON.stringify(value,
 /// null, 2)`), or, where that passes the bound, the same store compact,
 /// which any reader reads alike (deviation, design 0015, Budgets): a
@@ -1457,6 +1458,41 @@ fn bounded_text(value: &JsValue) -> Result<String, StoreError> {
     }
 }
 
+/// The text a change other than a revoke writes: as the reference writes
+/// it where that fits the bound. Where it doesn't, because revokes left the
+/// store past the bound that way ([`bounded_text`]), a change that doesn't
+/// grow the store compact (an update of the same length or shorter, a feed
+/// grant given back, a byte less) is written compact too, until the
+/// reference's text fits again, while room stays for every feed grant
+/// still on to be revoked (a byte each); one that grows it is refused
+/// ([`StoreError::Full`]), as any change past the bound is.
+fn change_text(before: &JsValue, next: &JsValue) -> Result<String, StoreError> {
+    match file_text(next, MAX_FILE_BYTES) {
+        Err(StoreError::Full) => {
+            let text = next.stringify();
+            let grows = text.len() > before.stringify().len();
+            if grows || text.len() + grants_on(next) > MAX_FILE_BYTES {
+                return Err(StoreError::Full);
+            }
+            Ok(text)
+        }
+        other => other,
+    }
+}
+
+/// The sites whose feed grant is on: each one's revoke writes a byte more
+/// (`false` for `true`).
+fn grants_on(root: &JsValue) -> usize {
+    root.get("origins").map_or(0, |origins| {
+        props(origins)
+            .iter()
+            .filter(|(_, entry)| matches!(entry.get("feedGranted"), Some(JsValue::Bool(true))))
+            .count()
+    })
+}
+
+/// Unreachable: the store has `origins`, and the entry was found before
+/// the change copied the store.
 fn missing_entry() -> Thrown {
     Thrown::error("the feed store changed under a change")
 }
@@ -2238,6 +2274,196 @@ mod tests {
             Err(StoreError::Full)
         );
         assert_eq!(store, before);
+    }
+
+    const A: &str = "https://a.example";
+    const B: &str = "https://b.example";
+
+    /// Two sites granted, each with a Bee identity; B with a feed updated
+    /// once (a 64-digit reference, a 13-digit time); A's feed `pad` filling
+    /// the store so the reference's text is `margin` bytes below the bound.
+    fn two_granted_at(margin: usize) -> FeedStore {
+        let origin = r#"{"activeIdentityId":"bee-wallet","identities":{"bee-wallet":{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}},"feedGranted":true,"grantedAt":1,"feeds":{}}"#;
+        let mut feeds = store(&format!(r#"{{"{A}":{origin},"{B}":{origin}}}"#));
+        let mut blog = object();
+        blog.set("topic", JsValue::string("blog".to_owned()));
+        feeds.set_feed(&key(B), &key("blog"), &blog, NOW).unwrap();
+        feeds
+            .update_feed_reference(&key(B), &key("blog"), &JsValue::string("a".repeat(64)), NOW)
+            .unwrap();
+        let mut pad = object();
+        pad.set("topic", JsValue::string(String::new()));
+        feeds.set_feed(&key(A), &key("pad"), &pad, NOW).unwrap();
+        let base = feeds.text().unwrap().len();
+        pad.set(
+            "topic",
+            JsValue::string("x".repeat(MAX_FILE_BYTES - margin - base)),
+        );
+        feeds.set_feed(&key(A), &key("pad"), &pad, NOW).unwrap();
+        assert_eq!(feeds.text().unwrap().len(), MAX_FILE_BYTES - margin);
+        feeds
+    }
+
+    /// Whether a written text is the reference's (`JSON.stringify(value,
+    /// null, 2)`), not the compact one.
+    fn pretty(text: &str) -> bool {
+        text.contains('\n')
+    }
+
+    /// The fifteenth look's capacity case: the store exactly at the bound.
+    /// A's revoke is written compact (the reference's text a byte past);
+    /// then B's update of the same length is made, compact, and a growing
+    /// one refused; B's revoke too (two bytes past). From a reload of that
+    /// file, A's grant is made, still compact (a byte past), and B's brings
+    /// the reference's text back, at the bound exactly.
+    #[test]
+    fn a_store_revokes_left_compact_takes_what_doesnt_grow_it() {
+        let mut feeds = two_granted_at(0);
+        let revoked = feeds
+            .revoke_feed_access(&key(A), Source::User)
+            .unwrap()
+            .write
+            .unwrap();
+        assert!(!pretty(&revoked) && revoked.len() < MAX_FILE_BYTES);
+        assert_eq!(
+            file_text(&feeds.root, usize::MAX).unwrap().len(),
+            MAX_FILE_BYTES + 1
+        );
+        // B's update, the same length: made, compact.
+        let reference = JsValue::string("b".repeat(64));
+        let updated = feeds
+            .update_feed_reference(&key(B), &key("blog"), &reference, NOW + 1_000)
+            .unwrap()
+            .write
+            .unwrap();
+        assert!(!pretty(&updated));
+        assert_eq!(updated.len(), revoked.len());
+        let reloaded = FeedStore::load(Some(updated.as_bytes()), NOW, |_| false).store;
+        assert!(
+            reloaded.text().unwrap() == feeds.text().unwrap(),
+            "the file holds the update"
+        );
+        assert_eq!(
+            member(
+                &feeds.feed(&key(B), &key("blog")).unwrap(),
+                &["lastReference"]
+            ),
+            &reference
+        );
+        // A growing one: refused, nothing changed.
+        let before = feeds.clone();
+        let longer = JsValue::string("c".repeat(65));
+        assert!(matches!(
+            feeds.update_feed_reference(&key(B), &key("blog"), &longer, NOW),
+            Err(StoreError::Full)
+        ));
+        assert!(feeds == before, "nothing changed");
+        // B's revoke: compact.
+        let both = feeds
+            .revoke_feed_access(&key(B), Source::User)
+            .unwrap()
+            .write
+            .unwrap();
+        assert!(!pretty(&both));
+        assert_eq!(
+            file_text(&feeds.root, usize::MAX).unwrap().len(),
+            MAX_FILE_BYTES + 2
+        );
+        // From a reload: A's grant, a byte past, compact; B's, back at the
+        // bound, the reference's text.
+        let mut feeds = FeedStore::load(Some(both.as_bytes()), NOW, |_| false).store;
+        assert!(!feeds.has_feed_grant(&key(A)) && !feeds.has_feed_grant(&key(B)));
+        let a = feeds
+            .grant_feed_access(&key(A), Source::User)
+            .unwrap()
+            .write
+            .unwrap();
+        assert!(!pretty(&a) && feeds.has_feed_grant(&key(A)));
+        let reloaded = FeedStore::load(Some(a.as_bytes()), NOW, |_| false).store;
+        assert!(
+            reloaded.text().unwrap() == a && reloaded.has_feed_grant(&key(A)),
+            "the file holds A's grant"
+        );
+        let b = feeds
+            .grant_feed_access(&key(B), Source::User)
+            .unwrap()
+            .write
+            .unwrap();
+        assert!(pretty(&b), "the reference's text again");
+        assert_eq!(b.len(), MAX_FILE_BYTES, "at the bound exactly");
+        assert!(feeds.has_feed_grant(&key(B)));
+    }
+
+    /// Shrinking updates after both revokes at the bound (the reference's
+    /// text two bytes past): one a byte shorter is made, still compact; one
+    /// more brings the reference's text back, at the bound exactly.
+    #[test]
+    fn a_shrinking_change_is_made_compact_until_the_reference_text_fits() {
+        let mut feeds = two_granted_at(0);
+        for site in [A, B] {
+            let revoked = feeds
+                .revoke_feed_access(&key(site), Source::User)
+                .unwrap()
+                .write
+                .unwrap();
+            assert!(!pretty(&revoked));
+        }
+        let shorter = JsValue::string("b".repeat(63));
+        let shrunk = feeds
+            .update_feed_reference(&key(B), &key("blog"), &shorter, NOW)
+            .unwrap()
+            .write
+            .unwrap();
+        assert!(!pretty(&shrunk), "a byte past: compact");
+        assert_eq!(
+            file_text(&feeds.root, usize::MAX).unwrap().len(),
+            MAX_FILE_BYTES + 1
+        );
+        let shortest = JsValue::string("b".repeat(62));
+        let fits = feeds
+            .update_feed_reference(&key(B), &key("blog"), &shortest, NOW)
+            .unwrap()
+            .write
+            .unwrap();
+        assert!(pretty(&fits), "the reference's text again");
+        assert_eq!(fits.len(), MAX_FILE_BYTES);
+    }
+
+    /// The input boundary no writer of the core's reaches: a store another
+    /// writer packed compact to the bound exactly, its one feed grant on,
+    /// leaves no byte for that grant's revoke (refused, nothing changed),
+    /// nor for a change of the same length, which would leave none either.
+    #[test]
+    fn a_store_packed_to_the_bound_has_no_room_for_its_revoke() {
+        let mut feeds = two_granted_at(MAX_FILE_BYTES / 2);
+        feeds.revoke_feed_access(&key(B), Source::User).unwrap();
+        let mut pad = object();
+        pad.set("topic", JsValue::string(String::new()));
+        feeds.set_feed(&key(A), &key("pad"), &pad, NOW).unwrap();
+        let base = feeds.root.stringify().len();
+        pad.set("topic", JsValue::string("x".repeat(MAX_FILE_BYTES - base)));
+        let mut root = feeds.root.clone();
+        let entry = get_mut(origins_mut(&mut root).unwrap(), &key(A)).unwrap();
+        let feed = entry
+            .get_mut("feeds")
+            .and_then(|feeds| get_mut(feeds, &key("pad")))
+            .unwrap();
+        feed.set("topic", pad.get("topic").unwrap().clone());
+        let packed = root.stringify();
+        assert_eq!(packed.len(), MAX_FILE_BYTES);
+        let mut feeds = FeedStore::load(Some(packed.as_bytes()), NOW, |_| false).store;
+        assert!(feeds.has_feed_grant(&key(A)));
+        let before = feeds.clone();
+        assert!(matches!(
+            feeds.revoke_feed_access(&key(A), Source::User),
+            Err(StoreError::Full)
+        ));
+        let same = JsValue::string("b".repeat(64));
+        assert!(matches!(
+            feeds.update_feed_reference(&key(B), &key("blog"), &same, NOW),
+            Err(StoreError::Full)
+        ));
+        assert!(feeds == before, "nothing changed");
     }
 
     #[test]

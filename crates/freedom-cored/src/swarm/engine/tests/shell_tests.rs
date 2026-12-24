@@ -6761,20 +6761,38 @@ fn a_journal_the_feed_store_cant_take_doesnt_block_a_revoke() {
     assert!(!granted.contains("error"), "{granted}");
 }
 
-/// The fourteenth look's last P1, for `capability`'s grant (messaging or
-/// storage), with a real permission file: B connected on its own; B's
-/// allow of a manifest asking for it journaled, the grant and its rule made,
-/// its commit failing; B's second check out. The user revokes the grant,
-/// which takes the rule with it, the narrowing waiting behind the check;
-/// `with_read`, B's read behind that; then a page gives the grant back
-/// alone (`both`: and the rule too, explicitly). The grant's take-back is
-/// superseded, the rule's still owed: once the check answers and B's journal
-/// is replayed, the grant is on and the rule off, in memory and in a fresh
-/// load (both on where the user gave both).
+/// How a page gives back what the user's revoke of a grant took
+/// ([`a_grant_alone_given_back`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GiveBack {
+    /// The grant alone.
+    Grant,
+    /// The rule alone: the grant's take-back, still owed, goes alone and
+    /// leaves the rule.
+    Rule,
+    /// The grant, then its rule.
+    GrantThenRule,
+    /// The rule, then the grant (the fifteenth look's order).
+    RuleThenGrant,
+}
+
+/// The fourteenth look's last P1 and the fifteenth's P2, for `capability`'s
+/// grant (messaging or storage), with a real permission file: B connected
+/// on its own; B's allow of a manifest asking for it journaled, the grant
+/// and its rule made, its commit failing; B's second check out. The user
+/// revokes the grant, which takes the rule with it, its two take-backs
+/// waiting behind the check; `with_read`, B's read behind that; then a page
+/// gives back what `order` says, each write reported at once; `again`, the
+/// user revokes the grant once more. Each give-back clears its own
+/// take-back alone, a revoke owes both again: once the check answers and
+/// B's journal is replayed (by B's detach where a take-back is still owed,
+/// the check refused meanwhile; else by the check), the pair is as the user
+/// left it, in memory and in a fresh load.
 fn a_grant_alone_given_back(
     capability: fc_swarm_provider::stores::manifests::Capability,
     with_read: bool,
-    both: bool,
+    order: GiveBack,
+    again: bool,
 ) {
     use fc_approval::stores::StoreKind;
     use fc_swarm_provider::stores::manifests::{Capability, Projection};
@@ -6790,6 +6808,7 @@ fn a_grant_alone_given_back(
             SwarmFlag::Storage,
         ),
     };
+    let case = format!("{capability:?}, read {with_read}, {order:?}, again {again}");
     let dir = tempfile::tempdir().unwrap();
     let mut grants = crate::grants::Grants::new();
     grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
@@ -6848,14 +6867,39 @@ fn a_grant_alone_given_back(
     assert!(result_of(io.answer_of(4)).contains("error_typed"));
     io.fail_saves_from = None;
     assert_eq!(pair(&engine), (true, true), "the allow's grant and rule");
+    let revoke = |engine: &mut Engine, io: &mut Fake| {
+        write_grants(engine, |store| match capability {
+            Capability::Messaging => store.revoke_messaging(SITE_BZZ).effect,
+            _ => store.revoke_storage(SITE_BZZ).effect,
+        });
+        engine
+            .grant_changed(io, 0, SITE_BZZ, grant, 0, true)
+            .unwrap();
+    };
+    let give_grant = |engine: &mut Engine, io: &mut Fake| {
+        write_grants(engine, |store| match capability {
+            Capability::Messaging => store.grant_messaging(SITE_BZZ, 2).effect,
+            _ => store.grant_storage(SITE_BZZ, 2).effect,
+        });
+        engine
+            .grant_changed(io, 0, SITE_BZZ, grant, 0, false)
+            .unwrap();
+    };
+    let give_rule = |engine: &mut Engine, io: &mut Fake| {
+        write_grants(engine, |store| store.set_flag(SITE_BZZ, flag, true).effect);
+        engine
+            .grant_changed(
+                io,
+                0,
+                SITE_BZZ,
+                Projection::AutoApprove(capability),
+                0,
+                false,
+            )
+            .unwrap();
+    };
     // The user revokes the grant, and the rule with it.
-    write_grants(&mut engine, |store| match capability {
-        Capability::Messaging => store.revoke_messaging(SITE_BZZ).effect,
-        _ => store.revoke_storage(SITE_BZZ).effect,
-    });
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, true)
-        .unwrap();
+    revoke(&mut engine, &mut io);
     if with_read {
         engine
             .op(
@@ -6868,31 +6912,30 @@ fn a_grant_alone_given_back(
             )
             .unwrap();
     }
-    // A page gives the grant back alone (and, `both`, the rule).
-    write_grants(&mut engine, |store| match capability {
-        Capability::Messaging => store.grant_messaging(SITE_BZZ, 2).effect,
-        _ => store.grant_storage(SITE_BZZ, 2).effect,
-    });
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, false)
-        .unwrap();
-    if both {
-        write_grants(&mut engine, |store| {
-            store.set_flag(SITE_BZZ, flag, true).effect
-        });
-        engine
-            .grant_changed(
-                &mut io,
-                0,
-                SITE_BZZ,
-                Projection::AutoApprove(capability),
-                0,
-                false,
-            )
-            .unwrap();
+    match order {
+        GiveBack::Grant => give_grant(&mut engine, &mut io),
+        GiveBack::Rule => give_rule(&mut engine, &mut io),
+        GiveBack::GrantThenRule => {
+            give_grant(&mut engine, &mut io);
+            assert_eq!(pair(&engine), (true, false), "{case}: the grant back");
+            give_rule(&mut engine, &mut io);
+        }
+        GiveBack::RuleThenGrant => {
+            give_rule(&mut engine, &mut io);
+            assert_eq!(pair(&engine), (false, true), "{case}: the rule back first");
+            give_grant(&mut engine, &mut io);
+        }
     }
-    let given = (true, both);
-    assert_eq!(pair(&engine), given, "as the user gave them");
+    let mut given = match order {
+        GiveBack::Grant => (true, false),
+        GiveBack::Rule => (false, true),
+        GiveBack::GrantThenRule | GiveBack::RuleThenGrant => (true, true),
+    };
+    assert_eq!(pair(&engine), given, "{case}: as the user gave them");
+    if again {
+        revoke(&mut engine, &mut io);
+        given = (false, false);
+    }
     // The check answers, the same manifest: B's journal is replayed.
     let reply = serde_json::json!({
         "status": 200,
@@ -6901,31 +6944,207 @@ fn a_grant_alone_given_back(
     .to_string();
     engine.response(&mut io, 0, fetch, Ok(&reply)).unwrap();
     engine.tick(&mut io, 120_000).unwrap();
-    let _ = io.answer_of(3);
+    // Who replayed B's journal: B's detach, where a take-back of the site's
+    // is still owed (the check refused meanwhile), else the check.
+    let checked = result_of(io.answer_of(3));
+    if given == (true, true) {
+        assert!(
+            checked.contains(r#"["kind",{"string":"ready"}]"#),
+            "{case}: {checked}"
+        );
+    } else {
+        assert!(
+            checked.contains("A Swarm permission change is being settled; try again"),
+            "{case}: {checked}"
+        );
+    }
     if with_read {
         let _ = io.answer_of(5);
     }
-    assert!(engine.detaches.is_empty(), "every detach ran");
+    assert!(engine.detaches.is_empty(), "{case}: every detach ran");
     let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
     assert!(
         file.get("pending").is_none(),
-        "B's journal committed: {file}"
+        "{case}: B's journal committed: {file}"
     );
-    assert_eq!(pair(&engine), given, "in memory after the replay");
-    assert_eq!(on_file(), given, "in a fresh load");
+    assert_eq!(pair(&engine), given, "{case}: in memory after the replay");
+    assert_eq!(on_file(), given, "{case}: in a fresh load");
 }
 
-/// The fourteenth look's last P1: the messaging and the storage grant, with
-/// and without a read between, the grant given back alone or with its rule.
+/// The fourteenth look's last P1 and the fifteenth's P2: the messaging and
+/// the storage grant, with and without a read between; the grant given back
+/// alone, the rule alone, the grant then its rule, the rule first; and with
+/// both given back, a revoke once more.
 #[test]
 fn a_grant_given_back_alone_doesnt_bring_back_its_rule() {
     use fc_swarm_provider::stores::manifests::Capability;
     for capability in [Capability::Messaging, Capability::Storage] {
         for with_read in [false, true] {
-            for both in [false, true] {
-                a_grant_alone_given_back(capability, with_read, both);
+            a_grant_alone_given_back(capability, with_read, GiveBack::Grant, false);
+            a_grant_alone_given_back(capability, with_read, GiveBack::Rule, false);
+            for order in [GiveBack::GrantThenRule, GiveBack::RuleThenGrant] {
+                for again in [false, true] {
+                    a_grant_alone_given_back(capability, with_read, order, again);
+                }
             }
         }
+    }
+}
+
+/// The fifteenth look's P1, for `capability`'s grant, with a real
+/// permission file: B connected and given the grant on its own, its rule
+/// off. B's allow of a manifest asking for it manages only the rule (the
+/// connection and the grant are the user's): its journal holds just the
+/// rule's operation, the rule made, the commit failing. The user then
+/// revokes the grant, which takes the rule with it, and that narrowing's
+/// detach replays the journal, which makes the rule again with the grant
+/// gone: the rule's take-back is owed apart and made. Both stay off once
+/// the queue drains, in memory and in a fresh load; then a page gives the
+/// grant back alone, and the rule stays off.
+fn a_rule_only_journal_after_a_revoke(
+    capability: fc_swarm_provider::stores::manifests::Capability,
+) {
+    use fc_approval::stores::StoreKind;
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let (manifest, grant, flag, rule_key) = match capability {
+        Capability::Messaging => (
+            MESSAGING_MANIFEST,
+            Projection::MessagingGrant,
+            SwarmFlag::Messaging,
+            "autoApprove.messaging",
+        ),
+        _ => (
+            STORAGE_MANIFEST,
+            Projection::StorageGrant,
+            SwarmFlag::Storage,
+            "autoApprove.storage",
+        ),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = crate::grants::Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(Box::new(FileWriter(grants.swarm_file().unwrap())));
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let has = |store: &SwarmStore| match capability {
+        Capability::Messaging => store.has_messaging(SITE_BZZ),
+        _ => store.has_storage(SITE_BZZ),
+    };
+    let pair = |engine: &Engine| {
+        let store = engine.shared().grants.lock().unwrap();
+        (has(&store), store.flag(SITE_BZZ, flag))
+    };
+    let on_file = || {
+        let mut fresh = crate::grants::Grants::new();
+        fresh.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+        let view = fresh.view::<SwarmStore>(0);
+        (has(&view), view.flag(SITE_BZZ, flag))
+    };
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    // B connected and given the grant on its own, its report detaching
+    // nothing (no record yet).
+    write_grants(&mut engine, |store| store.connect(SITE_BZZ, 1).effect);
+    write_grants(&mut engine, |store| match capability {
+        Capability::Messaging => store.grant_messaging(SITE_BZZ, 1).effect,
+        _ => store.grant_storage(SITE_BZZ, 1).effect,
+    });
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, false)
+        .unwrap();
+    engine.tick(&mut io, 0).unwrap();
+    assert!(engine.detaches.is_empty(), "the grant's report ran");
+    assert_eq!(pair(&engine), (true, false), "the grant, its rule off");
+    let token = consent_with(&mut engine, &mut io, SITE_BZZ, 1, manifest);
+    // B's allow: its journal saved with just the rule, the rule made, the
+    // commit failing.
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(4)).contains("error_typed"));
+    io.fail_saves_from = None;
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert_eq!(
+        file["pending"]["operations"],
+        serde_json::json!([{ "projection": rule_key, "enabled": true }]),
+        "{capability:?}: the journal holds just the rule: {file}"
+    );
+    assert_eq!(pair(&engine), (true, true), "{capability:?}: the rule made");
+    // The user revokes the grant, and the rule with it; its detach replays
+    // the journal.
+    write_grants(&mut engine, |store| match capability {
+        Capability::Messaging => store.revoke_messaging(SITE_BZZ).effect,
+        _ => store.revoke_storage(SITE_BZZ).effect,
+    });
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, true)
+        .unwrap();
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(
+        engine.detaches.is_empty(),
+        "{capability:?}: the queue drained"
+    );
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert!(
+        file.get("pending").is_none(),
+        "{capability:?}: the journal committed: {file}"
+    );
+    assert_eq!(
+        pair(&engine),
+        (false, false),
+        "{capability:?}: both off in memory"
+    );
+    assert_eq!(
+        on_file(),
+        (false, false),
+        "{capability:?}: both off in a fresh load"
+    );
+    // A page gives the grant back alone: the rule stays off.
+    write_grants(&mut engine, |store| match capability {
+        Capability::Messaging => store.grant_messaging(SITE_BZZ, 2).effect,
+        _ => store.grant_storage(SITE_BZZ, 2).effect,
+    });
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, false)
+        .unwrap();
+    engine.tick(&mut io, 240_000).unwrap();
+    assert!(
+        engine.detaches.is_empty(),
+        "{capability:?}: the grant's detach ran"
+    );
+    assert_eq!(
+        pair(&engine),
+        (true, false),
+        "{capability:?}: the grant alone, in memory"
+    );
+    assert_eq!(
+        on_file(),
+        (true, false),
+        "{capability:?}: the grant alone, in a fresh load"
+    );
+}
+
+/// The fifteenth look's P1: the messaging and the storage grant.
+#[test]
+fn a_rule_only_journal_doesnt_survive_a_revoke() {
+    use fc_swarm_provider::stores::manifests::Capability;
+    for capability in [Capability::Messaging, Capability::Storage] {
+        a_rule_only_journal_after_a_revoke(capability);
     }
 }
 
@@ -7058,6 +7277,40 @@ fn a_feed_revoke_is_written_at_the_stores_bound() {
         granted(&mut engine, &io, SITE_BZZ),
         (false, false),
         "revoked at the bound"
+    );
+    // The same, the take-back's compact write failing once: the revoke
+    // stands in memory, and the settlement before the detach writes the
+    // same store, compact.
+    let mut engine = moved(Bounds::default());
+    engine.shared_mut().keeper = Keeper::new(feeds_near_full(0));
+    let _ = engine
+        .shared_mut()
+        .grants
+        .lock()
+        .unwrap()
+        .connect(SITE_BZZ, 1);
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    io.fail_next_feeds = 1;
+    let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    engine.tick(&mut io, 120_000).unwrap();
+    assert_eq!(io.fail_next_feeds, 0, "the take-back's first write failed");
+    assert!(engine.detaches.is_empty(), "the detach ran");
+    let settled = io.feed_texts.last().unwrap();
+    assert!(!settled.contains('\n'), "written compact");
+    assert!(
+        *settled == engine.shared_mut().keeper.store().text().unwrap(),
+        "the settlement wrote the store as memory holds it"
+    );
+    assert_eq!(
+        granted(&mut engine, &io, SITE_BZZ),
+        (false, false),
+        "revoked at the bound, settled"
     );
 }
 

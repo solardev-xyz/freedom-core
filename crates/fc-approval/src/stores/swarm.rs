@@ -497,19 +497,13 @@ impl SwarmStore {
     /// batches }`, the claims kept, and its rule turned off. Whether the
     /// key held it.
     pub fn revoke_storage(&mut self, key: &str) -> Applied<bool> {
-        if !self.has_storage(key) {
-            return Applied::new(false, Effect::Unchanged);
+        let applied = self.revoke_storage_alone(key);
+        if !applied.value {
+            return applied;
         }
         let Some(entry) = self.entries.get_mut(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
-        let batches = batches_of(Some(entry))
-            .filter(|b| b.truthy())
-            .cloned()
-            .unwrap_or_else(object);
-        let mut storage = object();
-        storage.set("batches", batches);
-        assign(entry, "storage", storage);
         if truthy(entry.get("autoApprove"))
             && let Some(rules) = entry.get_mut("autoApprove")
         {
@@ -659,7 +653,30 @@ impl SwarmStore {
 
     /// The messaging grant revoked (`revokeMessaging`), and its rule turned
     /// off. Whether the key held it.
-    pub fn revoke_messaging(&mut self, key: &str) -> Applied<bool> {
+    /// The storage grant taken away alone, its batch claims kept and its
+    /// automatic-approval rule left as it stands: the core's take-back of
+    /// a grant a user's revoke took, whose rule is taken back apart (a
+    /// rule the user gave back since stays).
+    pub fn revoke_storage_alone(&mut self, key: &str) -> Applied<bool> {
+        if !self.has_storage(key) {
+            return Applied::new(false, Effect::Unchanged);
+        }
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        let batches = batches_of(Some(entry))
+            .filter(|b| b.truthy())
+            .cloned()
+            .unwrap_or_else(object);
+        let mut storage = object();
+        storage.set("batches", batches);
+        assign(entry, "storage", storage);
+        Applied::new(true, Effect::Narrowing)
+    }
+
+    /// The messaging grant taken away alone, its automatic-approval rule
+    /// left as it stands ([`SwarmStore::revoke_storage_alone`]'s reason).
+    pub fn revoke_messaging_alone(&mut self, key: &str) -> Applied<bool> {
         let Some(entry) = self.entries.get_mut(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
@@ -667,6 +684,17 @@ impl SwarmStore {
             return Applied::new(false, Effect::Unchanged);
         }
         remove(entry, "messaging");
+        Applied::new(true, Effect::Narrowing)
+    }
+
+    pub fn revoke_messaging(&mut self, key: &str) -> Applied<bool> {
+        let applied = self.revoke_messaging_alone(key);
+        if !applied.value {
+            return applied;
+        }
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
         if truthy(entry.get("autoApprove"))
             && let Some(rules) = entry.get_mut("autoApprove")
         {

@@ -190,6 +190,18 @@ pub trait Grants {
     /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`],
     /// [`Effect::Storage`]), written durably as main's own change; the write's text if it fails.
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString>;
+    /// The messaging or the storage grant (`capability`'s) taken away
+    /// alone, its automatic-approval rule left as it stands: the core's
+    /// take-back of a grant the user revoked, whose rule is taken back
+    /// apart, so a rule the user gave back since stays. As the manifest's
+    /// own `enabled: false` (which takes the rule too) by default.
+    fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString> {
+        match capability {
+            Capability::Messaging => self.apply(key, Effect::Messaging(false)),
+            Capability::Storage => self.apply(key, Effect::Storage(false)),
+            _ => Ok(()),
+        }
+    }
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands
     /// in memory alone); the write's text if it fails. The manifest store
@@ -600,6 +612,12 @@ pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -
 /// backup can each fail to name.
 pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
     manifest::close(stores, key, projection);
+}
+
+/// [`close`] of the messaging or the storage grant alone, its rule left as
+/// it stands (a rule the user gave back since the revoke stays).
+pub fn close_alone(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
+    manifest::close_alone(stores, key, projection);
 }
 
 /// Whether SW-1's hold would defer a feed-store change the detach of
