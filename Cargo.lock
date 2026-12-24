@@ -1076,6 +1076,7 @@ dependencies = [
  "fc-protocol",
  "fc-safe",
  "fc-seal",
+ "fc-sends",
  "fc-service",
  "fc-store",
  "fc-swarm",

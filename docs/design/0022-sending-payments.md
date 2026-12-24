@@ -35,7 +35,7 @@ A send is prepared and approved before it comes here: by the page's dispatcher (
 3. **The nonce.** The core reads the account's `pending` count itself. The nonce is that, but at least one above every nonce a held intent of the account has. An answer that isn't a quantity ends the send; it is never read as zero.
 4. **The last look,** for a page's send, in [0012's order](0012-approvals.md#fc-eip1193-and-approvalrequest): `approval.recheck` to the app, and where the page has a name to check, the name and `approval.recheck` once more. The document must still be there and hold its key, and the grant must still expose the account. For a rule's send, the agent must not have taken the tab and the rule must still answer.
 5. **In one step of the loop,** with nothing in between:
-   1. the vault is open and the journal has room, or the send ends here. Then the token is spent, or the rule counted, and the transaction signed;
+   1. the vault is open, or the send ends here. Then the token is spent, or the rule counted, and the transaction signed;
    2. the signed bytes are checked and committed to the journal, with a sync;
    3. the handoff is written, with a sync;
    4. both turns end.
@@ -45,7 +45,7 @@ A send is prepared and approved before it comes here: by the page's dispatcher (
 
 **What ends a send before step 5** leaves nothing behind, and the next one gets the same nonce. **A cancel** (the app's, a page that is gone, the deadline) works until step 5 and not after. Steps 3 and 4 have 30 seconds together. As the token's two minutes count sleep, a payment approved before the phone was put away can't go out hours later.
 
-**If a write fails** in step 5, nothing is sent. Without the commit, the signed bytes are dropped. With the commit but no handoff, the payment is held, and was never handed over.
+**If a write fails** in step 5, or the journal has no room, nothing is sent. Without the commit, the signed bytes are dropped: they were never anywhere but in the core's memory. With the commit but no handoff, the payment is held, and was never handed over.
 
 **Why the last look comes before the signature:** the reference looks before it and once more after it, as its signature can take long. In the core it takes no time at all.
 
@@ -65,28 +65,30 @@ Discarding needs 0005's conditions, and one of them is that every handoff happen
 |---|---|---|
 | `sent`: a node took these very bytes | the hash | `{ outcome: "sent", hash, nonce, intent_id, payment_id }` |
 | `uncertain`: it may be out | the hash, as today. A page told of a failure would pay again | the same with `"uncertain"` |
-| `rejected`: every node that answered refused it | `-32603` with the reference's text | `send_failed` with `{ outcome: "rejected", reason, intent_id }` |
-| `not_sent`: nothing left the phone | `-32603` with the reference's text | `send_failed` with `{ outcome: "not_sent", reason, intent_id }` |
-| ended before the signature | 0012's answers, or `-32603` | the step's own error, without an `intent_id` |
+| `rejected`: every node that answered refused it | `-32603` with the reference's text | `send_failed` with `{ outcome: "rejected", reason, intent_id, earlier_out }` |
+| `not_sent`: nothing left the phone | `-32603` with the reference's text | `send_failed` with `{ outcome: "not_sent", reason, intent_id, earlier_out }` |
+| ended before it was written down | 0012's answers, or `-32603` | the step's own error (`vault_locked`, `signer_changed`, a refused token's, `send_waiting`, `busy`, `cancelled`), or `send_failed` with `{ outcome: "not_sent", reason }` where the count couldn't be read or the payment not written down |
 
-- **`reason`** is one of a closed list: `insufficient_funds`, `nonce`, `fees`, `gas`, `provider`, `too_large`, `storage`, `other`. The app has a text for each, in its own languages. A page gets the reference's texts, since sites read them.
+- **`earlier_out`** says that a try before this one may be out. A payment sent again and refused as `nonce too low` was most likely paid by the first try, so the app never calls it "not sent".
+- **`reason`** is one of a closed list: `insufficient_funds`, `nonce`, `fees`, `gas`, `provider`, `too_large`, `storage`, `full` (too many payments wait to be confirmed), `other`. The app has a text for each, in its own languages. A page gets the reference's texts, since sites read them.
 - **`rejected` keeps the intent held.** A refusal proves only what the nodes that were asked thought of it.
 - **The history has a row** for what was `sent` or is `uncertain`. The others are in the list of held payments, where they can be acted on.
 
 ## Held payments
 
-| Method (the chrome) | |
+| Method | |
 |---|---|
-| `send.list { limit?, cursor? }` | `intents.held_page`'s pages, each payment with where it stands (`attention`), whether a receipt shows it mined, `may` (any of `again`, `replace`, `discard` and `close`), `couldnt_confirm: { since }` where it is, and `gap: true` where a later payment from the account would wait behind it |
+| `send.list { limit?, cursor? }` | `intents.held_page`'s pages, as `{ payments, next }`: each payment (below) with where it stands (`attention`), whether a receipt shows it mined, `may` (any of `again`, `replace`, `discard` and `close`), `couldnt_confirm: { since }` where it is, and `gap: true` where a later payment from the account would wait behind it |
 | `send.again { intent_id, hash? }` | hands the same bytes over once more, under the account's turn. Answers as a send |
 | `send.fees { intent_id }` | what a replacement has to pay: each fee 10% higher, and at least today's |
 | `send.replace { intent_id, fees, token }` | the same payment at the same nonce with higher fees |
 | `send.discard { intent_id }` | 0005's void, for a payment that never left the phone |
 | `send.close { intent_id, block }` | 0005's closing by hand, for a payment that couldn't be confirmed in a day and whose nonce is used |
 
+- **A payment in the list** has `intent_id`, `chain_id`, `sender`, `account` (its number), `nonce`, `hash` (its latest transaction's), `kind`, `origin`, `asset` (a token's contract, or null), `to`, `amount`, `fees`, `created_at_ms` and `updated_at_ms`. What it pays comes from its bytes.
 - **`attention` and `may` are the reference's rules** (`intentSummary`, `replacementOffer`), so the app only shows what the core says. A method that isn't in `may` is refused all the same.
 - **`send.again` needs no token.** It signs nothing, and the user approved these bytes. At most one transaction can use the nonce.
-- **`send.replace` needs one** (`intent-replace`), as it signs. `approval.issue` takes the intent's id and the fees, and binds the payment from the core's own record.
+- **`send.replace` needs one** (`intent-replace`), as it signs. `approval.issue` takes the intent's id and the fees, and binds the payment from the core's own record. A row the history gets for it only after a restart lacks `asset`'s symbol and decimals: the journal doesn't keep them.
 - **`send.close` names the block** whose evidence the app showed. If another has taken its place, nothing is closed.
 
 ## Following a payment
@@ -111,11 +113,12 @@ In an app, `eip1193.request` answers an `eth_sendTransaction` with `{ result: "0
 
 ## Methods and protocol
 
-- **`send.start { account, expect, tx, token, asset? }`** (the chrome) is the wallet's own send. `tx` is `sign.transaction`'s form without a nonce, `token` a `wallet-send`. `asset: { symbol, decimals }` is for the history. The token's contract, the recipient and the amount in it come from `tx`, not from the app.
-- **Served in an app only,** and there in place of `sign.transaction`, every `intents.*`, and the writes of `payments.*`. Those are the core's own there, and are answered `method_not_found`.
+- **Who calls:** `send.start` and `send.replace` are the app's own calls (`shell`), as the confirmation they spend is: a token is spent only under the caller it was made for. The others are open to its chrome too.
+- **`send.start { account, expect, tx, token, asset? }`** is the wallet's own send. `tx` is `sign.transaction`'s form without a nonce, `token` a `wallet-send`. `asset: { symbol, decimals }` is for the history. The token's contract, the recipient and the amount in it come from `tx`, not from the app.
+- **Served in an app only,** and there in place of `sign.transaction`, every `intents.*`, and the writes of `payments.*`. Those are the core's own there, and are answered `unknown_method`.
 - **The run id** that the journal's lines carry is the engine's own, made at its start.
 - **New errors:** `send_failed` (above) and `send_waiting`.
-- **Bounds:** 8 sends wait at a site's turn and 8 at an account's, 64 are under way at once. The journal keeps 0013's bounds, and a send it has no room for is refused before it is signed.
+- **Bounds:** 8 sends wait at a site's turn and 8 at an account's, 64 are under way at once. The journal keeps 0013's bounds, and a send it has no room for ends at the commit.
 - **Chain reads** go through the loop's own requests to the chain thread, as a page's estimate does. The labels' reads carry trust, are never interactive, and give way to the user's.
 
 ## Code
@@ -126,12 +129,12 @@ In an app, `eip1193.request` answers an `eth_sendTransaction` with `{ result: "0
 ## Vectors
 
 `vectors/sends.json`, recorded from the reference's modules over a scripted chain and clock:
-- **sends:** each outcome, two at once from one account and from two, a held nonce above `pending`, each refusal's text and class, turns that time out, a journal that is full or fails;
-- **again, replace, discard, close:** each allowed and each refused case;
+- **the rules:** the nonce, the fees, each refusal's text and class, what a transaction pays, and for each held payment where it stands and what may be done with it;
+- **whole payments:** each outcome, sent again and replaced, above a held nonce, with the bytes, the journal's lines and the history's rows;
 - **labels:** paid, failed, taken and held, with each kind of bad evidence, the bracket, and the bound at 8192 blocks;
 - **the tracker:** its passes over a day, with settlements and a replacement in between.
 
-The core's own cases, beside them: the app ended at each write of step 5, then started again; a cancel at each step; the page gone, its name moved, its grant revoked while it waits for its turn; 65 sends at once.
+The core's own cases, beside them: two at once from one account and from two; turns that time out; a journal that is full or fails; each method refused where it isn't offered; the app ended at each write of step 5, then started again; a cancel at each step; the page gone, its name moved, its grant revoked while it waits for its turn; 65 sends at once.
 
 ## Deviations
 
@@ -142,6 +145,7 @@ The core's own cases, beside them: the app ended at each write of step 5, then s
 | Waiting for a turn | 3 minutes, though the token is dead after 2 | 2 minutes | a send that can't be signed any more needn't wait |
 | `INTENT_COMMIT_UNKNOWN`, `INTENT_REPLACEMENT_UNKNOWN` | a lost answer of the core | can't happen | one process, one step |
 | A payment tried twice, whose last try was refused or never left | shown by its last try | shown as *may have been sent* if an earlier try may be out | a user who reads "not sent" pays again |
+| A handoff whose end couldn't be written down | shown as being sent | shown as *may have been sent*, and can be sent again | nothing is under way any more |
 | The `pending` count | an empty text counts as zero | only a quantity counts | a payment signed at a nonce long used |
 | The tracker's passes | by the wall clock | by a steady one | a phone's clock can be set back |
 | `send.again` | with an `intent-resend` token | without | it protects against a renderer that was taken over, which an app doesn't have |

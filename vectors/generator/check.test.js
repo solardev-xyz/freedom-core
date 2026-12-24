@@ -42,7 +42,7 @@ FILES.push('secrets.json', 'generator/secrets.js');
 FILES.push('keystore.json', 'generator/keystore.js', 'generator/hpke.js');
 FILES.push('layout.json', 'generator/layout.js');
 FILES.push('wallet-copy.json', 'generator/wallet-copy.js');
-FILES.push('sends.json', 'generator/sends.js', 'generator/sends-follow.js');
+FILES.push('sends.json', 'generator/sends.js', 'generator/sends-follow.js', 'generator/sends-run.js');
 FILES.push('generator/approval-rules.js', 'generator/approval-decisions.js');
 FILES.push('eip1193.json', 'generator/eip1193.js');
 FILES.push('stores.json', 'generator/stores.js', 'generator/stores-intents.js', 'generator/stores-safe-pending.js', 'generator/stores-rpc-keys.js');

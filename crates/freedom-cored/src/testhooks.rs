@@ -123,7 +123,8 @@
 //!   file fails at that step as if the OS had failed it (design 0012, "The
 //!   files": a failed write). Read at each write, so a test turns it on
 //!   and off while the core runs; `<store>:<step>-once` fails the step at
-//!   the first such write in the process only. `intents` fails `wallet-intents.jsonl`'s
+//!   the first such write in the process only, and `<store>:<step>-second`
+//!   at the second. `intents` fails `wallet-intents.jsonl`'s
 //!   journal steps: an append's `write` (half the line written), `fsync`,
 //!   `truncate` (its cut back) and `flush`, a compaction's `write`,
 //!   `fsync`, `rename` and `flush`, and the open's `flush`.
@@ -978,25 +979,29 @@ pub fn grant_write_fails(_store: &str, _step: &str) -> bool {
 
 /// [`grant_write_fails`], but true only the first time in the process that
 /// the file lists the step.
-#[cfg(feature = "testhooks")]
 pub fn grant_write_fails_once(store: &str, step: &str) -> bool {
-    static FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    grant_write_fails_nth(store, step, 1)
+}
+
+/// [`grant_write_fails`], but true only the `nth` time in the process that
+/// the step is reached while the file lists it.
+#[cfg(feature = "testhooks")]
+fn grant_write_fails_nth(store: &str, step: &str, nth: u32) -> bool {
+    static REACHED: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
     if !grant_write_fails(store, step) {
         return false;
     }
-    let Ok(mut failed) = FAILED.lock() else {
+    let Ok(mut reached) = REACHED.lock() else {
         return false;
     };
-    let key = format!("{store}:{step}");
-    if failed.contains(&key) {
-        return false;
-    }
-    failed.push(key);
-    true
+    let times = reached.entry(format!("{store}:{step}")).or_default();
+    *times += 1;
+    *times == nth
 }
 
 #[cfg(not(feature = "testhooks"))]
-pub fn grant_write_fails_once(_store: &str, _step: &str) -> bool {
+fn grant_write_fails_nth(_store: &str, _step: &str, _nth: u32) -> bool {
     false
 }
 
@@ -1033,13 +1038,15 @@ impl fc_store::Hooks for SecretsWrite<'_> {
 /// `safe_pending`, `receipts`), and of `wallet-intents.jsonl`'s journal
 /// (`intents`), read at each write; `<store>:<step>-once` fails that step
 /// the first time only in the process (the event loop's write, and not the
-/// swarm thread's after it).
+/// swarm thread's after it), and `<store>:<step>-second` the second time only
+/// (a payment's handoff, and not its commit).
 pub struct GrantWrite<'a>(pub &'a str);
 
 impl fc_store::Hooks for GrantWrite<'_> {
     fn fails(&self, step: fc_store::Step) -> bool {
         grant_write_fails(self.0, step.name())
             || grant_write_fails_once(self.0, &format!("{}-once", step.name()))
+            || grant_write_fails_nth(self.0, &format!("{}-second", step.name()), 2)
     }
 }
 

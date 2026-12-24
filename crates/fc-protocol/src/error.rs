@@ -54,6 +54,15 @@ pub enum ErrorCode {
     /// charged. `data` is `{ index }`, the account's index, and nothing
     /// else of any account.
     SignerChanged,
+    /// In an app: a payment wasn't sent (design 0022, "Answers"). `data` is
+    /// `{ outcome, reason }`: `rejected` or `not_sent`, and one of a closed
+    /// list. For a payment that is written down and held also `intent_id`, and
+    /// `earlier_out`: whether a try before this one may be out.
+    SendFailed,
+    /// In an app: other payments of the site or the account came first for
+    /// two minutes, or too many wait already (design 0022). Nothing was
+    /// signed.
+    SendWaiting,
     WeakPassword,
     Storage,
     NodeIdentityCorrupt,
@@ -224,6 +233,20 @@ mod tests {
             serde_json::from_value::<ErrorCode>("device_failed".into()).ok(),
             Some(ErrorCode::DeviceFailed)
         );
+    }
+
+    #[test]
+    fn send_codes_on_the_wire() {
+        // Design 0022, Answers.
+        for (code, wire) in [
+            (ErrorCode::SendFailed, "send_failed"),
+            (ErrorCode::SendWaiting, "send_waiting"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(code).ok(),
+                Some(serde_json::Value::from(wire))
+            );
+        }
     }
 
     #[test]

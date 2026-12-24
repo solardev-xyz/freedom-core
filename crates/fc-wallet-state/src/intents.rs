@@ -1733,6 +1733,29 @@ impl Intents {
         self.by_id.get(&JsString::from(intent_id)).map(view)
     }
 
+    /// Intent `intent_id` as [`Intents::held_page`] gives it.
+    pub fn summary(&self, intent_id: &str) -> Option<JsValue> {
+        self.by_id.get(&JsString::from(intent_id)).map(summary)
+    }
+
+    /// Whether a handoff of intent `intent_id` may be out, its last
+    /// `but_last` aside (design 0022, `earlier-handoff`): it ended as sent or
+    /// uncertain, or its end isn't known. Of an earlier run's the store only
+    /// knows whether they all stayed here, so a refused one counts as out.
+    pub fn may_be_out(&self, intent_id: &str, but_last: usize) -> bool {
+        let Some(intent) = self.by_id.get(&JsString::from(intent_id)) else {
+            return false;
+        };
+        let mut handoffs = intent.handoffs.iter().rev().skip(but_last);
+        intent.summary.1
+            || handoffs.any(|handoff| {
+                handoff
+                    .outcome
+                    .as_ref()
+                    .is_none_or(|o| matches!(o.outcome, "sent" | "uncertain"))
+            })
+    }
+
     /// `byKey(key)`: the last held intent whose context has `key` (none:
     /// null).
     pub fn by_key(&self, key: Option<&JsString>) -> Option<JsValue> {

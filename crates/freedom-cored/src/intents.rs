@@ -18,7 +18,9 @@
 //! - **Main's run:** every write that appends a line carries `run`, main's
 //!   `RUN_ID`, and the core writes it on the line. `void` and `retire`
 //!   carry `lock`, main's word that it holds the account's reservation lock
-//!   (until APR-6). No events: main tells its own listeners.
+//!   (until APR-6). No events: main tells its own listeners. In an app the
+//!   engine sends the payments (design 0022), so the run and the lock are
+//!   its own ([`IntentStore::own_write`]), and no method is served.
 //! - **One writer:** until `core.hello` names `intents` in `store_moved`,
 //!   main writes the file. The reads are served from it, read at each
 //!   request as a fresh load would see it (an unreadable or damaged file
@@ -377,11 +379,18 @@ pub struct IntentStore {
     root: Option<PathBuf>,
     moved: bool,
     live: Option<Live>,
+    /// The engine's own run, where it writes the lines itself.
+    run: Option<JsString>,
 }
 
 /// A view, `null` when there is none.
 fn shown(value: Option<JsValue>) -> String {
     value.map_or_else(|| "null".to_owned(), |v| v.stringify())
+}
+
+/// An answer of one member.
+fn answer(name: &str, value: Option<JsValue>) -> JsValue {
+    JsValue::Object(vec![(name.into(), value.unwrap_or(JsValue::Null))])
 }
 
 fn texts(values: Vec<JsValue>) -> String {
@@ -417,13 +426,47 @@ impl IntentStore {
             if READS.contains(&method) {
                 read(&live.state, live.journal.size(), method, &p)?
             } else {
-                write(live, method, &p, wall_ms as f64)?
+                write(live, method, &p, wall_ms as f64)?.stringify()
             }
         } else {
             let (state, size) = self.read_only()?;
             read(&state, size, method, &p)?
         };
         RawValue::from_string(text).map_err(|_| crate::vault::internal())
+    }
+
+    /// A write of the engine's own, where it sends the payments itself
+    /// (design 0022): under its own run, and the account's turn is its lock.
+    /// `args` are the reference's.
+    pub fn own_write(
+        &mut self,
+        method: &str,
+        args: JsValue,
+        wall_ms: u64,
+    ) -> Result<JsValue, ErrorBody> {
+        if !self.moved {
+            return Err(not_moved());
+        }
+        let run = self.own_run()?;
+        let live = self.live(wall_ms)?;
+        let lock = true;
+        write(live, method, &Params { args, run, lock }, wall_ms as f64)
+    }
+
+    /// The records, where the engine sends the payments itself, and its run.
+    pub fn own_state(&mut self, wall_ms: u64) -> Result<(&Intents, JsString), ErrorBody> {
+        if !self.moved {
+            return Err(not_moved());
+        }
+        let run = self.own_run()?;
+        Ok((&self.live(wall_ms)?.state, run))
+    }
+
+    fn own_run(&mut self) -> Result<JsString, ErrorBody> {
+        if self.run.is_none() {
+            self.run = Some(new_id()?);
+        }
+        self.run.clone().ok_or_else(crate::vault::internal)
     }
 
     fn path(&self) -> Option<PathBuf> {
@@ -687,8 +730,8 @@ fn new_id() -> Result<JsString, ErrorBody> {
 }
 
 /// `write(record, lock, { admitted })`: checked, admitted (compacting first
-/// if it must), appended and synced, then applied. The answer's JSON text.
-fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<String, ErrorBody> {
+/// if it must), appended and synced, then applied.
+fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<JsValue, ErrorBody> {
     let state = &live.state;
     let (run, args) = (&p.run, &p.args);
     let checked: Write = match method {
@@ -697,7 +740,7 @@ fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<String, E
         "intents.outcome" => match state.outcome(run, at, args).map_err(refused)? {
             Some(write) => Ok(write),
             // No longer owed: nothing written, the intent as it is.
-            None => return Ok(format!(r#"{{"intent":{}}}"#, shown(state.get(p.id())))),
+            None => return Ok(answer("intent", state.get(p.id()))),
         },
         "intents.settle" => state.settle(run, at, args),
         "intents.void" => state.void(run, at, args, p.lock),
@@ -714,11 +757,11 @@ fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<String, E
                     }
                 },
             };
-            return Ok(format!(r#"{{"withdrawn":{withdrawn}}}"#));
+            return Ok(answer("withdrawn", Some(JsValue::Bool(withdrawn))));
         }
         "intents.compact" => {
             live.compact().map_err(|e| storage(&e))?;
-            return Ok("{}".to_owned());
+            return Ok(JsValue::Object(Vec::new()));
         }
         _ => return Err(crate::vault::internal()),
     }
@@ -759,12 +802,12 @@ fn write(live: &mut Live, method: &str, p: &Params, at: f64) -> Result<String, E
                         .map_or(JsValue::Null, JsValue::string),
                 ),
             ]);
-            Ok(format!(r#"{{"handoff":{}}}"#, handoff.stringify()))
+            Ok(answer("handoff", Some(handoff)))
         }
         "intents.void" => {
             live.compact_quietly("after a void");
-            Ok(format!(r#"{{"intent":{}}}"#, shown(view)))
+            Ok(answer("intent", view))
         }
-        _ => Ok(format!(r#"{{"intent":{}}}"#, shown(view))),
+        _ => Ok(answer("intent", view)),
     }
 }

@@ -2126,7 +2126,7 @@ fn minted(id: u64, context: &PageContext, judged: send::Judged, vault: &mut Vaul
 /// result for a read (`nested`; `undefined` for none), the call's own for
 /// the fee quote; or the failure's message, as main's chain driver throws
 /// it: a thrown error's own, or one of 0001's codes' text (*inferred*).
-fn read_outcome(payload: &[u8], nested: bool) -> Result<fc_json::JsValue, String> {
+pub(crate) fn read_outcome(payload: &[u8], nested: bool) -> Result<fc_json::JsValue, String> {
     let response: serde_json::Value =
         serde_json::from_slice(payload).map_err(|_| String::from("Internal error"))?;
     if let Some(error) = response.get("error") {

@@ -21,6 +21,9 @@ pub enum Reason {
     TooLarge,
     /// The payment couldn't be written down, so it wasn't sent.
     Storage,
+    /// Too many payments wait to be confirmed: no room for another, or for
+    /// another try of this one.
+    Full,
     Other,
 }
 
@@ -35,6 +38,7 @@ impl Reason {
             Self::Provider => "provider",
             Self::TooLarge => "too_large",
             Self::Storage => "storage",
+            Self::Full => "full",
             Self::Other => "other",
         }
     }

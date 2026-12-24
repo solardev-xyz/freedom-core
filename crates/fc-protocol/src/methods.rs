@@ -156,6 +156,10 @@ pub enum Deadline {
     /// `shell.ledger_apdu`. `schema.json` writes it `"device"`, apart from
     /// `null`.
     Device,
+    /// A payment an app's engine sends (design 0022): 4 minutes. Its turns
+    /// take 2 at most, what comes before its signature half a one, and its
+    /// broadcast one.
+    Send,
 }
 
 /// The deadline on one APDU's exchange under [`Deadline::Device`] that the
@@ -206,6 +210,7 @@ impl Deadline {
             Deadline::Head => Some(360_000),
             Deadline::Steps => Some(120_000),
             Deadline::Swarm => Some(300_000),
+            Deadline::Send => Some(240_000),
         }
     }
 
@@ -287,7 +292,7 @@ use Callers::{
 };
 use Deadline::{
     Device as DEVICE, Head as HEAD, Idle as IDLE, Immediate as NOW, KeyStore as KEYSTORE,
-    Session as SESSION, Steps as STEPS, Swarm as SWARM, Vault as VAULT,
+    Send as SEND, Session as SESSION, Steps as STEPS, Swarm as SWARM, Vault as VAULT,
 };
 use Host::{App as APP, Process as PROCESS};
 
@@ -412,7 +417,15 @@ pub const METHODS: &[Method] = &[
     // request may drive a Ledger (design 0016, LDG-2): the `device` class.
     // `swarm.sign_soc` has no row from SWM-9 (design 0002's amendment): the
     // core signs SOCs only inside its own Swarm machine (design 0015).
-    row("sign.transaction", PCS, false, DEVICE),
+    row("sign.transaction", PCS, false, DEVICE).only(PROCESS),
+    // Design 0022: an app's engine sends a payment itself, so nothing else
+    // there signs one, or writes the journal or the history of them.
+    row("send.start", SHELL, false, SEND).only(APP),
+    row("send.again", CS, false, SEND).only(APP),
+    row("send.replace", SHELL, false, SEND).only(APP),
+    row("send.discard", CS, false, SEND).only(APP),
+    row("send.fees", CS, false, SESSION).only(APP),
+    row("send.list", CS, false, NOW).only(APP),
     row("sign.message", PCS, false, DEVICE),
     row("sign.typed_data", PCS, false, DEVICE),
     // Design 0016, "Accounts" (LDG-2's L3): a Ledger's discovery, with its
@@ -524,13 +537,13 @@ pub const METHODS: &[Method] = &[
     // clears (`payments:get-recent`, `:get-count`, `:get-by-id`,
     // `:clear`, `x402:get-receipts`); the writes and the repoll's are
     // main's own. `not_moved` until `payments` is in `store_moved`.
-    row("payments.append", SHELL, false, NOW),
-    row("payments.update", SHELL, false, NOW),
-    row("payments.mark_confirmed", SHELL, false, NOW),
-    row("payments.mark_failed", SHELL, false, NOW),
-    row("payments.mark_dropped", SHELL, false, NOW),
-    row("payments.set_dropped_seen", SHELL, false, NOW),
-    row("payments.pending", SHELL, false, NOW),
+    row("payments.append", SHELL, false, NOW).only(PROCESS),
+    row("payments.update", SHELL, false, NOW).only(PROCESS),
+    row("payments.mark_confirmed", SHELL, false, NOW).only(PROCESS),
+    row("payments.mark_failed", SHELL, false, NOW).only(PROCESS),
+    row("payments.mark_dropped", SHELL, false, NOW).only(PROCESS),
+    row("payments.set_dropped_seen", SHELL, false, NOW).only(PROCESS),
+    row("payments.pending", SHELL, false, NOW).only(PROCESS),
     row("payments.get_recent", CS, false, NOW),
     row("payments.get_by_id", CS, false, NOW),
     row("payments.get_count", CS, false, NOW),
@@ -538,29 +551,29 @@ pub const METHODS: &[Method] = &[
     // Design 0013, "The intent journal" (PRF-5e-3): main's send paths
     // only; no channel reaches the records. Reads from the start; writes
     // once `intents` is in `store_moved`, `not_moved` before.
-    row("intents.commit", SHELL, false, NOW),
-    row("intents.handoff", SHELL, false, NOW),
-    row("intents.outcome", SHELL, false, NOW),
-    row("intents.settle", SHELL, false, NOW),
-    row("intents.void", SHELL, false, NOW),
-    row("intents.retire", SHELL, false, NOW),
-    row("intents.track", SHELL, false, NOW),
-    row("intents.withdraw_origin", SHELL, false, NOW),
-    row("intents.compact", SHELL, false, NOW),
-    row("intents.get", SHELL, false, NOW),
-    row("intents.by_key", SHELL, false, NOW),
-    row("intents.held", SHELL, false, NOW),
-    row("intents.list", SHELL, false, NOW),
-    row("intents.held_nonces", SHELL, false, NOW),
-    row("intents.usage", SHELL, false, NOW),
-    row("intents.void_refusal", SHELL, false, NOW),
+    row("intents.commit", SHELL, false, NOW).only(PROCESS),
+    row("intents.handoff", SHELL, false, NOW).only(PROCESS),
+    row("intents.outcome", SHELL, false, NOW).only(PROCESS),
+    row("intents.settle", SHELL, false, NOW).only(PROCESS),
+    row("intents.void", SHELL, false, NOW).only(PROCESS),
+    row("intents.retire", SHELL, false, NOW).only(PROCESS),
+    row("intents.track", SHELL, false, NOW).only(PROCESS),
+    row("intents.withdraw_origin", SHELL, false, NOW).only(PROCESS),
+    row("intents.compact", SHELL, false, NOW).only(PROCESS),
+    row("intents.get", SHELL, false, NOW).only(PROCESS),
+    row("intents.by_key", SHELL, false, NOW).only(PROCESS),
+    row("intents.held", SHELL, false, NOW).only(PROCESS),
+    row("intents.list", SHELL, false, NOW).only(PROCESS),
+    row("intents.held_nonces", SHELL, false, NOW).only(PROCESS),
+    row("intents.usage", SHELL, false, NOW).only(PROCESS),
+    row("intents.void_refusal", SHELL, false, NOW).only(PROCESS),
     // #700: the core's own bounded reads, with no reference counterpart:
     // the held intents as summaries in pages, and one intent's latest
     // fields (its calldata in pages: arbitrary calldata, which can hold
     // embedded Safe owner signatures, not for a log) and its hash history.
-    row("intents.held_page", SHELL, false, NOW),
-    row("intents.fields", SHELL, false, NOW),
-    row("intents.hashes", SHELL, false, NOW),
+    row("intents.held_page", SHELL, false, NOW).only(PROCESS),
+    row("intents.fields", SHELL, false, NOW).only(PROCESS),
+    row("intents.hashes", SHELL, false, NOW).only(PROCESS),
     // Design 0012, "fc-eip1193 and approval.request" (APR-5): a page's
     // EIP-1193 request, run by the core's dispatcher; no other caller
     // reaches it.
@@ -763,6 +776,21 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("keys.radicle_did", READ),
         // Each spends the authorization it presents.
         ("sign.transaction", CHANGE),
+        (
+            "send.start",
+            made(&[], &["outcome", "hash", "intent_id", "payment_id"]),
+        ),
+        (
+            "send.again",
+            made(&["intent_id"], &["outcome", "hash", "payment_id"]),
+        ),
+        (
+            "send.replace",
+            made(&["intent_id"], &["outcome", "hash", "payment_id"]),
+        ),
+        ("send.discard", named(&["intent_id"])),
+        ("send.fees", READ),
+        ("send.list", READ),
         ("sign.message", CHANGE),
         ("sign.typed_data", CHANGE),
         ("ledger.accounts", CHANGE),
@@ -937,6 +965,7 @@ pub fn reply(name: &str) -> Option<Reply> {
 /// each row with `"expect": true`.
 pub const EXPECTS: &[&str] = &[
     "sign.transaction",
+    "send.start",
     "sign.message",
     "sign.typed_data",
     "phone.job",
@@ -1684,6 +1713,12 @@ mod tests {
                 "accounts.reorder",
                 "nodes.identities",
                 "nodes.use_wallet",
+                "send.start",
+                "send.again",
+                "send.replace",
+                "send.discard",
+                "send.fees",
+                "send.list",
             ]
         );
         assert!(matches!(
@@ -1709,11 +1744,38 @@ mod tests {
                 "nodes.bee_handoff",
                 "nodes.bee_handoff_done",
                 "nodes.adopt_bee_password",
+                "sign.transaction",
+                "payments.append",
+                "payments.update",
+                "payments.mark_confirmed",
+                "payments.mark_failed",
+                "payments.mark_dropped",
+                "payments.set_dropped_seen",
+                "payments.pending",
+                "intents.commit",
+                "intents.handoff",
+                "intents.outcome",
+                "intents.settle",
+                "intents.void",
+                "intents.retire",
+                "intents.track",
+                "intents.withdraw_origin",
+                "intents.compact",
+                "intents.get",
+                "intents.by_key",
+                "intents.held",
+                "intents.list",
+                "intents.held_nonces",
+                "intents.usage",
+                "intents.void_refusal",
+                "intents.held_page",
+                "intents.fields",
+                "intents.hashes",
             ]
         );
         for (here, other) in [(Host::App, Host::Process), (Host::Process, Host::App)] {
             for name in only(here) {
-                if here == Host::App {
+                if here == Host::App && !name.starts_with("send.") {
                     assert_eq!(method(name).map(|m| m.deadline), Some(Deadline::Vault));
                 }
                 for caller in [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell] {
