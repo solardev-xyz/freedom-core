@@ -790,7 +790,111 @@ fn a_vault_without_its_metadata_stays_locked() {
     }
     std::fs::write(&fails, "").unwrap();
     assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+
+    // A file there that names another vault: nothing in it is shown for
+    // this one, and an unlock that can't write this one's own ends the one
+    // that stood.
+    shell.chrome("accounts.rename", json!({ "index": 0, "name": "Mine" }));
+    let path = root.path().join("identity/vault-meta.json");
+    let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    meta["vaultFile"] = json!("00".repeat(32));
+    meta["derivedWallets"][0]["name"] = json!("Theirs");
+    std::fs::write(&path, meta_text(&meta)).unwrap();
+    let theirs = shell.file("vault-meta.json");
+    for (method, params) in [
+        ("accounts.list", json!({})),
+        ("accounts.active", json!({})),
+        ("accounts.rename", json!({ "index": 0, "name": "Mine" })),
+        ("accounts.add_mnemonic", json!({ "name": "Second" })),
+    ] {
+        let refused = shell.chrome(method, params);
+        assert_eq!(code(&refused), "storage", "{method}: {refused}");
+        assert_eq!(refused["error"]["data"]["kind"], "other_vault", "{refused}");
+    }
+    assert_eq!(shell.file("vault-meta.json"), theirs);
+    assert_eq!(shell.status()["unlocked"], true);
+    std::fs::write(&fails, "vault_meta:rename").unwrap();
+    let refused = shell.chrome("quick_unlock.unlock", json!({}));
+    assert_eq!(code(&refused), "storage", "{refused}");
+    assert_eq!(refused["error"]["data"]["file"], "vault_meta", "{refused}");
+    assert_eq!(shell.status()["unlocked"], false);
+    std::fs::write(&fails, "").unwrap();
+    assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+    let list = shell.chrome("accounts.list", json!({}));
+    assert_eq!(
+        list["result"]["wallets"][0]["name"], "Main Wallet",
+        "{list}"
+    );
     assert_eq!(shell.close(), End::Closed);
+}
+
+/// Design 0019, "Deleting a wallet": a delete that can't be finished yet may
+/// still be set aside, and the wallet then has its names and accounts. Its
+/// metadata goes once it is finished.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_delete_that_is_set_aside_leaves_the_accounts() {
+    const FAIL: &str = "FREEDOM_CORED_TEST_GRANT_WRITE_FAIL";
+    let files = tempfile::tempdir().unwrap();
+    let fails = files.path().join("fails");
+    if !in_child(
+        "a_delete_that_is_set_aside_leaves_the_accounts",
+        &[(FAIL, fails.as_os_str())],
+    ) {
+        return;
+    }
+    let fails = std::path::PathBuf::from(std::env::var_os(FAIL).unwrap());
+    for set_aside in [true, false] {
+        let (root, ..) = dirs();
+        let keys = Arc::new(Memory::default());
+        let mut shell = Shell::over(root.path(), keys.stores());
+        shell.hello();
+        shell.chrome("vault.import", import());
+        shell.chrome("accounts.rename", json!({ "index": 0, "name": "Mine" }));
+        let meta = shell.file("vault-meta.json");
+        let vault = shell.status()["fingerprint"].clone();
+        std::fs::write(&fails, "delete_journal:install").unwrap();
+        let deleted = shell.chrome("quick_unlock.delete", json!({ "fingerprint": vault }));
+        assert_eq!(deleted["result"]["durable"], false, "{deleted}");
+        assert_eq!(shell.file("vault-meta.json"), meta);
+        if set_aside {
+            std::fs::remove_file(root.path().join("identity/secrets.json.freedom-new")).unwrap();
+        }
+        std::fs::write(&fails, "").unwrap();
+        let now = shell.chrome("vault.refresh", json!({}));
+        assert_eq!(now["result"]["exists"], set_aside, "{now}");
+        if set_aside {
+            assert_eq!(now["result"]["fingerprint"], vault);
+            assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+            let list = shell.chrome("accounts.list", json!({}));
+            assert_eq!(list["result"]["wallets"][0]["name"], "Mine", "{list}");
+        } else {
+            assert_eq!(shell.file("vault-meta.json"), None);
+            shell.keeps_no_key(&keys);
+        }
+        assert_eq!(shell.close(), End::Closed);
+    }
+}
+
+/// Nobody else in an app writes the account records: a hello that doesn't
+/// say so ends the engine.
+#[test]
+fn an_app_names_vault_meta_in_its_hello() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    let userdata = root.path().join("userData");
+    let id = shell.begin(
+        "shell",
+        "core.hello",
+        json!({
+            "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+            "frames": ["fragment", "stream"],
+            "grant_root": userdata, "grant_moved": [], "store_moved": [],
+        }),
+    );
+    assert_eq!(code(&shell.answer(id).unwrap()), "invalid_argument");
+    assert_eq!(shell.close(), End::Protocol);
 }
 
 /// Design 0019, "Deleting a wallet": the one the user was asked about, once
@@ -1289,7 +1393,7 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
             "params": {
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"],
-                "grant_root": root.path().join("userData"), "grant_moved": [], "store_moved": [],
+                "grant_root": root.path().join("userData"), "grant_moved": [], "store_moved": ["vault_meta"],
             },
         });
         {
@@ -1355,7 +1459,7 @@ fn stop_lets_a_sender_go() {
     let hello = json!({
         "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
         "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
-        "grant_moved": [], "store_moved": [],
+        "grant_moved": [], "store_moved": ["vault_meta"],
     });
     let hello = common::shell_request(1, "core.hello", hello);
     engine

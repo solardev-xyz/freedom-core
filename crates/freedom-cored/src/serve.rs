@@ -2590,6 +2590,13 @@ impl Core {
                 return Flow::Exit(Exit::Protocol);
             }
         };
+        // Nobody else in an app writes the account records, which name the
+        // vault they belong to (design 0019, "A phone's vault methods").
+        if self.host == methods::Host::App && !stores.contains(&crate::accounts::STORE) {
+            let message = "an app's core.hello names vault_meta in store_moved";
+            let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
+            return Flow::Exit(Exit::Protocol);
+        }
         let user_data_dir = match user_data_dir(&params) {
             Ok(dir) => dir,
             Err(message) => {

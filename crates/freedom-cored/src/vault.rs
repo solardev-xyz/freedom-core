@@ -196,6 +196,9 @@ pub enum OpError {
     /// The vault isn't the one the request names (design 0019): nothing
     /// happened.
     OtherVault,
+    /// The vault opened, and its account records couldn't be written (design
+    /// 0019, "A phone's vault methods").
+    Records(&'static str),
     /// Quick unlock's secrets file or key store (design 0013, PRF-1c).
     Secrets(secrets::Error),
     /// The loop abandoned the job before its commit point (it already
@@ -274,6 +277,7 @@ impl OpError {
             )
             .with_data(serde_json::json!({ "kind": "changed" })),
             OpError::OtherVault => ErrorBody::new(ErrorCode::VaultChanged, MSG_OTHER_VAULT),
+            OpError::Records(kind) => crate::accounts::storage(kind),
             OpError::Invalid(message) => ErrorBody::new(ErrorCode::InvalidArgument, *message),
             OpError::Secrets(error) => secrets_body(*error),
             OpError::LockHeld => ErrorBody::new(ErrorCode::LockHeld, "The Radicle home is in use"),
@@ -1294,9 +1298,18 @@ impl Vault {
         self.radicle_gates = gates;
     }
 
+    /// The vault file as it is now. On a phone the account records have to
+    /// be that vault's.
+    fn set_file(&mut self, file: FileSnapshot) {
+        if self.host == Host::App {
+            self.accounts.set_vault(file.clone().ok());
+        }
+        self.file = file;
+    }
+
     /// Installs the startup snapshot.
     pub fn set_snapshot(&mut self, file: FileSnapshot) {
-        self.file = file;
+        self.set_file(file);
         // Startup recovery has settled the vault and metadata journal: the
         // records as it left it (G20), taken before a pending hello is
         // answered. A hello before it took them `Pending` while the journal
@@ -3283,9 +3296,6 @@ impl Vault {
     fn make(&self, phrase: Phrase, policy: &str) -> Result<Kind, ErrorBody> {
         let policy = fc_keystore::Policy::parse(policy)
             .ok_or_else(|| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))?;
-        if !self.accounts.moved() {
-            return Err(crate::accounts::not_moved());
-        }
         if self.vault_exists()? {
             return Err(OpError::Exists { import: false }.body(false));
         }
@@ -3645,7 +3655,7 @@ impl Vault {
                     _ => (RunningKind::QuickUnlock, fc_keystore::Reason::QuickUnlock),
                 };
                 let secrets = self.secrets.clone();
-                let owns_meta = self.host == Host::App && self.accounts.moved();
+                let owns_meta = self.host == Host::App;
                 (
                     running,
                     Box::new(move |dir, control| {
@@ -3654,7 +3664,7 @@ impl Vault {
                                 |(prepared, addresses, fingerprint)| {
                                     if owns_meta {
                                         crate::accounts::own_meta(dir, &fingerprint, &addresses)
-                                            .map_err(|e| storage(&e))?;
+                                            .map_err(|e| OpError::Records(secrets::io_kind(&e)))?;
                                     }
                                     Ok((prepared, addresses))
                                 },
@@ -3809,7 +3819,7 @@ impl Vault {
         let output = finished.0;
         // The snapshot follows our own commits, and what a refresh found.
         if let Some(file) = output.file() {
-            self.file = file;
+            self.set_file(file);
         }
         let Some(mut running) = self.running.take_if(|r| r.job == job) else {
             return out;
@@ -3892,6 +3902,12 @@ impl Vault {
                 // would (freedom-browser#961).
                 if result.is_ok() {
                     self.throttle.verified();
+                }
+                // Not even an unlock from before stays without its records.
+                if matches!(result, Err(OpError::Records(_)))
+                    && let Some(locked) = self.state.lock(LockReason::Auto)
+                {
+                    out.push(Out::Send(locked_event(locked)));
                 }
                 let reply = match result {
                     Err(error) => Err(error.body(false)),
@@ -4848,7 +4864,12 @@ fn job_refresh(dir: &Path) -> FileSnapshot {
         return Err(OpError::Storage("other"));
     }
     fsx::sync_dir(dir).map_err(|e| storage(&e))?;
-    snapshot(dir)
+    let file = snapshot(dir)?;
+    if file.is_none() {
+        // A delete's that couldn't be finished then.
+        crate::accounts::forget_meta(dir);
+    }
+    Ok(file)
 }
 
 fn job_unlock(
@@ -5270,10 +5291,9 @@ fn removed(result: Result<Commit, OpError>) -> JobOutput {
 
 /// `quick_unlock.delete` on a phone (design 0019, "Deleting a wallet"): the
 /// vault `asked` about, and no other, once its credential has opened it,
-/// for which the system asks the user. Its metadata goes too: the names and
-/// addresses of a wallet that was deleted are nobody's any more. That is no
-/// part of the delete, which has committed by then: a file that stays names
-/// a vault that is gone.
+/// for which the system asks the user. Its metadata goes too, once the
+/// vault has: a delete that can't be finished yet may still be set aside,
+/// and the wallet then has its names and accounts.
 fn job_quick_delete(
     dir: &Path,
     asked: &str,
@@ -5299,12 +5319,8 @@ fn job_quick_delete(
         format::open(&contents, password.expose()).map_err(OpError::from_vault)?;
         let gate = VaultClaim::deleting_named(dir, &digest, control);
         let commit = remove_vault(dir, &digest, Some(secrets), &gate)?;
-        let meta = dir.join(fc_wallet_state::vault_meta::FILE_NAME);
-        if let Err(e) = fsx::remove(&meta, || true) {
-            crate::log::warn(
-                "could not remove a deleted vault's metadata",
-                serde_json::json!({ "error": e.kind().to_string() }),
-            );
+        if snapshot(dir) == Ok(None) {
+            crate::accounts::forget_meta(dir);
         }
         Ok(commit)
     })())
