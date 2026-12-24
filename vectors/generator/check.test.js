@@ -38,6 +38,7 @@ FILES.push('radicle-import.json', 'generator/radicle-import.js');
 FILES.push('approvals.json', 'generator/approvals.js', 'generator/approval-stores.js', 'generator/approval-x402.js',
   ...fs.readdirSync(path.join(SOURCE, 'generator/approval-patches')).map((name) => `generator/approval-patches/${name}`));
 FILES.push('profiles.json', 'generator/profiles.js');
+FILES.push('origin-keys.json', 'generator/origin-keys.js');
 FILES.push('secrets.json', 'generator/secrets.js');
 FILES.push('keystore.json', 'generator/keystore.js', 'generator/hpke.js');
 FILES.push('layout.json', 'generator/layout.js');

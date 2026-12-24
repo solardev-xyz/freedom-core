@@ -17,6 +17,7 @@ const { buildChainReplay } = require('./chain-replay');
 const { buildDweb, buildVerifyPlans } = require('./dweb');
 const { buildStreams } = require('./streams');
 const { buildSecrets } = require('./secrets');
+const { buildOriginKeys } = require('./origin-keys');
 const { buildKeystore } = require('./keystore');
 const { buildLayout } = require('./layout');
 const { buildRadicleReads } = require('./radicle-reads');
@@ -761,6 +762,9 @@ async function main() {
     ['dweb-verify-plans.json', () => buildVerifyPlans(reference.checkout, reference.meta)],
     // The design's, with no reference: its meta is the shared one.
     ['streams.json', () => buildStreams(reference.meta)],
+    // A page's permission key (designs 0011 and 0012), from main's
+    // origin-utils.js.
+    ['origin-keys.json', () => buildOriginKeys(reference.checkout, reference.meta)],
     // Design 0013's secrets file (PRF-1a): the design's, with no reference;
     // its meta is the shared one.
     ['secrets.json', () => buildSecrets(reference.meta)],
