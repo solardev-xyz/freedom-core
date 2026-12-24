@@ -24,7 +24,7 @@
 //!
 //! The backend and policy lists are `fc-keystore`'s (PRF-1), re-exported
 //! here: the policies `unattended` and `user_presence`, and the backends
-//! `macos-keychain`, `dpapi` and `secret-service`.
+//! `macos-keychain`, `dpapi`, `secret-service` and `ios-keychain`.
 //!
 //! A deleted profile's items come from its secrets file
 //! (`identity/secrets.json`, or `freedom/identity/secrets.json` in the moved

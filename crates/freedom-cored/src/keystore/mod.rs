@@ -1,5 +1,5 @@
-//! The key store on desktop (design 0013, "The helper, `freedom-cored
-//! keystore`"):
+//! The key store. On iOS it is `ios`, called in the app's own process (design
+//! 0019). On desktop (design 0013, "The helper, `freedom-cored keystore`"):
 //!
 //! - [`helper`]: the one-shot subcommand main runs for each `shell.keystore`
 //!   request. It makes one call to the OS's key store, seals any wrapping
@@ -19,6 +19,10 @@ pub mod client;
 #[cfg(any(windows, test))]
 mod dpapi;
 pub mod helper;
+#[cfg(target_os = "ios")]
+pub mod ios;
+#[cfg(any(target_os = "ios", test))]
+mod ios_status;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
@@ -32,6 +36,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use fc_keystore::{Backend, Blob, Capabilities, ItemId, KeyStoreError, UnavailableReason};
 use sha2::{Digest, Sha256};
+
+/// A key store the engine's threads share.
+pub type Keys = dyn fc_keystore::KeyStore + Send + Sync;
 
 /// The HPKE `info` of every answer's seal, and the first part of its
 /// associated data.
@@ -325,6 +332,11 @@ impl Answer {
             _ => Err("answer_form"),
         }
     }
+}
+
+/// `Backend` with a fixed-form reason.
+fn backend(reason: &'static str) -> KeyStoreError {
+    KeyStoreError::Backend(fc_keystore::BackendError::new(reason))
 }
 
 /// `Unavailable` with a fixed-form reason ([`UnavailableReason`]).

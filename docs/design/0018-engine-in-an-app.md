@@ -8,7 +8,7 @@
 
 - **Why:** an iOS app may start no process. So the app can't spawn `freedom-cored` as Electron main does; it links it.
 - **The same engine, not a second one.** `freedom-cored` becomes a library with a small program over it. The library's `embed` module runs the function the program runs (`serve::run`), on threads of the app's process, over frames in memory instead of pipes.
-- **The same protocol.** The app takes Electron main's place: it sends `core.hello` and the same requests with the same caller context, and answers the core's own requests (`shell.rpc`, `shell.keystore`, and so on).
+- **The same protocol.** The app takes Electron main's place: it sends `core.hello` and the same requests with the same caller context, and answers the core's own requests (`shell.rpc` and so on). `shell.keystore` isn't among them: the engine calls the key store itself ([0019](0019-phone-wallet.md)).
 - **What is left out in an app:** hardening, watching the parent, and confinement. Each would change the whole process, which is the app's.
 - **What replaces process exit:**
   - Whatever would end `serve` ends the engine alone, and the app is told why. It opens a new engine, which starts locked.
@@ -156,7 +156,7 @@ iOS stops the app's threads soon after it leaves the screen, and lets them run o
 ## iOS builds
 
 - **`fc-service`** was empty on iOS and Android. The engine uses its gate and its confinement types, so it is built for iOS. Its confinement reports `unavailable` there, and `Host::App` never asks for it. No crate is added: the ones it needs were in the app's tree already.
-- **The key-store helper** (`freedom-cored keystore`) answers `unavailable` on iOS, where no process runs it. The app answers `shell.keystore` itself.
+- **The key-store helper** (`freedom-cored keystore`) answers `unavailable` on iOS, where no process runs it. `Engine::open` takes the key store instead (`Stores`), which the engine calls from its own threads ([0019](0019-phone-wallet.md)).
 - **Android stays as it is** until an app needs it: nothing here depends on iOS alone.
 - **SQLite is compiled from source,** so the engine can't be checked for iOS on a Linux runner, as the logic crates are. A macOS job (`ios-engine`) lints it for a device and runs `scripts/ios-tests.sh`: the unit tests of `freedom-cored`, `fc-service` and `fc-store`, and `tests/embed.rs`, in a simulator.
   - **Left out:** the process tests, which run the program, as no app does; and six unit tests that call `mkfifo`, which a simulator doesn't have. Both run on macOS.

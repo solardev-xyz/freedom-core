@@ -530,7 +530,7 @@ Older builds and cores read none of these names: an older core runs no recovery,
 
 ### The trait
 
-`fc-keystore`, a logic crate (AGENTS.md rule 2: storage comes in as a trait). It builds for iOS and Android, and `freedom-mobile-ffi` implements the trait in Swift and Kotlin through UniFFI callback interfaces (UniFFI 0.32, rule 7).
+`fc-keystore`, a logic crate (AGENTS.md rule 2: storage comes in as a trait). It builds for iOS and Android, and `freedom-mobile-ffi` implements the trait in Swift and Kotlin through UniFFI callback interfaces (UniFFI 0.32, rule 7). **Amended by [0019](0019-phone-wallet.md):** on iOS the engine implements it, with `security-framework` as on macOS.
 
 ```rust
 pub enum Policy { Unattended, UserPresence }
@@ -577,7 +577,8 @@ pub enum KeyStoreError { NotFound, Cancelled, Unavailable, Invalidated, Denied, 
 | macOS | a generic-password item in the login keychain, its access list the signature of `freedom-cored`, the binary the helper runs | the data protection keychain with `SecAccessControl` (`userPresence`), once the core can carry the entitlement | **`security-framework` 3.7** (MIT OR Apache-2.0), pinned exactly: its `passwords` and `access_control` modules. Its unsafe stays inside it, as D6 accepted for `landlock`. Hand-written FFI would rebuild Core Foundation dictionaries call by call |
 | Windows | DPAPI, `CryptProtectData` with no UI, its blob kept in the secrets file and its entropy built from the item's id ([DPAPI's blob](#dpapis-blob)) | Windows Hello (`KeyCredentialManager`), only if Q13b says so | **`fc-sys`** (rule 6): `CryptProtectData`, `CryptUnprotectData` and `LocalFree`, each a safe function with its `SAFETY` comment, through `windows-sys`, which `fc-sys` already uses. Hello is WinRT, which needs the `windows` crate (0.62, MIT OR Apache-2.0); not added unless Q13b says Windows too |
 | Linux | an item in the Secret Service's default collection | none: no OS biometric binding exists | **`secret-service` 5.2** (MIT OR Apache-2.0), pinned exactly, with `rt-async-io-crypto-rust`, through its blocking API. It brings `zbus` (MIT) and an async-io executor, but no tokio. The step measures the binary's growth, and `cargo deny` must pass. The alternative is `dbus-secret-service`, which links the system's libdbus |
-| iOS, Android | Keychain, Android Keystore | Keychain access control, `setUserAuthenticationRequired` | the mobile apps, behind the trait |
+| iOS ([0019](0019-phone-wallet.md)) | a generic-password item of this device only, readable while the phone is unlocked | the same with `SecAccessControl` (`userPresence`) | **`security-framework`**, as on macOS, in the core |
+| Android | Android Keystore | `setUserAuthenticationRequired` | the mobile app, behind the trait |
 
 - **Not `keyring`** (4.2): it is a facade over the same three. It has no access-control policy and no DPAPI blob of our own, and it would be wrapped again.
 - **No backend is ever faked.** A Secret Service that doesn't answer, or no keyring, is `Unavailable`: each secret stays where it is today, with today's owner-only file. That is #946's `v10` rule, kept: the core has no fixed-key fallback.
@@ -625,7 +626,7 @@ pub enum KeyStoreError { NotFound, Cancelled, Unavailable, Invalidated, Denied, 
   - `forget` runs only once the file no longer uses the item, and only while a record still names it: the file's `forget` list, or, for a deleted profile, the app's forget file. A failed `forget` leaves the record, and the call is tried again ([Forgetting an item](#forgetting-an-item)).
   - Nothing is deleted on a failed `open` ([Failure modes](#failure-modes)).
 - **The helper's own limits:** it runs no program, and reads or writes no file. It makes one call to the OS's key store and exits. It refuses child processes by what works on each OS (amended 2026-12-02, T6): on macOS `RLIMIT_NPROC` 0; on Linux a seccomp program that refuses only new processes (`execve`, `execveat`, `fork`, `vfork`, a `clone` without `CLONE_THREAD`, and `clone3`, which answers `ENOSYS` so that threads still start through `clone`), since `RLIMIT_NPROC` counts threads there, zbus and async-io start threads, and fc-service's seccomp denylist would refuse the local socket the bus needs; on Windows a job that allows one active process (fc-sys's `Job`, as 0010's services). A helper that can't refuse them (a kernel without seccomp filters, a sandbox that refuses them, or a process limit that won't set) answers `backend`/`confine` and makes no key-store call (amended 2026-12-02, PRF-7c): the key store is then unusable there, never unconfined. Its environment is the core's cleared one plus what the backend needs: `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` on Linux. How far it confines itself beyond refusing child processes is the qualification gate's to show, per OS, since it must keep its one channel to the key store.
-- **Mobile** implements the trait in the app's own process. There is no helper there.
+- **On mobile** the calls are made in the app's own process. There is no helper there.
 
 ### DPAPI's blob
 

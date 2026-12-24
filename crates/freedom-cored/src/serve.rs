@@ -110,10 +110,12 @@ pub enum Host {
     Process { parent_pid: Option<u32> },
     /// An app, in the app's own process ([`crate::embed`], design 0018):
     /// over what the app gave. Nothing that would change the whole process
-    /// is done, and the log is the app's already.
+    /// is done, and the log is the app's already. The key store is the app's
+    /// too (design 0019): nothing is asked of `shell.keystore`.
     App {
         input: Box<dyn std::io::Read + Send>,
         output: Box<dyn std::io::Write + Send>,
+        keys: Arc<crate::keystore::Keys>,
     },
 }
 
@@ -507,7 +509,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         Err(exit) => return exit,
     };
     let prepared = setup.prepared;
-    let (input, output, parent_pid, confinement) = match host {
+    let (input, output, parent_pid, confinement, keys) = match host {
         Host::Process { parent_pid } => {
             // 6. Confined, while this is the only thread (C2).
             let mut descriptors = gate.descriptors();
@@ -519,13 +521,18 @@ pub fn run(options: &Options, host: Host) -> Exit {
             };
             // 7. The logging thread, then everything else.
             log::init();
-            (Pipe::Std, Pipe::Std, parent_pid, report.to_json())
+            (Pipe::Std, Pipe::Std, parent_pid, report.to_json(), None)
         }
-        Host::App { input, output } => (
+        Host::App {
+            input,
+            output,
+            keys,
+        } => (
             Pipe::Given(input),
             Pipe::Given(output),
             None,
             serde_json::Value::Null,
+            Some(keys),
         ),
     };
 
@@ -584,24 +591,29 @@ pub fn run(options: &Options, host: Host) -> Exit {
     ) else {
         return Exit::Internal;
     };
-    // The key store (design 0013): its calls go to main as `shell.keystore`
-    // from the threads that make them, never from this loop, which only
-    // routes main's answers back.
-    let keystore = DesktopKeyStore::new(Arc::clone(&requests), writer.queue.clone());
+    // The key store, which the app gave (design 0019), or main's (design
+    // 0013): its calls go to main as `shell.keystore` from the threads that
+    // make them, never from this loop, which only routes main's answers
+    // back.
+    let (keystore, keys) = match keys {
+        Some(keys) => (None, keys),
+        None => {
+            let desktop = DesktopKeyStore::new(Arc::clone(&requests), writer.queue.clone());
+            let keys: Arc<crate::keystore::Keys> = Arc::clone(&desktop) as _;
+            (Some(desktop), keys)
+        }
+    };
     // The profile's secrets file over that key store (design 0013): quick
     // unlock's jobs run on the vault worker, its drain on a thread of its
     // own once the hello is answered.
-    let secrets = Secrets::new(
-        gate.identity_dir.clone(),
-        Arc::clone(&keystore) as Arc<dyn fc_keystore::KeyStore + Send + Sync>,
-    );
+    let secrets = Secrets::new(gate.identity_dir.clone(), Arc::clone(&keys));
     #[cfg(feature = "testhooks")]
     let test = if testhooks::test_methods() {
         match testmethods::spawn(
             writer.queue.clone(),
             Arc::clone(&link),
             events_tx.clone(),
-            Arc::clone(&keystore),
+            Arc::clone(&keys),
         ) {
             Ok(test) => Some(test),
             Err(_) => return Exit::Internal,
@@ -1032,7 +1044,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
     // No more requests to main, whatever ended the loop; a key-store call
     // still waiting is Unavailable, and lets the writer go.
     core.requests.close();
-    core.keystore.close();
+    core.close_keystore();
     // The dweb thread stops: it hands the writer the frames it made, drops
     // the bodies still queued (main fails them as it closes), and joins its
     // hashing pool.
@@ -1294,8 +1306,8 @@ struct Core {
     /// reply.
     secrets: Arc<Secrets>,
     /// The key store over `shell.keystore` (design 0013), whose answers
-    /// this loop routes.
-    keystore: Arc<DesktopKeyStore>,
+    /// this loop routes. `None` in an app, which gave its own.
+    keystore: Option<Arc<DesktopKeyStore>>,
     naming: naming::Handle,
     chain: chain::Handle,
     /// A page's connects waiting on main (design 0012, APR-5c).
@@ -1327,7 +1339,7 @@ struct Core {
 impl Drop for Core {
     fn drop(&mut self) {
         self.requests.close();
-        self.keystore.close();
+        self.close_keystore();
     }
 }
 
@@ -1706,6 +1718,14 @@ impl Ahead {
 }
 
 impl Core {
+    /// Main's key store takes no more calls. An app's isn't the loop's to
+    /// close: a call that waits for the user returns when they answer.
+    fn close_keystore(&self) {
+        if let Some(keystore) = &self.keystore {
+            keystore.close();
+        }
+    }
+
     /// The swarm thread's ask of the vault under `tag`: answered now, or,
     /// with the test hooks, a signature's held until their release. False
     /// once the thread has gone.
@@ -2079,7 +2099,9 @@ impl Core {
             // The key store copies its answer out, at most its cap, for the
             // call waiting on it.
             (Owner::KeyStore, outcome) => {
-                self.keystore.deliver(id, outcome, &message);
+                if let Some(keystore) = &self.keystore {
+                    keystore.deliver(id, outcome, &message);
+                }
                 true
             }
             // Answered above.

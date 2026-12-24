@@ -3,8 +3,8 @@
 //! - [`KeyStore`]: the trait the OS key stores sit behind, which makes and
 //!   keeps 32-byte wrapping keys under one of two [`Policy`]s. On desktop
 //!   the core's implementation sends each call to main, which runs it in a
-//!   one-shot helper, `freedom-cored keystore` (PRF-1b); mobile implements
-//!   it in the app, through `freedom-mobile-ffi`.
+//!   one-shot helper, `freedom-cored keystore` (PRF-1b); on iOS it calls the
+//!   Keychain itself, in the app's process (design 0019).
 //! - [`SecretsFile`]: the profile's secrets file, every secret AES-256-GCM
 //!   under such a key, with the items the profile still names (each key in
 //!   use, each `pending` one and the `forget` list), its text, and every
