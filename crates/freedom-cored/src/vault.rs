@@ -602,8 +602,10 @@ enum Kind {
     OldAppFinish {
         without: Vec<String>,
     },
-    /// `nodes.identities` (design 0020).
+    /// `nodes.identities` (design 0020), and `nodes.use_wallet` (design
+    /// 0021).
     NodeIdentities,
+    NodesUseWallet,
 }
 
 /// The phrase of a wallet a phone makes, and whether it gets a backup copy.
@@ -679,7 +681,8 @@ impl Kind {
             | Kind::OldWalletDelete { .. }
             | Kind::OldAppStatus
             | Kind::OldAppFinish { .. }
-            | Kind::NodeIdentities => false,
+            | Kind::NodeIdentities
+            | Kind::NodesUseWallet => false,
         }
     }
 
@@ -742,7 +745,8 @@ impl Kind {
             | Kind::OldWalletDelete { .. }
             | Kind::OldAppStatus
             | Kind::OldAppFinish { .. }
-            | Kind::NodeIdentities => false,
+            | Kind::NodeIdentities
+            | Kind::NodesUseWallet => false,
         }
     }
 }
@@ -1541,9 +1545,9 @@ impl Vault {
     /// (design 0020).
     pub fn set_app_nodes(&mut self, swarm: PathBuf) {
         self.app_nodes = self
-            .secrets
-            .clone()
-            .map(|secrets| AppNodes::new(self.dir.clone(), swarm, secrets));
+            .stores()
+            .ok()
+            .map(|stores| AppNodes::new(self.dir.clone(), swarm, stores.secrets, stores.old_app));
     }
 
     pub fn app_nodes(&self) -> Option<Arc<AppNodes>> {
@@ -2578,6 +2582,7 @@ impl Vault {
                 | "nodes.bee_handoff_done"
                 | "nodes.adopt_bee_password"
                 | "nodes.identities"
+                | "nodes.use_wallet"
                 | "keys.generate_mnemonic"
                 | "keys.validate_mnemonic"
                 | "keys.preview_import"
@@ -3407,6 +3412,7 @@ impl Vault {
                 without: params::<FinishParams>(raw)?.without,
             },
             "nodes.identities" => Kind::NodeIdentities,
+            "nodes.use_wallet" => Kind::NodesUseWallet,
             "wallet_copy.delete" => {
                 let CopyDeleteParams { id, place, address } = params(raw)?;
                 Kind::CopyDelete {
@@ -4115,6 +4121,18 @@ impl Vault {
                             Some(nodes) => nodes.identities(),
                             None => Err(OpError::Internal),
                         })
+                    }),
+                )
+            }
+            Kind::NodesUseWallet => {
+                let nodes = self.app_nodes.clone();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        let nodes = nodes.ok_or(OpError::Internal);
+                        JobOutput::Answer(
+                            nodes.and_then(|nodes| nodes.use_wallet(|| committing(control))),
+                        )
                     }),
                 )
             }
@@ -5866,13 +5884,14 @@ fn job_quick_delete(
                 return Err(OpError::Abandoned);
             }
             let opened = format::open(contents, password.expose()).map_err(OpError::from_vault)?;
-            let node = addresses_of(&opened.mnemonic)?.bee_wallet;
-            match nodes {
-                Some(nodes) => {
-                    nodes.leaves(asked, &app_nodes::address(&node).ok_or(OpError::Internal)?)
-                }
-                None => Ok(()),
-            }
+            let Some(nodes) = nodes else {
+                return Ok(());
+            };
+            let keys =
+                freedom::derive_all(&opened.mnemonic.to_seed()).map_err(|_| OpError::Internal)?;
+            let node = keys.bee_wallet.address().to_string();
+            nodes.leaves_radicle(asked, Some(&keys))?;
+            nodes.leaves(asked, &app_nodes::address(&node).ok_or(OpError::Internal)?)
         },
     )
 }
@@ -5900,6 +5919,7 @@ fn job_discard(
             Some(node) => Some(node),
             None => nodes.address_kept(asked)?,
         };
+        nodes.leaves_radicle(asked, None)?;
         match (node, nodes.old_identity()?, said) {
             (Some(node), ..) => nodes.leaves(asked, &node),
             (None, None, _) => Ok(()),

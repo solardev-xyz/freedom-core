@@ -45,8 +45,9 @@ const LABEL: &str = "Freedom key store";
 const COPY_SERVICE: &str = "baby.freedom.wallet-copy";
 const COPY_LABEL: &str = "Freedom wallet backup";
 
-/// The old app's wallet (design 0021).
+/// The old app's wallet, and its Radicle node (design 0021).
 const OLD_WALLET_SERVICE: &str = "com.freedom.wallet";
+const OLD_RADICLE_SERVICE: &str = "freedom.radicle";
 
 /// The app's Keychain.
 pub struct Keychain;
@@ -188,6 +189,7 @@ fn old_name(item: OldItem) -> (&'static str, &'static str) {
         OldItem::WalletLevel => (OLD_WALLET_SERVICE, "level"),
         OldItem::WalletBlob => (OLD_WALLET_SERVICE, "blob"),
         OldItem::WalletKey => (OLD_WALLET_SERVICE, "dek"),
+        OldItem::RadicleKey => (OLD_RADICLE_SERVICE, "radicle.node-key"),
     }
 }
 

@@ -59,6 +59,9 @@ struct Progress {
     taken: BTreeMap<String, Value>,
     /// The stores the user goes on without.
     without: Vec<String>,
+    /// The user has left the old app's Radicle identity for the wallet's.
+    #[serde(default)]
+    radicle_left: bool,
 }
 
 impl Default for Progress {
@@ -69,6 +72,7 @@ impl Default for Progress {
             wallet: None,
             taken: BTreeMap::new(),
             without: Vec::new(),
+            radicle_left: false,
         }
     }
 }
@@ -160,6 +164,21 @@ pub fn starts(dir: &Path, old_app: bool) -> State {
 /// `old_app.status`: the file.
 pub fn status(dir: &Path) -> Result<Value, OpError> {
     Ok(Progress::read(dir)?.unwrap_or_default().answer())
+}
+
+/// Whether the user has left the old app's Radicle identity.
+pub fn radicle_left(dir: &Path) -> Result<bool, OpError> {
+    Ok(Progress::read(dir)?.is_some_and(|progress| progress.radicle_left))
+}
+
+/// Writes that down.
+pub fn leave_radicle(dir: &Path) -> Result<(), OpError> {
+    let progress = Progress::read(dir)?.unwrap_or_default();
+    Progress {
+        radicle_left: true,
+        ..progress
+    }
+    .write(dir)
 }
 
 /// `old_app.finish`: each store is taken, or one of those the user goes on
