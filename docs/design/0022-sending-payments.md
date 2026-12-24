@@ -141,6 +141,8 @@ The core's own cases, beside them: the app ended at each write of step 5, then s
 | A rule's send whose site has another under way | refused, when its turn comes | the user is asked, as the turn is taken when the rule is chosen | the site did nothing wrong, and the user can decide |
 | Waiting for a turn | 3 minutes, though the token is dead after 2 | 2 minutes | a send that can't be signed any more needn't wait |
 | `INTENT_COMMIT_UNKNOWN`, `INTENT_REPLACEMENT_UNKNOWN` | a lost answer of the core | can't happen | one process, one step |
+| A payment tried twice, whose last try was refused or never left | shown by its last try | shown as *may have been sent* if an earlier try may be out | a user who reads "not sent" pays again |
+| The `pending` count | an empty text counts as zero | only a quantity counts | a payment signed at a nonce long used |
 | `send.again` | with an `intent-resend` token | without | it protects against a renderer that was taken over, which an app doesn't have |
 | Row of an intent whose app ended | when it settles | at the next start | iOS ends apps all the time, and a sent payment missing from the history for a quarter of an hour invites a second one |
 
