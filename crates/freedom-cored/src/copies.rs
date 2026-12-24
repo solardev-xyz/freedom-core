@@ -35,6 +35,8 @@ pub struct Shown {
     pub place: Place,
     pub address: String,
     pub made_at_ms: u64,
+    /// Whether it was still there when it was looked for last.
+    pub checked: bool,
 }
 
 impl Shown {
@@ -44,14 +46,19 @@ impl Shown {
             place,
             address: copy.address.clone(),
             made_at_ms: copy.made_at_ms,
+            checked: true,
         }
     }
 
     pub fn json(&self) -> Value {
-        json!({
+        let mut shown = json!({
             "id": self.id.hex(), "place": self.place.name(),
             "address": self.address, "made_at_ms": self.made_at_ms,
-        })
+        });
+        if !self.checked {
+            shown["checked"] = false.into();
+        }
+        shown
     }
 }
 
@@ -155,8 +162,8 @@ pub fn now_ms() -> u64 {
 }
 
 /// `shown`, unless it is gone: another device can have deleted it while
-/// this one asked its user. Where the store doesn't say, it stays named,
-/// for it was read once.
+/// this one asked its user. Where the store doesn't say, it stays named, for
+/// it was read once, and is said not to be checked.
 pub fn unless_gone(copies: &Copies, shown: Shown) -> Option<Shown> {
     let at = (shown.id, shown.place);
     match read(copies, at) {
@@ -167,7 +174,10 @@ pub fn unless_gone(copies: &Copies, shown: Shown) -> Option<Shown> {
         }
         Err(_) => {
             crate::log::warn("a backup copy couldn't be looked at again", named(at));
-            Some(shown)
+            Some(Shown {
+                checked: false,
+                ..shown
+            })
         }
     }
 }
@@ -223,6 +233,7 @@ pub fn make(
                     place,
                     address: address.to_owned(),
                     made_at_ms: now,
+                    checked: true,
                 };
                 return Ok((shown, true));
             }

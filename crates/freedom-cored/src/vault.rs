@@ -259,7 +259,7 @@ impl OpError {
     /// behind.
     pub(crate) fn leaving(self, at: CopyAt) -> OpError {
         crate::log::warn(
-            "a backup copy was left without its wallet",
+            "a backup copy may be left without its wallet",
             copies::named(at),
         );
         OpError::CopyLeft(Box::new((self, at)))

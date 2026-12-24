@@ -329,19 +329,33 @@ fn a_copy_that_went_meanwhile_is_not_said_to_be_there() {
     assert_eq!(shell.close(), End::Closed);
 }
 
-/// The last look at the copy fails. That says nothing about the copy.
+/// The last look at the copy fails, in an import and in a recovery: it stays
+/// named, and the answer says that nobody has seen it since.
 #[test]
-fn a_copy_that_could_not_be_looked_at_again_is_named() {
+fn a_copy_that_could_not_be_looked_at_again_is_not_said_to_be_checked() {
     let _alone = alone();
     let keys = Arc::new(Memory::default());
     let (_root, mut shell) = phone(&keys);
-    let locked = KeyStoreError::Unavailable(UnavailableReason::new("locked"));
-    keys.copies.fail("then get", locked);
+    let locked = || KeyStoreError::Unavailable(UnavailableReason::new("locked"));
+    keys.copies.fail("then get", locked());
     let made = shell.chrome("vault.import", with(import(), "copy", json!(true)));
     assert_eq!(*keys.copies.fails.lock().unwrap(), None);
-    let there = ids(&list(&mut shell), "copies");
-    assert_eq!(made["result"]["copy"]["id"], there[0], "{made}");
-    assert_eq!(there.len(), 1);
+    let there = list(&mut shell)["copies"].clone();
+    assert_eq!(there.as_array().unwrap().len(), 1);
+    assert_eq!(there[0].get("checked"), None, "{there}");
+    let copy = &made["result"]["copy"];
+    assert_eq!(copy["id"], there[0]["id"], "{made}");
+    assert_eq!(copy["checked"], false, "{made}");
+    assert_eq!(shell.close(), End::Closed);
+
+    let (root, ..) = dirs();
+    let (mut shell, fingerprint, keys) = restored(root.path(), "user_presence");
+    keys.copies.fail("then get", locked());
+    let whole = with(recover(&fingerprint), "copy", json!(true));
+    let back = shell.chrome("vault.recover", whole);
+    let copy = &back["result"]["copy"];
+    assert_eq!(copy["checked"], false, "{back}");
+    assert_eq!(ids(&list(&mut shell), "copies"), [copy["id"].clone()]);
     assert_eq!(shell.close(), End::Closed);
 }
 
