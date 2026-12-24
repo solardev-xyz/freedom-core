@@ -272,6 +272,16 @@ fn in_child(name: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
     false
 }
 
+/// What a test's clock says from now on. The engine reads the file whenever it
+/// likes, and one that is empty for a moment is today's date to it.
+#[cfg(feature = "testhooks")]
+fn set_clock(clock: impl AsRef<Path>, at: u64) {
+    let clock = clock.as_ref();
+    let next = clock.with_extension("next");
+    std::fs::write(&next, at.to_string()).unwrap();
+    std::fs::rename(&next, clock).unwrap();
+}
+
 fn wait_for(what: &str, done: impl Fn() -> bool) {
     let until = Instant::now() + READ_TIMEOUT;
     while !done() {

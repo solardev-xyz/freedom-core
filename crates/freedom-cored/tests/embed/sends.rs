@@ -1174,7 +1174,7 @@ fn a_turn_is_waited_for_two_minutes() {
     let _alone = alone();
     let (root, ..) = dirs();
     let clock = root.path().join("clock");
-    std::fs::write(&clock, "1000000").unwrap();
+    set_clock(&clock, 1_000_000);
     let env = [("FREEDOM_CORED_TEST_APPROVAL_CLOCK", clock.as_os_str())];
     if !in_child("sends::a_turn_is_waited_for_two_minutes", &env) {
         return;
@@ -1187,10 +1187,10 @@ fn a_turn_is_waited_for_two_minutes() {
     payer.holding(1);
     // Answered after the second waits.
     payer.held_payments();
-    std::fs::write(&clock, "1119999").unwrap();
+    set_clock(&clock, 1_119_999);
     payer.held_payments();
     assert!(payer.done.is_empty(), "{:?}", payer.done);
-    std::fs::write(&clock, "1120000").unwrap();
+    set_clock(&clock, 1_120_000);
     assert_eq!(code(&payer.answer(second)), "send_waiting");
     // The first has its turn, but its yes is as old.
     payer.lets_go();
@@ -1202,7 +1202,7 @@ fn a_turn_is_waited_for_two_minutes() {
     payer.holding(1);
     payer.held_payments();
     let counted = payer.seen.len();
-    std::fs::write(&clock, "1240000").unwrap();
+    set_clock(&clock, 1_240_000);
     payer.lets_go();
     assert_eq!(code(&payer.answer(ids[0])), "not_authorized");
     assert_eq!(code(&payer.answer(ids[1])), "send_waiting");

@@ -1103,7 +1103,7 @@ fn a_page_waits_two_minutes_from_the_yes() {
     let _alone = alone();
     let (root, ..) = dirs();
     let clock = root.path().join("clock");
-    std::fs::write(&clock, "1000000").unwrap();
+    set_clock(&clock, 1_000_000);
     let env = [(CLOCK, clock.as_os_str())];
     if !in_child("page_sends::a_page_waits_two_minutes_from_the_yes", &env) {
         return;
@@ -1121,11 +1121,11 @@ fn a_page_waits_two_minutes_from_the_yes() {
     });
     let rule = web.asks("https://rule.example", &call(0));
     let looks = [(); 2].map(|()| web.asked("approval.recheck"));
-    std::fs::write(&clock, "1119999").unwrap();
+    set_clock(&clock, 1_119_999);
     web.payer.held_payments();
     web.payer.held_payments();
     assert!(web.payer.done.is_empty(), "{:?}", web.payer.done);
-    std::fs::write(&clock, "1120000").unwrap();
+    set_clock(&clock, 1_120_000);
     assert_eq!(
         web.hears(ids[1]),
         unpaid("Another payment for this site is waiting for approval. Try again once it is done.")
@@ -1157,7 +1157,7 @@ fn a_page_waits_two_minutes_from_the_yes() {
     let look = web.asked("approval.recheck");
     web.payer.shell.chrome("vault.lock", json!({}));
     web.payer.held_payments();
-    std::fs::write(&clock, "1240000").unwrap();
+    set_clock(&clock, 1_240_000);
     assert_eq!(
         web.hears(ids[1]),
         unpaid("Another payment for this site is waiting for approval. Try again once it is done.")
@@ -1174,7 +1174,7 @@ fn a_page_waits_two_minutes_from_the_yes() {
     let id = web.asks(SITE, &call(1));
     web.approves();
     let look = web.asked("approval.recheck");
-    std::fs::write(&clock, "1359999").unwrap();
+    set_clock(&clock, 1_359_999);
     web.payer
         .reply(&look, &json!({ "live": true, "agent": false }));
     web.paid(id);
@@ -1189,7 +1189,7 @@ fn a_yes_ages_while_the_fee_is_read_again() {
     let _alone = alone();
     let (root, ..) = dirs();
     let clock = root.path().join("clock");
-    std::fs::write(&clock, "1000000").unwrap();
+    set_clock(&clock, 1_000_000);
     let env = [(CLOCK, clock.as_os_str())];
     if !in_child("page_sends::a_yes_ages_while_the_fee_is_read_again", &env) {
         return;
@@ -1203,7 +1203,7 @@ fn a_yes_ages_while_the_fee_is_read_again() {
         let prompt = web.prompted();
         // The user reads for so long that the fee has to be read again.
         at += 150_000;
-        std::fs::write(&clock, at.to_string()).unwrap();
+        set_clock(&clock, at);
         web.payer.held_payments();
         for read in [
             "eth_gasPrice",
@@ -1215,7 +1215,7 @@ fn a_yes_ages_while_the_fee_is_read_again() {
         web.yes(&prompt, &json!({}));
         web.payer.holding(1);
         at += slept;
-        std::fs::write(&clock, at.to_string()).unwrap();
+        set_clock(&clock, at);
         web.payer.lets_go();
         if pays {
             web.looks();

@@ -46,7 +46,7 @@ fn begin(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir, Days
 
 fn tell(clocks: &[std::path::PathBuf; 2], at: u64) {
     for (clock, start) in clocks.iter().zip([SECOND, START]) {
-        std::fs::write(clock, (start + at).to_string()).unwrap();
+        set_clock(clock, start + at);
     }
 }
 
@@ -928,8 +928,7 @@ fn a_cleared_history_gets_what_ends() {
 /// cleared comes back.
 #[test]
 fn a_held_payment_comes_back_into_the_history() {
-    let Some((_alone, _root, mut days)) = begin("a_held_payment_comes_back_into_the_history")
-    else {
+    let Some((_alone, root, mut days)) = begin("a_held_payment_comes_back_into_the_history") else {
         return;
     };
     days.chain(120, 100, json!([]));
@@ -947,9 +946,19 @@ fn a_held_payment_comes_back_into_the_history() {
     assert!(cleared["result"].is_object(), "{cleared}");
     // That it is mined is known without a row as well.
     assert_eq!(days.held()["mined"], true);
+    // A row that says something else in its metadata is in nobody's way.
+    let history = root.path().join("userData/payment-history.sqlite");
+    let history = rusqlite::Connection::open(history).unwrap();
+    let sql = "INSERT INTO payments (kind, chain_id, amount, status, created_at, metadata) \
+               VALUES ('wallet-send', 100, '1', 'confirmed', 1, 'no JSON')";
+    history.execute(sql, ()).unwrap();
+    drop(history);
     days.pass(10 * MINUTE);
     days.quiet();
-    let row = days.row();
+    let rows = days.payer.history();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // The newest is the first.
+    let row = &rows[0];
     assert_eq!(
         json!([row["status"], row["txHash"], row["metadata"]["outcome"]]),
         json!(["confirmed", hash, "sent"])
