@@ -143,6 +143,7 @@ The core's own cases, beside them: the app ended at each write of step 5, then s
 | `INTENT_COMMIT_UNKNOWN`, `INTENT_REPLACEMENT_UNKNOWN` | a lost answer of the core | can't happen | one process, one step |
 | A payment tried twice, whose last try was refused or never left | shown by its last try | shown as *may have been sent* if an earlier try may be out | a user who reads "not sent" pays again |
 | The `pending` count | an empty text counts as zero | only a quantity counts | a payment signed at a nonce long used |
+| The tracker's passes | by the wall clock | by a steady one | a phone's clock can be set back |
 | `send.again` | with an `intent-resend` token | without | it protects against a renderer that was taken over, which an app doesn't have |
 | Row of an intent whose app ended | when it settles | at the next start | iOS ends apps all the time, and a sent payment missing from the history for a quarter of an hour invites a second one |
 
