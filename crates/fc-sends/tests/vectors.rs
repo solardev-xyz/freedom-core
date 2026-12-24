@@ -215,11 +215,12 @@ fn held(case: &Value) -> Held<'_> {
     let held = &case["held"];
     let before = held["before"].as_array().unwrap();
     let last = handoff(&held["last"]);
+    let run: Vec<Handoff> = before.iter().filter_map(handoff).chain(last).collect();
     let handoffs = held["handoffs"].as_u64().unwrap();
     let possibly_sent = held["possibly_sent"].as_bool().unwrap();
     let this_run = before.len() as u64 + u64::from(last.is_some());
     Held {
-        last,
+        last: waiting::telling(&run),
         handoffs,
         possibly_sent,
         earlier_out: before
@@ -246,9 +247,19 @@ fn held(case: &Value) -> Held<'_> {
 #[test]
 fn a_held_payment_stands_as_the_reference_shows_it() {
     let vectors = vectors();
-    let mut deviations = 0;
+    let (mut deviations, mut refusals) = (0, 0);
     for case in cases(&vectors, "/waiting") {
         let standing = waiting::standing(&held(case));
+        if case["deviation"] == "earlier-refusal" {
+            refusals += 1;
+            // This try never left, and a node refused the one before.
+            assert_eq!(case["attention"], "not-sent", "{case}");
+            assert_eq!(standing.attention, Attention::Refused, "{case}");
+            let fees = case["held"]["before"][0]["class"] == "transaction underpriced";
+            assert_eq!((standing.may.replace, standing.gap), (fees, true), "{case}");
+            assert!(standing.may.again, "{case}");
+            continue;
+        }
         if case["deviation"] == "earlier-handoff" {
             deviations += 1;
             // An earlier try may be out: neither refused nor unsent.
@@ -273,7 +284,7 @@ fn a_held_payment_stands_as_the_reference_shows_it() {
         assert_eq!(standing.may.close, offered("close"), "{case}");
         assert!(!standing.may.discard, "{case}");
     }
-    assert_eq!(deviations, 10);
+    assert_eq!((deviations, refusals), (10, 2));
 }
 
 /// The journal says whether a payment never left, and the list only where

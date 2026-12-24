@@ -1738,6 +1738,20 @@ impl Intents {
         self.by_id.get(&JsString::from(intent_id)).map(summary)
     }
 
+    /// How this run's handoffs of intent `intent_id` ended, in their order:
+    /// each one's outcome and reason class. None for one whose end isn't
+    /// known.
+    pub fn handoff_ends(&self, intent_id: &str) -> Vec<Option<(&'static str, Option<&str>)>> {
+        let intent = self.by_id.get(&JsString::from(intent_id));
+        let handoffs = intent.map_or(&[][..], |intent| &intent.handoffs);
+        let ends = handoffs.iter().map(|handoff| {
+            let end = handoff.outcome.as_ref()?;
+            let class = end.reason_class.as_ref().map(JsString::as_str);
+            Some((end.outcome, class))
+        });
+        ends.collect()
+    }
+
     /// Whether a handoff of intent `intent_id` may be out, its last
     /// `but_last` aside (design 0022, `earlier-handoff`): it ended as sent or
     /// uncertain, or its end isn't known. Of an earlier run's the store only

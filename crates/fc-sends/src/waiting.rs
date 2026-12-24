@@ -13,10 +13,11 @@ pub enum Outcome {
     NotSent,
 }
 
-/// The last handoff of this run.
+/// A handoff of this run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Handoff<'a> {
-    /// None while it is under way, or if its outcome couldn't be written.
+    /// None while it is under way. One whose end couldn't be written is
+    /// [`Outcome::Uncertain`].
     pub outcome: Option<Outcome>,
     /// A refusal's class ([`failure::class`]).
     pub class: Option<&'a str>,
@@ -45,7 +46,7 @@ pub struct Unconfirmed {
 /// What is known of a held payment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held<'a> {
-    /// The last handoff of this run, if there was one.
+    /// Its [`telling`] handoff, if this run had one.
     pub last: Option<Handoff<'a>>,
     /// Its handoffs in every run.
     pub handoffs: u64,
@@ -118,6 +119,18 @@ pub struct Standing {
     pub may: May,
     /// A later payment of the account would wait behind it.
     pub gap: bool,
+}
+
+/// Which of a payment's `handoffs` of this run, in their order, says where it
+/// stands: the last one, or the last that a node refused if that one never
+/// left, as "not sent" says that nothing left this phone. The reference takes
+/// the last one always (deviation `earlier-refusal`).
+pub fn telling<'a>(handoffs: &[Handoff<'a>]) -> Option<Handoff<'a>> {
+    let last = handoffs.last()?;
+    let ended = |handoff: &&Handoff, outcome| handoff.outcome == Some(outcome);
+    let refused = handoffs.iter().rfind(|h| ended(h, Outcome::Rejected));
+    let telling = refused.filter(|_| ended(&last, Outcome::NotSent));
+    Some(*telling.unwrap_or(last))
 }
 
 fn attention(held: &Held) -> Attention {

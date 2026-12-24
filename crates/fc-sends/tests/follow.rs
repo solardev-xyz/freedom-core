@@ -9,7 +9,7 @@ mod chain;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 
-use chain::{Chain, SENDER, hex, listed, named};
+use chain::{Chain, SENDER, hex, listed, named, word};
 use fc_evm::{parse_address, parse_bytes};
 use fc_sends::labels::{
     Answer, Bracket, End, Hash, Headers, Label, MAX_DEPTH, Next, Read, Reading, Subject,
@@ -114,6 +114,50 @@ fn a_label_rests_on_the_finalized_chain() {
             assert!(headers.len() as u64 <= MAX_DEPTH + 1, "{what}");
         }
     }
+}
+
+/// One transaction uses a nonce. A block that names two, or one without a
+/// hash, doesn't say which, and ends nothing.
+#[test]
+fn a_block_that_contradicts_itself_ends_nothing() {
+    let sources = vectors()["sources"].clone();
+    let tx = |hash: Value| json!({ "hash": hash, "from": SENDER, "nonce": "0x7" });
+    let (own, other) = (json!(word("aa", 1)), json!(word("dd", 1)));
+    let label = |transactions: Vec<Value>| {
+        let chain = Chain::new(&json!({
+            "txs": [{ "hash": other, "nonce": 7, "block": 90 }],
+            "patches": { "block": { "set": { "transactions": transactions } } },
+        }));
+        let of = subject(&json!({ "nonce": 7, "hashes": [own] }));
+        let (mut reading, mut headers) = (Reading::new(of, None), Headers::default());
+        loop {
+            match reading.next(&mut headers) {
+                Next::Done(found) => return found.label,
+                Next::Read(asked) => {
+                    for read in asked {
+                        reading.answered(read, chain.answer(&sources, &read, 0));
+                    }
+                }
+            }
+        }
+    };
+    let taken = Label::Ended {
+        end: End::Taken,
+        block: 100,
+    };
+    assert_eq!(label(vec![tx(other.clone())]), taken);
+    assert_eq!(label(vec![tx(own.clone())]), Label::Held(Seen::Included));
+    let unknown = Label::Held(Seen::Unknown);
+    for two in [
+        [tx(Value::Null), tx(other.clone())],
+        [tx(other.clone()), tx(Value::Null)],
+        [tx(own.clone()), tx(other.clone())],
+        [tx(other.clone()), tx(own.clone())],
+        [tx(other.clone()), tx(json!(word("ee", 1)))],
+    ] {
+        assert_eq!(label(two.to_vec()), unknown, "{two:?}");
+    }
+    assert_eq!(label(vec![tx(Value::Null)]), unknown);
 }
 
 /// The records, as a case has them, and what the tracker writes.
@@ -301,6 +345,20 @@ impl Days<'_> {
             let state = self.tracker.unconfirmed(payment, now)?;
             let evidence = self.tracker.close_evidence(payment, now);
             assert_eq!(evidence.is_some(), state.closable);
+            if let Some(used) = evidence {
+                // The block a user is shown is one where the nonce is used.
+                let chain = Chain::new(&self.chains[&payment.chain_id.to_string()]);
+                let block = word("c0", i64::try_from(used.block).unwrap());
+                assert_eq!(hex(&used.hash), block, "{}", payment.id);
+                let at = json!([SENDER, { "blockHash": block, "requireCanonical": true }]);
+                let count = match chain.result("eth_getTransactionCount", &at, self.clock) {
+                    Some(Some(count)) => count.as_str().unwrap().to_owned(),
+                    // Deeper than the nodes' memory by now.
+                    _ => format!("{:#x}", payment.of.nonce + 1),
+                };
+                let count = u64::from_str_radix(&count[2..], 16).unwrap();
+                assert!(count > payment.of.nonce, "{}", payment.id);
+            }
             let text = if state.closable {
                 "closable"
             } else {

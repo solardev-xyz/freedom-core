@@ -131,7 +131,8 @@ pub struct Header {
 /// A block's transaction: who spent which nonce with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Spent {
-    pub hash: Hash,
+    /// None if it can't be read.
+    pub hash: Option<Hash>,
     pub from: Address,
     pub nonce: u64,
 }
@@ -196,10 +197,10 @@ fn block(value: &JsValue) -> Option<Answer> {
     if transactions.len() > MAX_BLOCK_TRANSACTIONS {
         return None;
     }
-    // One that isn't well formed is nobody's spending of a nonce.
+    // One without a sender or a nonce is nobody's spending of a nonce.
     let spent = transactions.iter().filter_map(|tx| {
         Some(Spent {
-            hash: bytes(tx.get("hash"))?,
+            hash: bytes(tx.get("hash")),
             from: bytes(tx.get("from"))?,
             nonce: quantity(tx.get("nonce")?)?,
         })
@@ -444,13 +445,15 @@ impl Reading {
         if header.number != height || header.hash != hash {
             return Err(UNKNOWN);
         }
-        let Some(by) = spent
+        // Exactly one transaction uses a nonce. An answer that names two, or
+        // none by its hash, says nothing.
+        let mut by = spent
             .iter()
-            .find(|tx| tx.from == self.of.sender && tx.nonce == self.of.nonce)
-        else {
+            .filter(|tx| tx.from == self.of.sender && tx.nonce == self.of.nonce);
+        let (Some(Spent { hash: Some(by), .. }), None) = (by.next(), by.next()) else {
             return Err(UNKNOWN);
         };
-        if self.of.hashes.contains(&by.hash) {
+        if self.of.hashes.contains(by) {
             // Its own: the nodes that gave no receipt lag.
             return Ok(Label::Held(Seen::Included));
         }
