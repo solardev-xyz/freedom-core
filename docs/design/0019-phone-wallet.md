@@ -141,7 +141,7 @@ No request can have replaced another's wallet, so there is nothing else to find.
 
 ### Deleting a wallet
 
-`quick_unlock.delete` opens the credential, which asks the user, and it must open the vault. Then the vault, the credential and its key go in [0013's journaled delete](0013-profiles.md#the-vault-deletes-journal). **It removes the wallet from this phone and nothing else.** A copy stays. The app looks for one in the list, and asks about it in a question of its own, since the other answer deletes it on all of the user's devices.
+`quick_unlock.delete` opens the credential, which asks the user, and it must open the vault. Then the vault, the credential and its key go in [0013's journaled delete](0013-profiles.md#the-vault-deletes-journal), and `vault-meta.json` after it: on desktop it stays until the next wallet, but it names the addresses of one the user wanted gone. If a crash leaves it, it names a vault that isn't there, and the next wallet replaces it. **It removes the wallet from this phone and nothing else.** A copy stays. The app looks for one in the list, and asks about it in a question of its own, since the other answer deletes it on all of the user's devices.
 
 ## A vault whose key is gone
 

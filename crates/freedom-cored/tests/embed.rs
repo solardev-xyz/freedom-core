@@ -24,7 +24,6 @@ use common::{ABANDON_MNEMONIC, READ_TIMEOUT, dirs, spawn};
 
 /// `userWallets[0]` of abandon-12 in vectors/keys.json.
 const WALLET: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
-const PASSWORD: &str = "correct horse battery staple";
 
 /// One engine at a time in a process, so one test at a time.
 fn alone() -> MutexGuard<'static, ()> {
@@ -149,10 +148,41 @@ impl Shell {
     }
 
     fn hello(&mut self) -> Value {
+        self.waits_for_hello()
+            .unwrap_or_else(|| panic!("ended before the hello"))
+    }
+
+    fn waits_for_hello(&mut self) -> Option<Value> {
         let id = self.begin_hello();
-        let reply = self.answer(id).expect("ended before the hello");
+        let reply = self.answer(id)?;
         assert!(reply["result"].is_object(), "{reply}");
-        reply
+        Some(reply)
+    }
+
+    /// The `chrome` calls most tests make.
+    fn chrome(&mut self, method: &str, params: Value) -> Value {
+        self.call("chrome", method, params)
+    }
+
+    fn opens(&mut self) -> Value {
+        self.chrome("quick_unlock.unlock", json!({}))
+    }
+
+    fn status(&mut self) -> Value {
+        self.chrome("vault.status", json!({}))["result"].clone()
+    }
+
+    /// Waits until no key is left, nor a record of one: a thread of the
+    /// engine's own removes them once the answer is out.
+    fn keeps_no_key(&self, keys: &Memory) {
+        wait_for("the end of the key", || {
+            let secrets = self.file("secrets.json").unwrap_or_default();
+            keys.policies().is_empty() && !secrets.contains("ios-keychain")
+        });
+    }
+
+    fn file(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join("identity").join(name)).ok()
     }
 
     /// What `App::ended` said, whatever came before it.
@@ -223,16 +253,17 @@ fn b64(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(text)
 }
 
+/// `vault.import` and `vault.create` on a phone (design 0019).
 fn import() -> Value {
-    json!({
-        "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON_MNEMONIC),
-        "quick_unlock": true, "user_knows_password": false,
-    })
+    json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": "user_presence" })
 }
 
-/// Desktop's.
-fn unlock() -> Value {
-    json!({ "password_b64": b64(PASSWORD) })
+fn create() -> Value {
+    json!({ "words": 12, "policy": "user_presence" })
+}
+
+fn code(answer: &Value) -> &str {
+    answer["error"]["code"].as_str().unwrap_or("none")
 }
 
 #[test]
@@ -270,11 +301,39 @@ struct Memory {
     asked: Mutex<Vec<Reason>>,
     /// The next prompt: says that it is up, and waits for the user.
     prompt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// How the next one ends, if not with the key.
+    ends: Mutex<Option<Ends>>,
     /// How often an engine asked what it can do.
     capabilities: AtomicUsize,
 }
 
+enum Ends {
+    With(KeyStoreError),
+    WithAnotherKey,
+}
+
 impl Memory {
+    /// A prompt that says when it is up and waits for the answer.
+    fn holds(&self) -> (Receiver<()>, Sender<()>) {
+        let (up, is_up) = mpsc::channel();
+        let (answer, answered) = mpsc::channel();
+        *self.prompt.lock().unwrap() = Some((up, answered));
+        (is_up, answer)
+    }
+
+    fn ends(&self, ends: Ends) {
+        *self.ends.lock().unwrap() = Some(ends);
+    }
+
+    fn policies(&self) -> Vec<Policy> {
+        let items = self.items.lock().unwrap();
+        items.values().map(|(policy, _)| *policy).collect()
+    }
+
+    fn times_asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+
     fn stores(self: &Arc<Memory>) -> Stores {
         Stores {
             keys: Arc::clone(self) as _,
@@ -310,6 +369,11 @@ impl KeyStore for Memory {
                 up.send(()).unwrap();
                 answered.recv().unwrap();
             }
+            match self.ends.lock().unwrap().take() {
+                Some(Ends::With(error)) => return Err(error),
+                Some(Ends::WithAnotherKey) => key = [0; 32],
+                None => {}
+            }
         }
         Ok(WrapKey::take(&mut key))
     }
@@ -331,11 +395,7 @@ fn the_engine_uses_the_key_store_the_app_gave() {
     let imported = shell.call("chrome", "vault.import", import());
     assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
     assert_eq!(shell.close(), End::Closed);
-    {
-        let items = keys.items.lock().unwrap();
-        let policies: Vec<Policy> = items.values().map(|(policy, _)| *policy).collect();
-        assert_eq!(policies, [Policy::UserPresence]);
-    }
+    assert_eq!(keys.policies(), [Policy::UserPresence]);
     let file = std::fs::read_to_string(root.path().join("identity/secrets.json")).unwrap();
     assert!(file.contains("ios-keychain"), "{file}");
 
@@ -344,7 +404,7 @@ fn the_engine_uses_the_key_store_the_app_gave() {
     shell.hello();
     let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
     assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
-    assert_eq!(*keys.asked.lock().unwrap(), [Reason::QuickUnlock]);
+    assert_eq!(*keys.asked.lock().unwrap(), [Reason::QuickUnlock; 2]);
     let status = shell.call("chrome", "quick_unlock.status", json!({}));
     assert_eq!(status["result"]["enabled"], true, "{status}");
     assert_eq!(shell.close(), End::Closed);
@@ -380,9 +440,7 @@ fn a_prompt_keeps_the_profile_until_it_is_answered() {
     shell.call("chrome", "vault.import", import());
     shell.call("chrome", "vault.lock", json!({}));
 
-    let (up, is_up) = mpsc::channel();
-    let (answer, answered) = mpsc::channel();
-    *keys.prompt.lock().unwrap() = Some((up, answered));
+    let (is_up, answer) = keys.holds();
     shell.begin("chrome", "quick_unlock.unlock", json!({}));
     is_up.recv_timeout(READ_TIMEOUT).unwrap();
     assert_eq!(shell.close(), End::Closed);
@@ -433,7 +491,7 @@ fn each_host_has_its_own_vault_methods() {
         ("shell", "quick_unlock.enroll"),
         ("chrome", "quick_unlock.disable"),
     ];
-    const PHONE: [(&str, &str); 1] = [("chrome", "vault.refresh")];
+    const PHONE: [&str; 2] = ["vault.refresh", "quick_unlock.delete"];
     let offers = |hello: &Value, name: &str| {
         let all = hello["result"]["capabilities"].as_array().unwrap();
         all.iter().any(|offered| offered == name)
@@ -444,21 +502,358 @@ fn each_host_has_its_own_vault_methods() {
     let hello = shell.hello();
     shell.call("chrome", "vault.import", import());
     for (caller, method) in DESKTOP {
-        let refused = shell.call(caller, method, unlock());
+        let refused = shell.call(caller, method, json!({ "password_b64": b64("password") }));
         assert_eq!(refused["error"]["code"], "unknown_method", "{method}");
         assert!(!offers(&hello, method), "{method}");
     }
-    assert!(PHONE.iter().all(|(_, method)| offers(&hello, method)));
+    assert!(PHONE.iter().all(|method| offers(&hello, method)));
     assert_eq!(shell.close(), End::Closed);
 
     let mut process = spawn("serve", &data, &locks, &[]);
     let hello = process.hello();
-    for (at, (_, method)) in PHONE.iter().enumerate() {
-        let refused = process.call(2 + at as u64, method, json!({}));
+    for (id, method) in (2..).zip(PHONE) {
+        let refused = process.call(id, method, json!({}));
         assert_eq!(refused["error"]["code"], "unknown_method", "{method}");
         assert!(!offers(&hello, method), "{method}");
     }
     assert!(DESKTOP.iter().all(|(_, method)| offers(&hello, method)));
+    // And a phone's form of a method both have.
+    for (id, method, params) in [(8, "vault.create", create()), (9, "vault.import", import())] {
+        let refused = process.call(id, method, params);
+        assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
+    }
+}
+
+/// Design 0019, "Making a wallet": the answer has the addresses and nothing
+/// else, the key is under the policy asked for and was read once, and the
+/// metadata names its vault. A wallet that is there is never written over.
+#[test]
+fn a_phone_makes_a_wallet_and_answers_its_addresses() {
+    let _alone = alone();
+    for (policy, name, asked) in [
+        (Policy::UserPresence, "user_presence", 1),
+        (Policy::Unattended, "unattended", 0),
+    ] {
+        for (words, made) in [
+            (12, json!({ "words": 12, "policy": name })),
+            (24, json!({ "words": 24, "policy": name })),
+            (
+                12,
+                json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": name }),
+            ),
+            (
+                12,
+                json!({
+                    "mnemonic_b64": b64(ABANDON_MNEMONIC), "passphrase_b64": b64("TREZOR"),
+                    "policy": name,
+                }),
+            ),
+        ] {
+            let (root, ..) = dirs();
+            let keys = Arc::new(Memory::default());
+            let mut shell = Shell::over(root.path(), keys.stores());
+            shell.hello();
+            let given = made["words"].is_null();
+            let method = if given {
+                "vault.import"
+            } else {
+                "vault.create"
+            };
+            let answer = shell.chrome(method, made.clone());
+            let result = answer["result"].as_object().unwrap();
+            assert_eq!(result.keys().collect::<Vec<_>>(), ["addresses"], "{answer}");
+            let wallet = &answer["result"]["addresses"]["user_wallet"];
+            let is_abandon = given && made["passphrase_b64"].is_null();
+            assert_eq!(wallet == WALLET, is_abandon, "{answer}");
+            assert_eq!(keys.policies(), [policy]);
+            assert_eq!(keys.times_asked(), asked);
+
+            let status = shell.status();
+            assert_eq!(status["unlocked"], true, "{status}");
+            let meta: Value =
+                serde_json::from_str(&shell.file("vault-meta.json").unwrap()).unwrap();
+            assert_eq!(meta["vaultFile"], status["fingerprint"], "{meta}");
+            assert_eq!(meta["userKnowsPassword"], false, "{meta}");
+            assert_eq!(&meta["addresses"]["userWallet"], wallet, "{meta}");
+
+            for (method, params) in [("vault.create", create()), ("vault.import", import())] {
+                assert_eq!(code(&shell.chrome(method, params)), "vault_exists");
+            }
+            assert_eq!(shell.status(), status);
+            assert_eq!(keys.policies(), [policy]);
+            assert_eq!(shell.close(), End::Closed);
+
+            let mut shell = Shell::over(root.path(), keys.stores());
+            shell.hello();
+            assert_eq!(&shell.opens()["result"]["addresses"]["user_wallet"], wallet);
+            assert_eq!(shell.file("vault-meta.json").unwrap(), meta_text(&meta));
+            let phrase = shell.chrome("quick_unlock.export_mnemonic", json!({}));
+            let phrase = phrase["result"]["mnemonic_b64"].as_str().unwrap();
+            let phrase = base64::engine::general_purpose::STANDARD
+                .decode(phrase)
+                .unwrap();
+            let phrase = String::from_utf8(phrase).unwrap();
+            assert_eq!(phrase.split(' ').count(), words);
+            assert_eq!(phrase == ABANDON_MNEMONIC, given);
+            assert_eq!(shell.close(), End::Closed);
+        }
+    }
+}
+
+/// The metadata as the core writes it.
+fn meta_text(meta: &Value) -> String {
+    serde_json::to_string_pretty(meta).unwrap()
+}
+
+#[test]
+fn a_phone_takes_no_password_and_wants_a_policy() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let with = |mut params: Value, name: &str, value: Value| {
+        params[name] = value;
+        params
+    };
+    for (method, params) in [("vault.create", create()), ("vault.import", import())] {
+        let mut without = params.clone();
+        without.as_object_mut().unwrap().remove("policy");
+        for refused in [
+            without,
+            with(params.clone(), "policy", json!("none")),
+            with(params.clone(), "policy", Value::Null),
+            with(params.clone(), "password_b64", json!(b64("a password"))),
+            with(params.clone(), "quick_unlock", json!(true)),
+            with(params.clone(), "overwrite", json!(true)),
+        ] {
+            let answer = shell.chrome(method, refused.clone());
+            assert_eq!(code(&answer), "invalid_argument", "{refused}");
+        }
+    }
+    let words = shell.chrome("vault.create", with(create(), "words", json!(13)));
+    assert_eq!(code(&words), "invalid_argument", "{words}");
+    let phrase = with(import(), "mnemonic_b64", json!(b64("abandon abandon")));
+    let phrase = shell.chrome("vault.import", phrase);
+    assert_eq!(code(&phrase), "invalid_mnemonic", "{phrase}");
+    assert_eq!(shell.status()["exists"], false);
+    assert_eq!(keys.policies(), []);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// The key is read once before there is a wallet. Where that fails, or
+/// gives the wrong key, there is none, and nothing of it is left.
+#[test]
+fn no_wallet_rests_on_a_key_that_could_not_be_read() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    for (ends, expected) in [
+        (Ends::With(KeyStoreError::Cancelled), "key_store_cancelled"),
+        (Ends::With(KeyStoreError::NotFound), "key_store_unavailable"),
+        (Ends::WithAnotherKey, "key_store_unavailable"),
+    ] {
+        keys.ends(ends);
+        let refused = shell.chrome("vault.create", create());
+        assert_eq!(code(&refused), expected, "{refused}");
+        assert_eq!(shell.status()["exists"], false);
+        shell.keeps_no_key(&keys);
+        for name in ["identity-vault.json", "vault-meta.json"] {
+            assert_eq!(shell.file(name), None, "{name}");
+        }
+    }
+    let imported = shell.chrome("vault.import", import());
+    assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// An app that ends while iOS asks: what the user answers then makes no
+/// wallet, and the key goes again.
+#[test]
+fn an_answer_after_the_end_makes_no_wallet() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let (is_up, answer) = keys.holds();
+    shell.begin("chrome", "vault.import", import());
+    is_up.recv_timeout(READ_TIMEOUT).unwrap();
+    assert_eq!(keys.policies(), [Policy::UserPresence]);
+    assert_eq!(shell.close(), End::Closed);
+
+    let mut shell = Shell::over(root.path(), keys.stores());
+    answer.send(()).unwrap();
+    shell.hello();
+    assert_eq!(shell.status()["exists"], false);
+    shell.keeps_no_key(&keys);
+    assert_eq!(shell.file("vault-meta.json"), None);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Design 0019, "A phone's vault methods": the names and accounts of
+/// another wallet are never shown for the one that opens.
+#[test]
+fn a_vault_that_opens_has_metadata_of_its_own() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    shell.chrome("vault.import", import());
+    let named = shell.chrome("accounts.rename", json!({ "index": 0, "name": "Mine" }));
+    assert!(named["result"].is_object(), "{named}");
+    let path = root.path().join("identity/vault-meta.json");
+    let mine = std::fs::read_to_string(&path).unwrap();
+    let meta: Value = serde_json::from_str(&mine).unwrap();
+    let changed = |name: &str, value: Value| {
+        let mut meta = meta.clone();
+        meta[name] = value;
+        Some(meta_text(&meta))
+    };
+    let mut aside = 0;
+    for (what, file, stays) in [
+        ("its own", Some(mine.clone()), true),
+        ("none", None, false),
+        (
+            "another's",
+            changed("vaultFile", json!("00".repeat(32))),
+            false,
+        ),
+        (
+            "one that names none",
+            changed("vaultFile", Value::Null),
+            false,
+        ),
+        ("damaged", Some("{".to_owned()), false),
+    ] {
+        for method in ["quick_unlock.unlock", "quick_unlock.export_mnemonic"] {
+            shell.chrome("vault.lock", json!({}));
+            match &file {
+                Some(text) => std::fs::write(&path, text).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            let opened = shell.chrome(method, json!({}));
+            assert!(opened["result"].is_object(), "{what}: {opened}");
+            let after = shell.file("vault-meta.json").unwrap();
+            let list = shell.chrome("accounts.list", json!({}));
+            let name = &list["result"]["wallets"][0]["name"];
+            if stays {
+                assert_eq!(after, mine, "{what}");
+                assert_eq!(name, "Mine", "{list}");
+                continue;
+            }
+            let after: Value = serde_json::from_str(&after).unwrap();
+            assert_eq!(after["vaultFile"], meta["vaultFile"], "{what}");
+            assert_eq!(after["addresses"], meta["addresses"], "{what}");
+            assert_eq!(name, "Main Wallet", "{what}: {list}");
+            if let Some(text) = &file {
+                aside += 1;
+                let kept = match aside {
+                    1 => "vault-meta.json.unreadable".to_owned(),
+                    n => format!("vault-meta.json.unreadable-{n}"),
+                };
+                assert_eq!(shell.file(&kept).as_ref(), Some(text), "{what}");
+            }
+        }
+    }
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Until its own metadata is written, the vault stays locked.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_vault_without_its_metadata_stays_locked() {
+    const FAIL: &str = "FREEDOM_CORED_TEST_GRANT_WRITE_FAIL";
+    let files = tempfile::tempdir().unwrap();
+    let fails = files.path().join("fails");
+    if !in_child(
+        "a_vault_without_its_metadata_stays_locked",
+        &[(FAIL, fails.as_os_str())],
+    ) {
+        return;
+    }
+    let fails = std::path::PathBuf::from(std::env::var_os(FAIL).unwrap());
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    shell.chrome("vault.import", import());
+    shell.chrome("vault.lock", json!({}));
+    std::fs::remove_file(root.path().join("identity/vault-meta.json")).unwrap();
+    std::fs::write(&fails, "vault_meta:rename").unwrap();
+    for method in ["quick_unlock.unlock", "quick_unlock.export_mnemonic"] {
+        let refused = shell.chrome(method, json!({}));
+        assert_eq!(code(&refused), "storage", "{refused}");
+        assert_eq!(shell.status()["unlocked"], false);
+    }
+    std::fs::write(&fails, "").unwrap();
+    assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Design 0019, "Deleting a wallet": the one the user was asked about, once
+/// its key has opened it, with its key and its metadata.
+#[test]
+fn a_delete_takes_the_wallet_it_names_and_no_other() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let delete = |shell: &mut Shell, fingerprint: &Value| {
+        shell.chrome("quick_unlock.delete", json!({ "fingerprint": fingerprint }))
+    };
+    let other = json!("ab".repeat(32));
+    assert_eq!(code(&delete(&mut shell, &other)), "vault_changed");
+
+    shell.chrome("vault.create", create());
+    let first = shell.status()["fingerprint"].clone();
+    for bad in [json!(null), json!(""), json!("AB".repeat(32)), json!(7)] {
+        assert_eq!(code(&delete(&mut shell, &bad)), "invalid_argument", "{bad}");
+    }
+    let none = shell.call("shell", "quick_unlock.delete", json!({}));
+    assert_eq!(code(&none), "forbidden", "{none}");
+    let asked = keys.times_asked();
+    assert_eq!(code(&delete(&mut shell, &other)), "vault_changed");
+    // For another's the user isn't asked at all.
+    assert_eq!(keys.times_asked(), asked);
+    keys.ends(Ends::With(KeyStoreError::Cancelled));
+    assert_eq!(code(&delete(&mut shell, &first)), "key_store_cancelled");
+    assert_eq!(shell.status()["fingerprint"], first);
+    assert_eq!(shell.status()["unlocked"], true);
+    assert_eq!(keys.policies(), [Policy::UserPresence]);
+
+    let deleted = delete(&mut shell, &first);
+    assert_eq!(deleted["result"], json!({}), "{deleted}");
+    assert_eq!(keys.times_asked(), asked + 2);
+    let status = shell.status();
+    assert_eq!(status["exists"], false, "{status}");
+    assert_eq!(status["unlocked"], false, "{status}");
+    shell.keeps_no_key(&keys);
+    for name in ["identity-vault.json", "vault-meta.json"] {
+        assert_eq!(shell.file(name), None, "{name}");
+    }
+
+    // The request once more, after the user made another wallet.
+    let imported = shell.chrome("vault.import", import());
+    assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(code(&delete(&mut shell, &first)), "vault_changed");
+
+    // The vault went while the user was asked.
+    let second = shell.status()["fingerprint"].clone();
+    let (is_up, answer) = keys.holds();
+    let id = shell.begin(
+        "chrome",
+        "quick_unlock.delete",
+        json!({ "fingerprint": second }),
+    );
+    is_up.recv_timeout(READ_TIMEOUT).unwrap();
+    std::fs::remove_file(root.path().join("identity/identity-vault.json")).unwrap();
+    answer.send(()).unwrap();
+    assert_eq!(code(&shell.answer(id).unwrap()), "vault_changed");
+    assert_eq!(shell.close(), End::Closed);
 }
 
 /// `vault.refresh` (design 0019, "After an answer that never came"): a write
@@ -525,16 +920,9 @@ fn a_profile_moves_between_the_app_and_the_process() {
     let (root, data, locks) = dirs();
     let mut shell = Shell::open(root.path());
     shell.hello();
-    let created = shell.call(
-        "chrome",
-        "vault.create",
-        json!({
-            "password_b64": b64(PASSWORD), "words": 12,
-            "quick_unlock": true, "user_knows_password": false,
-        }),
-    );
-    let wallet = created["result"]["addresses"]["user_wallet"].clone();
-    assert!(wallet.is_string(), "{created}");
+    let created = shell.chrome("vault.create", create());
+    assert!(created["result"].is_object(), "{created}");
+    let made = shell.status()["fingerprint"].clone();
 
     // Held by the app's engine: the process waits its 5 s, and gives up.
     let mut process = spawn("serve", &data, &locks, &[]);
@@ -544,8 +932,8 @@ fn a_profile_moves_between_the_app_and_the_process() {
     // Free once it ended, its threads included.
     let mut process = spawn("serve", &data, &locks, &[]);
     process.hello();
-    let unlocked = process.call(2, "vault.unlock", unlock());
-    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], wallet);
+    let status = process.call(2, "vault.status", json!({}));
+    assert_eq!(status["result"]["fingerprint"], made, "{status}");
 
     // And the other way round.
     let held = Shell::open(root.path());
@@ -766,7 +1154,7 @@ fn log_lines_are_json_and_reach_the_app() {
     }
     assert!(lines.iter().any(|line| line.contains("gate taken")));
     let all = lines.concat();
-    assert!(!all.contains("abandon") && !all.contains(&b64(PASSWORD)));
+    assert!(!all.contains("abandon") && !all.contains(&b64(ABANDON_MNEMONIC)));
 }
 
 /// Frames keep coming while the app is slow to take them, and the app may
@@ -1084,8 +1472,8 @@ fn a_committed_job_keeps_the_gate_past_the_end() {
     assert_eq!(shell.close(), End::Closed);
     let mut process = spawn("serve", &data, &locks, &[]);
     process.hello();
-    let unlocked = process.call(2, "vault.unlock", unlock());
-    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    let status = process.call(2, "vault.status", json!({}));
+    assert_eq!(status["result"]["exists"], true, "{status}");
 }
 
 /// A panic on the loop's thread ends the engine and nothing else: the job

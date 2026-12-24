@@ -271,6 +271,7 @@ const CAPABILITIES: &[&str] = &[
     "quick_unlock.export_private_key",
     "quick_unlock.status",
     "quick_unlock.disable",
+    "quick_unlock.delete",
     // Design 0013: RPC API keys in the core's secrets file (PRF-5h).
     "secrets.rpc_api_keys",
     "secrets.rpc_api_key_status",

@@ -320,6 +320,40 @@ pub(crate) fn storage(kind: &str) -> ErrorBody {
         .with_data(json!({ "kind": kind, "file": STORE }))
 }
 
+/// What an unlock on a phone leaves beside its vault (design 0019, "A
+/// phone's vault methods"): metadata that names it. Where there is none, or
+/// another vault's, or some that doesn't read, the vault gets its own, with
+/// the `addresses` its phrase gave, and what was there is renamed aside: the
+/// names and accounts in it were another wallet's. Run by a job, and no
+/// `accounts.*` runs beside one.
+pub(crate) fn own_meta(
+    dir: &std::path::Path,
+    fingerprint: &str,
+    addresses: &crate::vault::Addresses,
+) -> std::io::Result<()> {
+    let path = dir.join(vault_meta::FILE_NAME);
+    match read_file(&path, vault_meta::MAX_FILE_BYTES) {
+        Read::Bytes(bytes)
+            if VaultMeta::load(&bytes).is_ok_and(|meta| meta.is_of_vault(fingerprint)) =>
+        {
+            return Ok(());
+        }
+        Read::Missing => {}
+        // It may be this vault's: left as it is.
+        Read::Failed(kind) => return Err(kind.into()),
+        Read::Bytes(_) | Read::Unreadable => {
+            let _ = set_aside(dir, vault_meta::FILE_NAME)?;
+        }
+    }
+    crate::log::warn(
+        "the vault opened beside metadata that isn't its own: written anew",
+        json!({}),
+    );
+    let text = crate::vault::new_meta(false, addresses, Some(fingerprint))
+        .map_err(|_| std::io::Error::other("the metadata's text"))?;
+    write_file(&path, text.as_bytes(), &GrantWrite(STORE)).map(|_| ())
+}
+
 /// The reference's error: its message, and its code where it sets one.
 fn refused(refusal: Refusal) -> ErrorBody {
     let body = ErrorBody::new(ErrorCode::InvalidArgument, refusal.message);

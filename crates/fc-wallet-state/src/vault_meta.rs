@@ -500,6 +500,20 @@ impl VaultMeta {
         })
     }
 
+    /// Names the vault the file belongs to, by the fingerprint of its file
+    /// (design 0019; a phone's only, which desktop ignores).
+    pub fn set_vault_file(&mut self, fingerprint: &str) {
+        if let Some(meta) = &mut self.meta {
+            meta.set("vaultFile", string(fingerprint));
+        }
+    }
+
+    /// Whether the file names the vault with this fingerprint as its own.
+    pub fn is_of_vault(&self, fingerprint: &str) -> bool {
+        let meta = self.meta.as_ref();
+        js::equals_str(meta.and_then(|meta| meta.get("vaultFile")), fingerprint)
+    }
+
     /// `afterUnlock(addresses)`'s migration: a file without `addresses`
     /// gains the unlock's.
     pub fn migrate_addresses(&mut self, user_wallet: &str, bee_wallet: &str) -> Changed<()> {
