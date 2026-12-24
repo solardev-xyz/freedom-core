@@ -96,6 +96,21 @@ pub enum TypedError {
     Bytes,
 }
 
+/// What a typed value is one of.
+const TAGS: [&str; 11] = [
+    "string",
+    "number",
+    "bigint",
+    "boolean",
+    "null",
+    "undefined",
+    "array",
+    "object",
+    "bytes",
+    "bytes_elsewhere",
+    "string_bytes",
+];
+
 /// Inline bytes are at most 64 KiB; past that they come as a part.
 pub const INLINE_BYTES: usize = 64 * 1024;
 
@@ -280,20 +295,28 @@ impl Value {
         stringify_into(self, &mut out).then_some(out)
     }
 
-    /// Reads a typed value (`formats.typed`).
+    /// Reads a typed value (`formats.typed`), its members in any order: not
+    /// every encoder can be told one.
     pub fn from_typed(value: &JsValue) -> Result<Value, TypedError> {
         let JsValue::Object(members) = value else {
             return Err(TypedError::Shape);
         };
-        let (tag, content) = members.first().ok_or(TypedError::Shape)?;
-        let rest = &members[1..];
+        if members.is_empty() {
+            return Err(TypedError::Shape);
+        }
+        let at = members
+            .iter()
+            .position(|(k, _)| TAGS.iter().any(|tag| k == *tag))
+            .ok_or(TypedError::Tag)?;
+        let (tag, content) = &members[at];
+        let rest = || members[..at].iter().chain(&members[at + 1..]);
         let only = |extra: &[&str]| {
-            rest.iter()
+            rest()
                 .all(|(k, _)| extra.iter().any(|e| k == *e))
                 .then_some(())
                 .ok_or(TypedError::Shape)
         };
-        let field = |name: &str| rest.iter().find(|(k, _)| k == name).map(|(_, v)| v);
+        let field = |name: &str| rest().find(|(k, _)| k == name).map(|(_, v)| v);
         Ok(match tag.as_str() {
             "string" => {
                 only(&[])?;
@@ -603,11 +626,25 @@ mod tests {
         let bytes = typed(r#"{"bytes":3,"kind":"Uint8Array","base64":"AQID"}"#);
         assert_eq!(bytes.type_of(), "object");
         assert_eq!(bytes.first_key(), Some(JsString::from("0")));
+        for same in [
+            r#"{"base64":"AQID","bytes":3,"kind":"Uint8Array"}"#,
+            r#"{"kind":"Uint8Array","base64":"AQID","bytes":3}"#,
+        ] {
+            assert_eq!(typed(same), bytes, "{same}");
+        }
+        assert_eq!(
+            typed(r#"{"part":0,"string_bytes":3}"#),
+            typed(r#"{"string_bytes":3,"part":0}"#)
+        );
         for bad in [
             r#"{"bigint":"01"}"#,
             r#"{"bytes":4,"kind":"Buffer","base64":"AQID"}"#,
             r#"{"string":"a","extra":1}"#,
             r#"{"what":1}"#,
+            r#"{}"#,
+            r#"{"kind":"Buffer","base64":"AQID"}"#,
+            r#"{"string":"a","number":"1"}"#,
+            r#"{"base64":"AQID","string_bytes":3,"bytes":3}"#,
             r#"{"object":[["a",{"null":true}],["a",{"null":true}]]}"#,
         ] {
             assert!(
