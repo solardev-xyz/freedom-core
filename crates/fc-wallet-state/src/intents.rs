@@ -1756,6 +1756,13 @@ impl Intents {
             })
     }
 
+    /// Whether a payment that `origin` asked for is held.
+    pub fn holds_from(&self, origin: &str) -> bool {
+        let origin = JsString::from(origin);
+        self.held_intents()
+            .any(|i| i.context.as_ref().and_then(|c| c.origin.as_ref()) == Some(&origin))
+    }
+
     /// `byKey(key)`: the last held intent whose context has `key` (none:
     /// null).
     pub fn by_key(&self, key: Option<&JsString>) -> Option<JsValue> {

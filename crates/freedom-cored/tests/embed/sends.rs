@@ -6,10 +6,12 @@ use fc_evm::{SignedTx, decode_signed, parse_bytes};
 use super::*;
 
 /// The wallet's second account, of ABANDON_MNEMONIC.
-const SECOND: &str = "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265";
-const SHOP: &str = "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB";
-const TOKEN: &str = "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD";
-const GWEI: u64 = 1_000_000_000;
+pub const SECOND: &str = "0x78839F6054d7ed13918bAe0473BA31b1Ca9D7265";
+pub const SHOP: &str = "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB";
+pub const TOKEN: &str = "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD";
+pub const GWEI: u64 = 1_000_000_000;
+/// The endpoint names are looked up over.
+pub const NAMES: &str = "n1";
 
 /// The app and its chain's node.
 pub struct Payer {
@@ -20,10 +22,18 @@ pub struct Payer {
     pub broadcasts: VecDeque<Value>,
     /// Methods whose requests wait in `held`, unanswered.
     hold: Vec<&'static str>,
-    held: Vec<Value>,
+    pub held: Vec<Value>,
+    /// The node's gas price, its tip (a legacy chain's has none), and its
+    /// answer to an estimate.
+    pub gas_price: u64,
+    pub tip: Option<u64>,
+    pub estimate: Value,
+    /// What else the engine asks the app for, and the name lookups' calls, in
+    /// a test that answers them.
+    pub asks: Option<VecDeque<Value>>,
     /// What the node was asked: the method, and the first parameter.
     pub seen: Vec<(String, Value)>,
-    done: BTreeMap<u64, Value>,
+    pub done: BTreeMap<u64, Value>,
 }
 
 /// The node took it: it answers its hash.
@@ -37,7 +47,7 @@ pub fn refuses(code: i64, message: &str) -> Value {
 }
 
 /// The request never left the phone.
-fn unsent() -> Value {
+pub fn unsent() -> Value {
     json!({ "not_sent": true })
 }
 
@@ -56,7 +66,7 @@ pub fn chains() -> Value {
 
 impl Payer {
     /// An open wallet with nothing sent yet.
-    fn new(root: &Path) -> Payer {
+    pub fn new(root: &Path) -> Payer {
         let mut payer = Payer::over(root);
         let made = payer.shell.chrome("vault.import", import());
         assert!(made["result"].is_object(), "{made}");
@@ -65,9 +75,10 @@ impl Payer {
     }
 
     /// An engine on what is at `root`.
-    fn over(root: &Path) -> Payer {
+    pub fn over(root: &Path) -> Payer {
         let mut shell = Shell::over(root, KEYS.stores());
         shell.moved = vec!["intents", "payments"];
+        shell.grants = vec!["dapp"];
         shell.hello();
         let set = shell.call("shell", "chain.configure", chains());
         assert!(set["result"].is_object(), "{set}");
@@ -77,12 +88,16 @@ impl Payer {
             broadcasts: VecDeque::from([accepts()]),
             hold: Vec::new(),
             held: Vec::new(),
+            gas_price: 40 * GWEI,
+            tip: Some(2 * GWEI),
+            estimate: json!({ "result": "0xc350" }),
+            asks: None,
             seen: Vec::new(),
             done: BTreeMap::new(),
         }
     }
 
-    fn opens(&mut self) {
+    pub fn opens(&mut self) {
         let opened = self.shell.opens();
         assert!(opened["result"].is_object(), "{opened}");
     }
@@ -98,8 +113,10 @@ impl Payer {
     }
 
     /// Takes one message of the engine's.
-    fn turn(&mut self) {
-        match self.shell.calls.recv_timeout(READ_TIMEOUT).unwrap() {
+    pub fn turn(&mut self) {
+        let call = self.shell.calls.recv_timeout(READ_TIMEOUT);
+        let call = call.unwrap_or_else(|_| panic!("nothing came after {:?}", self.asks));
+        match call {
             Call::Frame(0x01, payload) => {
                 let message: Value = serde_json::from_slice(&payload).unwrap();
                 match message["type"].as_str() {
@@ -108,7 +125,12 @@ impl Payer {
                         self.done.insert(id, message);
                     }
                     Some("request") if message["method"] == "shell.rpc" => self.asked(message),
-                    Some("request") => panic!("{message}"),
+                    // Its own timer's, and answered by nobody.
+                    Some("request") if message["method"] == "shell.prefetch" => {}
+                    Some("request") => match &mut self.asks {
+                        Some(asks) => asks.push_back(message),
+                        None => panic!("{message}"),
+                    },
                     _ => {}
                 }
             }
@@ -119,6 +141,17 @@ impl Payer {
 
     fn asked(&mut self, request: Value) {
         let method = method_of(&request);
+        if request["params"]["endpoint"] == NAMES {
+            match common::naming_recorded().get(&method) {
+                // The name's own record is the test's to give.
+                Some(text) if method != "eth_call" => {
+                    let answer: Value = serde_json::from_str(text).unwrap();
+                    self.node(&request, &answer);
+                }
+                _ => self.asks.as_mut().unwrap().push_back(request),
+            }
+            return;
+        }
         self.seen
             .push((method.clone(), params_of(&request)[0].clone()));
         if self.hold.contains(&method.as_str()) {
@@ -130,7 +163,6 @@ impl Payer {
 
     /// The node's answer to `request`.
     fn answers(&mut self, request: &Value) {
-        let body = body_of(request);
         let answer = match method_of(request).as_str() {
             "eth_getTransactionCount" => json!({ "result": self.count }),
             "eth_sendRawTransaction" => {
@@ -145,38 +177,55 @@ impl Payer {
                     next
                 }
             }
-            "eth_gasPrice" => json!({ "result": format!("{:#x}", 40 * GWEI) }),
-            "eth_maxPriorityFeePerGas" => json!({ "result": format!("{:#x}", 2 * GWEI) }),
+            "eth_gasPrice" if self.gas_price > 0 => {
+                json!({ "result": format!("{:#x}", self.gas_price) })
+            }
+            "eth_maxPriorityFeePerGas" if self.tip.is_some() => {
+                json!({ "result": format!("{:#x}", self.tip.unwrap()) })
+            }
+            "eth_gasPrice" | "eth_maxPriorityFeePerGas" | "eth_getBlockByNumber" => {
+                refuses(-32601, "the method does not exist")
+            }
+            "eth_estimateGas" => self.estimate.clone(),
             // What a broadcast is looked for by.
             "eth_getTransactionByHash" | "eth_getTransactionReceipt" => json!({ "result": null }),
             other => panic!("{other}"),
         };
+        self.node(request, &answer);
+    }
+
+    /// `answer`, as the node's to `request`.
+    pub fn node(&mut self, request: &Value, answer: &Value) {
         let result = if answer.get("not_sent").is_some() {
-            answer
+            answer.clone()
         } else {
-            let mut text = json!({ "jsonrpc": "2.0", "id": body["id"] });
-            for (key, value) in answer.as_object().unwrap() {
-                text[key] = value.clone();
-            }
+            let mut text = answer.clone();
+            text["jsonrpc"] = json!("2.0");
+            text["id"] = body_of(request)["id"].clone();
             json!({ "status": 200, "body": b64(&text.to_string()) })
         };
+        self.reply(request, &result);
+    }
+
+    /// The app's answer to `request`.
+    pub fn reply(&mut self, request: &Value, result: &Value) {
         self.shell
             .send(&json!({ "type": "response", "id": request["id"], "result": result }));
     }
 
     /// Holds the node's answers to `method` until [`Payer::lets_go`].
-    fn holds(&mut self, method: &'static str) {
+    pub fn holds(&mut self, method: &'static str) {
         self.hold.push(method);
     }
 
     /// Waits until `count` requests are held.
-    fn holding(&mut self, count: usize) {
+    pub fn holding(&mut self, count: usize) {
         while self.held.len() < count {
             self.turn();
         }
     }
 
-    fn lets_go(&mut self) {
+    pub fn lets_go(&mut self) {
         self.hold.clear();
         for request in std::mem::take(&mut self.held) {
             self.answers(&request);
@@ -233,7 +282,7 @@ impl Payer {
     }
 
     /// The raw transactions the node was given.
-    fn sent(&self) -> Vec<String> {
+    pub fn sent(&self) -> Vec<String> {
         let sent = self
             .seen
             .iter()
@@ -243,11 +292,11 @@ impl Payer {
     }
 
     /// The journal's lines, by their type.
-    fn journal(&self) -> Vec<Value> {
+    pub fn journal(&self) -> Vec<Value> {
         journal(&self.shell.root)
     }
 
-    fn kinds(&self) -> Vec<String> {
+    pub fn kinds(&self) -> Vec<String> {
         let lines = self.journal();
         lines
             .iter()
@@ -257,6 +306,11 @@ impl Payer {
 }
 
 static KEYS: LazyLock<Arc<Memory>> = LazyLock::new(Arc::default);
+
+/// The key store of the phone these tests are on.
+pub fn keys() -> &'static Arc<Memory> {
+    &KEYS
+}
 
 pub fn journal(root: &Path) -> Vec<Value> {
     let text = std::fs::read_to_string(root.join("userData/wallet-intents.jsonl"));
@@ -281,11 +335,11 @@ pub fn decoded(raw: &str) -> SignedTx {
     decode_signed(&parse_bytes(raw, "raw").unwrap()).unwrap()
 }
 
-fn sender_of(tx: &SignedTx) -> String {
+pub fn sender_of(tx: &SignedTx) -> String {
     fc_evm::checksum_address(&tx.signer().unwrap())
 }
 
-fn hash_of(raw: &str) -> String {
+pub fn hash_of(raw: &str) -> String {
     fc_evm::to_hex(&fc_evm::keccak256(&parse_bytes(raw, "raw").unwrap()))
 }
 

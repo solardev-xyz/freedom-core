@@ -107,9 +107,14 @@ The tracker is the reference's, with its evidence, its bounds and its bracket. T
 
 In an app, `eip1193.request` answers an `eth_sendTransaction` with `{ result: "0x…" }` or an error, and never with `{ send }`. The dispatcher hands the prepared transaction and its authorization to the send inside the core. Neither the token nor the transaction leaves it.
 
-- **"Always allow"** is written as the transaction is signed, and the site's last use after the outcome.
+- **Whose time it is.** The request's own time ([0011](0011-page-requests.md)) runs for what comes before the turns. Neither the wait for them nor the broadcast is the page's. For the last look the app has what steps 3 and 4 have left; without an answer by then, the page hears that the deadline passed, and nothing is sent.
+- **The last look's refusals** are the reference's (`stillHeld`): the grant's first, then the document's. A payment asked for in a tab the agent held is signed only while the agent still holds it. The user's yes to one asked for in the user's own tab stands, whoever has the tab since.
+- **A rule that no longer answers** at the last look, for its rate or the fee, asks the user. Both turns end, and the payment waits for them again after the yes. If the rule or the grant is gone, the page is refused.
+- **"Always allow"** is written as the transaction is signed. If that fails the payment goes out all the same, and the log says why. The site's last use is written after the outcome, and as in the reference only for a payment a rule answered.
 - **`world.paused`** isn't read from an app: the core knows the site's turn and its held payments itself.
 - **A document that goes** after step 5 loses its answer and nothing else. The payment is in the history.
+- **The app cuts URLs and its endpoints' keys** out of an error before the page gets it, as main does for every answer (`redactRpcText`). The core knows endpoints by id only, and a node's text can quote the URL it was asked at.
+- **Until the app's records are the core's** ([Methods](#methods-and-protocol)), a page's `eth_sendTransaction` is answered `not_moved`.
 
 ## Methods and protocol
 

@@ -43,6 +43,17 @@ impl Answer {
         Answer(out)
     }
 
+    /// `{ result }`, a payment's hash (design 0022, "Answers").
+    pub fn sent(hash: &str) -> Answer {
+        Answer::result(&JsValue::string(hash))
+    }
+
+    /// `-32603` with `text`: why a payment wasn't sent (design 0022,
+    /// "Answers"), in the reference's words.
+    pub fn unsent(text: &str) -> Answer {
+        Answer::error(INTERNAL_ERROR_CODE, text)
+    }
+
     /// An answer already written as JSON text.
     pub(crate) fn raw(text: impl Into<String>) -> Answer {
         Answer(text.into())

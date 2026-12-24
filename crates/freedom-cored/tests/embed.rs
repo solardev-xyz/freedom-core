@@ -19,6 +19,8 @@ mod old_histories;
 mod old_sites;
 #[path = "embed/old_wallet.rs"]
 mod old_wallet;
+#[path = "embed/page_sends.rs"]
+mod page_sends;
 #[path = "embed/sends.rs"]
 mod sends;
 
@@ -406,7 +408,10 @@ impl Memory {
                 .iter()
                 .map(|(item, (policy, _))| (item.hex(), policy.name()))
                 .collect();
-            std::fs::write(file, serde_json::to_vec(&kept).unwrap()).unwrap();
+            // Whole or not at all: a test may end this process meanwhile.
+            let new = file.with_extension("new");
+            std::fs::write(&new, serde_json::to_vec(&kept).unwrap()).unwrap();
+            std::fs::rename(new, file).unwrap();
         }
     }
 
