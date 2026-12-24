@@ -70,6 +70,8 @@ use crate::clock::Clock;
 use crate::copies::{self, Copies};
 use crate::journal;
 use crate::nodes::{self, NodeSpec};
+use crate::old_app;
+use crate::old_wallet::{self, OldApp};
 use crate::rng::OsRng;
 use crate::secrets::{self, Secrets};
 use crate::worker::Job;
@@ -229,6 +231,8 @@ pub enum OpError {
     Abandoned,
     /// A request the core can't act on (`invalid_argument`).
     Invalid(&'static str),
+    /// The old app's rows are being taken for this wallet (design 0021).
+    OldAppPending,
     /// A Radicle home's gate is held (design 0008, "Identity changes").
     LockHeld,
     /// The Bee lock, or a live hand-off's lease, held past 5 s (design
@@ -336,6 +340,7 @@ impl OpError {
             }
             OpError::Records(kind) => crate::accounts::storage(kind),
             OpError::Invalid(message) => ErrorBody::new(ErrorCode::InvalidArgument, *message),
+            OpError::OldAppPending => old_app::pending(),
             OpError::Secrets(error) => secrets_body(*error),
             OpError::LockHeld => ErrorBody::new(ErrorCode::LockHeld, "The Radicle home is in use"),
             OpError::BeeLockHeld => {
@@ -590,8 +595,21 @@ enum Kind {
         at: CopyAt,
         address: String,
     },
-    /// `nodes.identities` (design 0020).
+    /// The `old_wallet.*` methods (design 0021, "The old wallet").
+    OldWalletList,
+    OldWalletDelete {
+        at: old_wallet::At,
+    },
+    /// The `old_app.*` methods (design 0021, "What has been taken").
+    OldAppStatus,
+    OldAppTake(old_app::Take),
+    OldAppFinish {
+        without: Vec<String>,
+    },
+    /// `nodes.identities` (design 0020), and `nodes.use_wallet` (design
+    /// 0021).
     NodeIdentities,
+    NodesUseWallet,
 }
 
 /// The phrase of a wallet a phone makes, and whether it gets a backup copy.
@@ -600,6 +618,8 @@ enum Phrase {
     Given(Mnemonic, bool),
     /// Out of the copy named, which is its backup then.
     Copied(CopyAt),
+    /// Out of what the app before this core left (design 0021).
+    Old(old_wallet::At, bool),
 }
 
 /// What an RPC-key job does.
@@ -661,7 +681,13 @@ impl Kind {
             | Kind::CopyList { .. }
             | Kind::CopyMake
             | Kind::CopyDelete { .. }
-            | Kind::NodeIdentities => false,
+            | Kind::OldWalletList
+            | Kind::OldWalletDelete { .. }
+            | Kind::OldAppStatus
+            | Kind::OldAppTake(_)
+            | Kind::OldAppFinish { .. }
+            | Kind::NodeIdentities
+            | Kind::NodesUseWallet => false,
         }
     }
 
@@ -720,7 +746,13 @@ impl Kind {
             | Kind::CopyList { .. }
             | Kind::CopyMake
             | Kind::CopyDelete { .. }
-            | Kind::NodeIdentities => false,
+            | Kind::OldWalletList
+            | Kind::OldWalletDelete { .. }
+            | Kind::OldAppStatus
+            | Kind::OldAppTake(_)
+            | Kind::OldAppFinish { .. }
+            | Kind::NodeIdentities
+            | Kind::NodesUseWallet => false,
         }
     }
 }
@@ -941,8 +973,9 @@ pub struct Vault {
     /// The secrets file and the key store, for quick unlock (design 0013):
     /// `None` until serve sets it.
     secrets: Option<Arc<Secrets>>,
-    /// An app's store of backup copies (design 0019).
-    copies: Option<Arc<Copies>>,
+    /// An app's backup copies (design 0019), and what the app before this
+    /// core left (design 0021).
+    app_stores: Option<(Arc<Copies>, Arc<OldApp>)>,
     /// An app's nodes, from the hello on (design 0020).
     app_nodes: Option<Arc<AppNodes>>,
     /// The RPC API keys, once `core.hello` names `rpc_api_keys` in
@@ -957,6 +990,10 @@ pub struct Vault {
     /// configured at the hello; its writes `not_moved` until `store_moved`
     /// names `intents`.
     intents: crate::intents::IntentStore,
+    /// What the app has sent of the old app's rows.
+    old_rows: old_app::Rows,
+    /// Where they are taken to, from the hello on.
+    old_place: old_app::Place,
     /// `vault-meta.json` (design 0013): read until `core.hello` names
     /// `vault_meta` in `store_moved`, written once it does.
     accounts: crate::accounts::Store,
@@ -1109,22 +1146,26 @@ struct TakeParams<'a> {
     copy: Option<bool>,
     #[serde(default)]
     from_copy: Option<CopyName>,
+    #[serde(default)]
+    from_old: Option<OldName>,
     policy: String,
 }
 
 impl TakeParams<'_> {
-    /// A phrase, and whether it gets a copy, or the name of a copy.
+    /// A phrase, or the old app's, and whether it gets a copy, or the name
+    /// of a copy.
     fn phrase(&self) -> Result<Phrase, ErrorBody> {
         match (
             self.mnemonic_b64,
             self.passphrase_b64,
             self.copy,
-            &self.from_copy,
+            (&self.from_copy, &self.from_old),
         ) {
-            (Some(words), passphrase, Some(copy), None) => {
+            (Some(words), passphrase, Some(copy), (None, None)) => {
                 Ok(Phrase::Given(imported_seed(words, passphrase)?, copy))
             }
-            (None, None, None, Some(name)) => Ok(Phrase::Copied(name.at()?)),
+            (None, None, None, (Some(name), None)) => Ok(Phrase::Copied(name.at()?)),
+            (None, None, Some(copy), (None, Some(name))) => Ok(Phrase::Old(name.at()?, copy)),
             _ => Err(invalid_parameters()),
         }
     }
@@ -1144,6 +1185,29 @@ impl CopyName {
             .zip(fc_keystore::Place::parse(&self.place))
             .ok_or_else(invalid_parameters)
     }
+}
+
+/// The old app's wallet, as a request names it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldName {
+    place: String,
+    address: String,
+}
+
+impl OldName {
+    fn at(&self) -> Result<old_wallet::At, ErrorBody> {
+        Ok(old_wallet::At {
+            place: fc_keystore::Place::parse(&self.place).ok_or_else(invalid_parameters)?,
+            address: self.address.clone(),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishParams {
+    without: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1418,7 +1482,7 @@ fn params<'a, T: Deserialize<'a>>(raw: Option<&'a str>) -> Result<T, ErrorBody> 
     serde_json::from_str(raw.unwrap_or("{}")).map_err(|_| invalid_parameters())
 }
 
-fn invalid_parameters() -> ErrorBody {
+pub(crate) fn invalid_parameters() -> ErrorBody {
     ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters")
 }
 
@@ -1441,6 +1505,8 @@ impl Vault {
             // and no vault request is accepted before that.
             file: Err(OpError::Storage("not_ready")),
             opened: None,
+            old_rows: old_app::Rows::default(),
+            old_place: old_app::Place::default(),
             accounts: crate::accounts::Store::new(dir.clone()),
             dir,
             lock_dir,
@@ -1461,7 +1527,7 @@ impl Vault {
                 fc_protocol::methods::vault_ms(host),
             )),
             secrets: None,
-            copies: None,
+            app_stores: None,
             app_nodes: None,
             rpc_keys: None,
             safe_pending: Arc::new(crate::safe_pending::SafePending::new()),
@@ -1482,18 +1548,18 @@ impl Vault {
         self.secrets = Some(secrets);
     }
 
-    /// An app's backup copies.
-    pub fn set_copies(&mut self, copies: Option<Arc<Copies>>) {
-        self.copies = copies;
+    /// An app's backup copies, and what the app before this core left.
+    pub fn set_app_stores(&mut self, stores: Option<(Arc<Copies>, Arc<OldApp>)>) {
+        self.app_stores = stores;
     }
 
     /// An app's nodes, with the folder of its Swarm node, from the hello on
     /// (design 0020).
     pub fn set_app_nodes(&mut self, swarm: PathBuf) {
         self.app_nodes = self
-            .secrets
-            .clone()
-            .map(|secrets| AppNodes::new(self.dir.clone(), swarm, secrets));
+            .stores()
+            .ok()
+            .map(|stores| AppNodes::new(self.dir.clone(), swarm, stores.secrets, stores.old_app));
     }
 
     pub fn app_nodes(&self) -> Option<Arc<AppNodes>> {
@@ -1522,6 +1588,7 @@ impl Vault {
     fn set_file(&mut self, file: FileSnapshot) {
         if self.host == Host::App {
             self.accounts.set_vault(file.clone().ok());
+            self.approvals.set_wallet(matches!(file, Ok(Some(_))));
         }
         self.file = file;
     }
@@ -1529,6 +1596,7 @@ impl Vault {
     /// Installs the startup snapshot.
     pub fn set_snapshot(&mut self, file: FileSnapshot) {
         self.set_file(file);
+        self.at_the_start();
         // Startup recovery has settled the vault and metadata journal: the
         // records as it left it (G20), taken before a pending hello is
         // answered. A hello before it took them `Pending` while the journal
@@ -1569,6 +1637,16 @@ impl Vault {
         }
     }
 
+    /// How much of what the old app kept is taken over, at an app's hello,
+    /// with the grants' `root`.
+    pub fn old_app_starts(&mut self, root: &Path, old_app: bool) -> old_app::State {
+        self.old_place = old_app::Place {
+            vault: self.dir.clone(),
+            root: root.to_owned(),
+        };
+        old_app::starts(&self.old_place, old_app)
+    }
+
     /// The hello's `grant_root` and `grant_moved` (design 0012, "The
     /// files"): the moved files are loaded now.
     pub fn configure_grants(&mut self, root: PathBuf, moved: Vec<fc_approval::stores::StoreKind>) {
@@ -1577,6 +1655,41 @@ impl Vault {
         let wall_ms = self.clocks().wall_ms;
         self.phone.configure(root.clone());
         self.approvals.configure_grants(root, moved, wall_ms);
+        if self.host == Host::App {
+            if old_app::claims_lost(&self.dir) {
+                self.approvals.lose_swarm_claims();
+            }
+            self.at_the_start();
+        }
+    }
+
+    /// Before anybody is told of a change: a site whose wallet is gone isn't
+    /// connected any more.
+    fn at_the_start(&mut self) {
+        let mut out = Vec::new();
+        if let Err(error) = self.part_from_sites(&mut out) {
+            crate::log::error(
+                "the connections to a wallet that is gone stay in the file",
+                serde_json::json!({ "code": error.code }),
+            );
+        }
+    }
+
+    /// On a phone a site's connection goes with its wallet (design 0021,
+    /// "`dapp`"): the file knows an account by its number, so another wallet
+    /// would show the site an address nobody has let it see. Where there is
+    /// no vault, no site is connected to one.
+    fn part_from_sites(&mut self, out: &mut Vec<Out>) -> Result<(), ErrorBody> {
+        let is_gone = self.host == Host::App && matches!(self.file, Ok(None));
+        if !is_gone || !self.approvals.dapp_moved() {
+            return Ok(());
+        }
+        let parted = self.approvals.forget_connections();
+        out.extend(self.approvals.take_events().into_iter().map(Out::Send));
+        for narrowed in self.approvals.take_narrowed() {
+            self.phone.narrowed(&narrowed);
+        }
+        parted
     }
 
     /// The hello's `store_moved` named `rpc_api_keys`: the core serves the
@@ -2517,6 +2630,11 @@ impl Vault {
                 | "wallet_copy.list"
                 | "wallet_copy.make"
                 | "wallet_copy.delete"
+                | "old_wallet.list"
+                | "old_wallet.delete"
+                | "old_app.status"
+                | "old_app.take"
+                | "old_app.finish"
                 | "nodes.write_identity"
                 | "nodes.op_status"
                 | "nodes.seal_radicle_key"
@@ -2524,6 +2642,7 @@ impl Vault {
                 | "nodes.bee_handoff_done"
                 | "nodes.adopt_bee_password"
                 | "nodes.identities"
+                | "nodes.use_wallet"
                 | "keys.generate_mnemonic"
                 | "keys.validate_mnemonic"
                 | "keys.preview_import"
@@ -2725,10 +2844,11 @@ impl Vault {
                 return out;
             }
             _ => match self.enqueue(id, method, raw) {
-                Ok(()) => {
+                Ok(true) => {
                     self.start_next(&mut out);
                     return out;
                 }
+                Ok(false) => Ok(json_result(id, &serde_json::json!({}))),
                 Err(error) => Err(error),
             },
         };
@@ -3324,7 +3444,8 @@ impl Vault {
     }
 
     /// Validates a KDF request's parameters and pre-checks, then queues it.
-    fn enqueue(&mut self, id: u64, method: &str, raw: Option<&str>) -> Result<(), ErrorBody> {
+    /// False: there is nothing to do yet, for the request is only a part.
+    fn enqueue(&mut self, id: u64, method: &str, raw: Option<&str>) -> Result<bool, ErrorBody> {
         let kind = match method {
             "vault.refresh" => Kind::Refresh,
             "vault.recover" => {
@@ -3344,7 +3465,20 @@ impl Vault {
                 }
             }
             "wallet_copy.make" => Kind::CopyMake,
+            "old_wallet.list" => Kind::OldWalletList,
+            "old_wallet.delete" => Kind::OldWalletDelete {
+                at: params::<OldName>(raw)?.at()?,
+            },
+            "old_app.status" => Kind::OldAppStatus,
+            "old_app.take" => match self.old_rows.add(raw)? {
+                Some(store) => Kind::OldAppTake(store),
+                None => return Ok(false),
+            },
+            "old_app.finish" => Kind::OldAppFinish {
+                without: params::<FinishParams>(raw)?.without,
+            },
             "nodes.identities" => Kind::NodeIdentities,
+            "nodes.use_wallet" => Kind::NodesUseWallet,
             "wallet_copy.delete" => {
                 let CopyDeleteParams { id, place, address } = params(raw)?;
                 Kind::CopyDelete {
@@ -3551,7 +3685,7 @@ impl Vault {
             kind,
             deadline: Instant::now() + self.kdf_deadline,
         });
-        Ok(())
+        Ok(true)
     }
 
     /// A phone's `vault.create` or `vault.import`, at admission (design
@@ -3566,17 +3700,20 @@ impl Vault {
     }
 
     /// The policy a phone's app names for a new key, where the core can keep
-    /// one and writes the metadata. A copy from iCloud Keychain, which only
-    /// a phone with a passcode has, opens no wallet that nothing guards.
+    /// one and writes the metadata. What comes from iCloud Keychain, which
+    /// only a phone with a passcode has, opens no wallet that nothing guards.
     fn policy_asked(
         &self,
         policy: &str,
         phrase: &Phrase,
     ) -> Result<fc_keystore::Policy, ErrorBody> {
         let policy = fc_keystore::Policy::parse(policy).ok_or_else(invalid_parameters)?;
-        if matches!(phrase, Phrase::Copied((_, fc_keystore::Place::ICloud)))
-            && policy != fc_keystore::Policy::UserPresence
-        {
+        let from = match phrase {
+            Phrase::New(..) | Phrase::Given(..) => None,
+            Phrase::Copied((_, place)) => Some(*place),
+            Phrase::Old(at, _) => Some(at.place),
+        };
+        if from == Some(fc_keystore::Place::ICloud) && policy != fc_keystore::Policy::UserPresence {
             return Err(invalid_parameters());
         }
         self.quick_offered()?;
@@ -3620,10 +3757,13 @@ impl Vault {
 
     /// What an app's jobs keep keys and copies in.
     fn stores(&self) -> Result<Stores, OpError> {
-        self.secrets
-            .clone()
-            .zip(self.copies.clone())
-            .ok_or(OpError::Internal)
+        let secrets = self.secrets.clone().ok_or(OpError::Internal)?;
+        let (copies, old_app) = self.app_stores.clone().ok_or(OpError::Internal)?;
+        Ok(Stores {
+            secrets,
+            copies,
+            old_app,
+        })
     }
 
     /// Admission check from the snapshot; the job checks again at run time.
@@ -3664,6 +3804,19 @@ impl Vault {
                         continue;
                     }
                 }
+            }
+            if let Kind::OldAppTake(store) = &mut pending.kind
+                && let Err(error) = store.open(&self.state)
+            {
+                self.reply_error(out, pending.id, error);
+                continue;
+            }
+            // No wallet is made beside the connections of the one before.
+            if matches!(pending.kind, Kind::Make { .. })
+                && let Err(error) = self.vault_exists().and_then(|_| self.part_from_sites(out))
+            {
+                self.reply_error(out, pending.id, error);
+                continue;
             }
             let now = self.now_ms();
             let mut precheck = None;
@@ -3977,9 +4130,9 @@ impl Vault {
                 (
                     RunningKind::Answer,
                     Box::new(move |dir, control| {
-                        JobOutput::Answer(stores.and_then(|(_, copies)| {
+                        JobOutput::Answer(stores.and_then(|stores| {
                             let abandoned = || control.abandoned();
-                            copies::list(&*copies, after, &whose(dir), &abandoned)
+                            copies::list(&*stores.copies, after, &whose(dir), &abandoned)
                         }))
                     }),
                 )
@@ -3989,9 +4142,67 @@ impl Vault {
                 (
                     RunningKind::Answer,
                     Box::new(move |_dir, control| {
-                        JobOutput::Answer(stores.and_then(|(_, copies)| {
-                            copies::delete(&*copies, at, &address, &|| committing(control))
+                        JobOutput::Answer(stores.and_then(|stores| {
+                            let may = || committing(control);
+                            copies::delete(&*stores.copies, at, &address, &may)
                         }))
+                    }),
+                )
+            }
+            Kind::OldWalletList => {
+                let stores = self.stores();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(match control.abandoned() {
+                            true => Err(OpError::Abandoned),
+                            false => stores.map(|stores| old_wallet::list(&*stores.old_app)),
+                        })
+                    }),
+                )
+            }
+            Kind::OldWalletDelete { at } => {
+                let stores = self.stores();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(stores.and_then(|stores| {
+                            let may = || committing(control);
+                            old_wallet::delete(&*stores.old_app, &at, &may)
+                        }))
+                    }),
+                )
+            }
+            Kind::OldAppStatus => (
+                RunningKind::Answer,
+                Box::new(move |dir, control| {
+                    JobOutput::Answer(match control.abandoned() {
+                        true => Err(OpError::Abandoned),
+                        false => old_app::status(dir),
+                    })
+                }),
+            ),
+            Kind::OldAppTake(store) => {
+                let stores = self.stores();
+                let place = self.old_place.clone();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |dir, control| {
+                        JobOutput::Answer(stores.and_then(|stores| {
+                            recover_first(dir, Some(&stores.secrets))?;
+                            old_app::take(&place, &*stores.old_app, store, &|| committing(control))
+                        }))
+                    }),
+                )
+            }
+            Kind::OldAppFinish { without } => {
+                let place = self.old_place.clone();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(
+                            committing(control).and_then(|()| old_app::finish(&place, without)),
+                        )
                     }),
                 )
             }
@@ -4005,6 +4216,18 @@ impl Vault {
                             Some(nodes) => nodes.identities(),
                             None => Err(OpError::Internal),
                         })
+                    }),
+                )
+            }
+            Kind::NodesUseWallet => {
+                let nodes = self.app_nodes.clone();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        let nodes = nodes.ok_or(OpError::Internal);
+                        JobOutput::Answer(
+                            nodes.and_then(|nodes| nodes.use_wallet(|| committing(control))),
+                        )
                     }),
                 )
             }
@@ -4130,6 +4353,9 @@ impl Vault {
     /// A worker job finished.
     pub fn job_done(&mut self, job: u64, finished: Finished) -> Vec<Out> {
         let mut out = self.job_finished(job, finished);
+        // After a deletion's answer. What the disk didn't take is tried again
+        // before the next wallet is made.
+        let _ = self.part_from_sites(&mut out);
         // The job's files and the state the loop installed for it, one pair
         // (G20). The next job, if one started, hasn't run yet: its
         // `Out::Job` is in `out`.
@@ -5756,13 +5982,14 @@ fn job_quick_delete(
                 return Err(OpError::Abandoned);
             }
             let opened = format::open(contents, password.expose()).map_err(OpError::from_vault)?;
-            let node = addresses_of(&opened.mnemonic)?.bee_wallet;
-            match nodes {
-                Some(nodes) => {
-                    nodes.leaves(asked, &app_nodes::address(&node).ok_or(OpError::Internal)?)
-                }
-                None => Ok(()),
-            }
+            let Some(nodes) = nodes else {
+                return Ok(());
+            };
+            let keys =
+                freedom::derive_all(&opened.mnemonic.to_seed()).map_err(|_| OpError::Internal)?;
+            let node = keys.bee_wallet.address().to_string();
+            nodes.leaves_radicle(asked, Some(&keys))?;
+            nodes.leaves(asked, &app_nodes::address(&node).ok_or(OpError::Internal)?)
         },
     )
 }
@@ -5790,6 +6017,7 @@ fn job_discard(
             Some(node) => Some(node),
             None => nodes.address_kept(asked)?,
         };
+        nodes.leaves_radicle(asked, None)?;
         match (node, nodes.old_identity()?, said) {
             (Some(node), ..) => nodes.leaves(asked, &node),
             (None, None, _) => Ok(()),
@@ -5860,7 +6088,9 @@ fn remove_named(
             return Err(OpError::Abandoned);
         }
         let secrets = secrets.ok_or(OpError::Internal)?;
-        may(secrets, &named(dir, asked)?)?;
+        let contents = named(dir, asked)?;
+        old_app::vault_may_go(dir)?;
+        may(secrets, &contents)?;
         let gate = VaultClaim::deleting_named(dir, asked, control);
         let commit = remove_vault(dir, asked, Some(secrets), &gate);
         if commit.is_ok() && snapshot(dir) == Ok(None) {
@@ -6284,8 +6514,12 @@ fn made_password() -> Result<SecretBytes, OpError> {
     Ok(SecretBytes::from_bytes(password))
 }
 
-/// The key store and the copies of an app.
-type Stores = (Arc<Secrets>, Arc<Copies>);
+/// The key store and the copies of an app, and what the one before it left.
+struct Stores {
+    secrets: Arc<Secrets>,
+    copies: Arc<Copies>,
+    old_app: Arc<OldApp>,
+}
 
 /// The backup copy of a wallet that is being made (design 0019).
 enum Backup {
@@ -6300,17 +6534,19 @@ struct Making<'a> {
     dir: &'a Path,
     secrets: &'a Secrets,
     copies: &'a Copies,
+    old_app: &'a OldApp,
     /// When it began, which is what a copy says it was made at.
     now_ms: u64,
     control: &'a JobControl,
 }
 
 impl<'a> Making<'a> {
-    fn new(dir: &'a Path, (secrets, copies): &'a Stores, control: &'a JobControl) -> Making<'a> {
+    fn new(dir: &'a Path, stores: &'a Stores, control: &'a JobControl) -> Making<'a> {
         Making {
             dir,
-            secrets,
-            copies: &**copies,
+            secrets: &stores.secrets,
+            copies: &*stores.copies,
+            old_app: &*stores.old_app,
             now_ms: copies::now_ms(),
             control,
         }
@@ -6345,6 +6581,10 @@ impl<'a> Making<'a> {
                 let (mnemonic, shown) = copies::take(self.copies, at).map_err(OpError::Copy)?;
                 (mnemonic, Backup::There(shown))
             }
+            Phrase::Old(at, copy) => {
+                let mnemonic = old_wallet::take(self.old_app, &at).map_err(OpError::Copy)?;
+                (mnemonic, backup(copy))
+            }
         };
         let addresses = addresses_of(&mnemonic)?;
         if matches!(backup, Backup::Wanted(_)) {
@@ -6368,7 +6608,7 @@ impl<'a> Making<'a> {
         }
         let op = match phrase {
             Phrase::New(..) => Op::Create,
-            Phrase::Given(..) | Phrase::Copied(_) => Op::Import,
+            Phrase::Given(..) | Phrase::Copied(_) | Phrase::Old(..) => Op::Import,
         };
         let (mnemonic, addresses, backup) = self.phrase(phrase, policy)?;
         let meta = |vault: &str| new_meta(false, &addresses, Some(vault));

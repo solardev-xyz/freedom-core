@@ -108,6 +108,8 @@ pub const METHODS: &[&str] = &[
     "accounts.mark_safe_deployed",
     "accounts.set_active",
     "accounts.rename",
+    "accounts.set_hidden",
+    "accounts.reorder",
     "accounts.remove",
     "accounts.resolve",
 ];
@@ -187,6 +189,14 @@ pub enum Op {
     Rename {
         index: f64,
         name: JsValue,
+    },
+    /// An app's `accounts.set_hidden` and `accounts.reorder` (design 0021).
+    SetHidden {
+        index: f64,
+        hidden: bool,
+    },
+    Reorder {
+        indices: Vec<f64>,
     },
     Remove {
         index: f64,
@@ -720,6 +730,28 @@ impl Store {
                     name: any(&p, "name"),
                 }
             }
+            "accounts.set_hidden" => {
+                let p = members(raw, &["index", "hidden"])?;
+                Op::SetHidden {
+                    index: number(&p, "index")?,
+                    hidden: match p.get("hidden") {
+                        Some(JsValue::Bool(hidden)) => *hidden,
+                        _ => return Err(invalid()),
+                    },
+                }
+            }
+            "accounts.reorder" => {
+                let p = members(raw, &["indices"])?;
+                let indices = p.get("indices").and_then(JsValue::as_array);
+                let index = |value: &JsValue| match value {
+                    JsValue::Number(index) => Ok(*index),
+                    _ => Err(invalid()),
+                };
+                let indices = indices.ok_or_else(invalid)?.iter().map(index);
+                Op::Reorder {
+                    indices: indices.collect::<Result<_, _>>()?,
+                }
+            }
             "accounts.remove" => {
                 let p = members(raw, &["index", "swarm_references"])?;
                 Op::Remove {
@@ -999,6 +1031,10 @@ impl Store {
             }
             Op::SetActive { index } => meta.set_active(index).map_err(refused)?.wrote,
             Op::Rename { index, name } => meta.rename(index, &name).map_err(refused)?.wrote,
+            Op::SetHidden { index, hidden } => {
+                return self.set_hidden(meta, index, hidden, approvals);
+            }
+            Op::Reorder { indices } => meta.reorder(&indices).map_err(refused)?.wrote,
             Op::Remove {
                 index,
                 swarm_origins,
@@ -1100,6 +1136,35 @@ impl Store {
                 discovery(accounts, Vec::new())
             }
         }
+    }
+
+    /// `accounts.set_hidden` (design 0021): a hidden account's sites are
+    /// disconnected, before its record says so, as a removed one's are. One
+    /// that is hidden already lets go of them again, for a write before may
+    /// have failed.
+    fn set_hidden(
+        &self,
+        mut meta: VaultMeta,
+        index: f64,
+        hidden: bool,
+        approvals: &mut Approvals,
+    ) -> Result<JsValue, ErrorBody> {
+        let changed = meta.set_hidden(index, hidden).map_err(refused)?;
+        if changed.wrote && !fits_the_file(&meta) {
+            return Err(file_too_large());
+        }
+        let mut durable = match account_index(index) {
+            Some(account) if hidden => approvals.forget_removed_account(account)?,
+            _ => true,
+        };
+        if changed.wrote {
+            durable &= self.save(&meta)?;
+        }
+        let mut answer = JsValue::Object(Vec::new());
+        if !durable {
+            answer.set("durable", JsValue::Bool(false));
+        }
+        Ok(answer)
     }
 
     /// `accounts.remove`: the refusals; a Safe's approvals ended and its
@@ -1346,7 +1411,7 @@ impl Records {
     }
 
     /// The wallet list a page request's world reads ([`Records::wallets`]),
-    /// less every record at an index another record names too (design
+    /// less each hidden account (design 0021), and less every record at an index another record names too (design
     /// 0013, "The expected signer"): the file doesn't say which account a
     /// grant at such an index is, so a page sees none there, never the
     /// first. `eth_accounts` and a connected key's `eth_requestAccounts`
@@ -1366,7 +1431,8 @@ impl Records {
         let alone = |wallet: &JsValue| {
             index_of(wallet).is_none_or(|at| counts.get(&index_key(at)).copied().unwrap_or(0) <= 1)
         };
-        (listed.into_iter().filter(alone).collect(), active)
+        let shown = |wallet: &JsValue| !vault_meta::is_hidden(wallet) && alone(wallet);
+        (listed.into_iter().filter(shown).collect(), active)
     }
 
     /// The file as the snapshot holds it: `storage` while a vault journal
@@ -1618,7 +1684,7 @@ fn clear_pending(pending: &SafePending, index: f64) -> Result<bool, ErrorBody> {
 }
 
 /// An index as an account number: a non-negative integer that fits.
-fn account_index(index: f64) -> Option<u32> {
+pub(crate) fn account_index(index: f64) -> Option<u32> {
     (index.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&index)).then_some(index as u32)
 }
 
@@ -1661,7 +1727,7 @@ fn derive_all(
 }
 
 /// One index's address, or none while the vault is locked.
-fn derive_one(state: &VaultState, index: f64) -> Result<Option<String>, ErrorBody> {
+pub(crate) fn derive_one(state: &VaultState, index: f64) -> Result<Option<String>, ErrorBody> {
     if !state.is_unlocked() {
         return Ok(None);
     }

@@ -1069,6 +1069,131 @@ impl FeedStore {
     }
 }
 
+// --- the app before the core ---------------------------------------------------------
+
+/// A site of the app before this core on a phone, with the key it signs its
+/// feeds with (design 0021, "`feeds`").
+#[derive(Debug)]
+pub struct OldSite {
+    /// Its permission key. Each has one entry.
+    pub key: String,
+    pub identity: OldIdentity,
+    /// When it was given that key.
+    pub granted_at: u64,
+    /// Whether it may write feeds now. One that has a key and isn't allowed to
+    /// was, once.
+    pub feed_granted: bool,
+    pub feeds: Vec<OldFeed>,
+}
+
+/// The key the old app signs a site's feeds with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldIdentity {
+    /// The node's.
+    Node,
+    /// The site's own, by its number.
+    Site(u32),
+    /// The one at the counter's index, from before a site had its own.
+    Counter(u32),
+}
+
+/// One of a site's feeds, with a name that no other has.
+#[derive(Debug)]
+pub struct OldFeed {
+    pub name: String,
+    /// 64 lowercase hex characters.
+    pub topic: String,
+    /// With its checksum.
+    pub owner: String,
+    pub manifest_reference: String,
+    pub created_at: u64,
+    pub last_updated: Option<u64>,
+    pub last_reference: Option<String>,
+}
+
+impl OldIdentity {
+    /// The identity with this id in the file.
+    pub fn of(id: &str) -> Option<OldIdentity> {
+        let number = |text: &str| {
+            let number: u32 = text.parse().ok()?;
+            // What a hardened step of a path can be, in its one spelling.
+            (number < 1 << 31 && number.to_string() == text).then_some(number)
+        };
+        if id == BEE_WALLET {
+            return Some(OldIdentity::Node);
+        }
+        match id.strip_prefix(SITE_IDENTITY) {
+            Some(index) => number(index).map(OldIdentity::Site),
+            None => {
+                let index = id.strip_prefix(APP_SCOPED)?.strip_prefix(':')?;
+                number(index).map(OldIdentity::Counter)
+            }
+        }
+    }
+}
+
+impl FeedStore {
+    /// A store with these sites, as the core would have come to it. `next` is
+    /// the counter's next index.
+    pub fn from_old_app(sites: Vec<OldSite>, next: u32) -> Result<FeedStore, StoreError> {
+        let mut origins = Vec::with_capacity(sites.len());
+        for site in sites {
+            let key = JsString::from(site.key);
+            let at = time(site.granted_at);
+            let unnamed = JsValue::Null;
+            let identity = match site.identity {
+                OldIdentity::Node => {
+                    create_identity(&text(BEE_WALLET), &JsValue::Null, at.clone(), &unnamed)?
+                }
+                OldIdentity::Site(index) => {
+                    site_identity(&key, None, f64::from(index), at.clone(), &unnamed)?
+                }
+                OldIdentity::Counter(index) => {
+                    let index = JsValue::Number(f64::from(index));
+                    create_identity(&text(APP_SCOPED), &index, at.clone(), &unnamed)?
+                }
+            };
+            let id = identity_id(&identity)?;
+            let mut feeds = Vec::with_capacity(site.feeds.len());
+            for old in site.feeds {
+                let mut feed = object();
+                feed.set("topic", text(&old.topic));
+                feed.set("owner", text(&old.owner));
+                feed.set("manifestReference", text(&old.manifest_reference));
+                feed.set("identityId", JsValue::String(id.clone()));
+                feed.set("createdAt", time(old.created_at));
+                feed.set("lastUpdated", old.last_updated.map_or(JsValue::Null, time));
+                let last = old.last_reference.as_deref();
+                feed.set("lastReference", last.map_or(JsValue::Null, text));
+                feeds.push((JsString::from(old.name), feed));
+            }
+            let mut identities = object();
+            identities.set(id.clone(), identity);
+            let mut entry = object();
+            entry.set("activeIdentityId", JsValue::String(id));
+            entry.set("identities", identities);
+            entry.set("feedGranted", JsValue::Bool(site.feed_granted));
+            entry.set("grantedAt", at);
+            entry.set("feeds", JsValue::Object(feeds));
+            origins.push((key, entry));
+        }
+        let mut store = FeedStore::empty();
+        store
+            .root
+            .set("nextPublisherKeyIndex", JsValue::Number(f64::from(next)));
+        store.root.set("origins", JsValue::Object(origins));
+        // Read as a start reads it: its keys are in JavaScript's order then.
+        FeedStore::reads(store.text()?.as_bytes())
+            .ok_or_else(|| Thrown::error("Not a feed store").into())
+    }
+
+    /// The store of a file that loads without anything set aside or changed.
+    pub fn reads(file: &[u8]) -> Option<FeedStore> {
+        let loaded = FeedStore::load(Some(file), 0, |_| false);
+        loaded.writes.is_empty().then_some(loaded.store)
+    }
+}
+
 /// The most [`FeedStore::ethereum_wallet_identity_references`] holds while
 /// it works, in [`fc_json::allocation`]'s bytes (deviation
 /// `identity-references-bound`).
@@ -1689,7 +1814,17 @@ fn create_site_identity(
     created_at: JsValue,
     label: &JsValue,
 ) -> Result<JsValue, Thrown> {
-    let index = next_site_number(entry);
+    site_identity(site, entry, next_site_number(entry), created_at, label)
+}
+
+/// The site's own identity number `index`.
+fn site_identity(
+    site: &JsString,
+    entry: Option<&JsValue>,
+    index: f64,
+    created_at: JsValue,
+    label: &JsValue,
+) -> Result<JsValue, Thrown> {
     let label = normalize_label(label, &site_label(entry, index))?;
     let mut key = object();
     key.set("site", JsValue::String(site.clone()));

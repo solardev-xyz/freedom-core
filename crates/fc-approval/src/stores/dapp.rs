@@ -253,6 +253,17 @@ impl DappStore {
         Applied::new(revoked, Effect::Narrowing)
     }
 
+    /// The wallet is gone, and each connection to it (design 0021,
+    /// "`dapp`"): every key, in the file's order.
+    pub fn forget_all(&mut self) -> Applied<Vec<String>> {
+        let revoked: Vec<String> = self.keys().map(str::to_owned).collect();
+        if revoked.is_empty() {
+            return Applied::new(revoked, Effect::Unchanged);
+        }
+        self.entries = object();
+        Applied::new(revoked, Effect::Narrowing)
+    }
+
     /// A use (`updateLastUsed`): `lastUsed`, and the chain when one is
     /// given. Whether the key has an entry.
     pub fn touch(&mut self, key: &str, chain_id: Option<u64>, now_ms: u64) -> Applied<bool> {
