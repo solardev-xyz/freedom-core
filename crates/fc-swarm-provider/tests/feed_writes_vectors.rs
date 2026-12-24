@@ -2236,6 +2236,9 @@ fn a_feed_of_another_wallet_is_not_written() {
         // What says nothing about the owner is no reason to refuse.
         ("o", true),
         ("0x9858EfFD232B4033E47d90003D41EC34EcaEda94", false),
+        // Without its `0x`, as its readers take it.
+        (&ours[2..], true),
+        ("9858effd232b4033e47d90003d41ec34ecaeda94", false),
     ] {
         for (method, params) in [
             (

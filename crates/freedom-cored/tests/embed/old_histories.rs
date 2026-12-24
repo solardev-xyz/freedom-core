@@ -394,25 +394,27 @@ fn older_uploads_than_the_core_keeps_are_left() {
     );
 }
 
-/// What was left is kept as well, in a file that must be read again.
+/// What was left is kept as well, in a file that must be read again: of too
+/// much, the answer only says that there is more.
 #[test]
-fn more_rows_are_not_left_than_can_be_kept() {
+fn an_answer_names_only_so_many_rows() {
     let _alone = alone();
     let (root, ..) = dirs();
     let keys = Arc::new(Memory::default());
     let mut shell = over(root.path(), &keys, true);
     shell.hello();
-    let refused = shell.chrome("old_app.take", takes("payments", &vec![json!(1); 200_000]));
-    assert_eq!(code(&refused), "invalid_argument", "{refused}");
-    let taken = shell.chrome("old_app.take", takes("published", &[json!(1)]));
-    let left = json!({ "taken": 0, "left": [{ "row": 0, "reason": "form" }] });
-    assert_eq!(taken["result"], left, "{taken}");
+    let taken = shell.chrome("old_app.take", takes("payments", &vec![json!(1); 200_000]));
+    assert_eq!(taken["result"]["taken"], 0, "{}", code(&taken));
+    let left = taken["result"]["left"].as_array().unwrap();
+    assert_eq!(left.len(), 4_097);
+    assert_eq!(left[4_095], json!({ "row": 4_095, "reason": "form" }));
+    assert_eq!(left[4_096], json!({ "row": null, "reason": "more" }));
     let status = shell.chrome("old_app.status", json!({}));
-    assert_eq!(
-        status["result"]["taken"],
-        json!({ "published": left }),
-        "{status}"
-    );
+    assert_eq!(status["result"]["taken"]["payments"], taken["result"]);
+    finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
     assert_eq!(shell.close(), End::Closed);
 }
 

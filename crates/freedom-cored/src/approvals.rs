@@ -1780,6 +1780,11 @@ impl Approvals {
         self.grants.lose_swarm_claims();
     }
 
+    /// [`Grants::claims_unread`].
+    pub fn swarm_claims_unread(&self) -> bool {
+        self.grants.claims_unread()
+    }
+
     /// The Swarm grants' shared handle and, once `swarm` is in
     /// `grant_moved`, `swarm-permissions.json` (design 0015's D2), for the
     /// swarm thread, which writes a permission manifest's projections there

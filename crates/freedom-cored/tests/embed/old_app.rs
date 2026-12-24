@@ -202,11 +202,81 @@ fn a_new_phone_has_nothing_to_wait_for() {
         assert_eq!(list["result"]["wallets"][0]["address"], WALLET, "{list}");
         assert_eq!(shell.close(), End::Closed);
         let mut now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        // One that doesn't read may have said that claims were lost.
-        assert_eq!(now["claims_lost"], lost.is_some());
+        // It may have said that claims were lost.
+        assert_eq!(now["claims_lost"], true);
         now["claims_lost"] = json!(false);
         assert_eq!(now, kept);
     }
+}
+
+/// One that goes missing under a running engine isn't made anew: that one
+/// would say that nothing was taken, and the next rows would go over what the
+/// core has by now.
+#[test]
+fn nothing_is_taken_without_the_file() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = imported(root.path(), &keys);
+    finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    shell.opens();
+    let before = in_the_root(root.path());
+    let file = root.path().join("identity/old-app.json");
+    std::fs::remove_file(&file).unwrap();
+    for (method, params) in [
+        ("old_app.status", json!({})),
+        ("old_app.take", takes("swarm", &[])),
+        ("old_app.take", takes("accounts", &accounts())),
+        ("old_app.finish", json!({ "without": STORES })),
+    ] {
+        let refused = shell.chrome(method, params);
+        assert_eq!(code(&refused), "storage", "{method} {refused}");
+    }
+    // Nobody can say either whether what is taken still waits for the vault.
+    let whose = fingerprint(&mut shell);
+    let refused = shell.chrome("quick_unlock.delete", whose);
+    assert_eq!(code(&refused), "storage", "{refused}");
+    assert!(!file.exists());
+    assert_eq!(in_the_root(root.path()), before);
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// A store that went missing before the next engine read it opens the import
+/// again, for each that isn't taken: also for one the user had gone on
+/// without.
+#[test]
+fn what_is_open_again_is_open_for_all_that_is_left() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = imported(root.path(), &keys);
+    finishes(&mut shell, &["accounts", "radicle"]);
+    assert_eq!(shell.close(), End::Closed);
+    std::fs::remove_file(root.path().join("userData/swarm-permissions.json")).unwrap();
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "open");
+    let status = shell.chrome("old_app.status", json!({}))["result"].clone();
+    assert_eq!(status["without"], json!([]));
+    let taken: BTreeSet<&String> = status["taken"].as_object().unwrap().keys().collect();
+    assert_eq!(
+        taken.into_iter().collect::<Vec<_>>(),
+        ["dapp", "feeds", "manifests", "payments", "published"]
+    );
+    let finished = finishes(&mut shell, &["accounts"]);
+    assert_eq!(finished["result"]["without"], json!(["accounts"]));
+    assert_eq!(finished["result"]["taken"]["radicle"], none(), "{finished}");
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    let after = shell.chrome("old_app.status", json!({}))["result"].clone();
+    assert_eq!(after["taken"], finished["result"]["taken"]);
+    assert_eq!(shell.close(), End::Closed);
 }
 
 /// A disk that doesn't take the file: the engine goes on without the stores,
@@ -437,6 +507,20 @@ fn accounts_go_with_their_wallet() {
         }
         assert_eq!(shell.close(), End::Closed);
     }
+
+    // Any of its requests may say so.
+    let (root, ..) = dirs();
+    let mut shell = over(root.path(), &Arc::new(Memory::default()), true);
+    shell.hello();
+    shell.chrome("vault.import", import());
+    let mut first = said(true);
+    (first["rows"], first["last"]) = (json!(&rows[..1]), json!(false));
+    assert_eq!(code(&shell.chrome("old_app.take", first)), "none");
+    let mut last = said(false);
+    (last["rows"], last["from"]) = (json!(&rows[1..]), json!(1));
+    let taken = shell.chrome("old_app.take", last);
+    assert_eq!(taken["result"]["taken"], 4, "{taken}");
+    assert_eq!(shell.close(), End::Closed);
 
     // A list that would lose an account is no list.
     let (root, ..) = dirs();

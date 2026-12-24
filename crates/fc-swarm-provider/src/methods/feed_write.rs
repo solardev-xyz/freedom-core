@@ -52,7 +52,7 @@ use super::writes::{
 use super::{live_of, permitted};
 use crate::chunks::single_owner;
 use crate::machine::node::BodyAbort;
-use crate::machine::params::{feed_name, is_hex, require_params};
+use crate::machine::params::{feed_name, is_hex, require_params, strip_0x};
 use crate::machine::{
     Approval, AskId, Closing, Cx, Effect, Event, Failure, Live, NodeCall, Outcome, Protocol,
     ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
@@ -320,7 +320,11 @@ impl FeedWrite {
             identity,
             key: SignKey::BeeWallet,
             recorded: match feed.get("owner") {
-                Some(JsValue::String(owner)) => fc_evm::parse_address(owner.as_str()).ok(),
+                // As a read takes it: without its `0x`, too, and in any case.
+                Some(JsValue::String(owner)) => {
+                    let digits = strip_0x(owner).as_str().to_ascii_lowercase();
+                    fc_evm::parse_address(&format!("0x{digits}")).ok()
+                }
                 _ => None,
             },
             owner: [0; 20],

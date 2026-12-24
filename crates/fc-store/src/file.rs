@@ -14,7 +14,7 @@
 //!   `<name>.unreadable`, or the next free name after it).
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
@@ -142,6 +142,13 @@ pub fn write_file(target: &Path, contents: &[u8], hooks: &dyn Hooks) -> io::Resu
 /// How many damaged copies of one file are kept.
 const MAX_ASIDE: u32 = 9;
 
+/// The names a damaged `name` is kept under, in the order they are used.
+pub fn set_aside_names(name: &str) -> impl Iterator<Item = String> {
+    let first = format!("{name}.unreadable");
+    let next = first.clone();
+    std::iter::once(first).chain((2..=MAX_ASIDE).map(move |n| format!("{next}-{n}")))
+}
+
 /// Renames `dir/name`, which is damaged, aside to `dir/<name>.unreadable`,
 /// then makes the rename durable ([`fsx::sync_rename`]). An earlier copy
 /// there is kept, and this one named `<name>.unreadable-2`, and so on to
@@ -153,16 +160,11 @@ pub fn set_aside(dir: &Path, name: &str) -> io::Result<Done> {
 
 /// [`set_aside`], and the name the file has now.
 pub fn set_aside_as(dir: &Path, name: &str) -> io::Result<(Done, String)> {
-    let first = format!("{name}.unreadable");
     // A name whose state can't be told counts as free: the rename decides.
-    let kept = |path: &Path| std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file());
-    let mut aside = dir.join(&first);
-    for n in 2..=MAX_ASIDE {
-        if !kept(&aside) {
-            break;
-        }
-        aside = dir.join(format!("{first}-{n}"));
-    }
+    let free = |path: &PathBuf| std::fs::symlink_metadata(path).is_err();
+    let mut names = set_aside_names(name).map(|aside| dir.join(aside));
+    let aside = names.by_ref().find(free);
+    let aside = aside.unwrap_or_else(|| dir.join(format!("{name}.unreadable-{MAX_ASIDE}")));
     std::fs::rename(dir.join(name), &aside)?;
     let done = fsx::flushed(fsx::sync_rename(dir, &aside));
     let named = aside

@@ -142,7 +142,7 @@ impl StoreFile for SwarmStore {
     }
     fn refresh_claims(slot: &mut Self, dir: &Path) {
         if *slot.parked() == Parked::Unreadable {
-            slot.set_parked(load_parked(dir));
+            slot.set_parked(load_parked(dir).0);
         }
     }
 }
@@ -152,22 +152,22 @@ impl StoreFile for SwarmStore {
 /// `<name>.corrupt-<ms>`, byte for byte, and empty claims (or, where that
 /// rename fails, the file left and unreadable); a file that can't be read
 /// (an I/O error, not a regular file the user owns, past the bound), left
-/// where it is and unreadable.
-fn load_parked(dir: &Path) -> Parked {
+/// where it is and unreadable. And whether claims may be missing for it.
+fn load_parked(dir: &Path) -> (Parked, bool) {
     let path = dir.join(STORAGE_CLAIMS_FILE);
     let bytes = match read_file(&path, MAX_FILE_BYTES) {
-        Read::Missing => return Parked::default(),
+        Read::Missing => return (Parked::default(), false),
         Read::Bytes(bytes) => bytes,
         Read::Unreadable | Read::Failed(_) => {
             crate::log::warn(
                 "the storage claims file can't be read: left in place, read as none",
                 serde_json::json!({}),
             );
-            return Parked::Unreadable;
+            return (Parked::Unreadable, true);
         }
     };
     if let Ok(parked) = Parked::read(&bytes) {
-        return parked;
+        return (parked, false);
     }
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -181,12 +181,13 @@ fn load_parked(dir: &Path) -> Parked {
         "the storage claims file doesn't parse: moved aside, the claims start empty",
         serde_json::json!({ "moved": moved.is_ok() }),
     );
-    match moved {
+    let parked = match moved {
         // Renamed: the flush is best effort, as the rename stands.
         Ok(()) => Parked::default(),
         Err(_) if !path.exists() => Parked::default(),
         Err(_) => Parked::Unreadable,
-    }
+    };
+    (parked, true)
 }
 
 impl StoreFile for RadicleStore {
@@ -263,7 +264,41 @@ impl SwarmFile {
 pub struct SwarmFile {
     pub path: PathBuf,
     behind: Arc<AtomicBool>,
+    stuck: Stuck,
     pub connects: LoopConnects,
+}
+
+/// The stores whose file could neither be read nor moved aside. It may be
+/// whole, so nothing is written over it. Shared with the swarm thread.
+#[derive(Debug, Clone, Default)]
+struct Stuck(Arc<Mutex<Vec<StoreKind>>>);
+
+impl Stuck {
+    /// Whether `kind`'s file has what the store in memory doesn't: it is as
+    /// one that is behind it.
+    fn has(&self, kind: StoreKind) -> bool {
+        self.lock().contains(&kind)
+    }
+
+    /// Before `kind`'s file at `path` is written: moves aside what is still
+    /// there. An error: it still can't be.
+    fn make_room(&self, kind: StoreKind, path: &Path) -> std::io::Result<()> {
+        let mut stuck = self.lock();
+        if !stuck.contains(&kind) {
+            return Ok(());
+        }
+        match set_aside(path.parent().unwrap_or(path), kind.file_name()) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => stuck.retain(|stuck| *stuck != kind),
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<StoreKind>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// The event loop's connects in the shared Swarm store (design 0015, D17):
@@ -338,9 +373,12 @@ pub struct Grants {
     dapp: DappStore,
     /// Shared with the swarm thread (D2).
     swarm: Arc<Mutex<SwarmStore>>,
+    /// A file that claims may have been in didn't load.
+    claims_unread: bool,
     /// The Swarm store's file is behind memory, shared with the swarm
     /// thread ([`SwarmFile`]).
     swarm_behind: Arc<AtomicBool>,
+    stuck: Stuck,
     /// The number of the loop's last Swarm connect (D17).
     swarm_connected: u64,
     /// Shared with the swarm thread ([`SwarmFile`]).
@@ -362,9 +400,14 @@ impl Grants {
         Arc::clone(&self.swarm)
     }
 
-    /// Claims of a phone's old app are lost ([`SwarmStore::lose_claims`]).
+    /// There may be claims nobody knows of ([`SwarmStore::lose_claims`]).
     pub fn lose_swarm_claims(&mut self) {
         self.swarm().lose_claims();
+    }
+
+    /// Whether [`Grants::configure`] left claims behind in a file.
+    pub fn claims_unread(&self) -> bool {
+        self.claims_unread
     }
 
     /// `swarm-permissions.json` once the core writes it (`swarm` in
@@ -376,6 +419,7 @@ impl Grants {
         Some(SwarmFile {
             path: self.path(StoreKind::Swarm)?,
             behind: Arc::clone(&self.swarm_behind),
+            stuck: self.stuck.clone(),
             connects: self.swarm_connects.clone(),
         })
     }
@@ -406,11 +450,14 @@ impl Grants {
     pub fn configure(&mut self, root: PathBuf, moved: Vec<StoreKind>, wall_s: u64) {
         self.root = Some(root);
         self.moved = moved;
+        self.stuck = Stuck::default();
         if self.moved(StoreKind::Dapp) {
-            self.dapp = self.load_moved::<DappStore>(wall_s);
+            self.dapp = self.load_moved::<DappStore>(wall_s).unwrap_or_default();
         }
         if self.moved(StoreKind::Swarm) {
-            let mut store = self.load_moved::<SwarmStore>(wall_s);
+            let loaded = self.load_moved::<SwarmStore>(wall_s);
+            self.claims_unread = loaded.is_none();
+            let mut store = loaded.unwrap_or_default();
             if let Some(root) = self.root.as_ref() {
                 if let Err(e) = fsx::remove_temps(root, STORAGE_CLAIMS_FILE) {
                     crate::log::warn(
@@ -418,7 +465,9 @@ impl Grants {
                         serde_json::json!({ "kind": e.kind().to_string() }),
                     );
                 }
-                store.set_parked(load_parked(root));
+                let (parked, unread) = load_parked(root);
+                store.set_parked(parked);
+                self.claims_unread |= unread;
             }
             let mut swarm = self.swarm();
             *swarm = store;
@@ -426,10 +475,10 @@ impl Grants {
             self.swarm_connects.lock().clear();
         }
         if self.moved(StoreKind::Radicle) {
-            self.radicle = self.load_moved::<RadicleStore>(wall_s);
+            self.radicle = self.load_moved::<RadicleStore>(wall_s).unwrap_or_default();
         }
         if self.moved(StoreKind::X402) {
-            self.x402 = self.load_moved::<CapStore>(wall_s);
+            self.x402 = self.load_moved::<CapStore>(wall_s).unwrap_or_default();
         }
     }
 
@@ -442,9 +491,10 @@ impl Grants {
         self.root.as_ref().map(|root| root.join(kind.file_name()))
     }
 
-    fn load_moved<S: StoreFile>(&self, wall_s: u64) -> S {
+    /// `None`: it was there, and starts empty.
+    fn load_moved<S: StoreFile>(&self, wall_s: u64) -> Option<S> {
         let (Some(root), Some(path)) = (self.root.as_ref(), self.path(S::KIND)) else {
-            return S::default();
+            return Some(S::default());
         };
         if let Err(e) = fsx::remove_temps(root, S::KIND.file_name()) {
             crate::log::warn(
@@ -453,12 +503,12 @@ impl Grants {
             );
         }
         let loaded = match read_file(&path, MAX_FILE_BYTES) {
-            Read::Missing => return S::default(),
+            Read::Missing => return Some(S::default()),
             Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
             Read::Unreadable | Read::Failed(_) => None,
         };
-        if let Some(store) = loaded {
-            return store;
+        if loaded.is_some() {
+            return loaded;
         }
         // Renamed aside once, and every site asks again (`file-unreadable`).
         let renamed = set_aside(root, S::KIND.file_name());
@@ -466,7 +516,10 @@ impl Grants {
             "a permission file can't be read: renamed aside, the store starts empty",
             serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
         );
-        S::default()
+        if renamed.is_err() {
+            self.stuck.lock().push(S::KIND);
+        }
+        None
     }
 
     /// The store as it stands: the core's own once moved, otherwise the
@@ -549,6 +602,7 @@ impl Grants {
         // read and set under the store's lock (D2).
         let shared = (S::KIND == StoreKind::Swarm).then(|| Arc::clone(&self.swarm_behind));
         let own = self.behind.contains(&S::KIND);
+        let stuck = self.stuck.clone();
         // The copy, its file and the change put in place under one lock,
         // so another writer of the shared Swarm store waits (D2).
         let (result, file) = S::locked(self, |slot| {
@@ -557,8 +611,9 @@ impl Grants {
             }
             let behind = shared
                 .as_ref()
-                .map_or(own, |behind| behind.load(Ordering::SeqCst));
-            let (result, file) = write_slot(slot, &path, change, through && behind);
+                .map_or(own, |behind| behind.load(Ordering::SeqCst))
+                || stuck.has(S::KIND);
+            let (result, file) = write_slot(slot, &path, change, through && behind, &stuck);
             if let Some(behind) = &shared {
                 file.mark(behind);
             }
@@ -609,6 +664,7 @@ fn write_slot<S: StoreFile, T>(
     path: &Path,
     change: impl FnOnce(&mut S) -> Applied<T>,
     behind: bool,
+    stuck: &Stuck,
 ) -> (Result<Written<T>, WriteFailure>, File) {
     let mut next = slot.clone();
     let applied = change(&mut next);
@@ -673,6 +729,13 @@ fn write_slot<S: StoreFile, T>(
         Ok(text) => text,
         Err(refused) => return (Err(WriteFailure::Bounds(refused)), File::Unchanged),
     };
+    if let Err(error) = stuck.make_room(S::KIND, path) {
+        crate::log::error(
+            "a permission file that can't be read is still there: nothing is written over it",
+            serde_json::json!({ "store": S::KIND.name(), "kind": error.kind().to_string() }),
+        );
+        return (Err(WriteFailure::Io { applied: false }), File::Unchanged);
+    }
     match write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name())) {
         Ok(done) => {
             // A connect's parked entry goes once its entry is written; if
@@ -738,8 +801,8 @@ pub fn write_swarm<T>(
     if let Some(dir) = file.path.parent() {
         SwarmStore::refresh_claims(&mut store, dir);
     }
-    let behind = file.behind.load(Ordering::SeqCst);
-    let (result, written) = write_slot(&mut *store, &file.path, change, behind);
+    let behind = file.behind.load(Ordering::SeqCst) || file.stuck.has(StoreKind::Swarm);
+    let (result, written) = write_slot(&mut *store, &file.path, change, behind, &file.stuck);
     written.mark(&file.behind);
     result
 }
@@ -753,14 +816,14 @@ pub fn settle_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> Result<(), 
     let mut store = handle
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !file.behind.load(Ordering::SeqCst) {
+    if !file.behind.load(Ordering::SeqCst) && !file.stuck.has(StoreKind::Swarm) {
         return Ok(());
     }
     let unchanged = |_: &mut SwarmStore| Applied {
         value: (),
         effect: Effect::Unchanged,
     };
-    let (result, written) = write_slot(&mut *store, &file.path, unchanged, true);
+    let (result, written) = write_slot(&mut *store, &file.path, unchanged, true, &file.stuck);
     written.mark(&file.behind);
     result.map(drop)
 }
@@ -897,6 +960,52 @@ mod tests {
         claimed(&mut grants, &batch);
         grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
         assert!(std::fs::read_to_string(&claims).unwrap().contains(&batch));
+    }
+
+    /// A permission file that can neither be read nor moved aside may be
+    /// whole. The loop's first change and the swarm thread's don't write over
+    /// it, and move it aside as soon as they can.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_can_not_be_moved_aside_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let allow = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for how in ["the loop", "the thread", "a cleanup", "settling"] {
+            let dir = tempfile::tempdir().unwrap();
+            let dir = dir.path();
+            claimed(&mut swarm_grants(dir), &"1a".repeat(32));
+            let file = dir.join("swarm-permissions.json");
+            let whole = std::fs::read(&file).unwrap();
+            allow(&file, 0o000);
+            allow(dir, 0o500);
+            let mut grants = swarm_grants(dir);
+            assert!(grants.claims_unread());
+            allow(&file, 0o600);
+            let mut writes = || {
+                let connect = |store: &mut SwarmStore| store.connect("https://b.example", 1);
+                // Of none that memory has.
+                let revoke = |store: &mut SwarmStore| store.revoke(SITE);
+                let (handle, path) = (grants.swarm_handle(), grants.swarm_file().unwrap());
+                match how {
+                    "the loop" => grants.write::<SwarmStore, _>(connect).is_ok(),
+                    "the thread" => write_swarm(&handle, &path, connect).is_ok(),
+                    "a cleanup" => grants.write_through::<SwarmStore, _>(revoke).is_ok(),
+                    _ => settle_swarm(&handle, &path).is_ok(),
+                }
+            };
+            assert!(!writes(), "{how}");
+            assert_eq!(std::fs::read(&file).unwrap(), whole);
+            allow(dir, 0o700);
+            assert!(writes(), "{how}");
+            let aside = dir.join("swarm-permissions.json.unreadable");
+            assert_eq!(std::fs::read(aside).unwrap(), whole);
+            let now = SwarmStore::load(&std::fs::read(&file).unwrap()).unwrap();
+            assert!(now.entry(SITE).is_none(), "{how}");
+            let connects = ["the loop", "the thread"].contains(&how);
+            assert_eq!(now.entry("https://b.example").is_some(), connects, "{how}");
+        }
     }
 
     /// D2: the loop's write of the shared Swarm store and the swarm
