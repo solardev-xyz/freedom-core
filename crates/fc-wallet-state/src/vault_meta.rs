@@ -530,6 +530,12 @@ impl VaultMeta {
         addresses.get("userWallet")?.as_str()
     }
 
+    /// Its Swarm node's address, where the file has it.
+    pub fn bee_wallet(&self) -> Option<&str> {
+        let addresses = self.meta.as_ref()?.get("addresses")?;
+        addresses.get("beeWallet")?.as_str()
+    }
+
     /// `afterUnlock(addresses)`'s migration: a file without `addresses`
     /// gains the unlock's.
     pub fn migrate_addresses(&mut self, user_wallet: &str, bee_wallet: &str) -> Changed<()> {

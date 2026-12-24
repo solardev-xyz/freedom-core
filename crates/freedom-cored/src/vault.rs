@@ -64,6 +64,7 @@ use serde_json::value::RawValue;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::accounts::{DEVICE_GONE, ON_DEVICE, SAFE_SIGNS};
+use crate::app_nodes::{self, AppNodes};
 use crate::approvals::{Approvals, Clocks};
 use crate::clock::Clock;
 use crate::copies::{self, Copies};
@@ -119,6 +120,7 @@ const MSG_CHANGED_DELETE: &str =
 const MSG_OTHER_VAULT: &str = "The vault isn't the one asked about; nothing changed";
 const MSG_KEY_PRESENT: &str = "The vault still has its key; nothing changed";
 const MSG_OTHER_WALLET: &str = "The phrase is another wallet's; nothing changed";
+const MSG_WHOSE_IDENTITY: &str = "The node's identity may be another wallet's; nothing changed";
 const MSG_NO_RECORD: &str = "Nothing says whose the vault is; nothing changed";
 const MSG_INVALID_PASSPHRASE: &str = "Passphrase contains a character that cannot be used";
 const MSG_LONG_PASSPHRASE: &str = "Passphrase is too long";
@@ -208,6 +210,9 @@ pub enum OpError {
     /// is gone"): nothing happened.
     KeyPresent,
     OtherWallet,
+    /// The old app's identity file is of a node with this address, and
+    /// nothing says whether that is the wallet's to be discarded.
+    WhoseIdentity(app_nodes::Address),
     NoRecord,
     /// A backup copy's (design 0019, "The backup copy").
     Copy(copies::Error),
@@ -235,6 +240,11 @@ pub enum OpError {
 }
 
 impl OpError {
+    /// Whether the key store gave no answer.
+    pub(crate) fn is_key_store(&self) -> bool {
+        matches!(self, OpError::Secrets(secrets::Error::KeyStore(_)))
+    }
+
     fn from_secrets(error: secrets::Error) -> Self {
         match error {
             secrets::Error::Abandoned => OpError::Abandoned,
@@ -308,6 +318,10 @@ impl OpError {
             OpError::OtherVault => ErrorBody::new(ErrorCode::VaultChanged, MSG_OTHER_VAULT),
             OpError::KeyPresent => ErrorBody::new(ErrorCode::KeyPresent, MSG_KEY_PRESENT),
             OpError::OtherWallet => ErrorBody::new(ErrorCode::OtherWallet, MSG_OTHER_WALLET),
+            OpError::WhoseIdentity(address) => {
+                ErrorBody::new(ErrorCode::OtherWallet, MSG_WHOSE_IDENTITY)
+                    .with_data(serde_json::json!({ "identity": fc_evm::checksum_address(address) }))
+            }
             OpError::NoRecord => ErrorBody::new(ErrorCode::NoRecord, MSG_NO_RECORD),
             OpError::Copy(error) => error.body(),
             OpError::CopyLeft(left) => {
@@ -416,8 +430,9 @@ pub enum JobOutput {
     Refreshed(FileSnapshot),
     /// An RPC-key method's answer (design 0013, "RPC API keys").
     RpcKeys(Result<RpcAnswer, ErrorBody>),
-    /// A `wallet_copy.*` method's answer (design 0019).
-    Copies(Result<serde_json::Value, OpError>),
+    /// The answer of a `wallet_copy.*` method (design 0019), or of
+    /// `nodes.identities` (design 0020), as it is sent.
+    Answer(Result<serde_json::Value, OpError>),
 }
 
 /// What `vault.reconcile` found for a committed create or import.
@@ -461,7 +476,7 @@ impl JobOutput {
             | JobOutput::OpStatus(_)
             | JobOutput::Prechecked(_)
             | JobOutput::RpcKeys(_)
-            | JobOutput::Copies(_) => None,
+            | JobOutput::Answer(_) => None,
         }
     }
 }
@@ -517,9 +532,12 @@ enum Kind {
         phrase: Phrase,
         policy: fc_keystore::Policy,
     },
-    /// `vault.discard` on a phone (design 0019).
+    /// `vault.discard` on a phone (design 0019). `identity`: what the user
+    /// said of the old app's identity file for this address, and whether it
+    /// goes too.
     Discard {
         fingerprint: String,
+        identity: Option<(app_nodes::Address, bool)>,
     },
     Reconcile {
         op: ReconcileOp,
@@ -572,6 +590,8 @@ enum Kind {
         at: CopyAt,
         address: String,
     },
+    /// `nodes.identities` (design 0020).
+    NodeIdentities,
 }
 
 /// The phrase of a wallet a phone makes, and whether it gets a backup copy.
@@ -640,7 +660,8 @@ impl Kind {
             | Kind::Accounts(_)
             | Kind::CopyList { .. }
             | Kind::CopyMake
-            | Kind::CopyDelete { .. } => false,
+            | Kind::CopyDelete { .. }
+            | Kind::NodeIdentities => false,
         }
     }
 
@@ -698,7 +719,8 @@ impl Kind {
             | Kind::Accounts(_)
             | Kind::CopyList { .. }
             | Kind::CopyMake
-            | Kind::CopyDelete { .. } => false,
+            | Kind::CopyDelete { .. }
+            | Kind::NodeIdentities => false,
         }
     }
 }
@@ -802,9 +824,10 @@ enum RunningKind {
     QuickExportPrivateKey(u32),
     QuickDisable,
     RpcKeys,
-    /// The list and the deletion of a copy, which need no vault, and the
-    /// making of one, which does.
-    Copies,
+    /// What needs no vault and answers for itself: the list of the copies and
+    /// the deletion of one, and `nodes.identities`.
+    Answer,
+    /// The making of a copy, which does.
     CopyMake,
     /// A password check the throttle refused, checking the file first.
     /// `ready_at`: when the throttle allows the next attempt (clock ms).
@@ -851,8 +874,8 @@ impl RunningKind {
             }
             RunningKind::Precheck { .. } => |error| JobOutput::Prechecked(Err(error)),
             RunningKind::Refresh => |error| JobOutput::Refreshed(Err(error)),
-            RunningKind::CopyMake => |error| JobOutput::Copies(Err(error)),
-            RunningKind::Copies
+            RunningKind::CopyMake => |error| JobOutput::Answer(Err(error)),
+            RunningKind::Answer
             | RunningKind::Reconcile { .. }
             | RunningKind::NodeWrite
             | RunningKind::OpStatus
@@ -920,6 +943,8 @@ pub struct Vault {
     secrets: Option<Arc<Secrets>>,
     /// An app's store of backup copies (design 0019).
     copies: Option<Arc<Copies>>,
+    /// An app's nodes, from the hello on (design 0020).
+    app_nodes: Option<Arc<AppNodes>>,
     /// The RPC API keys, once `core.hello` names `rpc_api_keys` in
     /// `store_moved` (design 0013, "RPC API keys"): `None` before, and every
     /// `secrets.*` RPC-key method answers `not_moved`.
@@ -1140,6 +1165,22 @@ struct CopyDeleteParams {
 #[serde(deny_unknown_fields)]
 struct FingerprintParams {
     fingerprint: String,
+}
+
+/// With `identity`, once `other_wallet` has named one: what the user said
+/// about it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscardParams {
+    fingerprint: String,
+    identity: Option<IdentityParams>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdentityParams {
+    address: String,
+    delete: bool,
 }
 
 #[derive(Deserialize)]
@@ -1421,6 +1462,7 @@ impl Vault {
             )),
             secrets: None,
             copies: None,
+            app_nodes: None,
             rpc_keys: None,
             safe_pending: Arc::new(crate::safe_pending::SafePending::new()),
             intents: crate::intents::IntentStore::new(),
@@ -1443,6 +1485,26 @@ impl Vault {
     /// An app's backup copies.
     pub fn set_copies(&mut self, copies: Option<Arc<Copies>>) {
         self.copies = copies;
+    }
+
+    /// An app's nodes, with the folder of its Swarm node, from the hello on
+    /// (design 0020).
+    pub fn set_app_nodes(&mut self, swarm: PathBuf) {
+        self.app_nodes = self
+            .secrets
+            .clone()
+            .map(|secrets| AppNodes::new(self.dir.clone(), swarm, secrets));
+    }
+
+    pub fn app_nodes(&self) -> Option<Arc<AppNodes>> {
+        self.app_nodes.clone()
+    }
+
+    /// An app's nodes, with the vault that is open and what they need of it.
+    fn open_nodes(&self) -> Option<(Arc<AppNodes>, String, FreedomKeys)> {
+        let nodes = self.app_nodes.clone()?;
+        let keys = self.state.freedom_keys().ok()?;
+        Some((nodes, self.opened.clone()?, keys))
     }
 
     /// The node directories `serve`'s arguments name (design 0017, C1).
@@ -2461,6 +2523,7 @@ impl Vault {
                 | "nodes.bee_handoff"
                 | "nodes.bee_handoff_done"
                 | "nodes.adopt_bee_password"
+                | "nodes.identities"
                 | "keys.generate_mnemonic"
                 | "keys.validate_mnemonic"
                 | "keys.preview_import"
@@ -3281,6 +3344,7 @@ impl Vault {
                 }
             }
             "wallet_copy.make" => Kind::CopyMake,
+            "nodes.identities" => Kind::NodeIdentities,
             "wallet_copy.delete" => {
                 let CopyDeleteParams { id, place, address } = params(raw)?;
                 Kind::CopyDelete {
@@ -3288,9 +3352,25 @@ impl Vault {
                     address,
                 }
             }
-            "vault.discard" => Kind::Discard {
-                fingerprint: named_vault(params::<FingerprintParams>(raw)?.fingerprint)?,
-            },
+            "vault.discard" => {
+                let DiscardParams {
+                    fingerprint,
+                    identity,
+                } = params(raw)?;
+                let identity = match identity {
+                    None => None,
+                    Some(said) => {
+                        let address = app_nodes::address(&said.address).ok_or_else(|| {
+                            ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters")
+                        })?;
+                        Some((address, said.delete))
+                    }
+                };
+                Kind::Discard {
+                    fingerprint: named_vault(fingerprint)?,
+                    identity,
+                }
+            }
             "vault.unlock" => Kind::Unlock {
                 password: secret(params::<PasswordParams>(raw)?.password_b64)?,
             },
@@ -3691,10 +3771,15 @@ impl Vault {
         let (kind, run): (RunningKind, Run) = match kind {
             Kind::Refresh => {
                 let secrets = self.secrets.clone();
+                let nodes = self.app_nodes.clone();
                 (
                     RunningKind::Refresh,
                     Box::new(move |dir, _control| {
-                        JobOutput::Refreshed(job_refresh(dir, secrets.as_deref()))
+                        let file = job_refresh(dir, secrets.as_deref());
+                        if let Some(nodes) = nodes {
+                            nodes.try_settle();
+                        }
+                        JobOutput::Refreshed(file)
                     }),
                 )
             }
@@ -3842,12 +3927,14 @@ impl Vault {
             }
             Kind::Make { phrase, policy } => {
                 let stores = self.stores();
+                let nodes = self.app_nodes.clone();
                 (
                     RunningKind::Make,
                     Box::new(move |dir, control| {
-                        written(stores.and_then(|stores| {
+                        let made = stores.and_then(|stores| {
                             Making::new(dir, &stores, control).job_make(phrase, policy)
-                        }))
+                        });
+                        written(with_node_keys(nodes.as_deref(), made))
                     }),
                 )
             }
@@ -3857,16 +3944,18 @@ impl Vault {
                 policy,
             } => {
                 let stores = self.stores();
+                let nodes = self.app_nodes.clone();
                 (
                     RunningKind::Make,
                     Box::new(move |dir, control| {
-                        written(stores.and_then(|stores| {
+                        let made = stores.and_then(|stores| {
                             Making::new(dir, &stores, control).job_recover(
                                 &fingerprint,
                                 phrase,
                                 policy,
                             )
-                        }))
+                        });
+                        written(with_node_keys(nodes.as_deref(), made))
                     }),
                 )
             }
@@ -3875,7 +3964,7 @@ impl Vault {
                 (
                     RunningKind::CopyMake,
                     Box::new(move |dir, control| {
-                        JobOutput::Copies(
+                        JobOutput::Answer(
                             stores.and_then(|stores| {
                                 Making::new(dir, &stores, control).job_copy_make()
                             }),
@@ -3886,9 +3975,9 @@ impl Vault {
             Kind::CopyList { after } => {
                 let stores = self.stores();
                 (
-                    RunningKind::Copies,
+                    RunningKind::Answer,
                     Box::new(move |dir, control| {
-                        JobOutput::Copies(stores.and_then(|(_, copies)| {
+                        JobOutput::Answer(stores.and_then(|(_, copies)| {
                             let abandoned = || control.abandoned();
                             copies::list(&*copies, after, &whose(dir), &abandoned)
                         }))
@@ -3898,29 +3987,49 @@ impl Vault {
             Kind::CopyDelete { at, address } => {
                 let stores = self.stores();
                 (
-                    RunningKind::Copies,
+                    RunningKind::Answer,
                     Box::new(move |_dir, control| {
-                        JobOutput::Copies(stores.and_then(|(_, copies)| {
+                        JobOutput::Answer(stores.and_then(|(_, copies)| {
                             copies::delete(&*copies, at, &address, &|| committing(control))
                         }))
                     }),
                 )
             }
-            Kind::Discard { fingerprint } => {
+            Kind::NodeIdentities => {
+                let nodes = self.app_nodes.clone();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(match nodes {
+                            _ if control.abandoned() => Err(OpError::Abandoned),
+                            Some(nodes) => nodes.identities(),
+                            None => Err(OpError::Internal),
+                        })
+                    }),
+                )
+            }
+            Kind::Discard {
+                fingerprint,
+                identity,
+            } => {
                 let secrets = self.secrets.clone();
+                let nodes = self.app_nodes.clone();
                 (
                     RunningKind::Delete,
                     Box::new(move |dir, control| {
-                        job_discard(dir, &fingerprint, secrets.as_deref(), control)
+                        let keys = (secrets.as_deref(), nodes.as_deref());
+                        job_discard(dir, &fingerprint, identity, keys, control)
                     }),
                 )
             }
             Kind::QuickDelete { fingerprint } => {
                 let secrets = self.secrets.clone();
+                let nodes = self.app_nodes.clone();
                 (
                     RunningKind::Delete,
                     Box::new(move |dir, control| {
-                        job_quick_delete(dir, &fingerprint, secrets.as_deref(), control)
+                        let keys = (secrets.as_deref(), nodes.as_deref());
+                        job_quick_delete(dir, &fingerprint, keys, control)
                     }),
                 )
             }
@@ -3937,6 +4046,7 @@ impl Vault {
                     _ => (RunningKind::QuickUnlock, fc_keystore::Reason::QuickUnlock),
                 };
                 let secrets = self.secrets.clone();
+                let nodes = self.app_nodes.clone();
                 let owns_meta = self.host == Host::App;
                 (
                     running,
@@ -3947,6 +4057,9 @@ impl Vault {
                                     if owns_meta {
                                         crate::accounts::own_meta(dir, &fingerprint, &addresses)
                                             .map_err(|e| OpError::Records(secrets::io_kind(&e)))?;
+                                    }
+                                    if let (Some(nodes), false) = (&nodes, control.abandoned()) {
+                                        keep_node_keys(nodes, &fingerprint, &prepared);
                                     }
                                     let file = owns_meta.then_some(fingerprint);
                                     Ok((prepared, addresses, file))
@@ -3963,10 +4076,17 @@ impl Vault {
             ),
             Kind::RpcKeys(job) => {
                 let rpc_keys = self.rpc_keys.clone();
+                // A key that replaces a dead one takes the nodes' keys down.
+                // The wallet that is open has them.
+                let open = matches!(job, RpcJob::Change(_)).then(|| self.open_nodes());
                 (
                     RunningKind::RpcKeys,
                     Box::new(move |_dir, control| {
-                        JobOutput::RpcKeys(job_rpc_keys(rpc_keys.as_deref(), job, control))
+                        let answer = job_rpc_keys(rpc_keys.as_deref(), job, control);
+                        if let (Ok(_), Some(Some((nodes, vault, keys)))) = (&answer, open) {
+                            nodes.keep(&vault, &keys);
+                        }
+                        JobOutput::RpcKeys(answer)
                     }),
                 )
             }
@@ -4326,7 +4446,7 @@ impl Vault {
             (RunningKind::RpcKeys, JobOutput::RpcKeys(answer)) => {
                 (Outcome::NotTried, answer.map(|a| rpc_reply(request, &a)))
             }
-            (RunningKind::Copies | RunningKind::CopyMake, JobOutput::Copies(result)) => {
+            (RunningKind::Answer | RunningKind::CopyMake, JobOutput::Answer(result)) => {
                 let reply = result
                     .map(|answer| json_result(request, &answer))
                     .map_err(|error| error.body(false));
@@ -4636,7 +4756,7 @@ fn throttle_outcome(output: &JobOutput) -> Outcome {
         | JobOutput::Prechecked(_)
         | JobOutput::Refreshed(_)
         | JobOutput::RpcKeys(_)
-        | JobOutput::Copies(_) => return Outcome::NotTried,
+        | JobOutput::Answer(_) => return Outcome::NotTried,
     };
     match result {
         Ok(_) => Outcome::Success,
@@ -5119,7 +5239,7 @@ fn recover_first(dir: &Path, secrets: Option<&Secrets>) -> Result<(), OpError> {
 /// The vault file's SHA-256, over its bytes as they are (`None` if
 /// missing), read as [`read_vault`] reads it: what quick unlock's entry for
 /// it is bound to.
-fn vault_digest(dir: &Path) -> Result<Option<String>, OpError> {
+pub(crate) fn vault_digest(dir: &Path) -> Result<Option<String>, OpError> {
     no_journal(dir)?;
     let file = match fsx::open_regular(&dir.join(VAULT_FILE), false) {
         Ok(fsx::Regular::Missing) => return Ok(None),
@@ -5620,33 +5740,92 @@ fn removed(result: Result<Commit, OpError>) -> JobOutput {
 fn job_quick_delete(
     dir: &Path,
     asked: &str,
-    secrets: Option<&Secrets>,
+    (secrets, nodes): (Option<&Secrets>, Option<&AppNodes>),
     control: &JobControl,
 ) -> JobOutput {
-    remove_named(dir, asked, secrets, control, |secrets, contents| {
-        let password = secrets
-            .password(asked, fc_keystore::Reason::QuickUnlock)
-            .map_err(OpError::from_secrets)?;
-        if control.abandoned() {
-            return Err(OpError::Abandoned);
-        }
-        format::open(contents, password.expose()).map_err(OpError::from_vault)?;
-        Ok(())
-    })
+    remove_named(
+        dir,
+        asked,
+        (secrets, nodes),
+        control,
+        |secrets, contents| {
+            let password = secrets
+                .password(asked, fc_keystore::Reason::QuickUnlock)
+                .map_err(OpError::from_secrets)?;
+            if control.abandoned() {
+                return Err(OpError::Abandoned);
+            }
+            let opened = format::open(contents, password.expose()).map_err(OpError::from_vault)?;
+            let node = addresses_of(&opened.mnemonic)?.bee_wallet;
+            match nodes {
+                Some(nodes) => {
+                    nodes.leaves(asked, &app_nodes::address(&node).ok_or(OpError::Internal)?)
+                }
+                None => Ok(()),
+            }
+        },
+    )
 }
 
 /// `vault.discard` on a phone (design 0019, "A vault whose key is gone").
+///
+/// The phrase isn't there to say which Swarm node was this wallet's. The
+/// metadata does, or the key kept for the node. If neither can, and the old
+/// app has left an identity file, the user says what becomes of that one.
 fn job_discard(
     dir: &Path,
     asked: &str,
-    secrets: Option<&Secrets>,
+    said: Option<(app_nodes::Address, bool)>,
+    (secrets, nodes): (Option<&Secrets>, Option<&AppNodes>),
     control: &JobControl,
 ) -> JobOutput {
-    remove_named(dir, asked, secrets, control, |secrets, _| {
-        key_is_gone(secrets, asked, control)
+    remove_named(dir, asked, (secrets, nodes), control, |secrets, _| {
+        key_is_gone(secrets, asked, control)?;
+        let Some(nodes) = nodes else {
+            return Ok(());
+        };
+        let meta = crate::accounts::meta_of(dir, asked).map_err(|e| storage(&e))?;
+        let recorded = meta.as_ref().and_then(|meta| meta.bee_wallet());
+        let node = match recorded.and_then(app_nodes::address) {
+            Some(node) => Some(node),
+            None => nodes.address_kept(asked)?,
+        };
+        match (node, nodes.old_identity()?, said) {
+            (Some(node), ..) => nodes.leaves(asked, &node),
+            (None, None, _) => Ok(()),
+            (None, Some(there), Some((named, true))) if named == there => {
+                nodes.leaves(asked, &there)
+            }
+            (None, Some(there), Some((named, false))) if named == there => Ok(()),
+            (None, Some(there), _) => Err(OpError::WhoseIdentity(there)),
+        }
     })
 }
 
+/// The nodes' keys of a wallet that a job has open, kept for the vault with
+/// this fingerprint (design 0020, "What the core keeps"). The job has done
+/// its work: what fails here is logged.
+fn keep_node_keys(nodes: &AppNodes, fingerprint: &str, prepared: &Prepared) {
+    match prepared.freedom_keys() {
+        Ok(keys) => nodes.keep(fingerprint, &keys),
+        Err(_) => crate::log::error("could not derive the nodes' keys", serde_json::json!({})),
+    }
+}
+
+/// [`keep_node_keys`] for a wallet that was written.
+fn with_node_keys(
+    nodes: Option<&AppNodes>,
+    made: Result<(NewVault, Commit), OpError>,
+) -> Result<(NewVault, Commit), OpError> {
+    if let (Some(nodes), Ok((vault, commit))) = (nodes, &made)
+        && let Some(fingerprint) = &commit.file
+    {
+        keep_node_keys(nodes, fingerprint, &vault.prepared);
+    }
+    made
+}
+
+/// `Ok` where nothing opens the vault any more.
 fn key_is_gone(secrets: &Secrets, vault: &str, control: &JobControl) -> Result<(), OpError> {
     let abandoned = || control.abandoned();
     secrets
@@ -5672,7 +5851,7 @@ fn named(dir: &Path, asked: &str) -> Result<String, OpError> {
 fn remove_named(
     dir: &Path,
     asked: &str,
-    secrets: Option<&Secrets>,
+    (secrets, nodes): (Option<&Secrets>, Option<&AppNodes>),
     control: &JobControl,
     may: impl FnOnce(&Secrets, &str) -> Result<(), OpError>,
 ) -> JobOutput {
@@ -5683,9 +5862,16 @@ fn remove_named(
         let secrets = secrets.ok_or(OpError::Internal)?;
         may(secrets, &named(dir, asked)?)?;
         let gate = VaultClaim::deleting_named(dir, asked, control);
-        let commit = remove_vault(dir, asked, Some(secrets), &gate)?;
-        if snapshot(dir) == Ok(None) {
+        let commit = remove_vault(dir, asked, Some(secrets), &gate);
+        if commit.is_ok() && snapshot(dir) == Ok(None) {
             crate::accounts::forget_meta(dir);
+        }
+        // The identity file of its node goes now, or the note that says so
+        // where the vault has stayed.
+        let settled = nodes.is_none_or(AppNodes::try_settle);
+        let mut commit = commit?;
+        if !settled {
+            commit.done = Done::NotDurable;
         }
         Ok(commit)
     })())

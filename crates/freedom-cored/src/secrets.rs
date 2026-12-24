@@ -87,6 +87,10 @@
 //!   [`Secrets::open_entries`] answers an entry that doesn't open under a
 //!   key that did (`entry_refused`) beside the rest: one changed entry
 //!   doesn't make its key dead.
+//!
+//!   In an app (design 0020, "A shared key that is gone") the RPC API keys
+//!   and the nodes' keys go with it, whoever replaces it, once it is surely
+//!   gone ([`Secrets::surely_gone`]). A credential never does.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, SyncSender};
@@ -103,6 +107,7 @@ use crate::gate::{Held, holding};
 use crate::rng::OsRng;
 
 pub mod bee;
+pub mod nodes;
 
 /// The secrets file inside the identity directory.
 pub const SECRETS_FILE: &str = "secrets.json";
@@ -171,6 +176,8 @@ pub struct Gate<'a> {
 /// See the module documentation.
 pub struct Secrets {
     dir: PathBuf,
+    /// Whether this is an app's (design 0020).
+    app: bool,
     store: Arc<dyn KeyStore + Send + Sync>,
     /// What the store said it can do, asked once, so that no later thread,
     /// the event loop's least of all, waits for it.
@@ -198,6 +205,14 @@ fn names() -> Result<[EntryName; 2], Error> {
         (Some(main), Some(next)) => Ok([main, next]),
         _ => Err(Error::Internal),
     }
+}
+
+/// Every name whose entry is bound to a vault: quick unlock's, and an
+/// app's nodes'. It goes when that vault does.
+fn bound_names() -> Result<[EntryName; 4], Error> {
+    let [main, next] = names()?;
+    let [swarm, radicle] = nodes::names()?;
+    Ok([main, next, swarm, radicle])
 }
 
 /// The quick-unlock entry bound to the vault file with digest
@@ -254,22 +269,31 @@ pub fn dead_key(error: &Error) -> bool {
 /// the key's committed item moves into `forget` (dropped for DPAPI), and a
 /// `pending` item stays.
 fn without_entries_under(file: &SecretsFile, policy: Policy) -> Result<SecretsFile, Error> {
-    let names: Vec<EntryName> = file
-        .entry_names()
+    without(file, &under(file, policy))
+}
+
+/// The names of the entries under `policy`'s key.
+fn under(file: &SecretsFile, policy: Policy) -> Vec<EntryName> {
+    file.entry_names()
         .filter(|name| file.entry_key(name) == Some(policy))
         .cloned()
-        .collect();
-    let mut out = file.clone();
-    for name in names {
-        out = out.remove(&name).map_err(refused)?;
-    }
-    Ok(out)
+        .collect()
 }
 
 impl Secrets {
     pub fn new(dir: PathBuf, store: Arc<dyn KeyStore + Send + Sync>) -> Arc<Secrets> {
+        Secrets::over(dir, store, false)
+    }
+
+    /// An app's.
+    pub fn of_app(dir: PathBuf, store: Arc<dyn KeyStore + Send + Sync>) -> Arc<Secrets> {
+        Secrets::over(dir, store, true)
+    }
+
+    fn over(dir: PathBuf, store: Arc<dyn KeyStore + Send + Sync>, app: bool) -> Arc<Secrets> {
         Arc::new(Secrets {
             dir,
+            app,
             offered: store.capabilities(),
             store,
             file: Mutex::new(()),
@@ -491,11 +515,11 @@ impl Secrets {
         }
     }
 
-    /// The start rule for one vault: each quick-unlock entry bound to
-    /// another digest leaves, in one write. A failed write is logged, and
+    /// The start rule for one vault: each entry bound to another vault's
+    /// digest leaves, in one write. A failed write is logged, and
     /// the file as it was is kept: the next start removes them.
     fn keep_only(&self, file: SecretsFile, vault: Option<&str>) -> SecretsFile {
-        let Ok(names) = names() else {
+        let Ok(names) = bound_names() else {
             return file;
         };
         let mut next = file.clone();
@@ -520,7 +544,7 @@ impl Secrets {
             }
             Err(error) => {
                 crate::log::warn(
-                    "could not remove the replaced vault's quick-unlock entry; the next start does",
+                    "could not remove the replaced vault's entries; the next start does",
                     serde_json::json!({ "error": format!("{error:?}") }),
                 );
                 file
@@ -663,11 +687,11 @@ impl Secrets {
         if let Some(native) = self.offered.backend {
             next = next.drop_foreign(Some(native));
         }
-        // Either name: a re-wrap killed before its vault's rename leaves the
-        // new vault's entry naming no vault, and one killed after it the old
-        // vault's (design 0013, "The re-wrap").
+        // Either of quick unlock's names: a re-wrap killed before its vault's
+        // rename leaves the new vault's entry naming no vault, and one killed
+        // after it the old vault's (design 0013, "The re-wrap").
         if let Ok(fingerprint) = vault
-            && let Ok(names) = names()
+            && let Ok(names) = bound_names()
         {
             for name in names {
                 if next
@@ -676,7 +700,7 @@ impl Secrets {
                     && let Ok(without) = next.remove(&name)
                 {
                     crate::log::info(
-                        "removed a quick-unlock entry that names no vault",
+                        "removed an entry that names no vault",
                         serde_json::json!({ "entry": name.as_str() }),
                     );
                     next = without;
@@ -831,7 +855,7 @@ impl Secrets {
     /// file as written, with the key the entry is under.
     fn write_entry(
         &self,
-        file: SecretsFile,
+        mut file: SecretsFile,
         writing: &Writing<'_>,
         (policy, backend): (Policy, Backend),
         gate: &Gate<'_>,
@@ -844,7 +868,8 @@ impl Secrets {
         };
         // What the first write takes off: an entry of the same name under
         // the other policy's key, which `put` can't replace; once the key
-        // is known dead, every quick-unlock entry under it too.
+        // is known dead, every quick-unlock entry under it too, and in an
+        // app what goes with it.
         let base = |file: &SecretsFile, dead: bool| -> Result<SecretsFile, Error> {
             let mut out = file.clone();
             for name in [&main, &next_name] {
@@ -853,6 +878,13 @@ impl Secrets {
                 };
                 if (*name == writing.name && key != policy) || (dead && key == policy) {
                     out = out.remove(name).map_err(refused)?;
+                }
+            }
+            if dead {
+                for name in under(&out, policy) {
+                    if self.goes_with_a_key(&name, None) {
+                        out = out.remove(&name).map_err(refused)?;
+                    }
                 }
             }
             Ok(out)
@@ -891,6 +923,12 @@ impl Secrets {
                 Err(Error::KeyStore(
                     error @ (KeyStoreError::NotFound | KeyStoreError::Invalidated),
                 )) => {
+                    if under(&start, policy)
+                        .iter()
+                        .any(|name| self.goes_with_a_key(name, None))
+                    {
+                        file = self.surely_gone(file, &sealed, error, gate.abandoned)?;
+                    }
                     dead = true;
                     start = base(&file, dead)?;
                     // Other secrets still under the dead key can't be
@@ -1105,16 +1143,53 @@ impl Secrets {
             Err(error) => Err(error),
         };
         missing()?;
-        self.keeps_keys(abandoned)?;
+        {
+            let _held = self.lock()?;
+            self.keeps_keys(self.load()?, abandoned)?;
+        }
         missing()
     }
 
+    /// [`Secrets::is_gone`]'s look at a shared key, whose first `open`
+    /// answered `error`, in a write that holds the file's lock: `file` as it
+    /// stands after it, or why the key isn't gone.
+    fn surely_gone(
+        &self,
+        file: SecretsFile,
+        sealed: &Sealed,
+        error: KeyStoreError,
+        abandoned: &dyn Fn() -> bool,
+    ) -> Result<SecretsFile, Error> {
+        if error != KeyStoreError::NotFound {
+            return Err(Error::KeyStore(error));
+        }
+        let file = self.keeps_keys(file, abandoned)?;
+        match self.open_key(sealed, None) {
+            Err(Error::KeyStore(KeyStoreError::NotFound)) => Ok(file),
+            // The next try finds it.
+            Ok(_) => Err(Error::KeyStore(crate::keystore::unavailable("unreliable"))),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether the entry `name` may go with a dead key: one of a writer's
+    /// `own`, and in an app the RPC API keys, which the user has, and the
+    /// nodes', which follow from the phrase.
+    fn goes_with_a_key(&self, name: &EntryName, own: Option<&str>) -> bool {
+        let starts = |prefix: &str| name.as_str().starts_with(prefix);
+        own.is_some_and(starts)
+            || self.app && (starts(crate::rpc_keys::PREFIX) || starts(nodes::PREFIX))
+    }
+
     /// `Ok` if the key store gives back what it is given: an item of our
-    /// own, made, read and removed.
-    fn keeps_keys(&self, abandoned: &dyn Fn() -> bool) -> Result<(), Error> {
+    /// own, made, read and removed. `file` is what stands, with its lock
+    /// held, and the answer what stands then: its entries are the same.
+    fn keeps_keys(
+        &self,
+        file: SecretsFile,
+        abandoned: &dyn Fn() -> bool,
+    ) -> Result<SecretsFile, Error> {
         let (policy, backend) = self.policy(Some(Policy::Unattended))?;
-        let _held = self.lock()?;
-        let file = self.load()?;
         let item = ItemId::random(&mut OsRng).map_err(|_| Error::Internal)?;
         let pending = match file.begin_create(policy, backend, item) {
             Err(Refused::ForgetBacklog) => {
@@ -1131,9 +1206,10 @@ impl Secrets {
         let read = self.open_key(&sealed, None);
         // One that stays is still `pending`, and the next start removes it.
         self.call(policy, |store| store.forget(&sealed))?;
-        self.write(&pending.drop_pending(policy, item), "probe", &|| true)?;
+        let file = pending.drop_pending(policy, item);
+        self.write(&file, "probe", &|| true)?;
         match read {
-            Ok(read) if read.expose() == key.expose() => Ok(()),
+            Ok(read) if read.expose() == key.expose() => Ok(file),
             // What it says is gone may be there.
             Ok(_) | Err(Error::KeyStore(KeyStoreError::NotFound)) => {
                 Err(Error::KeyStore(crate::keystore::unavailable("unreliable")))
@@ -1148,7 +1224,7 @@ impl Secrets {
     pub fn disable(&self, gate: &Gate<'_>) -> Result<(), Error> {
         let _held = self.lock()?;
         let file = self.load()?;
-        let next = without_quick_unlock(&file)?;
+        let next = without(&file, &names()?)?;
         if next == file {
             return Ok(());
         }
@@ -1180,8 +1256,8 @@ impl Secrets {
         let _held = self.lock()?;
         let file = self.load()?;
         // Quick unlock's entry under either name (design 0013, "The
-        // re-wrap"): both leave with the vault.
-        let next = without_quick_unlock(&file)?;
+        // re-wrap"), and an app's nodes' keys: all leave with the vault.
+        let next = without(&file, &bound_names()?)?;
         if next == file {
             return match fsx::remove(&self.dir.join(crate::vault::VAULT_FILE), claim) {
                 Ok(Some(done)) => Ok(done),
@@ -1318,7 +1394,7 @@ impl Staged<'_> {
 /// key, and takes off.
 #[derive(Default)]
 pub struct Change {
-    pub put: Vec<(EntryName, zeroize::Zeroizing<Vec<u8>>)>,
+    pub put: Vec<(EntryName, Binding, zeroize::Zeroizing<Vec<u8>>)>,
     pub remove: Vec<EntryName>,
 }
 
@@ -1390,7 +1466,7 @@ impl Secrets {
 
     /// One change to entries outside quick unlock's, planned by `plan` from
     /// the file as it stands, under the file's lock: each put under the
-    /// `Unattended` key (bound to `{}`, replacing an entry of the name), each
+    /// `Unattended` key (replacing an entry of the name), each
     /// removal after the puts. Under the committed key if it opens, in one
     /// write named `step`; otherwise a new key (the `pending` write
     /// `<step>-pending`, `create`, then the commit, which carries every put).
@@ -1400,7 +1476,9 @@ impl Secrets {
     /// **A dead committed key** (`not_found`, `invalidated`; design 0013, "A
     /// dead key") is replaced so only when `replace_dead` names a prefix
     /// that every entry under it has (the caller's own, which can't be
-    /// recovered): the `pending` write keeps the dead key and its entries,
+    /// recovered), or in an app where every entry goes with it
+    /// ([`Secrets::goes_with_a_key`]): the `pending` write keeps the dead key
+    /// and its entries,
     /// and the commit drops them, moving the dead key into `forget`
     /// (dropped for DPAPI) in the same write as the new key and the puts. So
     /// a crash leaves the old state with the dead key, or the new one.
@@ -1428,7 +1506,7 @@ impl Secrets {
         let policy = Policy::Unattended;
         let caps = self.capabilities();
         let _held = self.lock()?;
-        let file = self.load()?;
+        let mut file = self.load()?;
         let live = plan(&file)?;
         // The plan over the file as a dead key's replace leaves it (every
         // entry under the key gone), when this change may replace one: every
@@ -1437,9 +1515,9 @@ impl Secrets {
         let replaced = match replace_dead {
             Some(prefix)
                 if file.key(policy).is_some()
-                    && file.entry_names().all(|name| {
-                        file.entry_key(name) != Some(policy) || name.as_str().starts_with(prefix)
-                    }) =>
+                    && under(&file, policy)
+                        .iter()
+                        .all(|name| self.goes_with_a_key(name, Some(prefix))) =>
             {
                 Some(plan(&without_entries_under(&file, policy)?)?)
             }
@@ -1458,14 +1536,20 @@ impl Secrets {
         let opened = match file.key(policy) {
             Some(sealed) if needs_key => match self.open_key(&sealed, None) {
                 Ok(key) => Some(key),
-                Err(error) if dead_key(&error) && replaced.is_some() => {
+                Err(Error::KeyStore(
+                    error @ (KeyStoreError::NotFound | KeyStoreError::Invalidated),
+                )) if replaced.is_some() => {
+                    if self.app {
+                        file = self.surely_gone(file, &sealed, error, gate.abandoned)?;
+                    }
                     crate::log::warn(
                         "the Unattended key is dead: a new key replaces it, and the entries under it go",
                         serde_json::json!({
-                            "error": match error {
-                                Error::KeyStore(error) => error.code(),
-                                _ => "internal",
-                            },
+                            "error": error.code(),
+                            "entries": under(&file, policy)
+                                .iter()
+                                .map(EntryName::as_str)
+                                .collect::<Vec<_>>(),
                             "step": step,
                         }),
                     );
@@ -1486,16 +1570,16 @@ impl Secrets {
         // An entry of a put's name under the other key leaves first: `put`
         // can't replace it.
         let mut base = file.clone();
-        for (name, _) in &change.put {
+        for (name, ..) in &change.put {
             if base.entry_key(name).is_some_and(|key| key != policy) {
                 base = base.remove(name).map_err(refused)?;
             }
         }
         let puts = |mut next: SecretsFile, key: &WrapKey, from: usize| {
-            for (name, secret) in &change.put[from..] {
+            for (name, binding, secret) in &change.put[from..] {
                 let put = Put {
                     name: name.clone(),
-                    binding: Binding::empty(),
+                    binding: binding.clone(),
                     secret,
                 };
                 next = next.put(policy, key, put, &mut OsRng).map_err(refused)?;
@@ -1531,10 +1615,10 @@ impl Secrets {
                 }
                 let (key, sealed) =
                     self.create_key(&pending, (policy, backend), item, &pending_step)?;
-                let (name, secret) = &change.put[0];
+                let (name, binding, secret) = &change.put[0];
                 let first = Put {
                     name: name.clone(),
-                    binding: Binding::empty(),
+                    binding: binding.clone(),
                     secret,
                 };
                 // A dead key's entries (none under no committed key) leave
@@ -1563,13 +1647,13 @@ impl Secrets {
     }
 }
 
-/// `file` without quick unlock's entries, under either name, each key left
-/// with nothing under it moved into `forget`.
-fn without_quick_unlock(file: &SecretsFile) -> Result<SecretsFile, Error> {
+/// `file` without the entries `names`, each key left with nothing under it
+/// moved into `forget`.
+fn without(file: &SecretsFile, names: &[EntryName]) -> Result<SecretsFile, Error> {
     let mut out = file.clone();
-    for name in names()? {
-        if out.entry_key(&name).is_some() {
-            out = out.remove(&name).map_err(refused)?;
+    for name in names {
+        if out.entry_key(name).is_some() {
+            out = out.remove(name).map_err(refused)?;
         }
     }
     Ok(out)
@@ -1741,9 +1825,11 @@ mod tests {
         secrets
             .change_entries("rpc-set", &OPEN, Some("rpc-api-key."), |_| {
                 let mut change = Change::default();
-                change
-                    .put
-                    .push((entry(n), zeroize::Zeroizing::new(b"key".to_vec())));
+                change.put.push((
+                    entry(n),
+                    Binding::empty(),
+                    zeroize::Zeroizing::new(b"key".to_vec()),
+                ));
                 Ok((change, ()))
             })
             .map(|_| ())

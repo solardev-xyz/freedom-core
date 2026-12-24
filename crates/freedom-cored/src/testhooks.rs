@@ -107,6 +107,7 @@
 //! - `FREEDOM_CORED_TEST_GRANT_WRITE_FAIL` names a file: while it holds
 //!   `<store>:<step>` lines (`dapp`, `swarm`, `radicle`, `x402`, `phone`
 //!   for `phone-payments.json`, `vault_meta` for `vault-meta.json`,
+//!   `leaving_node` for `leaving-node.json` (design 0020),
 //!   `safe_pending` for `safe-pending.json`, `swarm_feeds` for
 //!   `swarm-feeds.json` and `swarm_manifests` for
 //!   `swarm-manifest-grants.json` and its `.bak` (design 0015), and
@@ -235,7 +236,11 @@
 //!   `before-bee-handoff-file`, `after-bee-handoff-file`), or of an
 //!   adoption (PRF-7h: `bee-adopt-locked`, the Bee lock just taken;
 //!   `bee-adopt-checked`, the password checked and nothing written;
-//!   `before-bee-adopt`, `after-bee-adopt` and their `-pending`): there the
+//!   `before-bee-adopt`, `after-bee-adopt` and their `-pending`), or of an
+//!   app's nodes (design 0020: `before-node-keys`, `after-node-keys`, their
+//!   `-pending`, `before-node-file`, `after-node-file` for the old app's
+//!   identity file, and `before-node-note`, `after-node-note` for the note
+//!   that it goes with its vault): there the
 //!   core exits at once with 99, as if killed,
 //!   the files as that step left them (design 0013, PRF-1: "a crash hook
 //!   before and after each write"). The vault's two steps are those of

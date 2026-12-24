@@ -1,7 +1,7 @@
 //! A phone's backup copies (design 0019, "The backup copy"), over a store in
 //! memory. Phones of one Apple account share its iCloud Keychain.
 
-use fc_keystore::{BackendError, CopyStore, Place, UnavailableReason};
+use fc_keystore::{BackendError, CopyStore, Place};
 use zeroize::Zeroizing;
 
 use super::*;

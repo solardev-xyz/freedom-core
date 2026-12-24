@@ -94,6 +94,7 @@ impl Engine {
 
 - **Rust only.** No method of the protocol answers a key, or takes one.
 - **`NodeKey` is wiped on drop,** isn't `Clone`, and prints nothing.
+- **An engine that ends hands nothing out any more,** also in a call that waited for the key store meanwhile.
 - **It takes no lock,** since a vault job holds the secrets file's while iOS asks for a face. It reads the vault's fingerprint, the secrets file, which is always one whole version, and the key. Then it reads the fingerprint again, and starts over if that has changed. An entry of another vault is `AfterUnlock`.
 - **From `core.hello` on,** and `not_ready` before. While a journal of the vault's stands that couldn't be settled, nobody knows which vault it will be: `storage`, and nothing starts.
 - **While the phone is locked** the Keychain gives nothing out (`unavailable`). The app tries again once it is unlocked.
@@ -114,14 +115,20 @@ Each says which of the three it was, and starts nothing for the last. Neither fa
 
 `identity.json` can hold the wallet's key, because the old app wrote it there. As a node's own identity it would outlive the wallet. So the app names Ant's folder in `core.hello` (`swarm_dir`), and the core takes that file off.
 
-**Its form says who wrote it.** Every version of the app wrote a nonce of zeros and no key for the network. Ant, for an identity of its own, always writes a random nonce and that key. So a file of the first form holds a key that follows from a phrase, and is never the only one. The address of the key says from which wallet.
+**Its form says who wrote it.** Every version of the app wrote a nonce of zeros and no key for the network. Ant, for an identity of its own, always writes a random nonce and that key. So a file of the first form holds a key that follows from a phrase. The address of the key says from which wallet. It may be another one than the wallet that is there, and then nothing here knows whether anyone still has that phrase.
 
 - **In each job that has the phrase,** once both entries are on the disk and have been read back, the file goes if it is of this form and this wallet's. A node that runs has read it already, and goes on.
-- **In `quick_unlock.delete` and `vault.discard`** it goes before anything else does. The first has the phrase, and with it the address. For the second the address is the one in the metadata, if that names this vault, so it works also where the vault can't be opened. Where no metadata says whose the vault is, any file of this form goes.
+- **With `quick_unlock.delete` and `vault.discard`** it goes too, once the vault has. A deletion that fails has cost nothing.
+- **Any other file stays.** It is the node's own, or another wallet's. So does one whose content is broken, which Ant can't use either.
 
-If the file can't be read or removed, or the folder not flushed, neither of the two deletes anything, and both answer `storage`. If the vault's own deletion fails after that, the file is gone already. The user has asked for both to go, and asks again.
+**Whose the file is, a deletion has to know.** `quick_unlock.delete` has the phrase, and with it the address. `vault.discard` can't open the vault. It takes the address of the metadata, if that names this vault and has a valid one, else that of the key that is [kept](#what-the-core-keeps) for this vault's node, if it still opens. Where neither says, and there is a file of this form, `vault.discard` changes nothing and answers `other_wallet` with `data.identity`, the file's address. The app asks the user, and calls again with `identity: { address, delete }`. With `delete: false` the file stays, and is the node's own identity from then on.
 
-Any other file is the node's own, and stays. So does one whose content is broken, which Ant can't use either.
+**A note joins the two.** Before the vault's deletion, `leaving-node.json` beside the vault gets the vault's fingerprint and the file's address, flushed. If that fails, or the file can't be read, nothing is deleted: `storage`. Afterwards, at each start of the engine and in `vault.refresh`, the note is settled:
+
+- The vault it names is gone: the file goes, if it is still that address's, and then the note.
+- The vault is there: only the note goes.
+
+Until it is settled, `node_start` answers `storage` for Swarm where there is no vault, for Ant's own identity would be the deleted wallet's. The deletion then answers `durable: false`, for which the app calls `vault.refresh` as it always does.
 
 ## When the identity changes
 
@@ -153,11 +160,11 @@ The state of the wallet's account stays in `accounts/<address>/`. It holds no ke
 
 ## Tests
 
-- **Every way a wallet comes and goes,** over the stores in memory: made, imported, opened, recovered, deleted, discarded, each with a crash at every write. A key is only ever the present wallet's.
+- **Every way a wallet comes and goes,** over the stores in memory: made, imported, opened, recovered, deleted, discarded. A key is only ever the present wallet's. A crash at every write of an import, of an unlock that replaces the shared key, and of a deletion: exactly what that step left is there, and the next job finishes the rest.
 - **A shared key that is gone:** each row of the table above, under both policies of the wallet, with node keys and an RPC API key beside each other. For the node keys' own write, a single `not_found`, and a store that keeps nothing, drop nothing.
 - **A write that fails** leaves the wallet open, and the next unlock writes it.
 - **`node_start` against each vault job** that runs at the same time, one that waits for a face included: it answers at once, and never with a key of a wallet that isn't there.
-- **`identity.json`:** the wallet's, the same key with another nonce, the node's own, broken, unreadable, and none, before each job that removes it, with a crash after every write, a folder that isn't flushed, and for a discard after a restore, with metadata and without.
+- **`identity.json`:** the wallet's, another wallet's, the same key with another nonce, the node's own, broken, unreadable, and none, before each job that removes it, and a folder it can't be removed from. A deletion that fails leaves it. For a discard after a restore: with metadata, with none or one without an address, with the kept key, and with each answer of the user.
 - **The keys are desktop's:** `vectors/` for both derivations, and the address and DID the nodes then report.
 - **No key** in an answer, an event or a log line.
 - **In freedom-mobile-ffi,** with a real Ant: own identity, wallet, own identity again. Each reports its address, the chequebook and the batches of each are back, and nobody's `identity.json` has changed. A stop during a start leaves nothing running, also with a second start that waits. The same for Radicle's DID.
@@ -169,7 +176,7 @@ The state of the wallet's account stays in `accounts/<address>/`. It holds no ke
 - **0008:** [Keys](0008-radicle-service.md#keys) describes the service. In an app there is none, and Radicle starts without an unlock.
 - **0013:** the names `node-key.swarm` and `node-key.radicle`. In an app, what may go with a dead key is wider, as above.
 - **0018, `embed`:** `Engine::node_start`, and `swarm_dir` in an app's `core.hello`.
-- **0019, [Later](0019-phone-wallet.md#later):** "Other secrets under a dead key" is answered here.
+- **0019:** `vault.discard` takes `identity`, and can answer `other_wallet` with `data.identity`. "Other secrets under a dead key" in [Later](0019-phone-wallet.md#later) is answered here.
 
 ## Steps
 

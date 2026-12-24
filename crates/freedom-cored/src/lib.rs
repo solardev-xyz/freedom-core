@@ -38,6 +38,7 @@
 //! ([`confine::relaunch`], design 0010's D4).
 
 mod accounts;
+mod app_nodes;
 mod approvals;
 mod bee;
 mod chain;

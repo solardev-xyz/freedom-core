@@ -106,7 +106,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use fc_json::index::{Index, Kind, Value};
 use fc_json::{JsString, JsValue};
-use fc_keystore::{EntryName, MAX_SECRET_BYTES, Policy, SecretsFile};
+use fc_keystore::{Binding, EntryName, MAX_SECRET_BYTES, Policy, SecretsFile};
 use fc_store::file::{SecretRead, read_secret_file, set_aside};
 use fc_store::fsx::{self, Done};
 use zeroize::Zeroizing;
@@ -648,9 +648,8 @@ fn migration(counted: &[Counted], secrets: &SecretsFile, change: &mut Change) ->
             }
             entries += 1;
         }
-        change
-            .put
-            .push((name, Zeroizing::new(counted.key.as_bytes().to_vec())));
+        let key = Zeroizing::new(counted.key.as_bytes().to_vec());
+        change.put.push((name, Binding::empty(), key));
         moved.push(counted.id.clone());
     }
     moved
@@ -944,21 +943,20 @@ impl RpcKeys {
                             + change
                                 .put
                                 .iter()
-                                .filter(|(n, _)| new_entry(secrets, n))
+                                .filter(|(n, ..)| new_entry(secrets, n))
                                 .count();
                         let there =
-                            !new_entry(secrets, name) || change.put.iter().any(|(n, _)| n == name);
+                            !new_entry(secrets, name) || change.put.iter().any(|(n, ..)| n == name);
                         if there || entries < MAX_KEYS {
-                            change.put.retain(|(n, _)| n != name);
-                            change
-                                .put
-                                .push((name.clone(), Zeroizing::new(key.as_bytes().to_vec())));
+                            change.put.retain(|(n, ..)| n != name);
+                            let key = Zeroizing::new(key.as_bytes().to_vec());
+                            change.put.push((name.clone(), Binding::empty(), key));
                         } else {
                             taken = false;
                         }
                     }
                     (Op::Remove { .. }, Some(name)) => {
-                        change.put.retain(|(n, _)| n != name);
+                        change.put.retain(|(n, ..)| n != name);
                         if !new_entry(secrets, name) {
                             change.remove.push(name.clone());
                         }
