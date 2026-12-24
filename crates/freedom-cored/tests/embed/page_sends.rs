@@ -390,10 +390,17 @@ fn the_references_sends_go_the_same_way() {
             }
             let before = (payer.sent().len(), payer.seen.len());
             let mut body = json!({ "method": recorded["method"], "world": world });
-            if let Some(params) = recorded.get("params") {
-                body["params"] = params.clone();
-            }
             let page = page_of(key.unwrap_or_default());
+            let (params, whole) = logic::params_of(name, recorded);
+            if !whole {
+                body["params"] = recorded["params"].clone();
+                let id = web.requests(&page, &body);
+                let error = json!({ "code": -32602, "message": logic::OTHER_NETWORK });
+                assert_eq!(web.hears(id), json!({ "error": error }).to_string());
+            }
+            if let Some(params) = params {
+                body["params"] = params;
+            }
             let id = web.requests(&page, &body);
             for prompt in of("prompt") {
                 prompts += 1;
