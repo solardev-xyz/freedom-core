@@ -278,14 +278,15 @@ impl Built {
         }
         for claim in &claims {
             let (origin, at) = (&claim.origin, claim.added_at_ms.0);
-            // What isn't there is only lent for the record.
+            // What isn't there is only lent for the record. A grant at 0 is
+            // none.
             let is_connected = store.entry(origin).is_some();
             let has_storage = store.has_storage(origin);
             if !is_connected {
                 store.connect(origin, at);
             }
             if !has_storage {
-                store.grant_storage(origin, at);
+                store.grant_storage(origin, at.max(1));
             }
             let made = store.record_storage_batch(origin, &claim.batch, claim.relay.as_deref(), at);
             if !made.value {
