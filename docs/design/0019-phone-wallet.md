@@ -94,7 +94,7 @@ In an app the vault has these methods. A method that isn't here is unknown there
 | `vault.status`, `vault.lock`, `vault.touch`, `quick_unlock.status` | as on desktop |
 | `vault.refresh` **new** | [finishes what a write left and looks again](#after-an-answer-that-never-came). Answers as `vault.status` |
 | `quick_unlock.unlock`, `quick_unlock.export_mnemonic`, `quick_unlock.export_private_key` | as on desktop; iOS asks each time |
-| `vault.create { words, policy, copy }` | makes a wallet. Answers `{ addresses, copy }`, never the words |
+| `vault.create { words, policy, copy }` | makes a wallet. Answers `{ addresses, copy }`, never the words. `copy` in the request says whether the user wants a backup; in the answer it is the wallet's copy, `{ id, place, address, made_at_ms }`, or `null` |
 | `vault.import { mnemonic_b64, passphrase_b64?, policy, copy }` or `{ from_copy, policy }` | makes one from a phrase or from a copy |
 | `vault.recover { fingerprint, … }` **new** | [a vault whose key is gone](#a-vault-whose-key-is-gone): the same wallet with a new key. The rest as `vault.import` |
 | `vault.discard { fingerprint }` **new** | the same case, without a phrase: removes the vault |
@@ -123,7 +123,7 @@ For `vault.create` and `vault.import`:
 5. **The copy,** where one is wanted, is [made](#making-one).
 6. **The vault and its metadata** are written by [0013's one journal](0013-profiles.md#the-vault-and-its-metadata-one-write), whose write is the commit.
 
-- **Until 6 there is no wallet.** A failure, a cancel or a crash in 1 to 4 leaves nothing, by 0013's rules for a staged entry. After 5 it can leave a copy, of a wallet that has never been used or of one the user has just typed in. It stays, shows in the list, and the error names it (`data.copy`). A cancel counts right before 5 and at 6, so one that comes between them leaves such a copy too.
+- **Until 6 there is no wallet.** A failure, a cancel or a crash in 1 to 4 leaves nothing, by 0013's rules for a staged entry. After 5 it can leave a copy, of a wallet that has never been used or of one the user has just typed in. It stays, shows in the list, and the error names it (`data.copy`, with `id` and `place`), if this request made it. A cancel counts right before 5 and at 6, so one that comes between them leaves such a copy too. A cancel or a deadline is answered at once, before the core knows, so those two never name one: the app reads the list.
 - **A power cut can't keep the vault and lose the credential.** Nothing is installed before the journal's directory flush has succeeded, and the secrets file is in the same directory. That is about files: what the Keychain has kept shows when it is read.
 - **The app sends one of these at a time.** Where it got no answer, it [looks first](#after-an-answer-that-never-came).
 
@@ -207,8 +207,8 @@ What it gives: a lost or broken phone doesn't take the money with it. A user who
 /// Where a wallet's backup copies are kept. Not a key store: it keeps the
 /// phrase itself.
 pub trait CopyStore {
-    fn add(&self, id: ItemId, place: Place, copy: &SecretBytes) -> Result<(), KeyStoreError>;
-    fn get(&self, id: ItemId, place: Place) -> Result<SecretBytes, KeyStoreError>;
+    fn add(&self, id: ItemId, place: Place, copy: &[u8]) -> Result<(), KeyStoreError>;
+    fn get(&self, id: ItemId, place: Place) -> Result<Zeroizing<Vec<u8>>, KeyStoreError>;
     fn ids(&self, place: Place) -> Result<Vec<ItemId>, KeyStoreError>;
     fn remove(&self, id: ItemId, place: Place) -> Result<(), KeyStoreError>;
 }
@@ -228,13 +228,13 @@ A failure is `copy_failed` with the key store's reason, and no wallet is made: t
 
 **Two phones that make one at the same time,** or while one is offline, make two. Both are the wallet's, and the list shows both.
 
-**`wallet_copy.make {}`** makes one later. It takes the phrase as an export does, through the credential, so iOS asks for Face ID, also while the wallet is unlocked. A cancel counts until right before the add.
+**`wallet_copy.make {}`** makes one later. It takes the phrase as an export does, through the credential, so iOS asks for Face ID, also while the wallet is unlocked. It answers `{ copy }`, and leaves the wallet locked or unlocked as it was. A lock while iOS asks ends it (`vault_locked`), and a cancel counts until right before the add. The place is the one that goes with the policy the wallet's key is under.
 
 ### The list
 
 `wallet_copy.list { after? }` answers `{ copies: [ … ], failed: [ … ], next? }`. It needs no vault: a new phone calls it first.
 
-- **A copy** is `{ id, place, address, made_at_ms, is_this_wallets }`. The core has read it and derived its address from the phrase.
+- **A copy** is `{ id, place, address, made_at_ms, is_this_wallets }`. The core has read it and derived its address from the phrase. `is_this_wallets` says whether that is the address of the vault that is there, and is `null` where nothing says whose that vault is: its metadata is missing or another's, until an unlock has put that right.
 - **What it couldn't read** is in `failed`, as `{ id, place, reason }`: `version`, `form`, `mismatch` (the address isn't the phrase's, or the id isn't the item's), or the key store's. One bad item hides no good one. An unknown `version` is a newer app's. Which wallet such an item belongs to, nobody can say.
 - **At most 64 in one answer,** in the order of place and id. `next` is the last one's, for `after`.
 - **It says what this phone can read now,** and nothing about iCloud or the other devices. The app says either that this phone has a readable copy of this wallet, or that it has none, and that this can mean it was deleted on another device, that iCloud Keychain is off, or, on a new phone, that it hasn't arrived. It offers to look again, and to make one. The core never makes one by itself, since it can't tell an accident from a wish.

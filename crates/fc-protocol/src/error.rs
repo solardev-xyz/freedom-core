@@ -23,6 +23,14 @@ pub enum ErrorCode {
     OtherWallet,
     /// Nothing says whose the vault is (design 0019).
     NoRecord,
+    /// A phone's backup copy (design 0019, "The backup copy") couldn't be
+    /// made, isn't there, can't be read, is another wallet's by now, or
+    /// would be too long.
+    CopyFailed,
+    CopyMissing,
+    CopyUnreadable,
+    CopyChanged,
+    CopyTooLarge,
     UnsupportedVaultVersion,
     CorruptVault,
     InvalidMnemonic,
@@ -295,6 +303,11 @@ mod tests {
             (ErrorCode::KeyPresent, "key_present"),
             (ErrorCode::OtherWallet, "other_wallet"),
             (ErrorCode::NoRecord, "no_record"),
+            (ErrorCode::CopyFailed, "copy_failed"),
+            (ErrorCode::CopyMissing, "copy_missing"),
+            (ErrorCode::CopyUnreadable, "copy_unreadable"),
+            (ErrorCode::CopyChanged, "copy_changed"),
+            (ErrorCode::CopyTooLarge, "copy_too_large"),
         ] {
             assert_eq!(serde_json::to_value(code).ok(), Some(wire.into()));
         }

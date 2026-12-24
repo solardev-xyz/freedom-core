@@ -395,7 +395,7 @@ fn check_iterations(iterations: u32) -> Result<(), Error> {
 /// Unescapes a JSON string literal (with its quotes) into an exactly
 /// bounded `Zeroizing` buffer. `None` for a lone surrogate, which JS would
 /// keep and then reject as an ill-formed mnemonic.
-fn unescape_json_string(raw: &str) -> Option<Zeroizing<String>> {
+pub(crate) fn unescape_json_string(raw: &str) -> Option<Zeroizing<String>> {
     let inner = raw.strip_prefix('"')?.strip_suffix('"')?;
     // Unescaping never lengthens the text, so this never reallocates.
     let mut out = Zeroizing::new(String::with_capacity(inner.len()));

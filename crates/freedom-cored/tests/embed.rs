@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "embed/copies.rs"]
+mod copies;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -255,11 +257,11 @@ fn b64(text: &str) -> String {
 
 /// `vault.import` and `vault.create` on a phone (design 0019).
 fn import() -> Value {
-    json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": "user_presence" })
+    json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": "user_presence", "copy": false })
 }
 
 fn create() -> Value {
-    json!({ "words": 12, "policy": "user_presence" })
+    json!({ "words": 12, "policy": "user_presence", "copy": false })
 }
 
 fn code(answer: &Value) -> &str {
@@ -307,6 +309,7 @@ struct Memory {
     loses: AtomicBool,
     /// How often an engine asked what it can do.
     capabilities: AtomicUsize,
+    copies: Arc<copies::Copies>,
 }
 
 enum Ends {
@@ -339,6 +342,7 @@ impl Memory {
     fn stores(self: &Arc<Memory>) -> Stores {
         Stores {
             keys: Arc::clone(self) as _,
+            copies: Arc::clone(&self.copies) as _,
         }
     }
 }
@@ -495,11 +499,14 @@ fn each_host_has_its_own_vault_methods() {
         ("shell", "quick_unlock.enroll"),
         ("chrome", "quick_unlock.disable"),
     ];
-    const PHONE: [&str; 4] = [
+    const PHONE: [&str; 7] = [
         "vault.refresh",
         "vault.recover",
         "vault.discard",
         "quick_unlock.delete",
+        "wallet_copy.list",
+        "wallet_copy.make",
+        "wallet_copy.delete",
     ];
     let offers = |hello: &Value, name: &str| {
         let all = hello["result"]["capabilities"].as_array().unwrap();
@@ -527,14 +534,17 @@ fn each_host_has_its_own_vault_methods() {
     }
     assert!(DESKTOP.iter().all(|(_, method)| offers(&hello, method)));
     // And a phone's form of a method both have.
-    for (id, method, params) in [(8, "vault.create", create()), (9, "vault.import", import())] {
+    for (id, method, params) in [
+        (20, "vault.create", create()),
+        (21, "vault.import", import()),
+    ] {
         let refused = process.call(id, method, params);
         assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
     }
 }
 
-/// Design 0019, "Making a wallet": the answer has the addresses and nothing
-/// else, the key is under the policy asked for and was read once, and the
+/// Design 0019, "Making a wallet": the answer has the addresses and never
+/// the words, the key is under the policy asked for and was read once, and the
 /// metadata names its vault. A wallet that is there is never written over.
 #[test]
 fn a_phone_makes_a_wallet_and_answers_its_addresses() {
@@ -544,17 +554,17 @@ fn a_phone_makes_a_wallet_and_answers_its_addresses() {
         (Policy::Unattended, "unattended", 0),
     ] {
         for (words, made) in [
-            (12, json!({ "words": 12, "policy": name })),
-            (24, json!({ "words": 24, "policy": name })),
+            (12, json!({ "words": 12, "policy": name, "copy": false })),
+            (24, json!({ "words": 24, "policy": name, "copy": false })),
             (
                 12,
-                json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": name }),
+                json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": name, "copy": false }),
             ),
             (
                 12,
                 json!({
                     "mnemonic_b64": b64(ABANDON_MNEMONIC), "passphrase_b64": b64("TREZOR"),
-                    "policy": name,
+                    "policy": name, "copy": false,
                 }),
             ),
         ] {
@@ -570,7 +580,8 @@ fn a_phone_makes_a_wallet_and_answers_its_addresses() {
             };
             let answer = shell.chrome(method, made.clone());
             let result = answer["result"].as_object().unwrap();
-            assert_eq!(result.keys().collect::<Vec<_>>(), ["addresses"], "{answer}");
+            assert_eq!(result.keys().collect::<Vec<_>>(), ["addresses", "copy"]);
+            assert_eq!(result["copy"], Value::Null, "{answer}");
             let wallet = &answer["result"]["addresses"]["user_wallet"];
             let is_abandon = given && made["passphrase_b64"].is_null();
             assert_eq!(wallet == WALLET, is_abandon, "{answer}");

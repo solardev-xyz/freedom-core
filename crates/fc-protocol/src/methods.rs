@@ -317,6 +317,11 @@ pub const METHODS: &[Method] = &[
     row("quick_unlock.disable", CHROME, false, VAULT).only(PROCESS),
     // Design 0019, "Deleting a wallet": the system asks the user.
     row("quick_unlock.delete", CHROME, true, VAULT).only(APP),
+    // Design 0019, "The backup copy": on the vault's worker, for a list has
+    // to come after a copy that is being made.
+    row("wallet_copy.list", CS, false, VAULT).only(APP),
+    row("wallet_copy.make", CS, true, VAULT).only(APP),
+    row("wallet_copy.delete", CS, true, VAULT).only(APP),
     // Design 0013, "RPC API keys" (PRF-5h): the keys reach only main; the
     // chrome sees presence, and sets or removes a key.
     row("secrets.rpc_api_keys", SHELL, false, VAULT),
@@ -674,6 +679,9 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("quick_unlock.status", READ),
         ("quick_unlock.disable", CHANGE),
         ("quick_unlock.delete", CHANGE),
+        ("wallet_copy.list", READ),
+        ("wallet_copy.make", CHANGE),
+        ("wallet_copy.delete", CHANGE),
         // Reads keep the store in order as they go (a legacy key moved
         // to the secrets store, the first list's default, a prepared
         // transaction cached): maintenance, not the effect asked for, so
@@ -1620,7 +1628,10 @@ mod tests {
                 "vault.refresh",
                 "vault.recover",
                 "vault.discard",
-                "quick_unlock.delete"
+                "quick_unlock.delete",
+                "wallet_copy.list",
+                "wallet_copy.make",
+                "wallet_copy.delete",
             ]
         );
         assert!(matches!(

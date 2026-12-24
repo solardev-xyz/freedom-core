@@ -78,7 +78,7 @@ pub trait App: Send + Sync + 'static {
     fn log(&self, line: &str);                 // one JSON log line
     fn ended(&self, end: End);                 // the last call
 }
-pub struct Stores { pub keys: Arc<Keys> }      // 0019's; Stores::keychain() on iOS
+pub struct Stores { pub keys: Arc<Keys>, pub copies: Arc<Copies> } // 0019's; Stores::keychain() on iOS
 Engine::open(Profile, Stores, Arc<dyn App>) -> Result<Engine, OpenError>
 Engine::send(&self, kind: u8, payload: &[u8]) -> Result<(), SendError>
 Engine::stop(&self)

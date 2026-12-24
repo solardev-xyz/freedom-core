@@ -43,6 +43,7 @@ mod bee;
 mod chain;
 mod clock;
 mod confine;
+mod copies;
 mod delete_journal;
 mod dweb;
 mod eip1193;
