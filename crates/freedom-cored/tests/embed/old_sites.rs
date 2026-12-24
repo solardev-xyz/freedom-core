@@ -337,29 +337,36 @@ fn no_claim_is_lost_on_the_way() {
 }
 
 /// The file with a site's claims, or with those of a site that isn't connected
-/// any more, doesn't read one day: it is moved aside, and the user hears from
-/// then on that another site may use a batch.
+/// any more, doesn't read one day: it is moved aside, and the app is told to
+/// keep what the old one had.
 #[test]
 fn claims_that_no_longer_read_are_not_forgotten() {
     let _alone = alone();
     for file in ["swarm-permissions.json", "swarm-storage-claims.json"] {
         let (root, ..) = dirs();
         let keys = Arc::new(Memory::default());
-        let starts = || {
-            let mut shell = over(root.path(), &keys, false);
+        let mut shell = over(root.path(), &keys, true);
+        shell.hello();
+        let claim = json!({ "batch": BATCH, "origin": "a.eth", "relay": null, "added_at_ms": 1 });
+        shell.chrome("old_app.take", takes("swarm", &[json!({ "claim": claim })]));
+        finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+        assert_eq!(shell.close(), End::Closed);
+        let left = || {
+            let mut shell = over(root.path(), &keys, true);
             assert_eq!(state(&shell.hello()), "done");
+            let status = shell.chrome("old_app.status", json!({}));
             assert_eq!(shell.close(), End::Closed);
-            claims_lost(root.path())
+            let swarm = &status["result"]["taken"]["swarm"];
+            assert_eq!(swarm["taken"], 1, "{status}");
+            swarm["left"].clone()
         };
-        // Nothing there yet, and what reads.
-        assert!(!starts(), "{file}");
+        assert_eq!(left(), json!([]), "{file}");
         let path = root.path().join("userData").join(file);
-        std::fs::write(&path, "{}").unwrap();
-        assert!(!starts(), "{file}");
         std::fs::write(&path, "{").unwrap();
-        assert!(starts(), "{file}");
-        assert!(!path.exists());
-        assert!(starts(), "{file}");
+        for _ in 0..2 {
+            assert_eq!(left(), json!([{ "row": null, "reason": "claims" }]));
+            assert!(!path.exists());
+        }
     }
 }
 
@@ -418,6 +425,40 @@ fn more_sites_than_fit_are_no_reason_to_be_stuck() {
     assert_eq!(shell.close(), End::Closed);
 }
 
+fn taken_in_parts(shell: &mut Shell, rows: &[Value], size: usize) -> Value {
+    let mut answer = Value::Null;
+    for (at, part) in rows.chunks(size).enumerate() {
+        let mut params = takes("swarm", part);
+        params["from"] = json!(at * size);
+        params["last"] = json!((at + 1) * size >= rows.len());
+        answer = shell.chrome("old_app.take", params);
+    }
+    answer
+}
+
+/// Nor are origins that are too long together.
+#[test]
+fn long_origins_are_no_reason_to_be_stuck() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = over(root.path(), &keys, true);
+    shell.hello();
+    // A KiB each, of which the file may have a thousand.
+    let row = |at: u64| json!({ "site": site(&format!("{at:01020}.eth"), at) });
+    let rows: Vec<Value> = (1..=4_096).map(row).collect();
+    let answer = taken_in_parts(&mut shell, &rows, 256);
+    assert_eq!(answer["result"]["taken"], 1_024, "{answer}");
+    let left = answer["result"]["left"].as_array().unwrap();
+    let expected = |at: usize| json!({ "row": at, "reason": "limit" });
+    assert_eq!(*left, (0..3_072).map(expected).collect::<Vec<_>>());
+    finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    assert_eq!(shell.close(), End::Closed);
+}
+
 /// Nor are more claims than fit, of sites that are connected or aren't: the
 /// sites come over, and the answer says that the claims didn't.
 #[test]
@@ -439,13 +480,7 @@ fn more_claims_than_fit_are_no_reason_to_be_stuck() {
         let keys = Arc::new(Memory::default());
         let mut shell = over(root.path(), &keys, true);
         shell.hello();
-        let mut answer = Value::Null;
-        for (at, part) in rows.chunks(1_000).enumerate() {
-            let mut params = takes("swarm", part);
-            params["from"] = json!(at * 1_000);
-            params["last"] = json!((at + 1) * 1_000 >= rows.len());
-            answer = shell.chrome("old_app.take", params);
-        }
+        let answer = taken_in_parts(&mut shell, &rows, 1_000);
         let left = json!([{ "row": null, "reason": "claims" }]);
         assert_eq!(
             answer["result"],

@@ -1705,15 +1705,7 @@ impl Vault {
         self.phone.configure(root.clone());
         self.approvals.configure_grants(root, moved, wall_ms);
         if self.host == Host::App {
-            // The file is moved aside, so the next start wouldn't know.
-            let unread = self.approvals.swarm_claims_unread();
-            if unread && let Err(error) = old_app::lose_claims(&self.dir) {
-                crate::log::error(
-                    "cannot write down that storage claims are lost",
-                    serde_json::json!({ "error": format!("{error:?}") }),
-                );
-            }
-            if unread || old_app::claims_lost(&self.dir) {
+            if self.approvals.swarm_claims_unread() || old_app::claims_lost(&self.old_place) {
                 self.approvals.lose_swarm_claims();
             }
             self.at_the_start();
@@ -4265,15 +4257,19 @@ impl Vault {
                     }),
                 )
             }
-            Kind::OldAppStatus => (
-                RunningKind::Answer,
-                Box::new(move |dir, control| {
-                    JobOutput::Answer(match control.abandoned() {
-                        true => Err(OpError::Abandoned),
-                        false => old_app::status(dir),
-                    })
-                }),
-            ),
+            Kind::OldAppStatus => {
+                let place = self.old_place.clone();
+                let claims_unread = self.approvals.swarm_claims_unread();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(match control.abandoned() {
+                            true => Err(OpError::Abandoned),
+                            false => old_app::status(&place, claims_unread),
+                        })
+                    }),
+                )
+            }
             Kind::OldAppTake(store) => {
                 let stores = self.stores();
                 let place = self.old_place.clone();
@@ -7736,6 +7732,43 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    /// What a phone's core can't read of the storage claims for a while isn't
+    /// lost. What it sets aside is, also for the starts after that.
+    #[test]
+    fn claims_are_lost_with_the_file_that_is_set_aside() {
+        use fc_approval::stores::StoreKind;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let warns = || {
+            let locks = root.join("locks");
+            let mut vault = Vault::new(Host::App, root.to_owned(), locks, 1);
+            vault.old_app_starts(root, false);
+            vault.configure_grants(root.to_owned(), vec![StoreKind::Swarm]);
+            let (grants, _) = vault.swarm_grants();
+            let store = grants.lock().unwrap();
+            store.may_be_claimed(&"ab".repeat(32))
+        };
+        assert!(!warns());
+        // No file a core reads, and it stays where it is.
+        let claims = root.join("swarm-storage-claims.json");
+        std::fs::create_dir(&claims).unwrap();
+        assert!(warns());
+        std::fs::remove_dir(&claims).unwrap();
+        assert!(!warns());
+        for file in [&claims, &root.join("swarm-permissions.json")] {
+            std::fs::write(file, "{").unwrap();
+            assert!(warns() && !file.exists() && warns());
+            for entry in std::fs::read_dir(root).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_str().unwrap();
+                if name.contains(".corrupt-") || name.contains(".unreadable") {
+                    std::fs::remove_file(&path).unwrap();
+                }
+            }
+            assert!(!warns());
+        }
     }
 
     /// The Bee wallet's storage sign-in (design 0002's amendment): signed

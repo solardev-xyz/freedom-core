@@ -225,6 +225,10 @@ enum What {
     Radicle(RadicleStore),
 }
 
+/// The most the origins of a store may have together: with what else it says of
+/// 4,096 sites, that fits into its file.
+const MAX_ORIGIN_BYTES: usize = 1024 * 1024;
+
 impl Built {
     fn new(what: What, taken: usize, mut left: Vec<Left>) -> Built {
         left.sort_by_key(|left| left.row);
@@ -257,14 +261,19 @@ impl Built {
         let mut sites = Sorted::<SwarmSite>::new(sites)?;
         // Nobody can go on without this store, so its size can't be a reason
         // to refuse it.
-        if sites.rows.len() > MAX_KEYS {
-            let last_used = |site: &SwarmSite| std::cmp::Reverse(site.last_used_at_ms.0);
-            sites.rows.sort_by_key(|(_, site)| last_used(site));
-            for (at, _) in sites.rows.split_off(MAX_KEYS) {
-                sites.leave(at, LIMIT);
-            }
-            sites.rows.sort_by_key(|(at, _)| *at);
+        let last_used = |site: &SwarmSite| std::cmp::Reverse(site.last_used_at_ms.0);
+        sites.rows.sort_by_key(|(_, site)| last_used(site));
+        let mut room = MAX_ORIGIN_BYTES;
+        let fitting = sites.rows.iter().take(MAX_KEYS).take_while(|(_, site)| {
+            let fits = room.checked_sub(site.origin.len());
+            room = fits.unwrap_or(0);
+            fits.is_some()
+        });
+        let fitting = fitting.count();
+        for (at, _) in sites.rows.split_off(fitting) {
+            sites.leave(at, LIMIT);
         }
+        sites.rows.sort_by_key(|(at, _)| *at);
         let Sorted { rows: sites, left } = sites;
         let mut store = SwarmStore::new();
         for (_, site) in &sites {
@@ -392,6 +401,25 @@ pub fn files() -> [&'static str; 5] {
         manifests::FILE_NAME,
         RADICLE.file_name(),
     ]
+}
+
+/// Whether a file that claims may have been in was set aside, by any start
+/// ([`crate::grants::Grants::configure`]). A copy that nobody can list may be
+/// there.
+pub(super) fn lost_claims(root: &Path) -> bool {
+    let aside = [
+        format!("{}.unreadable", SWARM.file_name()),
+        format!("{STORAGE_CLAIMS_FILE}.corrupt-"),
+    ];
+    let is_aside = |entry: std::fs::DirEntry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        aside.iter().any(|aside| name.starts_with(aside.as_str()))
+    };
+    match std::fs::read_dir(root) {
+        Ok(mut entries) => entries.any(|entry| entry.map_or(true, is_aside)),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
 }
 
 /// As the store has them: 64 lowercase hex characters.
