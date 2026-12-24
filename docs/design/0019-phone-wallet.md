@@ -133,7 +133,7 @@ For `vault.create` and `vault.import`:
 **`vault.refresh {}`** is a job of the vault, so it comes after whatever still runs. It finishes or sets aside a journal, as every vault job does, flushes the directory, reads the vault's file again, and answers what `vault.status` says from then on. While a journal can't be finished, or the directory not flushed, it is `storage`, and nothing is known. The flush is for a removal without a journal, of which nothing else would be left to try again.
 
 - **No vault:** after a create or an import, none was made. The app reads the list of copies, for one may have been left, and the user begins again. After a delete or a discard, it is done, and only then does the app say so and ask about the copy.
-- **A vault with the fingerprint that was there before:** what was asked for didn't happen.
+- **A vault with the fingerprint that was there before:** it wasn't replaced or removed. A recovery may still have taken its old entry off and left a copy, so the app reads the list of copies here too, and can ask for the recovery again: it doesn't need that entry.
 - **Another vault:** the app unlocks it. The addresses that gives must be those the app expects, where it expects some. Then it reads the list of copies. A key that is missing says nothing about the request: the phone may have been set up from a backup since.
 - **Neither:** after `storage`, or an unlock that was cancelled, the app tries again. Before one worked, it shows no address and removes nothing old.
 
