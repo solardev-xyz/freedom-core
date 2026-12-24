@@ -20,6 +20,7 @@ const { buildSecrets } = require('./secrets');
 const { buildKeystore } = require('./keystore');
 const { buildLayout } = require('./layout');
 const { buildWalletCopy } = require('./wallet-copy');
+const { buildSends } = require('./sends');
 const { buildRadicleReads } = require('./radicle-reads');
 const { buildRadicleBlob } = require('./radicle-blob');
 const { buildRadicleNetwork } = require('./radicle-network');
@@ -104,6 +105,12 @@ const SWARM_REFERENCE_COMMIT = 'dea09d2f58c18c5ffe5baef464fdf70af1ef40ef';
 // other). It moves with the swarm reference until the Ledger vectors need
 // another commit.
 const LEDGER_REFERENCE_COMMIT = SWARM_REFERENCE_COMMIT;
+// The sends' reference (design 0022, SND-1): the swarm reference's checkout,
+// whose src/main/wallet/ and held-payments.js decide what sends.json records
+// as the design's reference does (82214bd1; between the two they gained what
+// a Safe's payments and an answer past one frame need). It moves with the
+// swarm reference until the sends need another commit.
+const SENDS_REFERENCE_COMMIT = SWARM_REFERENCE_COMMIT;
 const OUTPUT = path.resolve(__dirname, '..');
 const INDICES = [0, 1, 2, 1000, 2147483647];
 const MNEMONICS = [
@@ -844,6 +851,13 @@ async function main() {
       nodeVersion: process.version,
       generator: 'vectors/generator/generate.js',
     }, safePhoneReference)],
+    // Design 0022's sends (SND-1): the rules of the sends reference's own
+    // src/main/wallet/ modules, its page sends and its list of held payments.
+    ['sends.json', () => buildSends(swarmReference.checkout, {
+      freedomBrowserCommit: checkedCommit(swarmReference.checkout, SENDS_REFERENCE_COMMIT, 'sends reference'),
+      nodeVersion: process.version,
+      generator: 'vectors/generator/generate.js',
+    })],
     // Design 0014's Colibri adapter (COL-1): the colibri reference's worker
     // service and checkpoint check over the real c4w.wasm, every call into
     // it recorded, in worlds scripted from vectors/fixtures/colibri/.

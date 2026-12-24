@@ -42,6 +42,7 @@ FILES.push('secrets.json', 'generator/secrets.js');
 FILES.push('keystore.json', 'generator/keystore.js', 'generator/hpke.js');
 FILES.push('layout.json', 'generator/layout.js');
 FILES.push('wallet-copy.json', 'generator/wallet-copy.js');
+FILES.push('sends.json', 'generator/sends.js');
 FILES.push('generator/approval-rules.js', 'generator/approval-decisions.js');
 FILES.push('eip1193.json', 'generator/eip1193.js');
 FILES.push('stores.json', 'generator/stores.js', 'generator/stores-intents.js', 'generator/stores-safe-pending.js', 'generator/stores-rpc-keys.js');
@@ -795,6 +796,13 @@ test('check rejects a changed backup copy outcome', () => {
     contents.read.find((row) => row.outcome.unreadable === 'mismatch').outcome.unreadable = 'form';
   });
   assert.match(stderr, /Byte mismatch: wallet-copy.json/);
+});
+
+test('check rejects a changed replacement fee', () => {
+  const stderr = corruptedCheck('sends.json', (contents) => {
+    contents.fees.offers[0].offer.maxFeePerGas = '109';
+  });
+  assert.match(stderr, /Byte mismatch: sends.json/);
 });
 
 // RFC 9180's own test vectors, as data: hpke.js's composition of
