@@ -120,6 +120,8 @@ pub enum Host {
         keys: Arc<crate::keystore::Keys>,
         /// The wallets' backup copies, which no process has.
         copies: Arc<crate::copies::Copies>,
+        /// What the app before this core left (design 0021).
+        old_app: Arc<crate::old_wallet::OldApp>,
         /// Where the app finds what its nodes start with, once the hello is
         /// answered (design 0020).
         nodes: Arc<crate::app_nodes::Slot>,
@@ -282,6 +284,8 @@ const CAPABILITIES: &[&str] = &[
     "wallet_copy.list",
     "wallet_copy.make",
     "wallet_copy.delete",
+    "old_wallet.list",
+    "old_wallet.delete",
     // Design 0013: RPC API keys in the core's secrets file (PRF-5h).
     "secrets.rpc_api_keys",
     "secrets.rpc_api_key_status",
@@ -556,13 +560,14 @@ pub fn run(options: &Options, host: Host) -> Exit {
             output,
             keys,
             copies,
+            old_app,
             nodes,
         } => (
             Pipe::Given(input),
             Pipe::Given(output),
             None,
             serde_json::Value::Null,
-            Some((keys, copies, nodes)),
+            Some((keys, (copies, old_app), nodes)),
         ),
     };
 
@@ -727,7 +732,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
                 fc_vault::state::DEFAULT_AUTO_LOCK_MS,
             );
             vault.set_secrets(Arc::clone(&secrets));
-            vault.set_copies(copies);
+            vault.set_app_stores(copies);
             vault.set_node_roots(options.node_roots.clone());
             vault.set_radicle_gates(prepared.gates.clone());
             vault

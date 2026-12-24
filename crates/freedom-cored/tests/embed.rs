@@ -9,6 +9,8 @@ mod common;
 mod copies;
 #[path = "embed/nodes.rs"]
 mod nodes;
+#[path = "embed/old_wallet.rs"]
+mod old_wallet;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -326,6 +328,7 @@ struct Memory {
     /// Where the items are kept over the end of the process.
     file: Option<std::path::PathBuf>,
     copies: Arc<copies::Copies>,
+    old_app: Arc<old_wallet::OldApp>,
 }
 
 /// The policies of a wallet's key and of the one its nodes' keys are under.
@@ -407,6 +410,7 @@ impl Memory {
         Stores {
             keys: Arc::clone(self) as _,
             copies: Arc::clone(&self.copies) as _,
+            old_app: Arc::clone(&self.old_app) as _,
         }
     }
 }

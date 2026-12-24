@@ -70,6 +70,7 @@ use crate::clock::Clock;
 use crate::copies::{self, Copies};
 use crate::journal;
 use crate::nodes::{self, NodeSpec};
+use crate::old_wallet::{self, OldApp};
 use crate::rng::OsRng;
 use crate::secrets::{self, Secrets};
 use crate::worker::Job;
@@ -590,6 +591,11 @@ enum Kind {
         at: CopyAt,
         address: String,
     },
+    /// The `old_wallet.*` methods (design 0021, "The old wallet").
+    OldWalletList,
+    OldWalletDelete {
+        at: old_wallet::At,
+    },
     /// `nodes.identities` (design 0020).
     NodeIdentities,
 }
@@ -600,6 +606,8 @@ enum Phrase {
     Given(Mnemonic, bool),
     /// Out of the copy named, which is its backup then.
     Copied(CopyAt),
+    /// Out of what the app before this core left (design 0021).
+    Old(old_wallet::At, bool),
 }
 
 /// What an RPC-key job does.
@@ -661,6 +669,8 @@ impl Kind {
             | Kind::CopyList { .. }
             | Kind::CopyMake
             | Kind::CopyDelete { .. }
+            | Kind::OldWalletList
+            | Kind::OldWalletDelete { .. }
             | Kind::NodeIdentities => false,
         }
     }
@@ -720,6 +730,8 @@ impl Kind {
             | Kind::CopyList { .. }
             | Kind::CopyMake
             | Kind::CopyDelete { .. }
+            | Kind::OldWalletList
+            | Kind::OldWalletDelete { .. }
             | Kind::NodeIdentities => false,
         }
     }
@@ -941,8 +953,9 @@ pub struct Vault {
     /// The secrets file and the key store, for quick unlock (design 0013):
     /// `None` until serve sets it.
     secrets: Option<Arc<Secrets>>,
-    /// An app's store of backup copies (design 0019).
-    copies: Option<Arc<Copies>>,
+    /// An app's backup copies (design 0019), and what the app before this
+    /// core left (design 0021).
+    app_stores: Option<(Arc<Copies>, Arc<OldApp>)>,
     /// An app's nodes, from the hello on (design 0020).
     app_nodes: Option<Arc<AppNodes>>,
     /// The RPC API keys, once `core.hello` names `rpc_api_keys` in
@@ -1109,22 +1122,26 @@ struct TakeParams<'a> {
     copy: Option<bool>,
     #[serde(default)]
     from_copy: Option<CopyName>,
+    #[serde(default)]
+    from_old: Option<OldName>,
     policy: String,
 }
 
 impl TakeParams<'_> {
-    /// A phrase, and whether it gets a copy, or the name of a copy.
+    /// A phrase, or the old app's, and whether it gets a copy, or the name
+    /// of a copy.
     fn phrase(&self) -> Result<Phrase, ErrorBody> {
         match (
             self.mnemonic_b64,
             self.passphrase_b64,
             self.copy,
-            &self.from_copy,
+            (&self.from_copy, &self.from_old),
         ) {
-            (Some(words), passphrase, Some(copy), None) => {
+            (Some(words), passphrase, Some(copy), (None, None)) => {
                 Ok(Phrase::Given(imported_seed(words, passphrase)?, copy))
             }
-            (None, None, None, Some(name)) => Ok(Phrase::Copied(name.at()?)),
+            (None, None, None, (Some(name), None)) => Ok(Phrase::Copied(name.at()?)),
+            (None, None, Some(copy), (None, Some(name))) => Ok(Phrase::Old(name.at()?, copy)),
             _ => Err(invalid_parameters()),
         }
     }
@@ -1143,6 +1160,23 @@ impl CopyName {
         fc_keystore::ItemId::parse(&self.id)
             .zip(fc_keystore::Place::parse(&self.place))
             .ok_or_else(invalid_parameters)
+    }
+}
+
+/// The old app's wallet, as a request names it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OldName {
+    place: String,
+    address: String,
+}
+
+impl OldName {
+    fn at(&self) -> Result<old_wallet::At, ErrorBody> {
+        Ok(old_wallet::At {
+            place: fc_keystore::Place::parse(&self.place).ok_or_else(invalid_parameters)?,
+            address: self.address.clone(),
+        })
     }
 }
 
@@ -1461,7 +1495,7 @@ impl Vault {
                 fc_protocol::methods::vault_ms(host),
             )),
             secrets: None,
-            copies: None,
+            app_stores: None,
             app_nodes: None,
             rpc_keys: None,
             safe_pending: Arc::new(crate::safe_pending::SafePending::new()),
@@ -1482,9 +1516,9 @@ impl Vault {
         self.secrets = Some(secrets);
     }
 
-    /// An app's backup copies.
-    pub fn set_copies(&mut self, copies: Option<Arc<Copies>>) {
-        self.copies = copies;
+    /// An app's backup copies, and what the app before this core left.
+    pub fn set_app_stores(&mut self, stores: Option<(Arc<Copies>, Arc<OldApp>)>) {
+        self.app_stores = stores;
     }
 
     /// An app's nodes, with the folder of its Swarm node, from the hello on
@@ -2517,6 +2551,8 @@ impl Vault {
                 | "wallet_copy.list"
                 | "wallet_copy.make"
                 | "wallet_copy.delete"
+                | "old_wallet.list"
+                | "old_wallet.delete"
                 | "nodes.write_identity"
                 | "nodes.op_status"
                 | "nodes.seal_radicle_key"
@@ -3344,6 +3380,10 @@ impl Vault {
                 }
             }
             "wallet_copy.make" => Kind::CopyMake,
+            "old_wallet.list" => Kind::OldWalletList,
+            "old_wallet.delete" => Kind::OldWalletDelete {
+                at: params::<OldName>(raw)?.at()?,
+            },
             "nodes.identities" => Kind::NodeIdentities,
             "wallet_copy.delete" => {
                 let CopyDeleteParams { id, place, address } = params(raw)?;
@@ -3566,17 +3606,20 @@ impl Vault {
     }
 
     /// The policy a phone's app names for a new key, where the core can keep
-    /// one and writes the metadata. A copy from iCloud Keychain, which only
-    /// a phone with a passcode has, opens no wallet that nothing guards.
+    /// one and writes the metadata. What comes from iCloud Keychain, which
+    /// only a phone with a passcode has, opens no wallet that nothing guards.
     fn policy_asked(
         &self,
         policy: &str,
         phrase: &Phrase,
     ) -> Result<fc_keystore::Policy, ErrorBody> {
         let policy = fc_keystore::Policy::parse(policy).ok_or_else(invalid_parameters)?;
-        if matches!(phrase, Phrase::Copied((_, fc_keystore::Place::ICloud)))
-            && policy != fc_keystore::Policy::UserPresence
-        {
+        let from = match phrase {
+            Phrase::New(..) | Phrase::Given(..) => None,
+            Phrase::Copied((_, place)) => Some(*place),
+            Phrase::Old(at, _) => Some(at.place),
+        };
+        if from == Some(fc_keystore::Place::ICloud) && policy != fc_keystore::Policy::UserPresence {
             return Err(invalid_parameters());
         }
         self.quick_offered()?;
@@ -3620,10 +3663,13 @@ impl Vault {
 
     /// What an app's jobs keep keys and copies in.
     fn stores(&self) -> Result<Stores, OpError> {
-        self.secrets
-            .clone()
-            .zip(self.copies.clone())
-            .ok_or(OpError::Internal)
+        let secrets = self.secrets.clone().ok_or(OpError::Internal)?;
+        let (copies, old_app) = self.app_stores.clone().ok_or(OpError::Internal)?;
+        Ok(Stores {
+            secrets,
+            copies,
+            old_app,
+        })
     }
 
     /// Admission check from the snapshot; the job checks again at run time.
@@ -3977,9 +4023,9 @@ impl Vault {
                 (
                     RunningKind::Answer,
                     Box::new(move |dir, control| {
-                        JobOutput::Answer(stores.and_then(|(_, copies)| {
+                        JobOutput::Answer(stores.and_then(|stores| {
                             let abandoned = || control.abandoned();
-                            copies::list(&*copies, after, &whose(dir), &abandoned)
+                            copies::list(&*stores.copies, after, &whose(dir), &abandoned)
                         }))
                     }),
                 )
@@ -3989,8 +4035,33 @@ impl Vault {
                 (
                     RunningKind::Answer,
                     Box::new(move |_dir, control| {
-                        JobOutput::Answer(stores.and_then(|(_, copies)| {
-                            copies::delete(&*copies, at, &address, &|| committing(control))
+                        JobOutput::Answer(stores.and_then(|stores| {
+                            let may = || committing(control);
+                            copies::delete(&*stores.copies, at, &address, &may)
+                        }))
+                    }),
+                )
+            }
+            Kind::OldWalletList => {
+                let stores = self.stores();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(match control.abandoned() {
+                            true => Err(OpError::Abandoned),
+                            false => stores.map(|stores| old_wallet::list(&*stores.old_app)),
+                        })
+                    }),
+                )
+            }
+            Kind::OldWalletDelete { at } => {
+                let stores = self.stores();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(stores.and_then(|stores| {
+                            let may = || committing(control);
+                            old_wallet::delete(&*stores.old_app, &at, &may)
                         }))
                     }),
                 )
@@ -6284,8 +6355,12 @@ fn made_password() -> Result<SecretBytes, OpError> {
     Ok(SecretBytes::from_bytes(password))
 }
 
-/// The key store and the copies of an app.
-type Stores = (Arc<Secrets>, Arc<Copies>);
+/// The key store and the copies of an app, and what the one before it left.
+struct Stores {
+    secrets: Arc<Secrets>,
+    copies: Arc<Copies>,
+    old_app: Arc<OldApp>,
+}
 
 /// The backup copy of a wallet that is being made (design 0019).
 enum Backup {
@@ -6300,17 +6375,19 @@ struct Making<'a> {
     dir: &'a Path,
     secrets: &'a Secrets,
     copies: &'a Copies,
+    old_app: &'a OldApp,
     /// When it began, which is what a copy says it was made at.
     now_ms: u64,
     control: &'a JobControl,
 }
 
 impl<'a> Making<'a> {
-    fn new(dir: &'a Path, (secrets, copies): &'a Stores, control: &'a JobControl) -> Making<'a> {
+    fn new(dir: &'a Path, stores: &'a Stores, control: &'a JobControl) -> Making<'a> {
         Making {
             dir,
-            secrets,
-            copies: &**copies,
+            secrets: &stores.secrets,
+            copies: &*stores.copies,
+            old_app: &*stores.old_app,
             now_ms: copies::now_ms(),
             control,
         }
@@ -6345,6 +6422,10 @@ impl<'a> Making<'a> {
                 let (mnemonic, shown) = copies::take(self.copies, at).map_err(OpError::Copy)?;
                 (mnemonic, Backup::There(shown))
             }
+            Phrase::Old(at, copy) => {
+                let mnemonic = old_wallet::take(self.old_app, &at).map_err(OpError::Copy)?;
+                (mnemonic, backup(copy))
+            }
         };
         let addresses = addresses_of(&mnemonic)?;
         if matches!(backup, Backup::Wanted(_)) {
@@ -6368,7 +6449,7 @@ impl<'a> Making<'a> {
         }
         let op = match phrase {
             Phrase::New(..) => Op::Create,
-            Phrase::Given(..) | Phrase::Copied(_) => Op::Import,
+            Phrase::Given(..) | Phrase::Copied(_) | Phrase::Old(..) => Op::Import,
         };
         let (mnemonic, addresses, backup) = self.phrase(phrase, policy)?;
         let meta = |vault: &str| new_meta(false, &addresses, Some(vault));

@@ -117,7 +117,7 @@ impl Error {
 }
 
 /// A key-store error's reason, in one word.
-fn why(error: &KeyStoreError) -> &'static str {
+pub(crate) fn why(error: &KeyStoreError) -> &'static str {
     match error {
         KeyStoreError::Unavailable(why) => why.reason(),
         KeyStoreError::Backend(why) => why.reason(),
