@@ -107,7 +107,7 @@ In an app the vault has these methods. A method that isn't here is unknown there
 - **`fingerprint`** is `vault.status`'s, of the vault the user was asked about. If it is another by then, the answer is `vault_changed` and nothing happens. So a request that waited, or came twice, never removes a newer wallet.
 - **`policy`** is `"user_presence"` or `"unattended"`, and is required. The Keychain can do both. Whether the phone *has* a passcode only Apple's `LocalAuthentication` says, so Swift asks it. `unattended` is for a phone that surely has none (`passcodeNotSet`, no other failure), and the app says what that means before it makes the wallet. Once such a phone has a passcode, [the app asks by itself](#who-asks-for-face-id), which is more than today.
 - **`vault-meta.json`** is the core's, as with `vault_meta` moved. `userKnowsPassword` is false. On a phone it also names its vault: `vaultFile` is the fingerprint of the vault's file, which the same journal writes. Nothing else on a phone writes that file, so the two always match, unless a journal was set aside between them.
-  - **A vault that opens, beside metadata of another or none,** gets its own: `quick_unlock.unlock` and the exports then write it anew, with the addresses the phrase gives, and rename the other aside. The names and accounts in it were another wallet's. Until that write has worked, the job is `storage`, and the vault stays locked, so that no account of the other is ever shown for this one. `accounts.*` answer `storage` with `other_vault` meanwhile, and write nothing. The vault, its key and its copies stay as they are.
+  - **A vault that opens, beside metadata that names another or none,** gets its own from `quick_unlock.unlock` and the exports. Where the addresses in it are the ones the phrase gives, it is this wallet's, from before its vault was written anew: it keeps its names and accounts, and names the vault from then on. Otherwise they were another wallet's: it is renamed aside, and written anew with the phrase's addresses. Until that write has worked, the job is `storage`, and the vault stays locked, so that no account of the other is ever shown for this one. `accounts.*` answer `storage` with `other_vault` meanwhile, and write nothing. The vault, its key and its copies stay as they are.
   - **Metadata that doesn't read** is renamed aside as on desktop, and is none.
   - **`core.hello` names `vault_meta`** in `store_moved`, or is refused: nobody else in an app writes that file.
 - **`durable: false`** can stand in the answer of every method that writes, as on desktop: it happened, but the flush after it failed, and a power cut could undo it. After that the app shows no address and removes nothing old until a `quick_unlock.unlock` has worked. Each vault job first settles what stands, and fails if it can't, so one that worked says that the wallet is on the disk. For a delete, that job is `vault.refresh`.
@@ -131,7 +131,7 @@ For `vault.create` and `vault.import`:
 
 `vault.status` can't say what became of a request whose answer was lost, for instance because the app was ended. It answers from what the engine read at its start, and that may have been in the middle of a write that couldn't be finished yet: then it says `storage`, also after the disk works again.
 
-**`vault.refresh {}`** is a job of the vault, so it comes after whatever still runs. It finishes or sets aside a journal, as every vault job does, flushes the directory, reads the vault's file again, and answers what `vault.status` says from then on. While a journal can't be finished, or the directory not flushed, it is `storage`, and nothing is known. The flush is for a removal without a journal, of which nothing else would be left to try again. Where there is no vault, the engine is locked: a create or an import unlocks what it made, also where that couldn't be finished and is set aside later.
+**`vault.refresh {}`** is a job of the vault, so it comes after whatever still runs. It finishes or sets aside a journal, as every vault job does, flushes the directory, reads the vault's file again, and answers what `vault.status` says from then on. While a journal can't be finished, or the directory not flushed, it is `storage`, and nothing is known. The flush is for a removal without a journal, of which nothing else would be left to try again. A create, an import and a recovery unlock what they made, also where that couldn't be finished and is set aside later. So where the vault isn't the one that was opened, or has no metadata of its own, the engine is locked. A credential of a vault that isn't there goes, as at a start.
 
 - **No vault:** after a create or an import, none was made. The app reads the list of copies, for one may have been left, and the user begins again. After a delete or a discard, it is done, and only then does the app say so and ask about the copy.
 - **A vault with the fingerprint that was there before:** it wasn't replaced or removed. A recovery may still have taken its old entry off and left a copy, so the app reads the list of copies here too, and can ask for the recovery again: it doesn't need that entry.
@@ -142,7 +142,7 @@ No request can have replaced another's wallet, so there is nothing else to find.
 
 ### Deleting a wallet
 
-`quick_unlock.delete` opens the credential, which asks the user, and it must open the vault. Then the vault, the credential and its key go in [0013's journaled delete](0013-profiles.md#the-vault-deletes-journal), and `vault-meta.json` after it: on desktop it stays until the next wallet, but it names the addresses of one the user wanted gone. It goes only once the vault has: a delete that couldn't be finished yet may still be set aside, and the wallet then needs it. If a crash leaves it, it names a vault that isn't there: the next `vault.refresh` removes it, and the next wallet replaces it. **It removes the wallet from this phone and nothing else.** A copy stays. The app looks for one in the list, and asks about it in a question of its own, since the other answer deletes it on all of the user's devices.
+`quick_unlock.delete` opens the credential, which asks the user, and it must open the vault. Then the vault, the credential and its key go in [0013's journaled delete](0013-profiles.md#the-vault-deletes-journal), and `vault-meta.json` after it: on desktop it stays until the next wallet, but it names the addresses of one the user wanted gone. It goes only once the vault has: a delete that couldn't be finished yet may still be set aside, and the wallet then needs it. With it goes what was renamed aside, and all of it whether it reads or not. If a crash leaves some, the next `vault.refresh` that finds no vault removes it. **It removes the wallet from this phone and nothing else.** A copy stays. The app looks for one in the list, and asks about it in a question of its own, since the other answer deletes it on all of the user's devices.
 
 ## A vault whose key is gone
 
@@ -150,9 +150,11 @@ A phone set up from a backup gets the app's files, but no Keychain item of the o
 
 **A key is gone only if** all of this holds. Otherwise the answer is `key_present`, or the key store's error, and nothing changes:
 
-1. **It is `NotFound` twice:** in the unlock the user tried, after which the app offers these methods, and again in the method's own job. No credential at all counts as well.
-2. **The Keychain works.** The job adds an item of its own, reads it and removes it.
+1. **It is `NotFound` in the unlock the user tried,** after which the app offers these methods, **and twice in the method's own job,** before and after the next check. No credential at all counts as well.
+2. **The Keychain works.** The job adds an item of its own, reads it and removes it. If that fails, the answer is `key_store_unavailable`, with `unreliable` where the item wasn't found again.
 3. **There is a passcode,** where the key was made under `user_presence`. Swift asks, and offers neither method before there is one.
+
+A recovery looks once more, where the new vault would go under the same key: one that opens after all is `key_present`, and nothing was written.
 
 It can't be proved, though: [an app signed otherwise](#the-backend) sees the same. So for a wallet whose key is there after all, `vault.recover` loses nothing, since it takes the wallet's own phrase, and `vault.discard` is for a user who was told that this phone's wallet can then only come back from its phrase or a copy.
 
@@ -277,11 +279,11 @@ New ones: `vault_changed`, `key_present`, `other_wallet`, `no_record`, `copy_fai
 ## Tests
 
 - **Stores in memory, two phones on one:** a model of iCloud Keychain that delays, reorders and drops. Every step of every method fails, and is crashed after, with a new engine started each time. Always: a wallet that was made opens; one that wasn't left no vault; and no item was removed that `wallet_copy.delete` didn't name.
-- **`vault.recover` and `vault.discard`** against every answer of the key store but `NotFound`, against one `NotFound`, and against a Keychain that keeps nothing: nothing changes.
+- **`vault.recover` and `vault.discard`** against every answer of the key store but `NotFound`, against one `NotFound`, for a recovery against two, and against a Keychain that keeps nothing: nothing changes.
 - **An id that is taken:** the item there stays as it was.
 - **A cancel at each step,** also while iOS asks.
 - **A lost answer:** each flush of the journal, the vault, the metadata and the unlink fails, through a restart, and works again later. `vault.refresh` then says what there is, after a create, an import, a recovery and a delete, and `vault.status` says the same.
-- **Metadata of another vault:** a journal set aside with the vault installed, and one with the metadata installed. An unlock writes the vault's own. Without the key, `vault.recover` refuses the phrase of either wallet, before it writes anything.
+- **Metadata of another vault:** a journal set aside with the vault installed, and one with the metadata installed. An unlock writes the vault's own, or keeps this wallet's. Without the key, `vault.recover` refuses the phrase of either wallet, before it writes anything.
 - **The two hosts:** each refuses the other's methods and members.
 - **Vectors** for the copy's text (`vectors/wallet-copy.json`), by a generator of their own, since desktop has no such thing: a passphrase, an address and an id that don't match, an unknown version, a text at the bound and past it.
 - **The answers and the log hold no word** of the phrase, but for `quick_unlock.export_mnemonic`.

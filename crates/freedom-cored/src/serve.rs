@@ -255,6 +255,8 @@ const CAPABILITIES: &[&str] = &[
     "vault.lock",
     "vault.touch",
     "vault.refresh",
+    "vault.recover",
+    "vault.discard",
     "vault.unlock",
     "vault.verify_password",
     "vault.change_password",

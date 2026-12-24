@@ -334,11 +334,15 @@ pub(crate) fn storage(kind: &str) -> ErrorBody {
 }
 
 /// What an unlock on a phone leaves beside its vault (design 0019, "A
-/// phone's vault methods"): metadata that names it. Where there is none, or
-/// another vault's, or some that doesn't read, the vault gets its own, with
-/// the `addresses` its phrase gave, and what was there is renamed aside: the
-/// names and accounts in it were another wallet's. Run by a job, and no
+/// phone's vault methods"): metadata that names it. Run by a job, and no
 /// `accounts.*` runs beside one.
+///
+/// - **With this wallet's `addresses`,** which its phrase gave, it names the
+///   vault from now on: the vault was written anew, and the metadata beside
+///   it got lost.
+/// - **Otherwise,** or where there is none, or none that reads, the vault
+///   gets its own, and what was there is renamed aside: the names and
+///   accounts in it were another wallet's.
 ///
 /// A flush that failed is only logged: what a power cut undoes then is
 /// written again by the next unlock.
@@ -348,49 +352,79 @@ pub(crate) fn own_meta(
     addresses: &crate::vault::Addresses,
 ) -> std::io::Result<()> {
     let path = dir.join(vault_meta::FILE_NAME);
-    match read_file(&path, vault_meta::MAX_FILE_BYTES) {
-        Read::Bytes(bytes)
-            if VaultMeta::load(&bytes).is_ok_and(|meta| meta.is_of_vault(fingerprint)) =>
-        {
-            return Ok(());
-        }
-        Read::Missing => {}
-        // It may be this vault's: left as it is.
+    let recorded = match read_file(&path, vault_meta::MAX_FILE_BYTES) {
+        Read::Bytes(bytes) => VaultMeta::load(&bytes).ok(),
+        Read::Missing | Read::Unreadable => None,
         Read::Failed(kind) => return Err(kind.into()),
-        Read::Bytes(_) | Read::Unreadable => {
-            let _ = set_aside(dir, vault_meta::FILE_NAME)?;
+    };
+    let text = match recorded {
+        Some(meta) if meta.is_of_vault(fingerprint) => return Ok(()),
+        Some(mut meta) if meta.is_of_wallet(&addresses.user_wallet, &addresses.bee_wallet) => {
+            crate::log::warn(
+                "the vault opened beside metadata of this wallet's from another file of it",
+                json!({}),
+            );
+            meta.set_vault_file(fingerprint);
+            meta.text()
+        }
+        _ => {
+            match set_aside(dir, vault_meta::FILE_NAME) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            crate::log::warn(
+                "the vault opened beside metadata that isn't its own: written anew",
+                json!({}),
+            );
+            crate::vault::new_meta(false, addresses, Some(fingerprint)).ok()
         }
     }
-    crate::log::warn(
-        "the vault opened beside metadata that isn't its own: written anew",
-        json!({}),
-    );
-    let text = crate::vault::new_meta(false, addresses, Some(fingerprint))
-        .map_err(|_| std::io::Error::other("the metadata's text"))?;
+    .ok_or_else(|| std::io::Error::other("the metadata's text"))?;
     if write_file(&path, text.as_bytes(), &GrantWrite(STORE))? == Done::NotDurable {
         crate::log::warn("vault-meta.json isn't flushed", json!({}));
     }
     Ok(())
 }
 
-/// Removes the metadata of a vault that is gone (design 0019, "Deleting a
-/// wallet"): the names and addresses of a wallet that was deleted are
-/// nobody's any more. That is no part of the delete, so a failure is only
-/// logged, and `vault.refresh` tries again.
+/// Removes the metadata of a phone's vault that is gone, and what was
+/// renamed aside, whatever is in them (design 0019, "Deleting a wallet"):
+/// where there is no vault, the names and addresses in them are nobody's any
+/// more. That is no part of the delete, so a failure is only logged, and
+/// `vault.refresh` tries again.
 pub(crate) fn forget_meta(dir: &std::path::Path) {
-    let path = dir.join(vault_meta::FILE_NAME);
-    let names_one = match read_file(&path, vault_meta::MAX_FILE_BYTES) {
-        Read::Bytes(bytes) => VaultMeta::load(&bytes).is_ok_and(|meta| meta.names_a_vault()),
-        _ => false,
-    };
-    if !names_one {
-        return;
+    for name in std::iter::once(vault_meta::FILE_NAME.to_owned()).chain(names_aside()) {
+        if let Err(e) = fsx::remove(&dir.join(name), || true) {
+            crate::log::warn(
+                "could not remove a deleted vault's metadata",
+                json!({ "error": e.kind().to_string() }),
+            );
+        }
     }
-    if let Err(e) = fsx::remove(&path, || true) {
-        crate::log::warn(
-            "could not remove a deleted vault's metadata",
-            json!({ "error": e.kind().to_string() }),
-        );
+}
+
+/// The names [`set_aside`] gives the metadata.
+fn names_aside() -> impl Iterator<Item = String> {
+    let first = format!("{}.unreadable", vault_meta::FILE_NAME);
+    let more = (2..=9).map({
+        let first = first.clone();
+        move |n| format!("{first}-{n}")
+    });
+    std::iter::once(first).chain(more)
+}
+
+/// The metadata, if it names the vault with this fingerprint as its own.
+/// None where there is none, it is another's, or it doesn't read.
+pub(crate) fn meta_of(
+    dir: &std::path::Path,
+    fingerprint: &str,
+) -> std::io::Result<Option<VaultMeta>> {
+    match read_file(&dir.join(vault_meta::FILE_NAME), vault_meta::MAX_FILE_BYTES) {
+        Read::Bytes(bytes) => Ok(VaultMeta::load(&bytes)
+            .ok()
+            .filter(|meta| meta.is_of_vault(fingerprint))),
+        Read::Missing | Read::Unreadable => Ok(None),
+        // It may be this vault's.
+        Read::Failed(kind) => Err(kind.into()),
     }
 }
 
@@ -491,6 +525,12 @@ impl Store {
             Owner::Vault(Some(_)) => Err(storage("other_vault")),
             Owner::Unknown => Err(storage("other")),
         }
+    }
+
+    /// On a phone: whether the file is that of the vault that is there.
+    pub fn is_the_vaults(&self) -> bool {
+        matches!(&self.owner, Owner::Vault(Some(vault))
+            if matches!(meta_of(&self.dir, vault), Ok(Some(_))))
     }
 
     /// The hello's `store_moved` named `vault_meta`: the core writes the
@@ -724,10 +764,7 @@ impl Store {
         if meta.exists() {
             return "ok";
         }
-        let first = format!("{}.unreadable", vault_meta::FILE_NAME);
-        let kept = std::iter::once(first.clone())
-            .chain((2..=9).map(|n| format!("{first}-{n}")))
-            .any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
+        let kept = names_aside().any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
         if now || kept { "set_aside" } else { "none" }
     }
 
