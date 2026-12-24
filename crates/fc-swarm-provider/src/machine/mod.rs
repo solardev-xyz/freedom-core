@@ -1749,10 +1749,11 @@ impl Request {
         Ok(request)
     }
 
-    /// `swarm.describe` (design 0015's amendment "an add's description"):
-    /// main's description of a page's `swarm_addBatch` before its prompt,
-    /// under the call's key and params. Main sends it for that method
-    /// alone; any other is main's bug, answered -32603 `Internal error`.
+    /// `swarm.describe` (design 0015's amendments "an add's description" and
+    /// "a share's description"): what a prompt shows of a page's request
+    /// before the user has answered it, under the call's key and params. It
+    /// is there for the methods whose prompt shows more than the page's own
+    /// words; any other is main's bug, answered -32603 `Internal error`.
     pub fn describe<W: World>(call: &Call, world: &mut W) -> Request {
         let mut request = Request {
             origin: JsString::from(normalize_origin(call.key.as_str())),
@@ -1761,20 +1762,29 @@ impl Request {
             outcome: None,
             after: None,
         };
-        if !matches!(&call.method, Value::String(s) if *s == "swarm_addBatch") {
-            request.outcome = Some(Outcome::Error(Failure::internal_error()));
-            return request;
-        }
+        let method = match &call.method {
+            Value::String(name) => name.as_str(),
+            _ => "",
+        };
         let origin = request.origin.clone();
         let mut cx = Cx {
             world,
             origin: &origin,
             asks: &mut request.asks,
         };
-        match methods::add_batch::Describe::start(&mut cx, &call.params) {
-            Ok(machine) => request.running = Some(Running::Describe(machine)),
-            Err(outcome) => request.finish(outcome),
-        }
+        let described = match method {
+            "swarm_addBatch" => match methods::add_batch::Describe::start(&mut cx, &call.params) {
+                Ok(machine) => {
+                    request.running = Some(Running::Describe(machine));
+                    return request;
+                }
+                Err(outcome) => Err(outcome),
+            },
+            "swarm_openAct" => methods::open_act::describe(&cx, &call.params),
+            "swarm_deriveSharedSecrets" => methods::encryption::describe(&cx, &call.params),
+            _ => Err(Failure::internal_error().into()),
+        };
+        request.finish(described.map_or_else(|outcome| outcome, Outcome::Result));
         request
     }
 

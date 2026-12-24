@@ -45,11 +45,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::*;
 use fc_json::JsString;
-use fc_json::index::{Index, Kind, Value as V};
+use fc_json::index::{Index, KeyOrder, Kind, Value as V};
 use fc_swarm::tree;
 use fc_swarm::verify::{self, Chunk};
 use fc_swarm_provider::machine::{
-    Approval, Call, Failure, Form, Outcome, Reply, leaves_charge, stream_charge, whole_charge,
+    Approval, Call, Failure, Form, Outcome, Reply, Request, leaves_charge, stream_charge,
+    whole_charge,
 };
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::value::Value;
@@ -583,6 +584,71 @@ fn approval_of(step: V<'_, '_>) -> Option<Approval> {
         Some("auto") => Some(Approval::Auto),
         _ => None,
     }
+}
+
+/// `swarm.describe` of a share and of a shared-secrets request (design
+/// 0015's amendment "a share's description"), against every prompt the
+/// reference showed for one: what it showed that wasn't its own. One it
+/// refused before any prompt is refused with the same words.
+#[test]
+fn describes_what_a_prompt_shows() {
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let json = |value: V<'_, '_>| value.stringify(KeyOrder::Property);
+    let (mut shown, mut refused) = (0, 0);
+    for case in get(index.root(), "methods").children() {
+        let id = string(get(case, "id"));
+        let mut world = TestWorld::of(case);
+        let origin = js(get(case, "origin"));
+        for step in get(case, "steps").children() {
+            let Some(name) = step.get("method").map(string) else {
+                continue;
+            };
+            let members: &[&str] = match name.as_str() {
+                "swarm_openAct" => &[
+                    "publisher",
+                    "address",
+                    "granted",
+                    "reference",
+                    "historyAddress",
+                    "timestamp",
+                    "path",
+                ],
+                "swarm_deriveSharedSecrets" => &["publicKeys"],
+                _ => continue,
+            };
+            let call = Call {
+                method: Value::str(&name),
+                params: typed(get(step, "params")),
+                key: origin.clone(),
+                approval: None,
+            };
+            let prompt = step
+                .get("events")
+                .and_then(|events| events.children().find_map(|event| event.get("prompt")));
+            let mut request = Request::describe(&call, &mut world);
+            assert!(request.take_effects().is_empty(), "{id}: nothing is asked");
+            let outcome = request.outcome().cloned().unwrap();
+            if let Some(prompt) = prompt {
+                let view = get(prompt, "view");
+                let want: Vec<_> = members
+                    .iter()
+                    .filter_map(|m| Some(format!("\"{m}\":{}", json(view.get(m)?))))
+                    .collect();
+                let (is_shown, got) = outcome_value(&outcome);
+                assert!(is_shown, "{id}: {got:?}");
+                let got = got.stringify().unwrap();
+                assert_eq!(got, format!("{{{}}}", want.join(",")), "{id}");
+                shown += 1;
+            } else if let Some(error) = step.get("error")
+                && number(get(error, "code")) == -32602.0
+            {
+                check_answer(&id, step, &outcome);
+                refused += 1;
+            }
+        }
+    }
+    assert_eq!((shown, refused), (27, 36));
 }
 
 /// The feed index lookup (`feeds`' `index_run` cases, from the feed
