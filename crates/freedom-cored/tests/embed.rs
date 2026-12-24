@@ -365,6 +365,8 @@ struct Memory {
     locked: AtomicBool,
     /// How often it won't find a key that asks for nobody.
     misses: AtomicUsize,
+    /// How often it finds one before that.
+    finds: AtomicUsize,
     /// How often an engine asked what it can do.
     capabilities: AtomicUsize,
     /// Where the items are kept over the end of the process.
@@ -484,12 +486,12 @@ impl KeyStore for Memory {
             let locked = UnavailableReason::new("locked");
             return Err(KeyStoreError::Unavailable(locked));
         }
-        let missed = |left: usize| left.checked_sub(1);
-        if sealed.policy() == Policy::Unattended
-            && (self.misses)
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, missed)
+        let one_of = |left: &AtomicUsize| {
+            let one = |left: usize| left.checked_sub(1);
+            left.try_update(Ordering::Relaxed, Ordering::Relaxed, one)
                 .is_ok()
-        {
+        };
+        if sealed.policy() == Policy::Unattended && !one_of(&self.finds) && one_of(&self.misses) {
             return Err(KeyStoreError::NotFound);
         }
         let items = self.items.lock().unwrap();
