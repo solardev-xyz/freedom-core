@@ -6313,3 +6313,96 @@ fn queued_disconnect_and_a_later_grant(surroundings: &mut dyn FnMut(&mut World))
         "after a restart"
     );
 }
+
+/// Codex's tenth review: a decision behind only an earlier check of its
+/// site (no detach) waits at most `HOLD_WAIT_MS` from its coming, as main's
+/// watchdog needs of an immediate method: then it ends `busy`, having made
+/// nothing, and the check goes on to answer. A check of another site holds
+/// it not at all.
+#[test]
+fn tenth_1_a_decision_behind_only_a_check_ends_busy_at_its_bound() {
+    for same_key in [true, false] {
+        let mut world = World::new(r#"{"version":1,"records":{}}"#, FeedStore::empty());
+        world.approve(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "connect" })),
+            &page(SITE_BZZ),
+        );
+        let token = consent_token(&mut world.engine, &mut world.io, MANIFEST);
+        let site = if same_key { SITE_BZZ } else { SITE_B };
+        world
+            .engine
+            .op(
+                &mut world.io,
+                0,
+                2,
+                ops::MANIFEST,
+                Some(&check_params_for(site)),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+        let (fetch, method, _) = world.io.last();
+        assert_eq!(method, "shell.swarm_manifest");
+        let saves = world.io.manifest_saves.len();
+        let admitted = world.accept();
+        world
+            .engine
+            .op_numbered(
+                &mut world.io,
+                1_000,
+                3,
+                ops::MANIFEST,
+                Some(&decide_params(&token)),
+                ops::Caller::Shell,
+                admitted,
+            )
+            .unwrap();
+        let answered = |world: &World| world.io.answers.iter().any(|(id, _)| *id == 3);
+        let now = 1_000 + HOLD_WAIT_MS;
+        if same_key {
+            assert!(!answered(&world), "it waits for the check");
+            world.engine.tick(&mut world.io, now - 1).unwrap();
+            assert!(!answered(&world), "within its bound");
+            world.engine.tick(&mut world.io, now).unwrap();
+            assert_eq!(error_of(world.io.answer_of(3)).code, ErrorCode::Busy);
+            world.engine.written(&mut world.io, now, 3).unwrap();
+            assert_eq!(world.io.manifest_saves.len(), saves, "nothing made");
+        } else {
+            let text = result_of(world.io.answer_of(3));
+            assert!(
+                text.contains(r#"["allowed",{"boolean":true}]"#),
+                "another site's check holds it not: {text}"
+            );
+            world.engine.written(&mut world.io, 1_000, 3).unwrap();
+        }
+        for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+            assert_eq!(
+                store.flag(SITE_BZZ, SwarmFlag::Publish),
+                !same_key,
+                "{same_key}: in {read}"
+            );
+        }
+        // The check goes on, and answers.
+        let reply = serde_json::json!({
+            "status": 200,
+            "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
+        })
+        .to_string();
+        world
+            .engine
+            .response(&mut world.io, now, fetch, Ok(&reply))
+            .unwrap();
+        let text = result_of(world.io.answer_of(2));
+        world.engine.written(&mut world.io, now, 2).unwrap();
+        if same_key {
+            assert!(
+                text.contains(r#"["kind",{"string":"consent"}]"#),
+                "the decision made nothing, so the check asks: {text}"
+            );
+        }
+        assert_eq!(
+            (world.engine.memory_used(), world.engine.requests()),
+            (0, 0)
+        );
+    }
+}

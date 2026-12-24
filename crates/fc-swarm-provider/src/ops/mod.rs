@@ -450,11 +450,6 @@ impl Op {
         }
     }
 
-    /// The site whose manifest record a `swarm.manifest` op reads or
-    /// changes (`check`'s and `decide`'s `key`, the chrome's ops'
-    /// `origin`); `None` for `release`, which reads no record, and for
-    /// every other method's op. A user's change of the site's Swarm grants
-    /// detaches in order with these (D17).
     /// Whether it is a manifest check, which reads its manifest from main
     /// (design 0015, D17): a decision that came after it waits for it.
     pub fn checks(&self) -> bool {
@@ -466,6 +461,11 @@ impl Op {
         matches!(&self.run, Run::Manifest(run) if run.is_decide())
     }
 
+    /// The site whose manifest record a `swarm.manifest` op reads or
+    /// changes (`check`'s and `decide`'s `key`, the chrome's ops'
+    /// `origin`); `None` for `release`, which reads no record, and for
+    /// every other method's op. A user's change of the site's Swarm grants
+    /// detaches in order with these (D17).
     pub fn manifest_key(&self) -> Option<&JsString> {
         match &self.run {
             Run::Manifest(run) => run.key(),

@@ -22,8 +22,11 @@
 //!
 //! The narrowings are kept only while a decision admitted before them may
 //! still run ([`SiteLedger::release`]), at most [`MAX_NARROWED_SITES`]
-//! sites: past that, every site counts as narrowed at the latest number,
-//! which turns off every decision admitted before it (it fails closed).
+//! sites: past that, every site counts as narrowed at the latest of the
+//! numbers it forgets and the one that overflowed, which turns off every
+//! decision admitted before any of them (it fails closed), whatever order
+//! the numbers came in (a change the swarm thread makes carries its
+//! request's older number: Codex's tenth review of #704).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -149,6 +152,15 @@ struct Narrowed {
 }
 
 impl Narrowed {
+    /// The latest number of any of its narrowings.
+    fn latest(&self) -> u64 {
+        let seqs = self
+            .projections
+            .iter()
+            .fold(self.all.max(self.entry), |seqs, (_, n)| seqs.max(*n));
+        seqs.detached.max(seqs.bare)
+    }
+
     /// The last narrowings that took `projection` away.
     fn of(&self, projection: Projection) -> Seqs {
         let entry = match projection {
@@ -242,8 +254,15 @@ impl Ledger {
             return;
         }
         if !ledger.narrowed.contains_key(key) && ledger.narrowed.len() >= MAX_NARROWED_SITES {
-            ledger.narrowed.clear();
-            ledger.floor = ledger.floor.max(seq);
+            // What it forgets stands as the floor: the latest of those
+            // numbers, which may be past this one (an older request's).
+            let forgotten = ledger
+                .narrowed
+                .drain()
+                .map(|(_, n)| n.latest())
+                .max()
+                .unwrap_or(0);
+            ledger.floor = ledger.floor.max(seq).max(forgotten);
             return;
         }
         let narrowed = ledger.narrowed.entry(key.to_owned()).or_default();
@@ -528,8 +547,9 @@ mod tests {
     }
 
     /// Past [`MAX_NARROWED_SITES`] sites, every site counts as narrowed at
-    /// the latest number: every decision admitted before it turns nothing
-    /// on, and its record lets go (no detach will), and later ones do.
+    /// the latest number it forgets: every decision admitted before it
+    /// turns nothing on, and its record lets go (no detach will), and later
+    /// ones do.
     #[test]
     fn too_many_narrowed_sites_turn_every_earlier_decision_off() {
         let ledger = SiteLedger::default();
@@ -549,5 +569,51 @@ mod tests {
             ledger.admits("other", Projection::Connection, Some(later)),
             Admit::Yes
         );
+    }
+
+    /// Codex's tenth review of #704: the sites overflowing on a change the
+    /// swarm thread makes at its request's older number, or on a loop
+    /// change after it, forget a narrowing that came after a decision: the
+    /// floor covers it either way, and the decision still turns nothing on
+    /// (it was `Later`, never `Yes`).
+    #[test]
+    fn an_older_number_overflowing_the_sites_keeps_what_it_forgets() {
+        for older_overflows in [true, false] {
+            let ledger = SiteLedger::default();
+            // A worker change the loop accepted first, then the decision.
+            let older = ledger.admit();
+            let decided = ledger.admit();
+            ledger.note("a", Narrowing::Of(&[PUBLISH]), true);
+            assert_eq!(ledger.admits("a", PUBLISH, Some(decided)), Admit::Later);
+            if !older_overflows {
+                ledger.note_at("worker", Narrowing::All, true, older);
+            }
+            let fill = MAX_NARROWED_SITES - ledger.narrowed_sites();
+            for n in 0..fill {
+                ledger.note(&format!("s{n}"), Narrowing::Of(&[PUBLISH]), true);
+            }
+            assert_eq!(ledger.narrowed_sites(), MAX_NARROWED_SITES);
+            if older_overflows {
+                ledger.note_at("worker", Narrowing::All, true, older);
+            } else {
+                ledger.note("one more", Narrowing::Of(&[PUBLISH]), true);
+            }
+            assert_eq!(ledger.narrowed_sites(), 0, "{older_overflows}");
+            assert_ne!(
+                ledger.admits("a", PUBLISH, Some(decided)),
+                Admit::Yes,
+                "the forgotten narrowing came after the decision ({older_overflows})"
+            );
+            assert_eq!(
+                ledger.admits("other", Projection::Connection, Some(decided)),
+                Admit::Not
+            );
+            let later = ledger.admit();
+            assert_eq!(
+                ledger.admits("a", PUBLISH, Some(later)),
+                Admit::Yes,
+                "{older_overflows}"
+            );
+        }
     }
 }
