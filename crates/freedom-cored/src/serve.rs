@@ -120,6 +120,9 @@ pub enum Host {
         keys: Arc<crate::keystore::Keys>,
         /// The wallets' backup copies, which no process has.
         copies: Arc<crate::copies::Copies>,
+        /// Where the app finds what its nodes start with, once the hello is
+        /// answered (design 0020).
+        nodes: Arc<crate::app_nodes::Slot>,
     },
 }
 
@@ -311,6 +314,7 @@ const CAPABILITIES: &[&str] = &[
     "nodes.bee_handoff",
     "nodes.bee_handoff_done",
     "nodes.adopt_bee_password",
+    "nodes.identities",
     "keys.generate_mnemonic",
     "keys.validate_mnemonic",
     "keys.preview_import",
@@ -552,12 +556,13 @@ pub fn run(options: &Options, host: Host) -> Exit {
             output,
             keys,
             copies,
+            nodes,
         } => (
             Pipe::Given(input),
             Pipe::Given(output),
             None,
             serde_json::Value::Null,
-            Some((keys, copies)),
+            Some((keys, copies, nodes)),
         ),
     };
 
@@ -620,18 +625,21 @@ pub fn run(options: &Options, host: Host) -> Exit {
     // 0013): its calls go to main as `shell.keystore` from the threads that
     // make them, never from this loop, which only routes main's answers
     // back.
-    let (keystore, keys, copies) = match stores {
-        Some((keys, copies)) => (None, keys, Some(copies)),
+    let (keystore, keys, copies, app_nodes) = match stores {
+        Some((keys, copies, nodes)) => (None, keys, Some(copies), Some(nodes)),
         None => {
             let desktop = DesktopKeyStore::new(Arc::clone(&requests), writer.queue.clone());
             let keys: Arc<crate::keystore::Keys> = Arc::clone(&desktop) as _;
-            (Some(desktop), keys, None)
+            (Some(desktop), keys, None, None)
         }
     };
     // The profile's secrets file over that key store (design 0013): quick
     // unlock's jobs run on the vault worker, its drain on a thread of its
     // own once the hello is answered.
-    let secrets = Secrets::new(gate.identity_dir.clone(), Arc::clone(&keys));
+    let secrets = match served {
+        methods::Host::App => Secrets::of_app(gate.identity_dir.clone(), Arc::clone(&keys)),
+        methods::Host::Process => Secrets::new(gate.identity_dir.clone(), Arc::clone(&keys)),
+    };
     #[cfg(feature = "testhooks")]
     let test = if testhooks::test_methods() {
         match testmethods::spawn(
@@ -730,6 +738,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         history_handover: setup.history_handover,
         confinement,
         gate: Held::clone(&gate),
+        app_nodes,
         secrets,
         worker,
         bee_worker,
@@ -1327,6 +1336,8 @@ struct Core {
     confinement: serde_json::Value,
     /// The gate, for the threads the hello starts.
     gate: Held,
+    /// An app's nodes, from the hello on (design 0020).
+    app_nodes: Option<Arc<crate::app_nodes::Slot>>,
     worker: Worker,
     /// The Bee thread: `nodes.bee_handoff`'s and `nodes.adopt_bee_password`'s
     /// jobs (design 0013, 5.4c).
@@ -1413,6 +1424,11 @@ struct HelloParams {
     /// know.
     #[serde(default)]
     user_data_dir: Option<String>,
+    /// The folder of the Swarm node that runs in the app's own process, as
+    /// an absolute path (design 0020, "The identity file of the old app").
+    /// Required in an app, which has one, and nobody else's to give.
+    #[serde(default)]
+    swarm_dir: Option<String>,
     /// The permission files main has handed to the core (`dapp`, `swarm`,
     /// `radicle`, `x402`): the core writes these, and only reads the
     /// others.
@@ -1455,6 +1471,20 @@ const STORES_SERVED: &[&str] = &[
     "rpc_api_keys",
     crate::swarm::stores::STORE,
 ];
+
+/// An app's `swarm_dir`.
+fn swarm_dir(params: &HelloParams, host: methods::Host) -> Result<Option<PathBuf>, &'static str> {
+    if host != methods::Host::App {
+        return Ok(None);
+    }
+    params
+        .swarm_dir
+        .as_ref()
+        .map(PathBuf::from)
+        .filter(|dir| journal::normalized_absolute(dir))
+        .map(Some)
+        .ok_or("an app's core.hello names its swarm_dir, an absolute path")
+}
 
 /// The hello's `store_moved`, each name once, in the hello's order. A name
 /// [`STORES`] doesn't list makes the hello malformed.
@@ -2606,6 +2636,13 @@ impl Core {
             let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
             return Flow::Exit(Exit::Protocol);
         }
+        let swarm_dir = match swarm_dir(&params, self.host) {
+            Ok(dir) => dir,
+            Err(message) => {
+                let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
+                return Flow::Exit(Exit::Protocol);
+            }
+        };
         let user_data_dir = match user_data_dir(&params) {
             Ok(dir) => dir,
             Err(message) => {
@@ -2718,6 +2755,9 @@ impl Core {
         }
         self.link.enable_streams();
         self.vault.set_auto_lock_ms(params.auto_lock_ms);
+        if let Some(dir) = swarm_dir {
+            self.vault.set_app_nodes(dir);
+        }
         spawn_adoption(
             params.node_roots.map(NodeRoots::valid).unwrap_or_default(),
             Held::clone(&self.gate),
@@ -2736,6 +2776,9 @@ impl Core {
 
     fn hello_reply(&mut self, id: u64) -> Flow {
         self.hello_done = true;
+        if let (Some(slot), Some(nodes)) = (&self.app_nodes, self.vault.app_nodes()) {
+            slot.open(nodes);
+        }
         let mut payload = Zeroizing::new(Vec::with_capacity(1024));
         let written = message::write_result(
             &mut *payload,

@@ -40,6 +40,13 @@ fn derive_from_seed_bytes(seed: &[u8], path: &DerivationPath) -> Result<Ed25519K
     })
 }
 
+/// The public key of a raw private key ([`Ed25519Key::to_secret_bytes`]).
+pub fn public_key_of_secret(secret: &[u8; 32]) -> [u8; 32] {
+    ed25519_dalek::SigningKey::from_bytes(secret)
+        .verifying_key()
+        .to_bytes()
+}
+
 fn split(i: Zeroizing<[u8; 64]>) -> (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>) {
     let mut left = Zeroizing::new([0u8; 32]);
     let mut right = Zeroizing::new([0u8; 32]);

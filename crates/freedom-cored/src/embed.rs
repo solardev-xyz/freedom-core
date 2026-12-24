@@ -42,7 +42,7 @@ use zeroize::Zeroizing;
 use crate::copies::Copies;
 use crate::exit::Exit;
 use crate::keystore::{Keys, unavailable};
-use crate::{log, nodes, serve};
+use crate::{app_nodes, log, nodes, serve};
 
 /// How long the engine waits for `core.hello`, as `serve` does (0001).
 const HELLO: Duration = Duration::from_secs(10);
@@ -214,6 +214,50 @@ pub enum SendError {
     Size,
 }
 
+pub use crate::secrets::nodes::Node;
+
+/// What a node starts with (design 0020).
+#[derive(Debug)]
+pub enum NodeStart {
+    /// The wallet's key.
+    Wallet(NodeKey),
+    /// There is no wallet: the identity in the node's own folder.
+    Own,
+    /// There is one, and its key isn't kept: after the next unlock.
+    AfterUnlock,
+}
+
+/// A node's key, wiped when it is dropped.
+pub struct NodeKey(Zeroizing<[u8; 32]>);
+
+impl NodeKey {
+    /// Swarm's secp256k1 key, or Radicle's Ed25519 secret seed. Whoever
+    /// copies it wipes the copy.
+    pub fn expose(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for NodeKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("NodeKey(<redacted>)")
+    }
+}
+
+/// Why [`Engine::node_start`] can't say what a node starts with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NodeStartError {
+    /// `core.hello` hasn't been answered yet.
+    NotReady,
+    /// The engine has ended.
+    Ended,
+    /// The key store gives nothing out, as while the phone is locked.
+    Unavailable,
+    /// The profile can't be read, or what an interrupted write left couldn't
+    /// be settled.
+    Storage,
+}
+
 /// Whether this process runs an engine.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -316,6 +360,7 @@ impl Calls {
 #[derive(Debug)]
 pub struct Engine {
     inlet: Arc<Inlet>,
+    nodes: Arc<app_nodes::Slot>,
     thread: Option<JoinHandle<End>>,
 }
 
@@ -358,11 +403,13 @@ impl Engine {
             },
         };
         let given = Arc::clone(&inlet);
+        let nodes = Arc::<app_nodes::Slot>::default();
+        let slot = Arc::clone(&nodes);
         let calls = Arc::new(Calls::new(app));
         let thread = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                let end = run(&options, stores, &given, &calls);
+                let end = run(&options, stores, &given, &calls, slot);
                 drop(running);
                 calls.ended(end);
                 end
@@ -370,6 +417,7 @@ impl Engine {
             .map_err(|_| OpenError::Thread)?;
         Ok(Engine {
             inlet,
+            nodes,
             thread: Some(thread),
         })
     }
@@ -386,6 +434,28 @@ impl Engine {
     /// [`SendError`], with nothing sent.
     pub fn send(&self, kind: u8, payload: &[u8]) -> Result<(), SendError> {
         self.inlet.send(kind, payload)
+    }
+
+    /// What `node` starts with now, for the one who starts it (design 0020).
+    /// It waits for no job of the engine's, not even one that waits for the
+    /// user, but it reads files and asks the key store: not on a thread the
+    /// screen needs.
+    ///
+    /// # Errors
+    ///
+    /// [`NodeStartError`]. The node isn't started then, on no identity.
+    pub fn node_start(&self, node: Node) -> Result<NodeStart, NodeStartError> {
+        let nodes = self.nodes.get().map_err(|none| match none {
+            app_nodes::NoNodes::Before => NodeStartError::NotReady,
+            app_nodes::NoNodes::Ended => NodeStartError::Ended,
+        })?;
+        match nodes.start(node) {
+            Ok(app_nodes::Start::Wallet(key)) => Ok(NodeStart::Wallet(NodeKey(key))),
+            Ok(app_nodes::Start::Own) => Ok(NodeStart::Own),
+            Ok(app_nodes::Start::AfterUnlock) => Ok(NodeStart::AfterUnlock),
+            Err(error) if error.is_key_store() => Err(NodeStartError::Unavailable),
+            Err(_) => Err(NodeStartError::Storage),
+        }
     }
 
     /// Asks the engine to end, as main closing stdin does, and returns at
@@ -423,7 +493,13 @@ impl Drop for Engine {
 
 /// Runs `serve` to its end, whatever ends it, and the calls to the app to
 /// theirs.
-fn run(options: &serve::Options, stores: Stores, inlet: &Arc<Inlet>, calls: &Arc<Calls>) -> End {
+fn run(
+    options: &serve::Options,
+    stores: Stores,
+    inlet: &Arc<Inlet>,
+    calls: &Arc<Calls>,
+    nodes: Arc<app_nodes::Slot>,
+) -> End {
     let lines = Arc::clone(calls);
     let mut taken = true;
     log::init_to(move |line| {
@@ -447,12 +523,15 @@ fn run(options: &serve::Options, stores: Stores, inlet: &Arc<Inlet>, calls: &Arc
         }),
         keys: stores.keys,
         copies: stores.copies,
+        nodes: Arc::clone(&nodes),
     };
     // A panic on the loop's thread drops its state, the vault with it, and
     // revokes its jobs, as a return does. The other threads tell the loop of
     // theirs.
     let end = catch_unwind(AssertUnwindSafe(|| serve::run(options, host)))
         .map_or(End::Internal, End::from);
+    // Another engine may have the profile from here on.
+    nodes.end();
     // The reader may still wait for a frame, or may never have started.
     inlet.end();
     log::finish(LOG_DRAIN);
