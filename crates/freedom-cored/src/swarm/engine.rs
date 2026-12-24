@@ -3183,6 +3183,7 @@ fn eth_call(tag: u64, call: &EthCall, deadline_ms: Ms) -> crate::phone::ChainRea
         chain_id: call.chain_id,
         method: "eth_call",
         params: params.to_string(),
+        options: fc_chain::machine::ReadOptions::default(),
         deadline_ms,
     }
 }

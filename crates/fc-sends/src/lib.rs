@@ -11,6 +11,7 @@
 //! - [`waiting`]: where a held payment stands and what may be done with it.
 //! - [`labels`]: whether the finalized chain has settled it.
 //! - [`tracker`]: when that is read, and what is kept between reads.
+//! - [`receipt`]: what a node says of a transaction before that.
 //!
 //! `vectors/sends.json` holds the reference's answers.
 
@@ -21,5 +22,6 @@ pub mod fees;
 pub mod labels;
 pub mod nonce;
 pub mod paid;
+pub mod receipt;
 pub mod tracker;
 pub mod waiting;

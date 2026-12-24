@@ -21,7 +21,7 @@ pub struct Payer {
     /// What the node answers the next broadcasts, the last one from then on.
     pub broadcasts: VecDeque<Value>,
     /// Methods whose requests wait in `held`, unanswered.
-    hold: Vec<&'static str>,
+    pub hold: Vec<&'static str>,
     pub held: Vec<Value>,
     /// The node's gas price, its tip (a legacy chain's has none), and its
     /// answer to an estimate.
@@ -33,6 +33,13 @@ pub struct Payer {
     pub asks: Option<VecDeque<Value>>,
     /// What the node was asked: the method, and the first parameter.
     pub seen: Vec<(String, Value)>,
+    /// The engine's events.
+    pub events: Vec<String>,
+    /// What Colibri was asked. It always fails.
+    pub colibri: Vec<String>,
+    /// What the node says of blocks and receipts. None: it has none.
+    #[cfg(feature = "testhooks")]
+    pub chain: Option<chain::Chain>,
     pub done: BTreeMap<u64, Value>,
 }
 
@@ -93,6 +100,10 @@ impl Payer {
             estimate: json!({ "result": "0xc350" }),
             asks: None,
             seen: Vec::new(),
+            events: Vec::new(),
+            colibri: Vec::new(),
+            #[cfg(feature = "testhooks")]
+            chain: None,
             done: BTreeMap::new(),
         }
     }
@@ -127,10 +138,22 @@ impl Payer {
                     Some("request") if message["method"] == "shell.rpc" => self.asked(message),
                     // Its own timer's, and answered by nobody.
                     Some("request") if message["method"] == "shell.prefetch" => {}
+                    Some("request") if message["method"] == "shell.verified" => {
+                        let method = message["params"]["method"].as_str().unwrap();
+                        self.colibri.push(method.to_owned());
+                        self.shell.send(&json!({
+                            "type": "response", "id": message["id"],
+                            "error": { "code": "network", "message": "no prover" },
+                        }));
+                    }
                     Some("request") => match &mut self.asks {
                         Some(asks) => asks.push_back(message),
                         None => panic!("{message}"),
                     },
+                    Some("event") => {
+                        self.events
+                            .push(message["event"].as_str().unwrap().to_owned());
+                    }
                     _ => {}
                 }
             }
@@ -163,6 +186,10 @@ impl Payer {
 
     /// The node's answer to `request`.
     fn answers(&mut self, request: &Value) {
+        #[cfg(feature = "testhooks")]
+        if let Some(answer) = self.of_the_chain(request) {
+            return self.node(request, &answer);
+        }
         let answer = match method_of(request).as_str() {
             "eth_getTransactionCount" => json!({ "result": self.count }),
             "eth_sendRawTransaction" => {
@@ -192,6 +219,20 @@ impl Payer {
             other => panic!("{other}"),
         };
         self.node(request, &answer);
+    }
+
+    #[cfg(feature = "testhooks")]
+    fn of_the_chain(&self, request: &Value) -> Option<Value> {
+        let (method, params) = (method_of(request), params_of(request));
+        let reads = match method.as_str() {
+            "eth_getTransactionCount" => params[1].is_object(),
+            method => method.starts_with("eth_getBlock") || method == "eth_getTransactionReceipt",
+        };
+        let chain = self.chain.as_ref().filter(|_| reads)?;
+        Some(match chain.result(&method, &params, 0) {
+            Some(result) => json!({ "result": result }),
+            None => refuses(-32000, "the node failed"),
+        })
     }
 
     /// `answer`, as the node's to `request`.
@@ -244,7 +285,7 @@ impl Payer {
         )
     }
 
-    fn issues(&mut self, params: Value) -> String {
+    pub fn issues(&mut self, params: Value) -> String {
         let issued = self.call("approval.issue", params);
         let token = issued["result"]["token"].as_str();
         token.unwrap_or_else(|| panic!("{issued}")).to_owned()
@@ -323,11 +364,11 @@ fn body_of(request: &Value) -> Value {
     serde_json::from_str(request["params"]["body"].as_str().unwrap()).unwrap()
 }
 
-fn method_of(request: &Value) -> String {
+pub fn method_of(request: &Value) -> String {
     body_of(request)["method"].as_str().unwrap().to_owned()
 }
 
-fn params_of(request: &Value) -> Value {
+pub fn params_of(request: &Value) -> Value {
     body_of(request)["params"].clone()
 }
 
@@ -355,7 +396,7 @@ pub fn coins(value: u64) -> Value {
 
 /// The names of `value`'s members, and of theirs, as the journal has them:
 /// `chainId` is `chain_id`.
-fn snake(value: &Value) -> Value {
+pub fn snake(value: &Value) -> Value {
     let Some(members) = value.as_object() else {
         return value.clone();
     };
@@ -391,24 +432,49 @@ fn without(mut of: Value, names: &[&str]) -> Value {
     of
 }
 
-/// `vectors/sends.json`'s `runs`: whole payments of the reference, by the same
-/// account over the same chain. The engine sends the same bytes, writes the
-/// same lines and rows, and says the same.
+/// A payment's id, and its signed transactions' hashes.
+type Paid = (Value, Vec<Value>);
+
+/// `vectors/sends.json`'s `runs` that end a payment, or those that don't.
+pub fn runs(that_end: bool) -> Vec<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/sends.json");
+    let mut vectors: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let mut runs = std::mem::take(vectors["runs"].as_array_mut().unwrap());
+    runs.retain(|run| {
+        let steps = run["steps"].as_array().unwrap();
+        steps.iter().any(|step| step["do"] == "ends") == that_end
+    });
+    runs
+}
+
+/// Whole payments of the reference, by the same account over the same chain.
+/// The engine sends the same bytes, writes the same lines and rows, and says
+/// the same.
 #[test]
 fn the_references_payments_go_the_same_way() {
     let _alone = alone();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/sends.json");
-    let vectors: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let runs = vectors["runs"].as_array().unwrap();
+    let runs = runs(false);
     assert_eq!(runs.len(), 20);
     for run in runs {
-        let id = run["id"].as_str().unwrap();
         let (root, ..) = dirs();
         let mut payer = Payer::new(root.path());
-        // The payments' ids and signed hashes, by the reference's numbers.
-        let mut intents: Vec<(Value, Vec<Value>)> = Vec::new();
+        payer.replays(&run);
+        assert_eq!(payer.shell.close(), End::Closed);
+    }
+}
+
+impl Payer {
+    /// Does `run`'s steps until one ends a payment, and gives that. `intents`
+    /// are the payments' ids and signed hashes, by the reference's numbers.
+    pub fn replays(&mut self, run: &Value) -> Option<(Value, Vec<Paid>)> {
+        let id = run["id"].as_str().unwrap();
+        let payer = self;
+        let mut intents: Vec<Paid> = Vec::new();
         for (at, step) in run["steps"].as_array().unwrap().iter().enumerate() {
             let place = format!("{id}, step {at}");
+            if step["do"] == "ends" {
+                return Some((step.clone(), intents));
+            }
             payer.broadcasts = VecDeque::from([match &step["node"] {
                 Value::String(what) if what == "unsent" => unsent(),
                 other => other.clone(),
@@ -481,24 +547,7 @@ fn the_references_payments_go_the_same_way() {
                 assert_eq!(line["type"], json!(kind), "{place}");
                 assert_eq!(without(line.clone(), &own), theirs, "{place}");
             }
-            let mut rows = payer.history();
-            rows.reverse();
-            let theirs = step["history"].as_array().unwrap();
-            assert_eq!(rows.len(), theirs.len(), "{place}: {answer}");
-            for (row, theirs) in rows.iter().zip(theirs) {
-                for (name, value) in theirs.as_object().unwrap() {
-                    if name != "metadata" {
-                        assert_eq!(lower(&row[name]), lower(value), "{place}: {name}");
-                    }
-                }
-                let of = theirs["metadata"]["intentId"].as_str().unwrap();
-                let of: usize = of.strip_prefix("payment-").unwrap().parse().unwrap();
-                let outcome = &theirs["metadata"]["outcome"];
-                let metadata = json!({ "intentId": intents[of].0, "outcome": outcome });
-                // The core's own, from the app: what the token is called.
-                let ours = without(row["metadata"].clone(), &["symbol", "decimals"]);
-                assert_eq!(ours, metadata, "{place}");
-            }
+            payer.has_rows(&step["history"], &intents, &place);
             let theirs = &step["answer"];
             if theirs["hash"].is_string() {
                 let ours = &answer["result"];
@@ -519,7 +568,29 @@ fn the_references_payments_go_the_same_way() {
                 }
             }
         }
-        assert_eq!(payer.shell.close(), End::Closed);
+        None
+    }
+
+    /// The history is the reference's.
+    pub fn has_rows(&mut self, theirs: &Value, intents: &[Paid], place: &str) {
+        let mut rows = self.history();
+        rows.reverse();
+        let theirs = theirs.as_array().unwrap();
+        assert_eq!(rows.len(), theirs.len(), "{place}");
+        for (row, theirs) in rows.iter().zip(theirs) {
+            for (name, value) in theirs.as_object().unwrap() {
+                if name != "metadata" {
+                    assert_eq!(lower(&row[name]), lower(value), "{place}: {name}");
+                }
+            }
+            let mut metadata = theirs["metadata"].clone();
+            let of = metadata["intentId"].as_str().unwrap();
+            let of: usize = of.strip_prefix("payment-").unwrap().parse().unwrap();
+            metadata["intentId"] = intents[of].0.clone();
+            // The core's own, from the app: what the token is called.
+            let ours = without(row["metadata"].clone(), &["symbol", "decimals"]);
+            assert_eq!(ours, metadata, "{place}");
+        }
     }
 }
 

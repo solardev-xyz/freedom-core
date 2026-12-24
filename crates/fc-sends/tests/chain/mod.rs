@@ -1,6 +1,6 @@
 //! The scripted chain of vectors/sends.json's `labels` and `tracker`, as
 //! vectors/generator/sends-follow.js's `Chain` answers it, and its names for
-//! hashes and reads.
+//! hashes and reads. freedom-cored's tests have a node answer from it too.
 
 use fc_json::JsValue;
 use fc_sends::labels::{Answer, Hash, Read};
@@ -32,11 +32,14 @@ pub fn hex(hash: &Hash) -> String {
     fc_evm::to_hex(hash)
 }
 
-/// A read's kind, and the height or hash it is about, from the method and
-/// params it is asked with.
-fn kind(read: &Read) -> (&'static str, Value) {
-    let params: Value = serde_json::from_str(&read.params()).unwrap();
-    let kind = match (read.method(), &params[0], &params[1]) {
+/// A read's method and params.
+fn asked(read: &Read) -> (&'static str, Value) {
+    (read.method(), serde_json::from_str(&read.params()).unwrap())
+}
+
+/// A read's kind, and the height or hash it is about.
+fn kind(method: &str, params: &Value) -> (&'static str, Value) {
+    let kind = match (method, &params[0], &params[1]) {
         ("eth_getBlockByNumber", tag, Value::Bool(false)) if tag == "finalized" => "finalized",
         ("eth_getBlockByNumber", height, Value::Bool(false)) => {
             let digits = height.as_str().unwrap().strip_prefix("0x").unwrap();
@@ -44,10 +47,7 @@ fn kind(read: &Read) -> (&'static str, Value) {
         }
         ("eth_getBlockByHash", _, Value::Bool(false)) => "hash",
         ("eth_getBlockByHash", _, Value::Bool(true)) => "block",
-        ("eth_getTransactionCount", sender, at) => {
-            assert_eq!(sender, SENDER);
-            return ("count", at["blockHash"].clone());
-        }
+        ("eth_getTransactionCount", _, at) => return ("count", at["blockHash"].clone()),
         ("eth_getTransactionReceipt", _, Value::Null) => "receipt",
         other => panic!("unscripted {other:?}"),
     };
@@ -58,7 +58,8 @@ fn kind(read: &Read) -> (&'static str, Value) {
 pub fn listed(reads: &[Read]) -> String {
     let mut parts: Vec<(&str, Value, Value)> = Vec::new();
     for read in reads {
-        let (kind, about) = kind(read);
+        let (method, params) = asked(read);
+        let (kind, about) = kind(method, &params);
         match parts.last_mut() {
             Some(("number", _, to))
                 if kind == "number" && to.as_i64().unwrap() == about.as_i64().unwrap() + 1 =>
@@ -79,6 +80,8 @@ pub fn listed(reads: &[Read]) -> String {
 
 /// A node's view: what the scripted chain is to it.
 struct View<'a> {
+    /// Whose the transactions are that name nobody.
+    sender: &'a str,
     head: i64,
     finalized: Option<i64>,
     /// Its fork is above this.
@@ -103,7 +106,7 @@ impl View<'_> {
         let transactions: Vec<Value> = transactions
             .map(|tx| {
                 if whole {
-                    json!({ "hash": tx["hash"], "from": from(tx), "nonce": quantity(&tx["nonce"]) })
+                    json!({ "hash": tx["hash"], "from": self.from(tx), "nonce": quantity(&tx["nonce"]) })
                 } else {
                     tx["hash"].clone()
                 }
@@ -116,10 +119,10 @@ impl View<'_> {
             "transactions": transactions,
         })
     }
-}
 
-fn from(tx: &Value) -> &str {
-    tx["from"].as_str().unwrap_or(SENDER)
+    fn from<'a>(&'a self, tx: &'a Value) -> &'a str {
+        tx["from"].as_str().unwrap_or(self.sender)
+    }
 }
 
 fn quantity(value: &Value) -> String {
@@ -132,7 +135,7 @@ pub struct Chain(Map<String, Value>);
 impl Chain {
     pub fn new(spec: &Value) -> Self {
         let Value::Object(mut chain) = json!({
-            "head": 120, "finalized": 100, "start": 7, "window": null, "block_ms": null,
+            "sender": SENDER, "head": 120, "finalized": 100, "start": 7, "window": null, "block_ms": null,
             "txs": [], "views": {}, "routes": {}, "sources": {}, "patches": {},
         }) else {
             unreachable!()
@@ -152,6 +155,7 @@ impl Chain {
         let at = own["at"].as_i64().unwrap_or(i64::MAX);
         let txs = self.0["txs"].as_array().unwrap().iter();
         View {
+            sender: self.0["sender"].as_str().unwrap(),
             head: of("head").unwrap() + grown,
             finalized: of("finalized").map(|height| height + grown),
             at,
@@ -162,10 +166,10 @@ impl Chain {
         }
     }
 
-    /// What `read` gives, `elapsed` ms from the start: a node's result (none
-    /// is JavaScript's `undefined`), or nothing where it fails.
-    fn result(&self, read: &Read, elapsed: u64) -> Option<Option<Value>> {
-        let (kind, about) = kind(read);
+    /// What a node says to `method`, `elapsed` ms from the start: its result
+    /// (none is JavaScript's `undefined`), or nothing where it fails.
+    pub fn result(&self, method: &str, params: &Value, elapsed: u64) -> Option<Option<Value>> {
+        let (kind, about) = kind(method, params);
         let view = self.view(kind, elapsed);
         let hash = about.as_str().unwrap_or_default();
         let mut height = None;
@@ -180,6 +184,7 @@ impl Chain {
                 view.block(height, kind == "block")
             }
             "count" => {
+                assert_eq!(params[0], view.sender);
                 let at = view.height(hash)?;
                 height = Some(at);
                 if self.0["window"]
@@ -188,10 +193,9 @@ impl Chain {
                 {
                     return None;
                 }
-                let own = view
-                    .txs
-                    .iter()
-                    .filter(|tx| from(tx) == SENDER && tx["block"].as_i64().unwrap() <= at);
+                let own = view.txs.iter().filter(|tx| {
+                    view.from(tx) == view.sender && tx["block"].as_i64().unwrap() <= at
+                });
                 let start = self.0["start"].as_u64().unwrap();
                 json!(format!("{:#x}", start + own.count() as u64))
             }
@@ -203,7 +207,7 @@ impl Chain {
                 .map_or(Value::Null, |tx| {
                     json!({
                         "transactionHash": about,
-                        "from": from(tx),
+                        "from": view.from(tx),
                         "blockNumber": quantity(&tx["block"]),
                         "blockHash": view.hash(tx["block"].as_i64().unwrap()),
                         "status": tx.get("status").map_or_else(|| "0x1".to_owned(), quantity),
@@ -247,10 +251,11 @@ impl Chain {
 
     /// The read's answer, from its reply's text as the chain thread writes it.
     pub fn answer(&self, sources: &Value, read: &Read, elapsed: u64) -> Answer {
-        let Some(result) = self.result(read, elapsed) else {
+        let (method, params) = asked(read);
+        let Some(result) = self.result(method, &params, elapsed) else {
             return Answer::Unusable;
         };
-        let (kind, _) = kind(read);
+        let (kind, _) = kind(method, &params);
         let of = &self.0["sources"];
         let source = of.get(kind).or_else(|| of.get("all"));
         let mut reply = sources[source.map_or("quorum", |name| name.as_str().unwrap())].clone();

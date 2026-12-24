@@ -103,6 +103,8 @@ pub enum In {
         /// The JSON-RPC params, as text; the signed bytes for
         /// [`INTERNAL_BROADCAST`].
         params: String,
+        /// A read's.
+        options: ReadOptions,
         deadline_ms: u64,
     },
     /// A page's `eip1193.request` that reads through this machine (design
@@ -649,6 +651,7 @@ impl Chain {
                 chain_id,
                 method,
                 params,
+                options,
                 deadline_ms,
             } => {
                 let backlog = self.backlog();
@@ -675,7 +678,7 @@ impl Chain {
                         chain_id,
                         method: method.to_owned(),
                         params,
-                        options: ReadOptions::default(),
+                        options,
                     },
                 };
                 let caller = Caller {

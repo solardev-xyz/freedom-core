@@ -1005,6 +1005,11 @@ pub struct Vault {
     /// `payments.*` method answers `not_moved`, and the database stays
     /// unopened, until `store_moved` names `payments`.
     payments: crate::payments_store::Store,
+    /// What an app's core knows of the held payments (design 0022), from the
+    /// hello on.
+    tracker: fc_sends::tracker::Tracker,
+    /// The app is in front: `host.lifecycle`'s last word.
+    front: bool,
     /// Bee's keystore password (design 0013, 5.4c): the Bee locks, the
     /// hand-off directory once the hello names the Freedom root, and the
     /// secrets file.
@@ -1537,6 +1542,8 @@ impl Vault {
             safe_pending: Arc::new(crate::safe_pending::SafePending::new()),
             intents: crate::intents::IntentStore::new(),
             payments: crate::payments_store::Store::new(),
+            tracker: fc_sends::tracker::Tracker::default(),
+            front: true,
             bee: crate::bee::Bee {
                 locks: crate::bee::Locks::new(),
                 handoffs: None,
@@ -1649,7 +1656,10 @@ impl Vault {
             approvals: &mut self.approvals,
             intents: &mut self.intents,
             payments: &mut self.payments,
+            tracker: &mut self.tracker,
             clocks,
+            front: self.front,
+            notes: crate::sends::Notes::default(),
         }
     }
 
@@ -1658,14 +1668,14 @@ impl Vault {
         self.host == Host::App
     }
 
-    /// Whether a payment the site `key` asked for is held, in an app, so that
-    /// no rule of the site's answers the next one (D12). Records that can't be
-    /// read count as one.
-    pub fn holds_payment_of(&mut self, key: &str) -> bool {
-        let wall_ms = self.clocks().wall_ms;
-        self.intents
-            .own_state(wall_ms)
-            .map_or(true, |(intents, _)| intents.holds_from(key))
+    /// Whether the app is in front, as it last said.
+    pub fn in_front(&self) -> bool {
+        self.front
+    }
+
+    /// When the held payments are looked at next, by the vault's clock.
+    pub fn tracker_due(&self) -> Option<u64> {
+        self.tracker.due()
     }
 
     /// What follows a step of [`Vault::sends`]: the events of what it changed.
@@ -2724,6 +2734,7 @@ impl Vault {
             // Design 0018, "Suspension". Locks here where it has to: the
             // word that the app left can come after its five minutes.
             "host.lifecycle" => params::<LifecycleParams>(raw).map(|p| {
+                self.front = matches!(p, LifecycleParams::Active {});
                 let locked = match p {
                     LifecycleParams::Background { left_at_ms } => {
                         let (now, gone) = self.clock.now_and_ago(left_at_ms);

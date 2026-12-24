@@ -6,9 +6,16 @@
 
 #[path = "embed/accounts.rs"]
 mod accounts;
+#[cfg(feature = "testhooks")]
+#[allow(dead_code)]
+#[path = "../../fc-sends/tests/chain/mod.rs"]
+mod chain;
 mod common;
 #[path = "embed/copies.rs"]
 mod copies;
+#[cfg(feature = "testhooks")]
+#[path = "embed/follow.rs"]
+mod follow;
 #[path = "embed/nodes.rs"]
 mod nodes;
 #[path = "embed/old_app.rs"]
