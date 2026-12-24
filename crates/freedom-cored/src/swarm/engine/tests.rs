@@ -102,6 +102,10 @@ struct Fake {
     fail_manifests: bool,
     /// The saves from this many made on fail, until cleared.
     fail_saves_from: Option<usize>,
+    /// How many saves that hold no pending journal (a transaction's
+    /// commit, a record's own write) from now fail; a journal's save goes
+    /// through.
+    fail_commits: usize,
     /// Set once this many saves are made: the disk is gone from then on,
     /// for the saves after it and whatever else reads the flag.
     dies_after: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
@@ -221,6 +225,13 @@ impl Io for Fake {
         }
         if self.fail_next_saves > 0 {
             self.fail_next_saves -= 1;
+            return Err(SaveFailed::Write(JsString::from("ENOSPC")));
+        }
+        if self.fail_commits > 0
+            && serde_json::from_str::<serde_json::Value>(&save.text)
+                .is_ok_and(|doc| doc.get("pending").is_none_or(serde_json::Value::is_null))
+        {
+            self.fail_commits -= 1;
             return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
         if self.backup_follows && save.backup {

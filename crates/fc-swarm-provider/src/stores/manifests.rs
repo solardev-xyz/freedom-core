@@ -402,10 +402,29 @@ pub trait World: Reads {
         let _ = error;
         false
     }
-    /// The position of the user's changes as a transaction's journal is
-    /// saved: its replay is read against it. None by default.
-    fn position(&self) -> Option<u64> {
+    /// A transaction of `origin` is about to save its journal: the world
+    /// publishes it as standing before it can be on disk (a user's change
+    /// of the site a journal on disk could undo after a restart isn't
+    /// acknowledged), and answers the journal's position, which its
+    /// first application and every replay read against. None by default.
+    fn opening(&mut self, origin: &JsString) -> Option<u64> {
+        let _ = origin;
         None
+    }
+    /// Whether the user's own changes supersede `operation` of `origin`'s
+    /// journal, read against the position as it stands (a replay's, or
+    /// the transaction's own): such an operation is never saved in a
+    /// journal, nor replayed, and the record lets go of its projection as
+    /// the user's change's detach would. No by default.
+    fn superseded(&self, origin: &JsString, operation: Operation) -> bool {
+        let _ = (origin, operation);
+        false
+    }
+    /// The journal standing on disk now, as a transaction that opened one
+    /// ([`World::opening`]) found before saving it (none: the store's
+    /// pending one was settled first). Nothing by default.
+    fn standing(&mut self, origin: Option<&JsString>) {
+        let _ = origin;
     }
     /// A journal's replay starts (its origin, and its position where this
     /// run saved it) or ends (`None`): what it writes is read against that
@@ -677,10 +696,11 @@ pub struct ManifestStore {
     page_tokens: Vec<(String, Pending)>,
     backoff: Vec<(JsString, Backoff)>,
     /// The journal this store last saved and the world's position then
-    /// ([`World::position`]): its replay, while that journal is still the
+    /// ([`World::opening`]): its replay, while that journal is still the
     /// pending one (a failed commit, a reload of the same file), is read
     /// against that position. Memory alone: a journal another run saved
-    /// has none.
+    /// has none, and the world reads it as older than every change of its
+    /// own.
     journal_position: Option<(JsValue, u64)>,
 }
 
@@ -982,10 +1002,16 @@ impl ManifestStore {
         operations: &[Operation],
     ) -> Result<(), ManifestError<W::Error>> {
         self.recover_pending(world)?;
+        // Published before it can be on disk, and its position read; what
+        // the user's changes supersede is never journaled.
+        let position = world.opening(origin);
+        let mut record = record;
+        let operations = without_superseded(world, origin, &mut record, operations.to_vec());
         let mut committed = self.clone();
         committed.commit::<W::Error>(origin, record.clone())?;
         if committed.doc()?.stringify_pretty().len() > MAX_FILE_BYTES {
             self.doc = None;
+            world.standing(None);
             return Err(ManifestError::Full);
         }
         // Nor one whose operations the other stores couldn't take (an
@@ -994,8 +1020,9 @@ impl ManifestStore {
         // document goes as for the bound above: a caller may have changed
         // it already (a prune's owners removed), and none of that stands;
         // the next op reads the file again.
-        if let Err(refused) = world.preflight(origin, operations) {
+        if let Err(refused) = world.preflight(origin, &operations) {
             self.doc = None;
+            world.standing(None);
             return Err(refused);
         }
         let mut pending = object();
@@ -1006,10 +1033,11 @@ impl ManifestStore {
             JsValue::Array(operations.iter().map(|op| op.json()).collect()),
         );
         self.doc_mut()?.set("pending", pending.clone());
+        // Kept before the save: a save that fails may still be on disk.
+        self.journal_position = position.map(|position| (pending, position));
         self.save_within(world, MAX_JOURNAL_FILE_BYTES)?;
-        self.journal_position = world.position().map(|position| (pending, position));
         for operation in operations {
-            apply_operation(world, origin, *operation)?;
+            apply_operation(world, origin, operation)?;
         }
         self.commit(origin, record)?;
         self.save(world)
@@ -1092,11 +1120,58 @@ impl ManifestStore {
             .filter(|(journal, _)| *journal == pending)
             .map(|(_, position)| *position);
         world.replaying(Some((origin.clone(), position)));
-        let replayed = replay_operations(world, &origin, &mut record, operations);
+        let replayed =
+            self.replay_rewritten(world, &origin, &pending, position, record, operations);
         world.replaying(None);
-        replayed?;
+        let record = replayed?;
         self.commit(&origin, record)?;
         self.save(world)
+    }
+
+    /// A pending journal's replay: what the user's changes supersede since
+    /// its position dropped first, the record letting go of it, and the
+    /// journal without it saved before anything is replayed, so a restart
+    /// can't make it either; then the rest replayed. The record to commit.
+    fn replay_rewritten<W: World>(
+        &mut self,
+        world: &mut W,
+        origin: &JsString,
+        pending: &JsValue,
+        position: Option<u64>,
+        mut record: Option<JsValue>,
+        operations: Vec<Operation>,
+    ) -> Result<Option<JsValue>, ManifestError<W::Error>> {
+        let all = operations.len();
+        let operations = without_superseded(world, origin, &mut record, operations);
+        if operations.len() != all {
+            let mut rewritten = pending.clone();
+            rewritten.set("record", record.clone().unwrap_or(JsValue::Null));
+            rewritten.set(
+                "operations",
+                JsValue::Array(operations.iter().map(|op| op.json()).collect()),
+            );
+            self.doc_mut()?.set("pending", rewritten.clone());
+            if let Some(position) = position {
+                self.journal_position = Some((rewritten, position));
+            }
+            self.save_within(world, MAX_JOURNAL_FILE_BYTES)?;
+        }
+        replay_operations(world, origin, &mut record, operations)?;
+        Ok(record)
+    }
+
+    /// The origin of the journal the store holds, where it is loaded:
+    /// `Some(None)` where it holds none, `None` where it isn't loaded.
+    pub fn standing_origin(&self) -> Option<Option<JsString>> {
+        let doc = self.doc.as_ref()?;
+        Some(
+            doc.get("pending")
+                .filter(|pending| pending.truthy())
+                .and_then(|pending| match pending.get("origin") {
+                    Some(JsValue::String(origin)) => Some(origin.clone()),
+                    _ => None,
+                }),
+        )
     }
 
     // --- check ---------------------------------------------------------------
@@ -1847,6 +1922,38 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
 /// the effect of a manifest's own `enabled: false` for it
 /// ([`effect_of`]), none where it grants nothing now. The identity has
 /// none: `enabled: false` makes nothing of it.
+/// `operations` less those the user's own changes supersede
+/// ([`World::superseded`]), whose projections `record` lets go of as the
+/// user's change's detach would (`detachManaged`): marked detached, no
+/// longer managed.
+fn without_superseded<W: World>(
+    world: &W,
+    origin: &JsString,
+    record: &mut Option<JsValue>,
+    operations: Vec<Operation>,
+) -> Vec<Operation> {
+    let (dropped, kept): (Vec<Operation>, Vec<Operation>) = operations
+        .into_iter()
+        .partition(|operation| world.superseded(origin, *operation));
+    if let Some(record) = record.as_mut() {
+        for operation in dropped {
+            let key = JsString::from(operation.projection.key());
+            if !truthy(record.get("detached")) {
+                record.set("detached", object());
+            }
+            if let Some(detached) = record.get_mut("detached") {
+                detached.set(key.clone(), JsValue::Bool(true));
+            }
+            if truthy(record.get("managed"))
+                && let Some(managed) = record.get_mut("managed")
+            {
+                remove(managed, &key);
+            }
+        }
+    }
+    kept
+}
+
 /// A journal's operations replayed in order ([`ManifestStore::recover_pending`]),
 /// what can never be made let go of from `record`.
 fn replay_operations<W: World>(

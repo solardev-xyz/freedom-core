@@ -205,10 +205,29 @@ pub trait Grants {
     fn dry_run(&self) -> Option<Box<dyn Grants>> {
         None
     }
-    /// The position of the user's changes now, as a transaction's journal
-    /// is saved. None by default.
-    fn position(&self) -> Option<u64> {
+    /// A transaction of `origin` is about to save its journal: the journal
+    /// is published as standing, so no user's change it could undo after a
+    /// restart is acknowledged meanwhile, and its position is answered
+    /// ([`crate::stores::manifests::World::opening`]). None by default.
+    fn opening(&mut self, origin: &JsString) -> Option<u64> {
+        let _ = origin;
         None
+    }
+    /// Whether the user's own changes supersede `operation` of `origin`'s
+    /// journal ([`crate::stores::manifests::World::superseded`]). No by
+    /// default.
+    fn superseded(
+        &self,
+        origin: &JsString,
+        operation: crate::stores::manifests::Operation,
+    ) -> bool {
+        let _ = (origin, operation);
+        false
+    }
+    /// The journal standing on disk now
+    /// ([`crate::stores::manifests::World::standing`]). Nothing by default.
+    fn standing(&mut self, origin: Option<&JsString>) {
+        let _ = origin;
     }
     /// A journal's replay starts (its origin, and its position where known)
     /// or ends (`None`) ([`crate::stores::manifests::World::replaying`]).

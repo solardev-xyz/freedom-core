@@ -63,7 +63,9 @@ use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
 /// in the core"): well inside main's 15 s hang watchdog for the immediate
 /// `swarm.identities` and `swarm.manifest`.
 pub const HOLD_WAIT_MS: Ms = 10_000;
-use fc_swarm_provider::stores::manifests::{Capability, Effect as Projected, Projection};
+use fc_swarm_provider::stores::manifests::{
+    Capability, Effect as Projected, Operation, Projection,
+};
 
 /// `shell.swarm_manifest`'s body at most: the manifest's 8 KiB and a byte,
 /// so the check sees one past its bound (`permission-manifests.js:20`).
@@ -1074,6 +1076,14 @@ impl Engine {
     /// connection, say), whether it then commits or fails, are told once,
     /// after `owner`'s answer where it is still to come, else at once
     /// (design 0015, D2).
+    /// A journal standing on disk replayed and committed now, where it can
+    /// be ([`Engine::reread_stores`]): a user's change of its site the loop
+    /// refused meanwhile goes through at its next try. Its grant changes
+    /// are told at once.
+    pub(super) fn settle_pending(&mut self, io: &mut impl Io) -> Result<(), Answer> {
+        self.settle_deferred(io, None)
+    }
+
     fn settle_deferred(&mut self, io: &mut impl Io, owner: Option<u64>) -> Result<(), Answer> {
         let mut changed = Vec::new();
         let settled = with_stores(
@@ -1727,6 +1737,7 @@ fn with_stores<R>(
     if files.manifests_unread {
         shared.manifests.mark_read_failed();
     }
+    shared.publish_journal();
     // A load tried, or that save: whether the OS failed the manifest
     // store's read, for the event loop's check before a user's change
     // ([`Shared::stores_unread`]).
@@ -1888,6 +1899,17 @@ impl GrantsWorld<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    /// What a write is read against: a replayed journal's own position
+    /// (where this run saved it; a journal this run didn't save, read from
+    /// the file, predates every change of the run: zero), never the change
+    /// that happens to replay it; else the detach's own change.
+    fn since(&self) -> Option<u64> {
+        match &self.replay {
+            Some((_, position)) => Some(position.unwrap_or(0)),
+            None => self.detach,
+        }
+    }
 }
 
 impl ops::Grants for GrantsWorld<'_> {
@@ -1924,12 +1946,52 @@ impl ops::Grants for GrantsWorld<'_> {
         self.make(key, Made::GrantAlone(capability))
     }
 
-    /// The loop's last number put in place, read under the store's lock,
-    /// as the loop sets it: a transaction's position as its journal is
-    /// saved.
-    fn position(&self) -> Option<u64> {
+    /// The journal published as standing under the store's lock, before it
+    /// can be on disk ([`crate::grants::LoopConnects::journal_stands`]),
+    /// and its position: a detach's own transaction's is its change's own
+    /// number, as its first application reads against, so a retry reads
+    /// the same; any other's the loop's last number put in place.
+    fn opening(&mut self, origin: &JsString) -> Option<u64> {
         let _held = self.store();
-        Some(self.connects.latest())
+        self.connects.open_journal(origin.as_str());
+        Some(self.detach.unwrap_or_else(|| self.connects.latest()))
+    }
+
+    /// Whether the user's changes supersede `operation` of `origin`'s
+    /// journal as [`GrantsWorld::make`] would leave it: an enable of what a
+    /// change after the position took (or a queued narrowing owes), or of
+    /// anything on a site connected after it; an off of what a change
+    /// after it gave; a disconnect of a site connected after it. Read under
+    /// the store's lock. The feed store's own are the keeper's.
+    fn superseded(&self, origin: &JsString, operation: Operation) -> bool {
+        let site = origin.as_str();
+        let since = self.since();
+        let _held = self.store();
+        let connects = self.connects;
+        let after = since.is_some_and(|since| connects.after(site, since));
+        let newer = |projection: Projection| {
+            since.is_some_and(|since| connects.wrote_after(site, projection.key(), since))
+        };
+        let owes = |projection: Projection| {
+            since.is_some_and(|since| {
+                connects.took_after(site, projection.key(), since)
+                    || connects.took_after(site, Projection::Connection.key(), since)
+            }) || self.owed.iter().any(|(owing, owed)| {
+                owing.as_str() == site && (*owed == projection || *owed == Projection::Connection)
+            })
+        };
+        match (operation.projection, operation.enabled) {
+            (Projection::FeedGrant | Projection::Identity, _) => false,
+            (Projection::Connection, false) => after,
+            (projection, true) => after || owes(projection),
+            (projection, false) => newer(projection),
+        }
+    }
+
+    /// The journal standing on disk, published under the store's lock.
+    fn standing(&mut self, origin: Option<&JsString>) {
+        let _held = self.store();
+        self.connects.set_journal(origin.map(JsString::as_str));
     }
 
     fn replaying(&mut self, replay: Option<(JsString, Option<u64>)>) {
@@ -2060,6 +2122,7 @@ impl GrantsWorld<'_> {
     /// `made`, written as main's own change through the thread's writer,
     /// under D17's rule for a site the loop connected since.
     fn make(&mut self, key: &JsString, made: Made) -> Result<(), JsString> {
+        let detach = self.since();
         let Some(writer) = self.writer.as_deref_mut() else {
             // The door lets no manifest op in before the grants move.
             return Err(JsString::from("Internal error"));
@@ -2067,16 +2130,6 @@ impl GrantsWorld<'_> {
         let site = key.as_str();
         let now = self.now_ms;
         let (connects, owed) = (self.connects, self.owed);
-        // What a write is read against: a replayed journal's own position
-        // (where this run saved it; its own site's narrowing's number, a
-        // bound after it, where the journal is that site's), never the
-        // change that happens to replay it; else the detach's own change.
-        let detach = match &self.replay {
-            Some((origin, position)) => {
-                position.or(self.detach.filter(|_| self.own.as_ref() == Some(origin)))
-            }
-            None => self.detach,
-        };
         // A write made for a user's change (a detach's take-back) or for an
         // older journal leaves what a user's change numbered after it gave,
         // and gives nothing a user's change after it took, read under the

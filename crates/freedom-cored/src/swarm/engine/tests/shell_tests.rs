@@ -7450,14 +7450,46 @@ fn engine_and_loop(
     (Engine::new(Bounds::default(), shared, true), grants)
 }
 
+/// The swarm thread's first load of the manifest store at its start: the
+/// file read, a journal it holds published as standing, nothing replayed
+/// (`swarm/thread.rs`'s load, then [`Shared::publish_stores`]).
+fn started(engine: &mut Engine, io: &mut Fake) {
+    let file = io.read_manifests();
+    let shared = engine.shared_mut();
+    shared
+        .manifests
+        .load(&file, || {
+            fc_swarm_provider::stores::manifests::FileRead::Missing
+        })
+        .unwrap();
+    shared.publish_stores();
+}
+
 /// A user's change of `site`'s `projection` on the loop, numbered as the
-/// event loop numbers a change it reports: its report's number.
+/// event loop numbers a change it reports, and acknowledged: its report's
+/// number.
 fn loop_change(
     grants: &mut crate::grants::Grants,
     site: &str,
     projection: fc_swarm_provider::stores::manifests::Projection,
     change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
 ) -> u64 {
+    let (number, refused) = loop_change_answered(grants, site, projection, change);
+    assert!(
+        !refused,
+        "{site}'s change acknowledged: no journal of it stands"
+    );
+    number
+}
+
+/// [`loop_change`], and whether the loop refused it while a manifest
+/// journal of the site stood (a narrowing still made).
+fn loop_change_answered(
+    grants: &mut crate::grants::Grants,
+    site: &str,
+    projection: fc_swarm_provider::stores::manifests::Projection,
+    change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
+) -> (u64, bool) {
     use fc_swarm_provider::stores::manifests::Projection;
     let rule_too = match projection {
         Projection::MessagingGrant => Some("autoApprove.messaging"),
@@ -7467,7 +7499,7 @@ fn loop_change(
     grants
         .write_swarm_numbered(site, projection.key(), rule_too, change)
         .unwrap();
-    grants.swarm_connected()
+    (grants.swarm_connected(), grants.take_swarm_refused())
 }
 
 /// The last call sent so far.
@@ -8256,11 +8288,13 @@ fn publish_rule(engine: &Engine, dir: &std::path::Path, site: &str) -> (bool, bo
 /// The seventeenth look's last P2. B connected on its own, its publish rule
 /// on and managed by its allow. The user chooses Ask each time: its journal
 /// (the rule off) and its write go through, its commit fails, the journal
-/// left. Then "Always allow", numbered as the loop numbers it, before any
-/// further manifest op (`read_first`: another site's read replays the
-/// journal first). Its report's detach replays the journal: the replay is
-/// read against the journal's own position, before that newer rule, so it
-/// leaves the rule on; the record lets it go; nothing is left pending.
+/// left. Then "Always allow", before any further manifest op: the loop
+/// refuses it while the journal stands, which a restart would replay over
+/// it (the eighteenth look's second P1), and nothing is written. The
+/// journal settles (`read_first`: another site's read replays it; else the
+/// refusal's own call for it), and the try again is acknowledged; its
+/// report's detach leaves the rule on, the record lets it go, nothing is
+/// left pending.
 fn a_newer_rule_after_a_failed_commit(read_first: bool) {
     use fc_swarm_provider::stores::manifests::{Capability, Projection};
     let case = format!("read first {read_first}");
@@ -8317,11 +8351,20 @@ fn a_newer_rule_after_a_failed_commit(read_first: bool) {
         (false, false),
         "{case}: the rule off"
     );
-    // "Always allow", numbered.
+    // "Always allow", numbered: refused while the journal stands (the
+    // eighteenth look's second P1), nothing written.
     let rule = Projection::AutoApprove(Capability::Publish);
-    let ruled = loop_change(&mut grants, SITE_BZZ, rule, |store| {
+    let (_, refused) = loop_change_answered(&mut grants, SITE_BZZ, rule, |store| {
         store.set_flag(SITE_BZZ, SwarmFlag::Publish, true)
     });
+    assert!(refused, "{case}: the rule refused while the journal stands");
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (false, false),
+        "{case}: nothing written"
+    );
+    // The journal settled: by another site's read, or by the refusal's
+    // own call for it.
     if read_first {
         let other = "bzz://7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c";
         engine
@@ -8338,7 +8381,18 @@ fn a_newer_rule_after_a_failed_commit(read_first: bool) {
             !result_of(io.answer_of(4)).contains("error"),
             "{case}: the read"
         );
+    } else {
+        engine.reread_stores(&mut io, 0).unwrap();
     }
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert!(
+        file.get("pending").is_none(),
+        "{case}: the journal committed: {file}"
+    );
+    // The try again: acknowledged, and its report.
+    let ruled = loop_change(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, true)
+    });
     engine
         .grant_changed(&mut io, 0, SITE_BZZ, rule, ruled, false)
         .unwrap();
@@ -8638,20 +8692,21 @@ fn another_sites_cleanup_replays_a_journal_at_its_own_position() {
 
 /// The seventeenth look's first P1. B (`SITE_BZZ`) connected and given
 /// messaging on its own; B's allow of a messaging-and-storage manifest
-/// journaled; the user revokes messaging on the loop (numbered); before
-/// that report comes, another site's read replays the journal. Then the
-/// report, and the timers.
+/// journaled; the user revokes messaging on the loop (numbered), which the
+/// loop refuses while B's journal stands (the eighteenth look's second
+/// P1), the access taken away all the same; before that report comes,
+/// another site's read replays the journal. Then the report, and the
+/// timers.
 ///
 /// `known`, the journal was saved in this run, its first write failing:
-/// the replay is read against its position, before the user's revoke, and
-/// gives back nothing the user took (the messaging rule): (off, off) at
-/// once. Else the journal is one another run saved, at the permission
-/// file's bound ([`padded_permissions`]): its position unknown, the replay
-/// makes the messaging rule again (a byte back), and the storage grant and
-/// rule fit exactly; the report's take-back of the rule then takes a byte
-/// past the bound as the reference writes the file, and is written compact:
-/// (off, off), the queue empty, the journal committed; room made, the grant
-/// alone gives (on, off).
+/// the replay is read against its position, before the user's revoke.
+/// Else the journal is one another run saved, at the permission file's
+/// bound ([`padded_permissions`]): it predates every change of this run
+/// (position zero, the eighteenth look's first P2). Either way the replay
+/// drops what the revoke took (the messaging grant and rule), the journal
+/// saved without them and the record letting them go, and gives nothing
+/// back: (off, off) before the report; the queue empties, the journal
+/// committed; room made, the grant alone gives (on, off).
 fn a_replay_before_the_revoke_report(known: bool) {
     use fc_approval::stores::MAX_FILE_BYTES;
     use fc_swarm_provider::stores::manifests::{Capability, Projection};
@@ -8673,7 +8728,10 @@ fn a_replay_before_the_revoke_report(known: bool) {
                 .write::<SwarmStore, _>(|store| store.grant_messaging(SITE_BZZ, 1))
                 .unwrap();
         })];
-        engine_loop_and_writer(dir.path(), "The Swarm grants could not be written")
+        let (mut engine, grants, fail, slip) =
+            engine_loop_and_writer(dir.path(), "The Swarm grants could not be written");
+        started(&mut engine, &mut io);
+        (engine, grants, fail, slip)
     };
     let pair = |engine: &Engine, capability| {
         pair_in(
@@ -8725,10 +8783,21 @@ fn a_replay_before_the_revoke_report(known: bool) {
         file["pending"]["origin"], SITE_BZZ,
         "{case}: the journal pending: {file}"
     );
-    // The user revokes messaging on the loop.
-    let revoked = loop_change(&mut grants, SITE_BZZ, Projection::MessagingGrant, |store| {
-        store.revoke_messaging(SITE_BZZ)
-    });
+    // The user revokes messaging on the loop: refused, as the journal
+    // stands, and made all the same.
+    let (revoked, refused) =
+        loop_change_answered(&mut grants, SITE_BZZ, Projection::MessagingGrant, |store| {
+            store.revoke_messaging(SITE_BZZ)
+        });
+    assert!(
+        refused,
+        "{case}: the revoke refused while the journal stands"
+    );
+    assert_eq!(
+        pair(&engine, Capability::Messaging),
+        (false, false),
+        "{case}: the access taken away"
+    );
     // Another site's read, before that report: it replays the journal.
     engine
         .op(
@@ -8751,9 +8820,36 @@ fn a_replay_before_the_revoke_report(known: bool) {
     );
     assert_eq!(
         pair(&engine, Capability::Messaging),
-        (false, !known),
-        "{case}: what the replay gave back"
+        (false, false),
+        "{case}: the replay gives back nothing the user took"
     );
+    // The grant was the user's before the allow: the record managed the
+    // rule alone, and lets it go.
+    let record = &file["records"][SITE_BZZ];
+    assert_eq!(
+        record["detached"]["autoApprove.messaging"], true,
+        "{case}: the record lets the rule go: {file}"
+    );
+    for projection in ["messagingGrant", "autoApprove.messaging"] {
+        assert!(
+            record["managed"].get(projection).is_none(),
+            "{case}: nor manages {projection}: {file}"
+        );
+    }
+    // At the bound, the storage rule needed the byte the messaging rule
+    // gave back as it was made again: left off, the rule doesn't fit, and
+    // the record lets it go.
+    assert_eq!(
+        pair(&engine, Capability::Storage),
+        (true, known),
+        "{case}: the storage grant made, its rule as the bound allows"
+    );
+    if !known {
+        assert!(
+            record["managed"].get("autoApprove.storage").is_none(),
+            "{case}: the record lets go of the rule that doesn't fit: {file}"
+        );
+    }
     // The report, and the timers.
     engine
         .grant_changed(
@@ -8782,7 +8878,6 @@ fn a_replay_before_the_revoke_report(known: bool) {
     let text = std::fs::read_to_string(dir.path().join("swarm-permissions.json")).unwrap();
     assert!(text.len() <= MAX_FILE_BYTES, "{case}: within the bound");
     if !known {
-        assert!(!text.contains('\n'), "the take-back written compact");
         // Room made, and the grant alone given back.
         write_grants(&mut engine, |store| store.revoke(PADDING_SITE).effect);
     }
@@ -9052,4 +9147,455 @@ fn a_rule_off_past_the_permission_bound_is_written_compact() {
         "B's rule on, its off pending"
     );
     rule_offs_stood(&mut engine, &mut io, dir.path(), b, c, "pending");
+}
+
+// --- the eighteenth look ----------------------------------------------------
+
+/// The engine and loop a restart makes from `dir`'s permission file and the
+/// manifest file `io` last saved: the queue, both stores' memory and the
+/// loop's numbers gone; the first load publishes a journal the file holds
+/// ([`started`]).
+fn reopened(dir: &std::path::Path, io: &Fake) -> (Engine, crate::grants::Grants, Fake) {
+    let (mut engine, grants) = engine_and_loop(dir, site_feeds());
+    let mut fresh = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    fresh.manifest_saves = io.manifest_saves.last().cloned().into_iter().collect();
+    started(&mut engine, &mut fresh);
+    (engine, grants, fresh)
+}
+
+/// The manifest file `io` last saved.
+fn manifest_file(io: &Fake) -> serde_json::Value {
+    serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap()
+}
+
+/// `SITE_BZZ` connected on its own and its allow of [`MANIFEST`] (its
+/// publish rule) decided, `fail_commits` of the saves that commit failing.
+fn allowed_publish(
+    engine: &mut Engine,
+    grants: &mut crate::grants::Grants,
+    io: &mut Fake,
+    fail_commits: usize,
+) {
+    grants.connect_swarm(SITE_BZZ, 1).unwrap();
+    let token = consent_with(engine, io, SITE_BZZ, 1, MANIFEST);
+    io.fail_commits = fail_commits;
+    engine
+        .op(
+            io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&decide_json(SITE_BZZ, &token)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let _ = io.answer_of(2);
+    io.fail_commits = 0;
+}
+
+/// Ask each time for `SITE_BZZ`'s publish rule, `fail_commits` of the
+/// saves that commit failing.
+fn individual_publish(engine: &mut Engine, io: &mut Fake, id: u64, fail_commits: usize) {
+    let individual = format!(
+        r#"{{"op":"use-individual","origin":{{"string":"{SITE_BZZ}"}},"capability":{{"string":"publish"}}}}"#
+    );
+    io.fail_commits = fail_commits;
+    engine
+        .op(
+            io,
+            0,
+            id,
+            ops::MANIFEST,
+            Some(&individual),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let _ = io.answer_of(id);
+    io.fail_commits = 0;
+}
+
+/// The eighteenth look's first P2. As the seventeenth look's last P2: B's
+/// Ask each time journaled, its rule written off, its commit failing; then
+/// the app restarts from the two files, the journal published as it loads.
+/// "Always allow" before any manifest op is refused while the journal
+/// stands (nothing written); the journal settles (`read_first`: another
+/// site's read replays it; else the refusal's own call for it), read as
+/// older than every change of the new run; the try again is acknowledged,
+/// and its own report leaves it on: on in memory and after another
+/// restart, the record letting it go, nothing pending.
+fn an_inherited_journal_and_a_new_rule(read_first: bool) {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let case = format!("read first {read_first}");
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    allowed_publish(&mut engine, &mut grants, &mut io, 0);
+    individual_publish(&mut engine, &mut io, 3, 1);
+    assert_eq!(
+        manifest_file(&io)["pending"]["operations"],
+        serde_json::json!([{ "projection": "autoApprove.publish", "enabled": false }]),
+        "{case}: Ask each time's journal left"
+    );
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (false, false),
+        "{case}: the rule off"
+    );
+    drop((engine, grants));
+    let (mut engine, mut grants, mut io) = reopened(dir.path(), &io);
+    let rule = Projection::AutoApprove(Capability::Publish);
+    let (_, refused) = loop_change_answered(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, true)
+    });
+    assert!(refused, "{case}: the rule refused while the journal stands");
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (false, false),
+        "{case}: nothing written"
+    );
+    if read_first {
+        let other = "bzz://7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d";
+        engine
+            .op(
+                &mut io,
+                0,
+                4,
+                ops::MANIFEST,
+                Some(&get_params(other)),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+        assert!(
+            !result_of(io.answer_of(4)).contains("error"),
+            "{case}: the read"
+        );
+    } else {
+        engine.reread_stores(&mut io, 0).unwrap();
+    }
+    assert!(
+        manifest_file(&io).get("pending").is_none(),
+        "{case}: the journal settled"
+    );
+    let ruled = loop_change(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, true)
+    });
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, ruled, false)
+        .unwrap();
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(engine.detaches.is_empty(), "{case}: the rule's detach ran");
+    let file = manifest_file(&io);
+    assert!(
+        file.get("pending").is_none(),
+        "{case}: nothing pending: {file}"
+    );
+    assert_eq!(
+        file["records"][SITE_BZZ]["detached"]["autoApprove.publish"], true,
+        "{case}: the record lets the rule go: {file}"
+    );
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (true, true),
+        "{case}: the new rule stands"
+    );
+    let (again, _, again_io) = reopened(dir.path(), &io);
+    assert!(
+        again
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Publish),
+        "{case}: the new rule stands after another restart"
+    );
+    assert!(manifest_file(&again_io).get("pending").is_none());
+}
+
+#[test]
+fn an_inherited_journal_predates_every_change_of_the_run() {
+    for read_first in [false, true] {
+        an_inherited_journal_and_a_new_rule(read_first);
+    }
+}
+
+/// The eighteenth look's second P1. B connected on its own; its allow
+/// journaled, the rule written on, the commit failing (the journal left:
+/// the rule's enable). The user turns the rule off in settings: refused
+/// while the journal stands, the rule off all the same. Its report's
+/// detach drops the enable from the journal, saved so (the record letting
+/// the rule go), and its commit fails, through the first retry. The app
+/// closes: both stores and the queue gone. Reopened, the rule is off; a
+/// read settles the journal, which makes nothing; reopened again, the rule
+/// is still off, nothing pending, the record managing nothing of it.
+#[test]
+fn a_revoke_while_a_journal_stands_survives_a_restart() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    allowed_publish(&mut engine, &mut grants, &mut io, 1);
+    assert_eq!(
+        manifest_file(&io)["pending"]["operations"],
+        serde_json::json!([{ "projection": "autoApprove.publish", "enabled": true }]),
+        "the allow's journal left"
+    );
+    assert_eq!(publish_rule(&engine, dir.path(), SITE_BZZ), (true, true));
+    let rule = Projection::AutoApprove(Capability::Publish);
+    let (off, refused) = loop_change_answered(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, false)
+    });
+    assert!(refused, "the off refused while the journal stands");
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (false, false),
+        "the rule off all the same"
+    );
+    io.fail_commits = 2;
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, off, true)
+        .unwrap();
+    engine.tick(&mut io, 0).unwrap();
+    engine.tick(&mut io, 2_000).unwrap();
+    assert_eq!(
+        io.fail_commits, 0,
+        "the commit failed, through the first retry"
+    );
+    let file = manifest_file(&io);
+    assert_eq!(
+        file["pending"]["operations"],
+        serde_json::json!([]),
+        "the journal saved without the enable: {file}"
+    );
+    assert_eq!(
+        file["pending"]["record"]["detached"]["autoApprove.publish"], true,
+        "the journal's record lets the rule go: {file}"
+    );
+    assert_eq!(publish_rule(&engine, dir.path(), SITE_BZZ), (false, false));
+    drop((engine, grants));
+    let (mut engine, _grants, mut io) = reopened(dir.path(), &io);
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (false, false),
+        "reopened"
+    );
+    let other = "bzz://7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e7e";
+    engine
+        .op(
+            &mut io,
+            0,
+            9,
+            ops::MANIFEST,
+            Some(&get_params(other)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(!result_of(io.answer_of(9)).contains("error"), "the read");
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (false, false),
+        "the recovery makes nothing"
+    );
+    let file = manifest_file(&io);
+    assert!(file.get("pending").is_none(), "nothing pending: {file}");
+    let record = &file["records"][SITE_BZZ];
+    assert!(
+        record["managed"].get("autoApprove.publish").is_none(),
+        "the record doesn't manage the user's choice: {file}"
+    );
+    assert_eq!(record["detached"]["autoApprove.publish"], true, "{file}");
+    let (again, _, again_io) = reopened(dir.path(), &io);
+    assert!(
+        !again
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Publish),
+        "reopened again: the rule still off"
+    );
+    assert!(manifest_file(&again_io).get("pending").is_none());
+}
+
+/// The second P1's reverse: B's allow committed; Ask each time journaled,
+/// its off written, its commit failing. "Always allow" is refused while the
+/// journal stands, nothing written, and the settlement it asks for fails
+/// too. The app closes; reopened, a read settles the journal: the rule
+/// off, as the refused rule never stood. "Always allow" again: acknowledged
+/// now, and on after another restart, the record letting it go.
+#[test]
+fn a_rule_refused_while_a_journal_stands_is_never_lost() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    allowed_publish(&mut engine, &mut grants, &mut io, 0);
+    individual_publish(&mut engine, &mut io, 3, 1);
+    assert_eq!(publish_rule(&engine, dir.path(), SITE_BZZ), (false, false));
+    let rule = Projection::AutoApprove(Capability::Publish);
+    let (_, refused) = loop_change_answered(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, true)
+    });
+    assert!(refused, "the rule refused while the journal stands");
+    io.fail_commits = 1;
+    engine.reread_stores(&mut io, 0).unwrap();
+    assert_eq!(io.fail_commits, 0, "the settlement's commit failed");
+    assert!(
+        manifest_file(&io).get("pending").is_some(),
+        "the journal still stands"
+    );
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (false, false),
+        "nothing written"
+    );
+    drop((engine, grants));
+    let (mut engine, mut grants, mut io) = reopened(dir.path(), &io);
+    let other = "bzz://7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f7f";
+    engine
+        .op(
+            &mut io,
+            0,
+            9,
+            ops::MANIFEST,
+            Some(&get_params(other)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(
+        manifest_file(&io).get("pending").is_none(),
+        "the journal settled"
+    );
+    assert_eq!(publish_rule(&engine, dir.path(), SITE_BZZ), (false, false));
+    let ruled = loop_change(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, true)
+    });
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, ruled, false)
+        .unwrap();
+    engine.tick(&mut io, 120_000).unwrap();
+    assert_eq!(publish_rule(&engine, dir.path(), SITE_BZZ), (true, true));
+    let file = manifest_file(&io);
+    assert_eq!(
+        file["records"][SITE_BZZ]["detached"]["autoApprove.publish"], true,
+        "{file}"
+    );
+    let (again, _, _) = reopened(dir.path(), &io);
+    assert!(
+        again
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Publish),
+        "the acknowledged rule stands after a restart"
+    );
+}
+
+/// The eighteenth look's last P2. B connected and allowed; the user
+/// disconnects it on the loop (numbered d), and the page connects it again
+/// (numbered after) before the disconnect's cleanup runs. The cleanup's own
+/// transaction is read at d: the connection's removal, which the new
+/// connect supersedes, is never journaled, and the journal (the feed
+/// grant's off alone, the record removed) is left by a failed commit. The
+/// connection stands; a read replays the journal; the new connection and
+/// its time stand after a restart, the old record gone.
+#[test]
+fn a_delayed_disconnect_journals_its_own_position() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    allowed_publish(&mut engine, &mut grants, &mut io, 0);
+    assert!(manifest_file(&io)["records"][SITE_BZZ].is_object());
+    let disconnect = loop_change(&mut grants, SITE_BZZ, Projection::Connection, |store| {
+        store.revoke(SITE_BZZ)
+    });
+    grants.connect_swarm(SITE_BZZ, 7).unwrap();
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    engine
+        .grant_changed(
+            &mut io,
+            0,
+            SITE_BZZ,
+            Projection::Connection,
+            disconnect,
+            true,
+        )
+        .unwrap();
+    engine.tick(&mut io, 0).unwrap();
+    io.fail_saves_from = None;
+    let file = manifest_file(&io);
+    assert_eq!(
+        file["pending"]["origin"], SITE_BZZ,
+        "the cleanup's journal left: {file}"
+    );
+    assert_eq!(
+        file["pending"]["operations"],
+        serde_json::json!([{ "projection": Projection::FeedGrant.key(), "enabled": false }]),
+        "the feed grant's off alone: {file}"
+    );
+    assert!(
+        file["pending"]["record"].is_null(),
+        "the record removed: {file}"
+    );
+    let connected_at = |engine: &Engine| {
+        engine
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .entry(SITE_BZZ)
+            .and_then(|entry| entry.get("connectedAt").cloned())
+    };
+    assert_eq!(
+        connected_at(&engine),
+        Some(fc_json::JsValue::Number(7.0)),
+        "the new connection stands"
+    );
+    let other = "bzz://7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a";
+    engine
+        .op(
+            &mut io,
+            0,
+            9,
+            ops::MANIFEST,
+            Some(&get_params(other)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let file = manifest_file(&io);
+    assert!(
+        file.get("pending").is_none(),
+        "the journal replayed: {file}"
+    );
+    assert!(
+        file["records"].get(SITE_BZZ).is_none(),
+        "the old record gone: {file}"
+    );
+    let (again, _, _) = reopened(dir.path(), &io);
+    assert_eq!(
+        connected_at(&again),
+        Some(fc_json::JsValue::Number(7.0)),
+        "the new connection and its time stand after a restart"
+    );
 }

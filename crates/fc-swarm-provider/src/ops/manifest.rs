@@ -50,8 +50,8 @@ use super::{
 use crate::machine::keeper::{ChangeError, Keeper, Ran, STORE_FULL_MESSAGE, Ticket};
 use crate::stores::feeds::{FeedChange, FeedStore, Source};
 use crate::stores::manifests::{
-    self, CheckStep, Effect, Fetched, ManifestError, ManifestFetch, ManifestStore, Owner,
-    Projection, Unreadable,
+    self, CheckStep, Effect, Fetched, ManifestError, ManifestFetch, ManifestStore, Operation,
+    Owner, Projection, Unreadable,
 };
 use crate::stores::{StoreError, Thrown};
 use crate::value::Value;
@@ -867,8 +867,16 @@ impl manifests::World for World<'_> {
         matches!(error, WorldError::GrantsFull)
     }
 
-    fn position(&self) -> Option<u64> {
-        self.grants.position()
+    fn opening(&mut self, origin: &JsString) -> Option<u64> {
+        self.grants.opening(origin)
+    }
+
+    fn superseded(&self, origin: &JsString, operation: Operation) -> bool {
+        self.grants.superseded(origin, operation)
+    }
+
+    fn standing(&mut self, origin: Option<&JsString>) {
+        self.grants.standing(origin);
     }
 
     fn replaying(&mut self, replay: Option<(JsString, Option<u64>)>) {

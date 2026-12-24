@@ -483,6 +483,9 @@ struct Numbers {
     connects: HashMap<String, u64>,
     edits: HashMap<(String, String), (u64, bool)>,
     latest: u64,
+    /// The site whose manifest journal stands on disk, or is about to be
+    /// saved ([`LoopConnects::journal_stands`]).
+    journal: Option<String>,
 }
 
 impl LoopConnects {
@@ -514,6 +517,29 @@ impl LoopConnects {
     /// position, read under the Swarm store's lock as its journal is saved.
     pub fn latest(&self) -> u64 {
         self.lock().latest
+    }
+
+    /// A manifest transaction of site `key` is about to save its journal:
+    /// published under the Swarm store's lock before the journal can be on
+    /// disk, so the loop acknowledges no user's change of the site that the
+    /// journal could undo after a restart ([`LoopConnects::journal_stands`]).
+    pub fn open_journal(&self, key: &str) {
+        self.lock().journal = Some(key.to_owned());
+    }
+
+    /// The journal standing on disk, as the swarm thread last found the
+    /// manifest store: its site, or none. Set under the Swarm store's lock.
+    pub fn set_journal(&self, key: Option<&str>) {
+        self.lock().journal = key.map(str::to_owned);
+    }
+
+    /// Whether a manifest journal of site `key` stands on disk, or is being
+    /// saved: a user's change of the site is then refused, as a restart
+    /// would replay the journal over it, whatever its number; a narrowing
+    /// still takes the access away (design 0015, D17). Read under the
+    /// Swarm store's lock.
+    pub fn journal_stands(&self, key: &str) -> bool {
+        self.lock().journal.as_deref() == Some(key)
     }
 
     /// Site `key`'s entry has gone: its numbers go too. Under the Swarm
@@ -694,6 +720,9 @@ pub struct Grants {
     swarm_connects: LoopConnects,
     /// Shared with the swarm thread ([`SwarmFile`]).
     swarm_stores_unread: StoresUnread,
+    /// The last numbered Swarm write or connect was refused: a manifest
+    /// journal of its site stood ([`LoopConnects::journal_stands`]).
+    swarm_refused: bool,
     radicle: RadicleStore,
     x402: CapStore,
 }
@@ -744,6 +773,13 @@ impl Grants {
     /// ([`StoresUnread`]).
     pub fn swarm_stores_ready(&self) -> Result<(), ErrorBody> {
         self.swarm_stores_unread.ready()
+    }
+
+    /// Whether the swarm thread hasn't yet said how the Swarm stores read:
+    /// nor, then, whether a manifest journal stands
+    /// ([`LoopConnects::journal_stands`]).
+    pub fn swarm_stores_pending(&self) -> bool {
+        self.swarm_stores_unread.pending()
     }
 
     /// The Swarm stores' readability flags, shared with the swarm thread.
@@ -959,20 +995,51 @@ impl Grants {
     /// it is in place, numbered under the store's lock, so a user's change
     /// that came before it and whose detach the swarm thread hasn't run
     /// leaves it (D17, [`LoopConnects`]). A connect is a widening: one
-    /// whose write fails isn't in place, and is numbered nowhere.
+    /// whose write fails isn't in place, and is numbered nowhere; nor is
+    /// one made while a manifest journal of the site stands, which
+    /// [`Grants::take_swarm_refused`] then tells
+    /// ([`LoopConnects::journal_stands`]).
     pub fn connect_swarm(
         &mut self,
         key: &str,
         now_ms: u64,
     ) -> Result<Written<fc_json::JsValue>, WriteFailure> {
+        let refused = std::cell::Cell::new(false);
+        let refused = &refused;
         self.swarm_connected += 1;
         let number = self.swarm_connected;
         let connects = self.swarm_connects.clone();
-        self.write_change(
-            |store: &mut SwarmStore| store.connect(key, now_ms),
+        let written = self.write_change(
+            |store: &mut SwarmStore| {
+                // A journal of the site standing: nothing connected
+                // ([`LoopConnects::journal_stands`]).
+                if connects.journal_stands(key) {
+                    refused.set(true);
+                    return Applied {
+                        value: fc_json::JsValue::Null,
+                        effect: Effect::Unchanged,
+                    };
+                }
+                store.connect(key, now_ms)
+            },
             false,
-            || connects.connected(key, number),
-        )
+            || {
+                if refused.get() {
+                    connects.passed(number);
+                } else {
+                    connects.connected(key, number);
+                }
+            },
+        );
+        self.swarm_refused = refused.get();
+        written
+    }
+
+    /// Whether the last numbered Swarm write or connect was refused while
+    /// a manifest journal of its site stood ([`LoopConnects::journal_stands`]):
+    /// a narrowing was still put in place, anything else wasn't.
+    pub fn take_swarm_refused(&mut self) -> bool {
+        std::mem::take(&mut self.swarm_refused)
     }
 
     /// A user's change of site `key`'s Swarm grant that the loop reports
@@ -981,6 +1048,12 @@ impl Grants {
     /// gave something (a widening, once in place), `projection` (its key)
     /// is numbered the user's under the store's lock, so a take-back made
     /// for a change before it leaves it ([`LoopConnects::wrote_after`]).
+    ///
+    /// While a manifest journal of the site stands
+    /// ([`LoopConnects::journal_stands`]), the write is refused, which
+    /// [`Grants::take_swarm_refused`] then tells: a narrowing is still put
+    /// in place and written, so the access goes, and anything else is left
+    /// out, nothing changed.
     pub fn write_swarm_numbered<T>(
         &mut self,
         key: &str,
@@ -988,12 +1061,28 @@ impl Grants {
         rule_too: Option<&str>,
         change: impl FnOnce(&mut SwarmStore) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
+        let refused = std::cell::Cell::new(false);
+        let refused = &refused;
         self.swarm_connected += 1;
         let number = self.swarm_connected;
         let connects = self.swarm_connects.clone();
         let effect = std::cell::Cell::new(Effect::Unchanged);
-        self.write_change(
+        let written = self.write_change(
             |store: &mut SwarmStore| {
+                if connects.journal_stands(key) {
+                    refused.set(true);
+                    let mut probe = store.clone();
+                    let applied = change(&mut probe);
+                    if applied.effect == Effect::Narrowing {
+                        *store = probe;
+                        effect.set(applied.effect);
+                        return applied;
+                    }
+                    return Applied {
+                        value: applied.value,
+                        effect: Effect::Unchanged,
+                    };
+                }
                 let applied = change(store);
                 effect.set(applied.effect);
                 applied
@@ -1010,7 +1099,9 @@ impl Grants {
                 }
                 _ => connects.passed(number),
             },
-        )
+        );
+        self.swarm_refused = refused.get();
+        written
     }
 
     /// As [`Grants::write`], except that a change that leaves the store as

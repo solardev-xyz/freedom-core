@@ -3389,11 +3389,28 @@ impl Shared {
     /// event loop ([`Shared::stores_unread`]): after the stores load, or
     /// load again.
     pub fn publish_stores(&self) {
+        self.publish_journal();
         self.stores_unread
             .set_feeds(self.stores_moved && self.feeds_unread);
         self.stores_unread
             .set_manifests(self.stores_moved && self.manifests.read_failed());
         self.stores_unread.published();
+    }
+
+    /// The manifest journal standing on disk, as the loaded store holds it
+    /// (D17, [`crate::grants::LoopConnects::journal_stands`]): its site, or
+    /// none. A store that isn't loaded (its last write failed, or its read)
+    /// leaves the last one standing: the file may hold it.
+    pub fn publish_journal(&self) {
+        let Some(origin) = self.manifests.standing_origin() else {
+            return;
+        };
+        let _held = self
+            .grants
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.connects
+            .set_journal(origin.as_ref().map(JsString::as_str));
     }
 }
 
@@ -3411,6 +3428,19 @@ impl Engine {
         if !self.shared.manifests.is_loaded() {
             // The load publishes what it found ([`Shared::stores_unread`]).
             let _ = self.manifests_readable(io);
+        }
+        // A change refused while a journal stood (D17): the journal is
+        // settled now where it can be, so a try after it commits goes
+        // through. A replay held for a narrowing, or one that fails, waits
+        // for that narrowing's detach, or for the next try.
+        if self
+            .shared
+            .manifests
+            .standing_origin()
+            .is_some_and(|origin| origin.is_some())
+            && self.shared.held_replays.is_empty()
+        {
+            let _ = self.settle_pending(io);
         }
         Ok(())
     }

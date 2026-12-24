@@ -121,6 +121,11 @@ const READ_SITE: &str = "bzz://c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c
 const OFF_SITE: &str = "bzz://cacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacaca";
 const OTHER_OFF_SITE: &str =
     "bzz://cbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcb";
+const INHERITED_SITE: &str =
+    "bzz://cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd";
+const STANDING_SITE: &str =
+    "bzz://cececececececececececececececececececececececececececececececece";
+const DELAYED_SITE: &str = "bzz://cfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcfcf";
 const BYTE_PAD: &str = "bzz://e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2";
 
 /// Publish and messaging, for a record that manages both rules.
@@ -343,6 +348,12 @@ struct World {
     own_position: bool,
     /// Whether the seed ran its rule-off-at-the-byte-bound template.
     byte_bound: bool,
+    /// Whether the seed ran its inherited-journal template.
+    inherited: bool,
+    /// Whether the seed ran its change-while-a-journal-stands template.
+    standing: bool,
+    /// Whether the seed ran its delayed-disconnect template.
+    delayed: bool,
     /// What the users took away, held off until they give it back.
     off: BTreeSet<(&'static str, Access)>,
     /// What the users gave, held on until they take it away.
@@ -417,6 +428,9 @@ impl World {
             after_commit: false,
             own_position: false,
             byte_bound: false,
+            inherited: false,
+            standing: false,
+            delayed: false,
             off: BTreeSet::new(),
             on: BTreeSet::new(),
             awaiting: BTreeSet::new(),
@@ -558,7 +572,13 @@ impl World {
         let memory = snapshot(&self.engine.shared().grants);
         // A page's connect goes on: no detach follows it (design 0015).
         let connect = params["change"]["op"] == "connect";
-        let refused_for = self.refused_for().filter(|_| !connect);
+        // A connect goes on while a store doesn't read (no detach follows
+        // it), but not before the first load says whether a journal of the
+        // site stands.
+        let refused_for = self.refused_for().filter(|_| !connect || self.unpublished);
+        // A manifest journal of the site standing: a user's change of it is
+        // refused, a narrowing still made (the eighteenth look's second P1).
+        let journal = self.engine.shared().connects.journal_stands(site);
         let reply = self
             .approvals
             .request(1, method, params, context, self.clocks())
@@ -602,6 +622,14 @@ impl World {
                             assert_eq!(error.code, ErrorCode::Storage, "{error:?}");
                             assert_eq!(store, Some(expected), "the refusal's store: {error:?}");
                         }
+                    }
+                    None if journal
+                        && error.message == fc_swarm_provider::stores::manifests::REPLAY_HELD =>
+                    {
+                        self.note("loop refused: a journal stands");
+                        assert_eq!(error.code, ErrorCode::Storage, "{error:?}");
+                        assert_eq!(store, Some("swarm_manifests"), "{error:?}");
+                        assert!(reread, "the refusal asks for the journal's settlement");
                     }
                     None => assert!(
                         !matches!(store, Some("swarm_feeds" | "swarm_manifests")),
@@ -761,7 +789,7 @@ impl World {
         let snapshot_before = snapshot(&self.engine.shared().grants);
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
-        const WEIGHTS: [(u64, u64); 30] = [
+        const WEIGHTS: [(u64, u64); 33] = [
             (0, 3),  // the loop takes access away
             (3, 3),  // a page gives it back
             (6, 1),  // a feed revoke
@@ -792,6 +820,9 @@ impl World {
             (34, 1), // a newer rule after Ask each time's failed commit
             (35, 1), // another site's cleanup replays a journal
             (36, 1), // a rule-off past the permission file's byte bound
+            (37, 1), // a journal another run left, and a new rule
+            (38, 1), // a change while a journal stands, then restarts
+            (39, 1), // a delayed disconnect after a reconnect
         ];
         let total: u64 = WEIGHTS.iter().map(|(_, w)| w).sum();
         let mut pick = rng.below(total);
@@ -1408,6 +1439,35 @@ impl World {
                     self.byte_bound = self.rule_off_at_byte_bound(rng);
                 }
             }
+            // A journal another run left, and a new rule (the eighteenth
+            // look's first P2): Ask each time journaled, its commit
+            // failing; a restart; "Always allow" refused while the journal
+            // stands; the journal settled (a read, or the refusal's call);
+            // the try again stands, after another restart too.
+            37 => {
+                if !self.inherited {
+                    self.inherited = self.inherited_journal(rng);
+                }
+            }
+            // A change while a journal stands (the eighteenth look's second
+            // P1): an allow's commit failing, the user's off refused but
+            // made, its detach's commits failing through the first retry, a
+            // restart, a read, another restart: the rule off throughout;
+            // or Ask each time's journal standing, "Always allow" refused,
+            // a restart, and the rule given again.
+            38 => {
+                if !self.standing {
+                    self.standing = self.change_while_a_journal_stands(rng);
+                }
+            }
+            // A delayed disconnect after a reconnect (the eighteenth look's
+            // last P2): its cleanup's commit failing, the journal never
+            // holding the connection's removal; the new connection stands.
+            39 => {
+                if !self.delayed {
+                    self.delayed = self.delayed_disconnect();
+                }
+            }
             // A restart from the files.
             _ => {
                 if self.holds.is_empty() && self.held.is_none() && self.broken.is_none() {
@@ -1928,6 +1988,31 @@ impl World {
     /// other sites): its reports and reread request mailed to the worker.
     fn loop_plain(&mut self, method: &str, params: &serde_json::Value, context: &Context) {
         let _ = self.loop_ok(method, params, context);
+    }
+
+    /// [`World::loop_ok`], or a narrowing refused while a manifest journal
+    /// of its site stood and made all the same (`data.applied`): whether
+    /// the access went.
+    fn loop_taken(&mut self, method: &str, params: &serde_json::Value, context: &Context) -> bool {
+        let reply = self
+            .approvals
+            .request(1, method, params, context, self.clocks());
+        let _ = self.loop_events();
+        let changes = self.approvals.take_swarm_changes();
+        self.mailbox.extend(changes.into_iter().map(Mail::Change));
+        if self.approvals.take_swarm_reread() {
+            self.mailbox.push_back(Mail::Reread);
+        }
+        match reply {
+            Ok(_) => true,
+            Err(error) => {
+                error.message == fc_swarm_provider::stores::manifests::REPLAY_HELD
+                    && error
+                        .data
+                        .as_ref()
+                        .is_some_and(|data| data["applied"] == true)
+            }
+        }
     }
 
     /// [`World::loop_plain`]: whether the loop answered a success.
@@ -2772,12 +2857,12 @@ impl World {
         self.reload();
         // The user revokes messaging; its detach replays the journal.
         let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": "messaging" });
-        let revoked = self.loop_ok("approval.revoke", &revoke, &Context::chrome());
+        let revoked = self.loop_taken("approval.revoke", &revoke, &Context::chrome());
         if read_first {
-            // The journal, saved before the reload, has no position here:
-            // the read makes the messaging rule again, and everything fits;
-            // the report's take-back then needs a byte past the bound as the
-            // reference writes the file, and is written compact.
+            // The journal, saved before the reload, predates every change
+            // of this run (position zero): the read drops the messaging
+            // rule the user took, the journal saved without it, before the
+            // revoke's report comes.
             let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
             self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
             self.collect_answers();
@@ -2817,10 +2902,14 @@ impl World {
                     "{site}'s messaging off at the bound, in the file"
                 );
             }
+            // Neither replay makes the messaging rule the user took (the
+            // read's reads the journal, saved before this run, at zero):
+            // the storage rule needed the byte that rule gave back as it
+            // was made again, and is let go of.
             assert_eq!(
                 pair(self, false).0,
-                (true, read_first),
-                "{site}'s storage grant made, its rule as the replay could make it"
+                (true, false),
+                "{site}'s storage grant made, its rule let go of"
             );
         }
         // Room made, and the grant alone given back.
@@ -2912,6 +3001,337 @@ impl World {
         (memory, file)
     }
 
+    /// `site` connected from the page and its allow of [`MANIFEST`] (its
+    /// publish rule) decided, `fail_commits` of the saves that commit
+    /// failing. Whether the rule stands in memory.
+    fn allowed_with_commits(&mut self, site: &'static str, fail_commits: usize) -> bool {
+        let connect = serde_json::json!({ "store": "swarm", "change": { "op": "connect" } });
+        self.loop_plain("approval.grant", &connect, &Self::page(site));
+        self.deliver(usize::MAX);
+        let Some(token) = self.consent_with(site, MANIFEST) else {
+            return false;
+        };
+        self.io.fail_commits = fail_commits;
+        let id = self.worker_op(
+            ops::MANIFEST,
+            &Self::decide_params(site, &token),
+            ops::Caller::Shell,
+        );
+        self.io.fail_commits = 0;
+        self.pending_ops.push((id, Effect::Neither));
+        self.collect_answers();
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.publish_pair(site).0
+    }
+
+    /// Ask each time for `site`'s publish rule, `fail_commits` of the saves
+    /// that commit failing.
+    fn individual_with_commits(&mut self, site: &str, fail_commits: usize) {
+        let individual = format!(
+            r#"{{"op":"use-individual","origin":{{"string":"{site}"}},"capability":{{"string":"publish"}}}}"#
+        );
+        self.io.fail_commits = fail_commits;
+        let id = self.worker_op(ops::MANIFEST, &individual, ops::Caller::Shell);
+        self.io.fail_commits = 0;
+        self.pending_ops.push((id, Effect::Neither));
+        self.collect_answers();
+    }
+
+    /// A read of another site: whatever journal stands replays first.
+    fn read_another(&mut self) {
+        let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
+        self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+        self.collect_answers();
+    }
+
+    /// "Always allow" for `site`'s publish rule, on the loop from its page.
+    fn always_publish(&mut self, site: &'static str) -> bool {
+        let always =
+            serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": "publish" } });
+        self.loop_ok("approval.grant", &always, &Self::page(site))
+    }
+
+    /// Template 37: a journal another run left, and a new rule. Whether it
+    /// ran (else it waits for a quiet turn).
+    fn inherited_journal(&mut self, rng: &mut Rng) -> bool {
+        let site = INHERITED_SITE;
+        let read_first = rng.one_in(2);
+        self.publish();
+        if !self.quiet(site) || self.refused_for().is_some() {
+            return false;
+        }
+        self.log.push(format!(
+            "template: {site}'s inherited journal and a new rule (read first {read_first})"
+        ));
+        if !self.allowed_with_commits(site, 0) {
+            return true;
+        }
+        self.individual_with_commits(site, 1);
+        let (origin, operations) = self.pending_journal();
+        if origin != site
+            || operations
+                != serde_json::json!([{ "projection": "autoApprove.publish", "enabled": false }])
+        {
+            return true;
+        }
+        // The app restarts: the journal published as it loads.
+        self.reload();
+        let refused = !self.always_publish(site);
+        if self.quiet_faults() {
+            assert!(refused, "{site}'s rule refused while the journal stands");
+            assert_eq!(
+                self.publish_pair(site),
+                (false, Some(false)),
+                "{site}: nothing written"
+            );
+        }
+        if read_first {
+            self.read_another();
+        }
+        self.deliver(usize::MAX);
+        self.collect_answers();
+        if self.journal_left() {
+            return true;
+        }
+        let ruled = self.always_publish(site);
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        let drained = !self
+            .engine
+            .detaches
+            .iter()
+            .any(|detach| detach.site().as_str() == site)
+            && !self.journal_left();
+        if ruled && self.quiet_faults() && self.refused_for().is_none() {
+            assert!(drained, "{site}'s rule's detach drained");
+            self.note(if read_first {
+                "template 37: settled by a read"
+            } else {
+                "template 37: settled as the refusal asked"
+            });
+            assert_eq!(
+                self.publish_pair(site),
+                (true, Some(true)),
+                "{site}'s new rule stands"
+            );
+            assert_eq!(
+                self.saved_record(site)["detached"]["autoApprove.publish"],
+                true,
+                "{site}'s record lets the rule go"
+            );
+            self.reload();
+            assert!(
+                self.publish_pair(site).0,
+                "{site}'s new rule stands after another restart"
+            );
+            assert!(!self.journal_left(), "nothing pending after the restart");
+        }
+        true
+    }
+
+    /// Template 38: a change while a journal stands, then restarts. Whether
+    /// it ran (else it waits for a quiet turn).
+    fn change_while_a_journal_stands(&mut self, rng: &mut Rng) -> bool {
+        let site = STANDING_SITE;
+        let reverse = rng.one_in(2);
+        self.publish();
+        if !self.quiet(site) || self.refused_for().is_some() {
+            return false;
+        }
+        self.log.push(format!(
+            "template: a change of {site} while a journal stands (reverse {reverse})"
+        ));
+        if reverse {
+            if !self.allowed_with_commits(site, 0) {
+                return true;
+            }
+            self.individual_with_commits(site, 1);
+            if self.pending_journal().0 != site {
+                return true;
+            }
+            let refused = !self.always_publish(site);
+            // The settlement the refusal asks for fails too.
+            self.io.fail_commits = 1;
+            self.deliver(usize::MAX);
+            self.io.fail_commits = 0;
+            self.collect_answers();
+            let required = self.quiet_faults();
+            if required {
+                assert!(refused, "{site}'s rule refused while the journal stands");
+                assert_eq!(
+                    self.publish_pair(site),
+                    (false, Some(false)),
+                    "{site}: nothing written"
+                );
+            }
+            self.reload();
+            self.read_another();
+            if self.journal_left() {
+                return true;
+            }
+            if required {
+                assert!(
+                    !self.publish_pair(site).0,
+                    "{site}: the refused rule never stood"
+                );
+            }
+            let ruled = self.always_publish(site);
+            self.deliver(usize::MAX);
+            self.engine.tick(&mut self.io, self.now).unwrap();
+            self.collect_answers();
+            if ruled && self.quiet_faults() && self.refused_for().is_none() {
+                self.note("template 38: a rule refused, then given");
+                assert_eq!(
+                    self.publish_pair(site),
+                    (true, Some(true)),
+                    "{site}'s rule given"
+                );
+                self.reload();
+                assert!(self.publish_pair(site).0, "{site}'s rule after a restart");
+            }
+            return true;
+        }
+        if !self.allowed_with_commits(site, 1) {
+            return true;
+        }
+        let (origin, operations) = self.pending_journal();
+        if origin != site
+            || operations
+                != serde_json::json!([{ "projection": "autoApprove.publish", "enabled": true }])
+        {
+            return true;
+        }
+        // The user turns the rule off: refused, and made.
+        let off =
+            serde_json::json!({ "store": "swarm", "key": site, "what": { "flag": "publish" } });
+        let acknowledged = self.loop_ok("approval.revoke", &off, &Context::chrome());
+        let required = self.quiet_faults();
+        if required {
+            assert!(
+                !acknowledged,
+                "{site}'s off refused while the journal stands"
+            );
+            assert_eq!(
+                self.publish_pair(site),
+                (false, Some(false)),
+                "{site}'s off made"
+            );
+        }
+        // Its detach: the commit failing through the first retry.
+        self.io.fail_commits = 2;
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.now += 2_000;
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        let failed_through = self.io.fail_commits == 0;
+        self.io.fail_commits = 0;
+        if required && failed_through && self.journal_left() {
+            let (_, operations) = self.pending_journal();
+            assert_eq!(
+                operations,
+                serde_json::json!([]),
+                "{site}'s journal saved without the enable"
+            );
+        }
+        self.reload();
+        if required {
+            assert!(
+                !self.publish_pair(site).0,
+                "{site}'s rule off when reopened"
+            );
+        }
+        self.read_another();
+        if self.quiet_faults() && !self.journal_left() {
+            self.note("template 38: an off survives restarts");
+            assert!(
+                !self.publish_pair(site).0,
+                "{site}'s rule off after the recovery"
+            );
+            assert!(
+                self.saved_record(site)["managed"]
+                    .get("autoApprove.publish")
+                    .is_none(),
+                "{site}'s record doesn't manage the user's choice"
+            );
+            self.reload();
+            assert!(
+                !self.publish_pair(site).0,
+                "{site}'s rule off reopened again"
+            );
+        }
+        true
+    }
+
+    /// Template 39: a delayed disconnect after a reconnect. Whether it ran
+    /// (else it waits for a quiet turn).
+    fn delayed_disconnect(&mut self) -> bool {
+        let site = DELAYED_SITE;
+        self.publish();
+        if !self.quiet(site) || self.refused_for().is_some() {
+            return false;
+        }
+        self.log.push(format!(
+            "template: {site}'s delayed disconnect after a reconnect"
+        ));
+        if !self.allowed_with_commits(site, 0) || self.saved_record(site).is_null() {
+            return true;
+        }
+        let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": "grant" });
+        let disconnected = self.loop_ok("approval.revoke", &revoke, &Context::chrome());
+        let connect = serde_json::json!({ "store": "swarm", "change": { "op": "connect" } });
+        let reconnected = self.loop_ok("approval.grant", &connect, &Self::page(site));
+        let connected_at = |world: &World| {
+            world
+                .engine
+                .shared()
+                .grants
+                .lock()
+                .unwrap()
+                .entry(site)
+                .and_then(|entry| entry.get("connectedAt").cloned())
+        };
+        let at = connected_at(self);
+        // The cleanup: its journal saved, its commit failing.
+        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.io.fail_saves_from = None;
+        self.collect_answers();
+        if !(disconnected && reconnected && self.quiet_faults()) {
+            return true;
+        }
+        let (origin, operations) = self.pending_journal();
+        if origin == site {
+            assert!(
+                !operations
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|op| op["projection"] == "connection"),
+                "{site}'s cleanup never journals the connection's removal: {operations}"
+            );
+        }
+        assert_eq!(connected_at(self), at, "{site}'s new connection stands");
+        self.read_another();
+        if self.journal_left() || self.refused_for().is_some() {
+            return true;
+        }
+        self.note("template 39: a delayed disconnect after a reconnect");
+        assert!(
+            self.saved_record(site).is_null(),
+            "{site}'s old record gone"
+        );
+        self.reload();
+        assert_eq!(
+            connected_at(self),
+            at,
+            "{site}'s new connection and its time after a restart"
+        );
+        true
+    }
+
     /// Template 34: a newer rule after Ask each time's failed commit.
     /// Whether it ran (else it waits for a quiet turn).
     fn newer_after_commit(&mut self, rng: &mut Rng) -> bool {
@@ -2948,15 +3368,22 @@ impl World {
         {
             return true;
         }
-        // "Always allow" on the loop; maybe another site's read first.
-        let always =
-            serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": "publish" } });
-        let ruled = self.loop_ok("approval.grant", &always, &Self::page(site));
-        if read_first {
-            let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
-            self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
-            self.collect_answers();
+        // "Always allow" on the loop: refused while the journal stands (the
+        // eighteenth look's second P1); the journal settled, by another
+        // site's read or as the refusal asks; then the try again.
+        let refused = !self.always_publish(site);
+        if self.quiet_faults() {
+            assert!(refused, "{site}'s rule refused while the journal stands");
         }
+        if read_first {
+            self.read_another();
+        }
+        self.deliver(usize::MAX);
+        self.collect_answers();
+        if self.journal_left() {
+            return true;
+        }
+        let ruled = self.always_publish(site);
         self.deliver(usize::MAX);
         self.engine.tick(&mut self.io, self.now).unwrap();
         self.collect_answers();
@@ -3025,7 +3452,7 @@ impl World {
             return true;
         }
         let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": "messaging" });
-        let revoked = self.loop_ok("approval.revoke", &revoke, &Context::chrome());
+        let revoked = self.loop_taken("approval.revoke", &revoke, &Context::chrome());
         let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
         self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
         self.collect_answers();

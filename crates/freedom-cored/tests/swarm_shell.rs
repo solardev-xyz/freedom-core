@@ -4023,6 +4023,9 @@ fn a_manifest_op_waits_for_an_unread_permission_file() {
 /// loads the Swarm stores while the event loop already serves. A user's
 /// Swarm Disconnect then is refused (`storage`, the stores pending), the
 /// permission file unchanged; once the thread has loaded them, it is made.
+/// A page's connect is refused there too (the eighteenth look's second
+/// P1): before the load, the loop can't know whether a manifest journal of
+/// the site stands, which a restart would replay over the connect.
 #[test]
 fn a_swarm_change_before_the_stores_first_load_is_refused() {
     let hold = tempfile::tempdir().unwrap();
@@ -4035,14 +4038,24 @@ fn a_swarm_change_before_the_stores_first_load_is_refused() {
         )],
     );
     let page = json!({ "caller": "page", "page": swarm_world::page(SITE) });
-    approval(
-        &mut main,
-        "approval.grant",
-        json!({ "store": "swarm", "change": { "op": "connect" } }),
-        page,
-    );
+    let connect = |main: &mut Main| {
+        let id = main.id();
+        main.core.send(&json!({
+            "type": "request", "id": id, "method": "approval.grant",
+            "params": { "store": "swarm", "change": { "op": "connect" } },
+            "context": page,
+        }));
+        main.core.response(id)
+    };
     let permissions = main.core.grant_root.join("swarm-permissions.json");
-    let bytes = std::fs::read(&permissions).unwrap();
+    let bytes = std::fs::read(&permissions).ok();
+    let reply = connect(&mut main);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(
+        reply["error"]["message"],
+        "The Swarm stores aren't read yet"
+    );
+    assert_eq!(std::fs::read(&permissions).ok(), bytes, "nothing connected");
     let revoke = |main: &mut Main| {
         let id = main.id();
         main.core.send(&json!({
@@ -4059,11 +4072,16 @@ fn a_swarm_change_before_the_stores_first_load_is_refused() {
         "The Swarm stores aren't read yet"
     );
     assert_eq!(reply["error"]["data"], json!({ "store": "swarm_feeds" }));
-    assert_eq!(std::fs::read(&permissions).unwrap(), bytes);
+    assert_eq!(std::fs::read(&permissions).ok(), bytes);
     std::fs::write(&release, "").unwrap();
     // A round trip through the thread, which takes its mailbox only once
     // the stores are loaded.
     main.world(json!({}));
+    let reply = connect(&mut main);
+    assert!(
+        reply["result"].is_object(),
+        "the connect once loaded: {reply}"
+    );
     let reply = revoke(&mut main);
     assert_eq!(reply["result"], json!({ "revoked": true }), "{reply}");
 }

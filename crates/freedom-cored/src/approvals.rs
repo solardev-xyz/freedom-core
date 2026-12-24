@@ -2237,7 +2237,9 @@ impl Approvals {
     }
 
     /// Whether a Swarm permission change was refused since the last call
-    /// while a Swarm store couldn't be read ([`Self::swarm_stores_ready`]).
+    /// while a Swarm store couldn't be read ([`Self::swarm_stores_ready`]),
+    /// or while a manifest journal of its site stood
+    /// ([`Self::journal_standing`]).
     pub fn take_swarm_reread(&mut self) -> bool {
         std::mem::take(&mut self.swarm_reread)
     }
@@ -2387,7 +2389,13 @@ impl Approvals {
         }
         let found = std::cell::Cell::new(false);
         let narrowed = std::cell::Cell::new(false);
+        // A manifest journal of the site standing (D17): the change is
+        // refused, a narrowing still made and reported.
+        let refused = std::cell::Cell::new(false);
         let then = |this: &mut Self| {
+            if refused.get() && !narrowed.get() {
+                return;
+            }
             if let Some(projection) = report.filter(|_| found.get()) {
                 this.swarm_changes.push(SwarmChange {
                     key: key.to_owned(),
@@ -2425,7 +2433,32 @@ impl Approvals {
                 effect = applied.effect;
                 applied
             });
-        self.written_then::<SwarmStore, _>(key, result, effect, then)
+        refused.set(self.grants.take_swarm_refused());
+        let written = self.written_then::<SwarmStore, _>(key, result, effect, then)?;
+        if refused.get() {
+            return Err(self.journal_standing(narrowed.get()));
+        }
+        Ok(written)
+    }
+
+    /// A user's Swarm permission change refused while a manifest journal of
+    /// its site stands (D17, [`crate::grants::LoopConnects::journal_stands`]):
+    /// a restart would replay the journal over it, so it isn't acknowledged
+    /// (a narrowing still took the access away, and its detach drops from
+    /// the journal what it supersedes: `applied`, as a write that failed
+    /// with its narrowing in place says). The swarm thread settles the
+    /// journal now, so a try after it commits goes through.
+    fn journal_standing(&mut self, applied: bool) -> ErrorBody {
+        self.swarm_reread = true;
+        let mut data = json!({ "store": crate::grants::MANIFESTS_STORE });
+        if applied {
+            data["applied"] = json!(true);
+        }
+        ErrorBody::new(
+            ErrorCode::Storage,
+            fc_swarm_provider::stores::manifests::REPLAY_HELD,
+        )
+        .with_data(data)
     }
 
     /// Site `key`'s connect in the Swarm store, written as [`Self::write`]
@@ -2434,11 +2467,24 @@ impl Approvals {
     /// connect is a widening: one whose write failed isn't in memory, and
     /// tells nothing.
     fn connect_swarm(&mut self, key: &str, now: u64) -> Result<Written<JsValue>, ErrorBody> {
+        // Before the swarm thread's first load says whether a manifest
+        // journal of the site stands, a connect can't be known to stand
+        // after a restart (D17): refused, as a change the stores' reads
+        // refuse (`storage`).
+        if self.grants.swarm_stores_pending() {
+            return Err(
+                ErrorBody::new(ErrorCode::Storage, crate::grants::STORES_PENDING)
+                    .with_data(json!({ "store": crate::grants::FEEDS_STORE })),
+            );
+        }
         self.reread::<SwarmStore>();
         let written = self
             .grants
             .connect_swarm(key, now)
             .map_err(|failure| write_error(StoreKind::Swarm, failure))?;
+        if self.grants.take_swarm_refused() {
+            return Err(self.journal_standing(false));
+        }
         if matches!(written.effect, Effect::Widening | Effect::Narrowing) {
             self.changed(StoreKind::Swarm, key);
         }
