@@ -224,6 +224,18 @@ pub trait Grants {
     fn owe_feed(&mut self, _key: &JsString) -> bool {
         false
     }
+    /// Whether the user widened site `key`'s `projection` after the
+    /// running change came (after its detach's change, in a detach): a
+    /// take-back or a removal of it the change makes leaves it, as in the
+    /// reference's order the user's widening comes last (design 0015, D17;
+    /// Codex's eighth review of #704). `false` by default.
+    fn rewidened(&self, _key: &JsString, _projection: Projection) -> bool {
+        false
+    }
+    /// The user's widening of site `key`'s `projection` the running op
+    /// made (main's direct feed grant), numbered with the op. Nothing by
+    /// default.
+    fn widened(&mut self, _key: &JsString, _projection: Projection) {}
     /// Whether a waiting journal may be replayed now: the daemon replays one
     /// only while it writes the Swarm grants its projections change, so a
     /// replay never commits away what it couldn't make (design 0015, D17).

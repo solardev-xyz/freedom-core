@@ -315,7 +315,14 @@ impl Run {
             // Its feed grant's revoke owed first, as the event loop's
             // disconnect owes it: a crash between the connection's removal
             // and the feed store's write still makes it.
-            if stores.keeper.store().feed_granted_on_file(origin) || !stores.keeper.known() {
+            // A grant main gave after the disconnect came, run before it
+            // (it waited behind the site's earlier manifest op), is the
+            // user's later one: neither owed nor taken back (Codex's eighth
+            // review of #704).
+            let later = stores.grants.rewidened(origin, Projection::FeedGrant);
+            if !later
+                && (stores.keeper.store().feed_granted_on_file(origin) || !stores.keeper.known())
+            {
                 stores.grants.owe_feed(origin);
             }
             stores.grants.disconnecting(origin);
@@ -653,6 +660,11 @@ impl manifests::World for World<'_> {
             }
         }
         let revoke = matches!(change, FeedChange::RevokeFeedAccess { .. });
+        // A take-back or a removal of a feed grant the user gave after the
+        // change came leaves it (Codex's eighth review of #704).
+        if revoke && self.grants.rewidened(key, Projection::FeedGrant) {
+            return Ok(());
+        }
         let io = &mut *self.io;
         let mut write = |text: &str| io.write_feeds(text);
         let made = if self.stands && revoke {
@@ -739,5 +751,9 @@ impl manifests::World for World<'_> {
 
     fn reconnected(&self, key: &JsString) -> bool {
         self.grants.reconnected(key)
+    }
+
+    fn rewidened(&self, key: &JsString, projection: Projection) -> bool {
+        self.grants.rewidened(key, projection)
     }
 }

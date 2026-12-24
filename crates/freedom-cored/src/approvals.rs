@@ -2791,7 +2791,7 @@ impl Approvals {
                 let flag = SwarmFlag::from_name(string(change, "flag")?)
                     .ok_or_else(|| invalid("flag: unknown"))?;
                 let report = user.then(|| rule_projection(flag)).flatten();
-                let written = self.write_swarm(&key, report, Reach::Widens, |store| {
+                let written = self.write_swarm(&key, report, Reach::Widens(report), |store| {
                     store.set_flag(&key, flag, true)
                 })?;
                 (written.value, written.durable)
@@ -2799,7 +2799,7 @@ impl Approvals {
             (StoreKind::Swarm, "messaging") => {
                 object(&fields["change"], &with(&[]), keyed)?;
                 let report = user.then_some(Projection::MessagingGrant);
-                let written = self.write_swarm(&key, report, Reach::Widens, |store| {
+                let written = self.write_swarm(&key, report, Reach::Widens(report), |store| {
                     store.grant_messaging(&key, now)
                 })?;
                 (written.value, written.durable)
@@ -2810,7 +2810,7 @@ impl Approvals {
             (StoreKind::Swarm, "act") => {
                 object(&fields["change"], &with(&["publisher"]), keyed)?;
                 let publisher = act_publisher_of(change, "publisher")?;
-                let written = self.write_swarm(&key, None, Reach::Widens, |store| {
+                let written = self.write_swarm(&key, None, Reach::Widens(None), |store| {
                     store.grant_act(&key, publisher, now)
                 })?;
                 (written.value, written.durable)
@@ -2822,7 +2822,7 @@ impl Approvals {
             (StoreKind::Swarm, "storage") => {
                 object(&fields["change"], &with(&[]), keyed)?;
                 let report = user.then_some(Projection::StorageGrant);
-                let written = self.write_swarm(&key, report, Reach::Widens, |store| {
+                let written = self.write_swarm(&key, report, Reach::Widens(report), |store| {
                     store.grant_storage(&key, now)
                 })?;
                 (written.value, written.durable)
@@ -3993,10 +3993,10 @@ mod tests {
         // The user's changes that found their entry, in order: not the
         // grant before the connect, nor another page's refused revoke, nor
         // main's `publish` projection. Each carries the ledger's number
-        // when it stood (D17's `since`): the connect's (1) until the
-        // chrome's revoke (2), and the page's rule off its own (3); those
-        // two took access away (`narrowed`, as the store classes the
-        // write), the grants didn't.
+        // when it stood (D17's `since`): the user's widenings are numbered
+        // too (Codex's eighth review of #704), as are the chrome's revoke
+        // and the page's rule off; those two took access away (`narrowed`,
+        // as the store classes the write), the grants didn't.
         let reported = |(projection, since, narrowed)| SwarmChange {
             key: site.to_owned(),
             projection,
@@ -4008,12 +4008,12 @@ mod tests {
         assert_eq!(
             approvals.take_swarm_changes(),
             [
-                (grant, 2, false),
-                (rule, 2, false),
-                (grant, 3, true),
                 (grant, 3, false),
-                (rule, 3, false),
-                (rule, 4, true)
+                (rule, 4, false),
+                (grant, 5, true),
+                (grant, 6, false),
+                (rule, 7, false),
+                (rule, 8, true)
             ]
             .map(reported)
         );
@@ -4092,11 +4092,11 @@ mod tests {
                 grant(json!({ "op": "flag", "flag": "publish" })),
                 &page
             ),
-            change(publish, 2, false)
+            change(publish, 3, false)
         );
         assert_eq!(
             run("approval.grant", grant(json!({ "op": "messaging" })), &page),
-            change(Projection::MessagingGrant, 2, false)
+            change(Projection::MessagingGrant, 4, false)
         );
         // Main's own writes are a manifest's projections.
         let keyed = |mut change: Value| {
@@ -4126,7 +4126,7 @@ mod tests {
                 revoke(json!({ "flag": "publish" })),
                 &Context::chrome()
             ),
-            change(publish, 4, true)
+            change(publish, 6, true)
         );
         assert_eq!(
             run(
@@ -4134,7 +4134,7 @@ mod tests {
                 revoke(json!("messaging")),
                 &Context::chrome()
             ),
-            change(Projection::MessagingGrant, 5, true)
+            change(Projection::MessagingGrant, 7, true)
         );
         // The messaging grant gone, its revoke finds nothing.
         assert!(
@@ -4147,7 +4147,7 @@ mod tests {
         );
         assert_eq!(
             run("approval.revoke", revoke(json!("grant")), &page),
-            change(Projection::Connection, 6, true)
+            change(Projection::Connection, 8, true)
         );
         // Main's revoke of a connection is a manifest's projection.
         run("approval.grant", grant(json!({ "op": "connect" })), &page);
@@ -4180,7 +4180,7 @@ mod tests {
         let gone = json!({ "store": "swarm", "key": site, "what": "grant" });
         assert_eq!(
             failing(&mut approvals, "approval.revoke", gone, &Context::chrome()),
-            (json!(true), change(Projection::Connection, 10, true))
+            (json!(true), change(Projection::Connection, 12, true))
         );
         // Each revoke took the site's number with its entry, the one whose
         // write failed too: it stands in memory.

@@ -166,6 +166,11 @@ enum Mail {
     },
     Change(SwarmChange),
     Settle,
+    /// Main's reply to a check's fetch (steered: in the mailbox's order).
+    Response {
+        fetch: u64,
+        reply: String,
+    },
 }
 
 /// How the thread started.
@@ -245,6 +250,13 @@ struct Model {
     unconnectable: BTreeMap<&'static str, u64>,
     /// When the loop last changed anything of the site's.
     touched: BTreeMap<&'static str, u64>,
+    /// The rules the page turned on (each when), until a later change of
+    /// the user's supersedes them: a rule off, a disconnect, a connect
+    /// that replaces the entry (Codex's eighth review of #704).
+    rules: BTreeMap<(&'static str, Access), u64>,
+    /// Main's direct feed grants found made (each when it was accepted),
+    /// until the user removes that grant.
+    grants: BTreeMap<&'static str, u64>,
 }
 
 impl Model {
@@ -273,6 +285,25 @@ impl Model {
     fn connect(&mut self, site: &'static str, at: u64) {
         self.enable(site, Access::Connection, at);
         self.connected.insert(site, at);
+        // A connect replaces the entry: its rules go.
+        self.rules.retain(|(s, _), _| *s != site);
+    }
+
+    /// The rules and direct grants of the user's that still stand.
+    fn standing_rules(&self) -> Vec<(&'static str, Access)> {
+        self.rules
+            .iter()
+            .filter(|((site, access), at)| !self.removed_since(site, *access, **at))
+            .map(|(key, _)| *key)
+            .collect()
+    }
+
+    fn standing_grants(&self) -> Vec<&'static str> {
+        self.grants
+            .iter()
+            .filter(|(site, at)| !self.removed_since(site, Access::FeedGrant, **at))
+            .map(|(site, _)| *site)
+            .collect()
     }
 
     fn may_disconnect(&mut self, site: &'static str, at: u64) {
@@ -480,6 +511,11 @@ fn loop_action(
                     } else {
                         Made::No
                     };
+                } else if sent["type"] == "response"
+                    && matches!(action, LoopAction::FlagOn(_))
+                    && sent["result"]["grant"].is_null()
+                {
+                    made = Made::No;
                 }
             }
             Out::SwarmChange(change) => mail.push(Mail::Change(change)),
@@ -563,6 +599,10 @@ struct Run {
     episodes: u32,
     /// The drain: no failures or hooks armed.
     draining: bool,
+    /// A failure was armed in this step.
+    faulted: bool,
+    /// The grants' writer refused writes in this step.
+    refused_fault: bool,
     /// What the committed manifest record of the first site owns.
     owners: BTreeSet<Access>,
     /// Sites whose disconnect the loop made with its debt not on disk (the
@@ -630,6 +670,8 @@ impl Run {
             owed_fault: false,
             episodes: 0,
             draining: false,
+            faulted: false,
+            refused_fault: false,
             owners,
             fragile: BTreeMap::new(),
             feeds0,
@@ -687,7 +729,12 @@ impl Run {
         let durable = made == Made::Yes;
         match action {
             LoopAction::Connect => self.model.connect(site, at),
-            LoopAction::FlagOn(flag) => self.model.enable(site, flag_access(flag), at),
+            LoopAction::FlagOn(flag) => {
+                self.model.enable(site, flag_access(flag), at);
+                if durable {
+                    self.model.rules.insert((site, flag_access(flag)), at);
+                }
+            }
             LoopAction::Disconnect => {
                 if durable {
                     self.fragile.remove(site);
@@ -781,6 +828,7 @@ impl Run {
 
     /// One failure armed for the operation that comes next.
     fn arm_fault(&mut self) {
+        self.faulted = true;
         let fault = self.rng.below(6);
         self.log.push(format!("    fault {fault} at it"));
         let saves = self.world.io.manifest_saves.len();
@@ -789,7 +837,10 @@ impl Run {
             1 => self.world.io.fail_feeds = true,
             2 => self.world.io.feeds_not_durable = true,
             3 => FLUSH_FAILS.set(true),
-            4 => self.world.refused.store(true, Ordering::SeqCst),
+            4 => {
+                self.world.refused.store(true, Ordering::SeqCst);
+                self.refused_fault = true;
+            }
             _ => {
                 self.world.shared().1.fail(true, false, false);
                 self.owed_fault = true;
@@ -911,9 +962,19 @@ impl Run {
             Kind::ManifestDisconnect if text.as_deref() == Some(TRUE) => {
                 self.fragile.remove(SITES[0]);
                 self.model.remove(SITES[0], &ALL, accepted);
+                self.disconnected_by_manifest(accepted);
                 self.check_removed(SITES[0], &ALL);
             }
             Kind::ManifestDisconnect if text.is_some() => {
+                // It took the site's access back before its transaction
+                // failed: a removal all the same, but for the grants' part
+                // where their writer refused it (which changes nothing).
+                if self.refused_fault {
+                    self.model.remove(SITES[0], &[Access::FeedGrant], accepted);
+                } else {
+                    self.model.remove(SITES[0], &ALL, accepted);
+                    self.disconnected_by_manifest(accepted);
+                }
                 if self.start != Start::GrantsOnly && !self.owed_fault {
                     self.check_owed_or_off(SITES[0], "after a manifest disconnect that failed");
                 }
@@ -940,6 +1001,22 @@ impl Run {
         }
     }
 
+    /// The user's manifest disconnect, accepted at `accepted`, ran: unless
+    /// the page connected the site again since, the entry is gone, and so
+    /// are the rules the page turned on in it meanwhile (in the reference's
+    /// order the disconnect came first, and those found no entry).
+    fn disconnected_by_manifest(&mut self, accepted: u64) {
+        let site = SITES[0];
+        if self
+            .model
+            .connected
+            .get(site)
+            .is_none_or(|at| *at <= accepted)
+        {
+            self.model.rules.retain(|(s, _), _| *s != site);
+        }
+    }
+
     /// No grant lost: `site`'s direct grant, accepted at `accepted` and
     /// answered as made, with no removal after it, is on: its bit, and in
     /// effect.
@@ -960,6 +1037,9 @@ impl Run {
             self.fail(&format!(
                 "{site}'s direct grant answered as made, nothing after it, but its feed access is off (bit {raw})"
             ));
+        }
+        if !self.faulted {
+            self.model.grants.insert(site, accepted);
         }
     }
 
@@ -1056,36 +1136,52 @@ impl Run {
                 self.episodes += 1;
                 self.arm_fault();
             }
-            if let Mail::Own { kind, .. } = &mail
-                && self.rng.one_in(3)
-            {
-                let site = match kind {
+            let site = match &mail {
+                Mail::Own { kind, .. } => Some(match kind {
                     Kind::DirectGrant(site) | Kind::DirectRevoke(site) | Kind::Identity(site) => {
-                        site
+                        *site
                     }
                     _ => SITES[0],
-                };
+                }),
+                Mail::Response { .. } => Some(SITES[0]),
+                _ => None,
+            };
+            if let Some(site) = site
+                && self.rng.one_in(3)
+            {
                 self.arm_hook(site);
             }
         }
         let sent = self.world.io.sent.len();
         match mail {
-            Mail::Change(change) => self
-                .world
-                .engine
-                .grant_changed(
-                    &mut self.world.io,
-                    self.now,
-                    &change.key,
-                    change.projection,
-                    change.since,
-                    change.narrowed,
-                )
-                .unwrap(),
+            Mail::Change(change) => {
+                if !change.narrowed && self.faulted {
+                    let site = SITES.iter().find(|s| **s == change.key).copied();
+                    if let Some(site) = site {
+                        self.model.rules.retain(|(s, _), _| *s != site);
+                    }
+                }
+                self.world
+                    .engine
+                    .grant_changed(
+                        &mut self.world.io,
+                        self.now,
+                        &change.key,
+                        change.projection,
+                        change.since,
+                        change.narrowed,
+                    )
+                    .unwrap();
+            }
             Mail::Settle => self
                 .world
                 .engine
                 .grants_behind(&mut self.world.io, self.now)
+                .unwrap(),
+            Mail::Response { fetch, reply, .. } => self
+                .world
+                .engine
+                .response(&mut self.world.io, self.now, fetch, Ok(&reply))
                 .unwrap(),
             Mail::Own {
                 id,
@@ -1146,15 +1242,6 @@ impl Run {
             "    check {check}'s fetch {fetch} finds {}",
             found.map_or("nothing", |_| "a manifest")
         ));
-        if self.mode == Mode::Steered && !self.draining {
-            if self.episodes < 2 && self.rng.one_in(8) {
-                self.episodes += 1;
-                self.arm_fault();
-            }
-            if self.rng.one_in(3) {
-                self.arm_hook(SITES[0]);
-            }
-        }
         // The fallback file is the freedom manifest; the first, a swarm
         // manifest.
         let fallback = self
@@ -1182,6 +1269,14 @@ impl Run {
             }
             None => serde_json::json!({ "status": 404, "body_base64": "" }),
         };
+        if self.mode == Mode::Steered {
+            // Behind what the loop sent before it (Codex's eighth review).
+            self.mailbox.push_back(Mail::Response {
+                fetch,
+                reply: reply(found).to_string(),
+            });
+            return;
+        }
         let sent = self.world.io.sent.len();
         self.world
             .engine
@@ -1263,6 +1358,46 @@ impl Run {
             }
         }
         self.check_owners(&file, &owed);
+        // What the user turned on stays, until a later change of the
+        // user's supersedes it: the page's rules in the file, main's direct
+        // grants as their bits (a debt may withhold one for now).
+        if self.start == Start::Full {
+            for (site, access) in self.model.standing_rules() {
+                // A rule lives in its entry: one a decision that came first
+                // removed (in the reference's order the page's rule then
+                // found none) takes it along; a connection the user made is
+                // checked on its own (above).
+                if file.entry(site).is_none() {
+                    self.model.rules.remove(&(site, access));
+                    continue;
+                }
+                let flag = match access {
+                    Access::Publish => SwarmFlag::Publish,
+                    Access::Feeds => SwarmFlag::Feeds,
+                    Access::Signing => SwarmFlag::Signing,
+                    _ => continue,
+                };
+                if !file.flag(site, flag) {
+                    self.fail(&format!(
+                        "{site}'s {access:?} rule, turned on by the page with nothing since that supersedes it, is off in the file"
+                    ));
+                }
+            }
+            for site in self.model.standing_grants() {
+                let raw = self
+                    .world
+                    .engine
+                    .shared_mut()
+                    .keeper
+                    .store()
+                    .feed_granted_on_file(&JsString::from(site));
+                if !raw {
+                    self.fail(&format!(
+                        "{site}'s direct feed grant, with no removal since, is off"
+                    ));
+                }
+            }
+        }
     }
 
     /// Owners leave with their grants: what the committed record of the
@@ -1450,6 +1585,16 @@ impl Run {
     /// way the hello moves the stores. A feed revoke whose debt never
     /// reached the disk (its caller told so) is lost with the process.
     fn restart(&mut self, start: Start) {
+        for mail in &self.mailbox {
+            if let Mail::Change(change) = mail
+                && !change.narrowed
+            {
+                let lost = SITES.iter().find(|s| **s == change.key).copied();
+                if let Some(site) = lost {
+                    self.model.rules.retain(|(s, _), _| *s != site);
+                }
+            }
+        }
         for (site, before) in std::mem::take(&mut self.fragile) {
             self.log
                 .push(format!("    {site}'s feed revoke, never on disk, is lost"));
@@ -1693,6 +1838,8 @@ impl Run {
     fn step(&mut self) {
         self.step += 1;
         self.owed_fault = false;
+        self.faulted = false;
+        self.refused_fault = false;
         match self.mode {
             Mode::Classic => self.classic_step(),
             Mode::Steered => self.steered_step(),
@@ -1716,7 +1863,10 @@ impl Run {
             1 => self.world.io.fail_feeds = true,
             2 => self.world.io.feeds_not_durable = true,
             3 => FLUSH_FAILS.set(true),
-            4 => self.world.refused.store(true, Ordering::SeqCst),
+            4 => {
+                self.world.refused.store(true, Ordering::SeqCst);
+                self.refused_fault = true;
+            }
             5 => {
                 self.world.shared().1.fail(true, false, false);
                 self.owed_fault = true;
@@ -1724,6 +1874,7 @@ impl Run {
             _ => {}
         }
         if fault != 99 {
+            self.faulted = true;
             self.log.push(format!("{}: fault {fault}", self.step));
         }
         let choice = self.rng.below(20);

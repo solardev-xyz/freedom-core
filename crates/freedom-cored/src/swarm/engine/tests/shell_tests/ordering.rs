@@ -2287,7 +2287,7 @@ fn second_6_a_start_plans_what_waits_before_any_request() {
         ..Fake::default()
     };
     let rule = |grants: &mut Grants| {
-        grants.write_swarm(SITE_BZZ, crate::grants::Reach::Widens, false, |s| {
+        grants.write_swarm(SITE_BZZ, crate::grants::Reach::Widens(None), false, |s| {
             s.set_flag(SITE_BZZ, SwarmFlag::Signing, true)
         })
     };
@@ -5615,4 +5615,435 @@ fn seventh_2_an_earlier_owner_never_stands_for_a_grant_that_is_gone() {
 fn seventh_2_an_earlier_owner_never_stands_for_an_unlisted_bit() {
     previous_owner("signing", "feeds", true, &mut |_| {});
     previous_owner("feeds", "signing", true, &mut |_| {});
+}
+
+// --- Codex's eighth review of #704 (4886c5a) ----------------------------------
+
+/// Codex's eighth review, finding 1: A connected, its publish rule on. The
+/// user turns publish off through the chrome, then the page turns it on
+/// again, before the thread takes the off's report. Delivered in order, the
+/// off's detach leaves the later on: its take-back yields to the user's
+/// widening, numbered after it. Controls: the off's report delivered
+/// between the two writes, and a final off after the on. With and without
+/// a record managing the rule. The last value the user wrote holds, in
+/// memory, in the file and after a restart.
+#[test]
+fn eighth_1_an_older_offs_detach_leaves_a_later_rule_on() {
+    for managed in [false, true] {
+        for case in ["in order", "between", "a final off"] {
+            rule_on_after_an_off(managed, case, &mut |_| {});
+        }
+    }
+}
+
+/// [`eighth_1_an_older_offs_detach_leaves_a_later_rule_on`]'s sequence.
+fn rule_on_after_an_off(managed: bool, case: &str, surroundings: &mut dyn FnMut(&mut World)) {
+    let records = if managed {
+        format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#)
+    } else {
+        r#"{"version":1,"records":{}}"#.to_owned()
+    };
+    let mut world = World::new(&records, FeedStore::empty());
+    surroundings(&mut world);
+    let on = grant(serde_json::json!({ "op": "flag", "flag": "publish" }));
+    let off = revoke(SITE_BZZ, serde_json::json!({ "flag": "publish" }));
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    let first = world.approve("approval.grant", &on, &page(SITE_BZZ));
+    world.send(first);
+    let offs = world.approve("approval.revoke", &off, &Context::chrome());
+    let expected = match case {
+        "in order" => {
+            let ons = world.approve("approval.grant", &on, &page(SITE_BZZ));
+            world.send(offs);
+            world.send(ons);
+            true
+        }
+        "between" => {
+            world.send(offs);
+            let ons = world.approve("approval.grant", &on, &page(SITE_BZZ));
+            world.send(ons);
+            true
+        }
+        _ => {
+            let ons = world.approve("approval.grant", &on, &page(SITE_BZZ));
+            let last = world.approve("approval.revoke", &off, &Context::chrome());
+            world.send(offs);
+            world.send(ons);
+            world.send(last);
+            false
+        }
+    };
+    let what = format!("managed {managed}, {case}");
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert_eq!(
+            store.flag(SITE_BZZ, SwarmFlag::Publish),
+            expected,
+            "{what}: in {read}"
+        );
+    }
+    let saved = world
+        .io
+        .manifest_saves
+        .last()
+        .cloned()
+        .unwrap_or(records.clone());
+    let (_engine, _io) = restart_over(&world, &saved, FeedStore::empty());
+    assert_eq!(
+        reloaded(world.dir.path()).flag(SITE_BZZ, SwarmFlag::Publish),
+        expected,
+        "{what}: after a restart"
+    );
+}
+
+/// Codex's eighth review, finding 2: a check of A (its record managing the
+/// connection and the publish rule) waits for its fetch; the page replaces
+/// A's connection (its rule cleared) and turns publish on, and that report
+/// is delivered at once. The fetch then finds a manifest dropping publish,
+/// or none (a prune), and the check, which came before the user's rule,
+/// leaves it on; so does the replay of its journal after a crash. The
+/// control, with no page writes, takes the rule.
+#[test]
+fn eighth_2_a_check_already_fetching_leaves_a_later_rule_on() {
+    for found in [Some(FEEDS_MANIFEST), None] {
+        for case in ["later rule", "after a crash", "control"] {
+            check_and_a_later_rule(found, case, &mut |_| {});
+        }
+    }
+}
+
+/// [`eighth_2_a_check_already_fetching_leaves_a_later_rule_on`]'s
+/// sequence.
+fn check_and_a_later_rule(
+    found: Option<&str>,
+    case: &str,
+    surroundings: &mut dyn FnMut(&mut World),
+) {
+    let records = format!(r#"{{"version":1,"records":{{"{SITE_BZZ}":{MANAGED}}}}}"#);
+    let mut world = World::new(&records, FeedStore::empty());
+    surroundings(&mut world);
+    let connect = grant(serde_json::json!({ "op": "connect" }));
+    let on = grant(serde_json::json!({ "op": "flag", "flag": "publish" }));
+    world.approve("approval.grant", &connect, &page(SITE_BZZ));
+    let first = world.approve("approval.grant", &on, &page(SITE_BZZ));
+    drop(first);
+    let fetch = world.check_out(1);
+    let later = case != "control";
+    if later {
+        world.approve("approval.grant", &connect, &page(SITE_BZZ));
+        assert!(
+            !world.memory().flag(SITE_BZZ, SwarmFlag::Publish),
+            "cleared"
+        );
+        let reported = world.approve("approval.grant", &on, &page(SITE_BZZ));
+        world.send(reported);
+    }
+    if case == "after a crash" {
+        world.io.fail_saves_from = Some(world.io.manifest_saves.len() + 1);
+    }
+    world.fetched(1, fetch, found);
+    world.io.fail_saves_from = None;
+    let what = format!("{case}, found {}", found.is_some());
+    if case == "after a crash" {
+        let journal = world.io.manifest_saves.last().unwrap().clone();
+        assert!(journal.contains(r#""pending""#), "{what}: {journal}");
+        let (_engine, io) = restart_over(&world, &journal, FeedStore::empty());
+        assert!(
+            !io.manifest_saves.last().unwrap().contains(r#""pending""#),
+            "{what}: replayed"
+        );
+    } else {
+        assert!(
+            world.memory().flag(SITE_BZZ, SwarmFlag::Publish) == later,
+            "{what}: in memory"
+        );
+    }
+    let on_disk = reloaded(world.dir.path());
+    assert_eq!(
+        on_disk.flag(SITE_BZZ, SwarmFlag::Publish),
+        later,
+        "{what}: the user's later rule, in the file"
+    );
+    if later {
+        assert!(on_disk.entry(SITE_BZZ).is_some(), "{what}: connected");
+    }
+}
+
+/// Codex's eighth review, finding 3: A connected, no record; a check of A
+/// waits for its fetch. The user disconnects A (its report delivered, its
+/// detach queued behind the check) and the page connects A again; main's
+/// direct feed grant then runs and is made. The check ends with no
+/// manifest, and the disconnect's detach runs at last: it leaves the
+/// later connection and the later grant, in memory, on disk and after a
+/// restart.
+#[test]
+fn eighth_3_an_old_disconnects_detach_leaves_a_later_direct_grant() {
+    old_disconnect_and_a_later_grant(&mut |_| {});
+}
+
+/// [`eighth_3_an_old_disconnects_detach_leaves_a_later_direct_grant`]'s
+/// sequence.
+fn old_disconnect_and_a_later_grant(surroundings: &mut dyn FnMut(&mut World)) {
+    let key = JsString::from(SITE_BZZ);
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds_granted(false));
+    surroundings(&mut world);
+    let connect = grant(serde_json::json!({ "op": "connect" }));
+    world.approve("approval.grant", &connect, &page(SITE_BZZ));
+    let fetch = world.check_out(1);
+    let reported = world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!("grant")),
+        &Context::chrome(),
+    );
+    world.send(reported);
+    world.approve("approval.grant", &connect, &page(SITE_BZZ));
+    let grant_a = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    let admitted = world.accept_for(ops::IDENTITIES);
+    let text = world.deliver_to(2, ops::IDENTITIES, &grant_a, admitted);
+    assert!(!text.contains("error_typed"), "{text}");
+    let feed = |world: &mut World| {
+        let store = world.engine.shared_mut().keeper.store();
+        (store.feed_granted_on_file(&key), store.has_feed_grant(&key))
+    };
+    assert_eq!(feed(&mut world), (true, true), "made");
+    world.fetched(1, fetch, None);
+    assert_eq!(feed(&mut world), (true, true), "left by the old detach");
+    assert!(world.memory().entry(SITE_BZZ).is_some(), "connected");
+    let on_disk = durable_feeds(&world.io, &site_feeds_granted(false));
+    assert!(on_disk.feed_granted_on_file(&key), "on disk");
+    let (mut engine, _, _) = restart(&world, on_disk);
+    assert!(
+        engine.shared_mut().keeper.store().has_feed_grant(&key),
+        "after a restart"
+    );
+}
+
+/// Codex's eighth review, R3: a replay reads what an earlier run made from
+/// the live debts, not from the mask the step copied. A feeds allow for A
+/// (connected by the page) wrote its grant and rule, and the process died
+/// before the commit. The next start reads every file, with no debt; a
+/// get of A replays the journal, and just as the replay reads A's debt
+/// the loop disconnects A (its report held). The grant is now the debt's,
+/// so the record lets it go: neither the returned record nor the saved
+/// one names it, or acknowledges feeds. The converse, with no disconnect,
+/// keeps both.
+#[test]
+fn eighth_r3_a_replay_reads_the_live_debt_not_the_mask() {
+    for disconnect in [true, false] {
+        replay_reads_the_live_debt(disconnect, &mut |_| {});
+    }
+}
+
+/// [`eighth_r3_a_replay_reads_the_live_debt_not_the_mask`]'s sequence.
+fn replay_reads_the_live_debt(disconnect: bool, surroundings: &mut dyn FnMut(&mut World)) {
+    {
+        let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds_granted(false));
+        surroundings(&mut world);
+        world.approve(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "connect" })),
+            &page(SITE_BZZ),
+        );
+        let token = consent_token(&mut world.engine, &mut world.io, FEEDS_MANIFEST);
+        world.io.fail_saves_from = Some(world.io.manifest_saves.len() + 1);
+        let admitted = world.accept();
+        world.deliver(2, &decide_params(&token), admitted);
+        let journal = world.io.manifest_saves.last().unwrap().clone();
+        assert!(journal.contains(r#""pending""#));
+        let feeds = durable_feeds(&world.io, &site_feeds_granted(false));
+        assert!(feeds.feed_granted_on_file(&JsString::from(SITE_BZZ)));
+        // The next start: the loop's vault and ledger, shared.
+        let dir = std::mem::replace(&mut world.dir, tempfile::tempdir().unwrap());
+        drop(world);
+        let mut world = World::in_dir(dir, &journal, feeds);
+        world.io.manifest_saves.push(journal.clone());
+        world.engine.begin(&mut world.io, 0);
+        let ran = Arc::new(Mutex::new(None));
+        if disconnect {
+            let vault = Arc::clone(&world.vault);
+            let slot = Arc::clone(&ran);
+            world.engine.shared_mut().before_owes = Some(Box::new(move || {
+                let out = loop_request(
+                    &vault,
+                    "approval.revoke",
+                    &revoke(SITE_BZZ, serde_json::json!("grant")),
+                    &Context::chrome(),
+                );
+                *slot.lock().unwrap() = Some(loop_ok(&out));
+            }));
+        }
+        let record = world.manifest_op(3, &get_params(SITE_BZZ), ops::Caller::Shell);
+        world.engine.shared_mut().before_owes = None;
+        assert_eq!(
+            *ran.lock().unwrap(),
+            disconnect.then_some(true),
+            "the loop's disconnect ran at the debt's read"
+        );
+        let saved = world.io.manifest_saves.last().unwrap().clone();
+        assert!(!saved.contains(r#""pending""#), "replayed");
+        let committed = record_in(&saved, SITE_BZZ);
+        let owns = committed["managed"].get("feedGrant").is_some();
+        let acknowledges = committed["acknowledged"].get("feeds").is_some();
+        assert_eq!(owns, !disconnect, "disconnect {disconnect}: saved owner");
+        assert_eq!(
+            acknowledges, !disconnect,
+            "disconnect {disconnect}: saved acknowledgement"
+        );
+        assert_eq!(
+            record.contains(r#"["feedGrant","#),
+            !disconnect,
+            "disconnect {disconnect}: returned owner: {record}"
+        );
+        assert_eq!(
+            record.contains(r#"["acknowledged",{"object":[["feeds","#),
+            !disconnect,
+            "disconnect {disconnect}: returned acknowledgement: {record}"
+        );
+    }
+}
+
+/// Codex's eighth review, the split start: A connected, its feed grant the
+/// feeds record's, B's journal on disk, and the thread holding the feed and
+/// manifest stores but not the Swarm grants (main writes them). The
+/// chrome's revoke of A's feed access stands; main's grant again is
+/// refused, `storage`, as its detach can't run past B's journal. After a
+/// full start (B replayed), the grant is made and its detach lets the
+/// record go of it, so a manifest dropping feeds leaves the user's grant.
+#[test]
+fn eighth_4_a_split_start_refuses_a_grant_whose_detach_cant_run() {
+    split_start_refusal(&mut |_| {});
+}
+
+/// [`eighth_4_a_split_start_refuses_a_grant_whose_detach_cant_run`]'s
+/// sequence.
+fn split_start_refusal(surroundings: &mut dyn FnMut(&mut World)) {
+    let key = JsString::from(SITE_BZZ);
+    let b = "https://b.example";
+    let doc = format!(
+        r#"{{"version":1,"records":{{"{SITE_BZZ}":{{"managed":{{"feedGrant":["feeds"],"autoApprove.feeds":["feeds"]}},"acknowledged":{{"feeds":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":1}}}},"pending":{{"origin":"{b}","record":null,"operations":[{{"projection":"connection","enabled":false}}]}}}}"#
+    );
+    let mut world = World::new(r#"{"version":1,"records":{}}"#, site_feeds());
+    surroundings(&mut world);
+    let mut grants = Grants::new();
+    grants.configure(world.dir.path().to_owned(), vec![StoreKind::Swarm], 0);
+    grants.connect_swarm(SITE_BZZ, 5).unwrap();
+    let refused = Arc::new(AtomicBool::new(false));
+    let mut engine = engine_over(parts_of(&mut grants), &doc, site_feeds(), &refused);
+    engine.shared_mut().grants_writer = None;
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    io.manifest_saves.push(doc.clone());
+    engine.begin(&mut io, 0);
+    let revoke_a = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    let grant_a = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{SITE_BZZ}"}}}}"#);
+    let run = |engine: &mut Engine, io: &mut Fake, id: u64, params: &str, caller| {
+        engine
+            .op(io, 0, id, ops::IDENTITIES, Some(params), caller)
+            .unwrap();
+        let text = result_of(io.answer_of(id));
+        engine.written(io, 0, id).unwrap();
+        text
+    };
+    let text = run(&mut engine, &mut io, 1, &revoke_a, ops::Caller::Chrome);
+    assert_eq!(text, r#"{"result_typed":{"boolean":true}}"#);
+    let text = run(&mut engine, &mut io, 2, &grant_a, ops::Caller::Shell);
+    assert!(
+        text.contains(r#"["code",{"string":"storage"}]"#)
+            && text.contains(fc_swarm_provider::ops::identities::JOURNAL_WAITS),
+        "{text}"
+    );
+    assert!(
+        !engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key)
+    );
+    let feeds = durable_feeds(&io, &site_feeds());
+    drop((engine, io));
+    let (mut engine, mut io) = restart_over(&world, &doc, feeds.clone());
+    io.manifest_saves.push(doc.clone());
+    for _ in 0..4 {
+        let Some(due) = engine.next_due() else {
+            break;
+        };
+        engine.tick(&mut io, due).unwrap();
+    }
+    let text = run(&mut engine, &mut io, 3, &grant_a, ops::Caller::Shell);
+    assert!(!text.contains("error_typed"), "{text}");
+    assert!(engine.shared_mut().keeper.store().has_feed_grant(&key));
+    check_site(&mut engine, &mut io, 4, SITE_BZZ, MANIFEST);
+    assert!(
+        engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key),
+        "the user's grant left when feeds go"
+    );
+}
+
+/// Codex's eighth review, a check's "ready": A connected, its signing allow
+/// owning the feed grant, and the feeds rule the user's own. A manifest
+/// replacing signing with feeds removes the grant with signing's last
+/// owner, so feeds isn't satisfied by it: the check asks, and the allow
+/// makes the grant again.
+#[test]
+fn eighth_5_a_check_never_counts_a_grant_it_removes() {
+    let key = JsString::from(SITE_BZZ);
+    let records = owning_record("signing");
+    let mut world = World::new(&records, site_feeds());
+    world.io.manifest_saves.push(records.clone());
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "connect" })),
+        &page(SITE_BZZ),
+    );
+    for rule in ["signing", "feeds"] {
+        let reported = world.approve(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "flag", "flag": rule })),
+            &page(SITE_BZZ),
+        );
+        if rule == "feeds" {
+            world.send(reported);
+        }
+    }
+    let text = check_site(
+        &mut world.engine,
+        &mut world.io,
+        1,
+        SITE_BZZ,
+        FEEDS_MANIFEST,
+    );
+    assert!(
+        text.contains(r#"["kind",{"string":"consent"}]"#),
+        "asks: {text}"
+    );
+    assert!(
+        !world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .feed_granted_on_file(&key),
+        "the grant went with signing"
+    );
+    let token = token_of(&text).unwrap();
+    let text = op_text(&mut world.engine, &mut world.io, 2, &decide_params(&token));
+    assert!(!text.contains("error_typed"), "{text}");
+    assert!(
+        world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .has_feed_grant(&key),
+        "made again"
+    );
 }

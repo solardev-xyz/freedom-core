@@ -92,6 +92,27 @@ const TEMPLATES: &[Template] = &[
         earlier_owner_and_a_new_capability,
         4,
     ),
+    (
+        "an older off and a later rule on",
+        older_off_and_a_later_rule_on,
+        6,
+    ),
+    (
+        "a check fetching and a later rule",
+        check_fetching_and_a_later_rule,
+        6,
+    ),
+    (
+        "an old disconnect and a later direct grant",
+        old_disconnect_and_a_later_direct_grant,
+        3,
+    ),
+    (
+        "a replay reading the live debt",
+        replay_reading_the_live_debt,
+        4,
+    ),
+    ("a split start's widening", split_starts_widening, 2),
 ];
 
 /// Every template over its seeds.
@@ -1443,6 +1464,71 @@ fn earlier_owner_and_a_new_capability(seed: u64) {
     let unlisted = cfg!(unix) && rng.one_in(2);
     let most = rng.below(3);
     previous_owner(from, add, unlisted, &mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's eighth review, finding 1: an older rule-off's detach, its report
+/// delivered after the page turned the rule on again, leaves the later on;
+/// a final off stands. Whether a record manages the rule, the order of the
+/// reports and the user's unrelated changes drawn from the seed.
+fn older_off_and_a_later_rule_on(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let managed = rng.one_in(2);
+    let case = ["in order", "between", "a final off"][rng.below(3)];
+    let most = rng.below(3);
+    rule_on_after_an_off(managed, case, &mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's eighth review, finding 2: a check already fetching leaves the
+/// rule the page turned on after it came, live, after a crash, and in its
+/// journal's replay. What the fetch finds, the route and the user's
+/// unrelated changes drawn from the seed.
+fn check_fetching_and_a_later_rule(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let found = if rng.one_in(2) {
+        Some(FEEDS_MANIFEST)
+    } else {
+        None
+    };
+    let case = ["later rule", "after a crash", "control"][rng.below(3)];
+    let most = rng.below(3);
+    check_and_a_later_rule(found, case, &mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's eighth review, finding 3: a disconnect's detach waiting behind a
+/// check leaves main's direct grant made after the page connected again.
+fn old_disconnect_and_a_later_direct_grant(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let most = rng.below(3);
+    old_disconnect_and_a_later_grant(&mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's eighth review, R3: a replay reads what an earlier run made from
+/// the live debts, with the loop's disconnect landing at the debt's read,
+/// or not (the converse).
+fn replay_reading_the_live_debt(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let disconnect = !rng.one_in(3);
+    let most = rng.below(3);
+    replay_reads_the_live_debt(disconnect, &mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's eighth review, the split start: a direct grant whose inline
+/// detach can't run past another site's journal is refused before it is
+/// made, and made once a full start replays that journal.
+fn split_starts_widening(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let most = rng.below(3);
+    split_start_refusal(&mut |world: &mut World| {
         noise(&mut rng, world, SITES[2], most);
     });
 }

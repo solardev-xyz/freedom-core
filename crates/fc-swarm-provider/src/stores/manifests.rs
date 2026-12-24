@@ -478,6 +478,14 @@ pub trait World: Reads {
     fn reconnected(&self, _key: &JsString) -> bool {
         false
     }
+    /// Whether the user widened site `key`'s `projection` after the change
+    /// came (design 0015, D17): its journal names no removal of it, so
+    /// neither the change nor a replay of its journal takes away what the
+    /// user turned on since (Codex's eighth review of #704). `false` by
+    /// default.
+    fn rewidened(&self, _key: &JsString, _projection: Projection) -> bool {
+        false
+    }
     /// Whether a waiting journal may be replayed: the daemon replays one
     /// only while it writes every store its projections change (design
     /// 0015, D17). `true` by default.
@@ -1038,17 +1046,17 @@ impl ManifestStore {
         // as in the change, so neither this change nor a replay of its
         // journal after a crash takes it away (D17).
         world.journal(Journal::Decided(origin));
-        let kept: Vec<Operation>;
-        let operations = if world.reconnected(origin) {
-            kept = operations
-                .iter()
-                .copied()
-                .filter(|op| op.projection != Projection::Connection || op.enabled)
-                .collect();
-            &kept[..]
-        } else {
-            operations
-        };
+        let reconnected = world.reconnected(origin);
+        let kept: Vec<Operation> = operations
+            .iter()
+            .copied()
+            .filter(|op| {
+                op.enabled
+                    || !((op.projection == Projection::Connection && reconnected)
+                        || world.rewidened(origin, op.projection))
+            })
+            .collect();
+        let operations = &kept[..];
         // The live record as the journal shows it, only once nothing
         // refuses the change: a refusal leaves the store as it was.
         if let Some(live) = live {
@@ -1400,13 +1408,19 @@ impl ManifestStore {
         app.set("name", JsValue::String(manifest.name.clone()));
         app.set("description", JsValue::String(manifest.description.clone()));
         record.set("app", app);
+        // Satisfied by what stays on once this change's own removals are
+        // made: a grant the last owner's removal takes away satisfies
+        // nothing (Codex's eighth review of #704).
         let satisfied: Vec<Capability> = additions
             .iter()
             .copied()
             .filter(|c| {
-                c.projections()
-                    .iter()
-                    .all(|p| current_value(&*world, &key, *p))
+                c.projections().iter().all(|p| {
+                    current_value(&*world, &key, *p)
+                        && !removal_operations
+                            .iter()
+                            .any(|op| !op.enabled && op.projection == *p)
+                })
             })
             .collect();
         for capability in &satisfied {

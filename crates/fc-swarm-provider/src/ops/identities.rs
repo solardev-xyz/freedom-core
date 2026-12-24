@@ -611,6 +611,14 @@ impl Run {
             }
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
+        // Main's direct feed grant, made: numbered with the op, so an older
+        // take-back (a disconnect's detach waiting behind a check) leaves
+        // it (Codex's eighth review of #704).
+        if let (Op::GrantFeedAccess { .. }, Some(key)) = (&self.op, self.op.key()) {
+            stores
+                .grants
+                .widened(key, crate::stores::manifests::Projection::FeedGrant);
+        }
         // The user's revoke, numbered as it stands, before the detach
         // replays a journal decided before it (design 0015, D17). While the
         // feed store isn't known to be the file's (a load that left the
@@ -825,6 +833,13 @@ fn unsettled(change: &FeedChange, stores: &mut Stores<'_>) -> Option<Thrown> {
     if stores.grants.unsettled(&key)
         && !(super::manifest::recover(stores) && !stores.grants.unsettled(&key))
     {
+        return Some(Thrown::coded(JOURNAL_WAITS, "storage"));
+    }
+    // Its detach, inline, replays any waiting journal first: while one
+    // can't be (another site's, the grants still main's), the change is
+    // refused before it is made, rather than made with its detach lost
+    // (Codex's eighth review of #704).
+    if !super::manifest::recover(stores) {
         return Some(Thrown::coded(JOURNAL_WAITS, "storage"));
     }
     None

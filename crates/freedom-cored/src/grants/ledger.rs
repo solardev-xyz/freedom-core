@@ -98,6 +98,13 @@ struct Ledger {
     pending: Option<Pending>,
     /// The sites a change of whose feed identity waits for SW-1's hold.
     waits: BTreeSet<String>,
+    /// Per site and projection, the number of the user's last widening of
+    /// it (a rule turned on, a grant given, main's direct feed grant): a
+    /// take-back, or a decision's removal, that came before it leaves it
+    /// (Codex's eighth review of #704). At most [`MAX_NARROWED_SITES`]
+    /// sites; past that the numbers are forgotten, and such a removal goes
+    /// on (it fails closed).
+    widened: HashMap<String, Vec<(Projection, u64)>>,
 }
 
 #[derive(Debug)]
@@ -180,6 +187,31 @@ impl SiteLedger {
         seq
     }
 
+    /// The user's widening of site `key`'s `projection` the loop made,
+    /// numbered: its number. Under the Swarm store's lock, as it stands.
+    pub fn widen(&self, key: &str, projection: Projection) -> u64 {
+        let mut ledger = self.lock();
+        ledger.seq += 1;
+        let seq = ledger.seq;
+        ledger.widened_at(key, projection, seq);
+        seq
+    }
+
+    /// The user's widening the swarm thread made for a request the loop
+    /// accepted at `at` (main's direct feed grant), numbered with it.
+    pub fn widen_at(&self, key: &str, projection: Projection, at: u64) {
+        self.lock().widened_at(key, projection, at);
+    }
+
+    /// Whether the user widened site `key`'s `projection` after `at`.
+    pub fn widened_after(&self, key: &str, projection: Projection, at: u64) -> bool {
+        self.lock().widened.get(key).is_some_and(|projections| {
+            projections
+                .iter()
+                .any(|(p, seq)| *p == projection && *seq > at)
+        })
+    }
+
     /// A user's change the swarm thread made for a request the loop
     /// accepted at `at` (a feed revoke, a manifest disconnect): numbered
     /// with the request's own number, so a request the loop accepted after
@@ -191,6 +223,18 @@ impl SiteLedger {
 }
 
 impl Ledger {
+    /// Site `key`'s widening of `projection` at `seq`.
+    fn widened_at(&mut self, key: &str, projection: Projection, seq: u64) {
+        if !self.widened.contains_key(key) && self.widened.len() >= MAX_NARROWED_SITES {
+            self.widened.clear();
+        }
+        let projections = self.widened.entry(key.to_owned()).or_default();
+        match projections.iter_mut().find(|(p, _)| *p == projection) {
+            Some(slot) => slot.1 = slot.1.max(seq),
+            None => projections.push((projection, seq)),
+        }
+    }
+
     /// Site `key`'s narrowing at `seq`, kept while a decision may need it.
     fn record(&mut self, key: &str, narrowing: Narrowing, detaches: bool, seq: u64) {
         let ledger = self;
@@ -236,6 +280,7 @@ impl Default for Ledger {
             admitted: BTreeMap::new(),
             pending: None,
             waits: BTreeSet::new(),
+            widened: HashMap::new(),
         }
     }
 }

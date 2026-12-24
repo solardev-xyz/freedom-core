@@ -1291,6 +1291,44 @@ impl GrantsWorld<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    /// Whether the user widened site `site`'s `projection` after the
+    /// running change (its detach's change, or its decision): the caller
+    /// holds the store's lock.
+    fn rewidened_now(&self, site: &str, projection: Projection) -> bool {
+        let at = widening_bar(self.detach, self.decided, self.admitted, site);
+        self.ledger.widened_after(site, projection, at)
+    }
+}
+
+/// The number after which the user's widening of `site` outlives what the
+/// running change takes away: in its own detach (not a journal it
+/// replays), the detach's change; else the decision's (any, for a journal
+/// whose order isn't known).
+fn widening_bar(
+    detach: Option<(&JsString, u64)>,
+    decided: Option<u64>,
+    admitted: u64,
+    site: &str,
+) -> u64 {
+    match (detach, decided) {
+        (Some((own, since)), Some(decided)) if own.as_str() == site && decided == admitted => since,
+        (_, decided) => decided.unwrap_or(0),
+    }
+}
+
+/// The projection a grant effect takes away, if it takes one away (the
+/// connection's is the loop's connects' to keep).
+fn narrowed(effect: Projected) -> Option<Projection> {
+    match effect {
+        Projected::Flag {
+            capability,
+            enabled: false,
+        } => Some(Projection::AutoApprove(capability)),
+        Projected::Messaging(false) => Some(Projection::MessagingGrant),
+        Projected::Storage(false) => Some(Projection::StorageGrant),
+        _ => None,
+    }
 }
 
 /// The projection a grant effect turns on, if it turns one on.
@@ -1356,8 +1394,13 @@ impl ops::Grants for GrantsWorld<'_> {
         }
         let site = key.as_str();
         let now = self.now_ms;
-        let (connects, detach, ledger, decided) =
-            (self.connects, self.detach, self.ledger, self.decided);
+        let (connects, detach, ledger, decided, admitted) = (
+            self.connects,
+            self.detach,
+            self.ledger,
+            self.decided,
+            self.admitted,
+        );
         let project = |store: &mut SwarmStore| -> GrantEffect {
             match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
@@ -1401,6 +1444,17 @@ impl ops::Grants for GrantsWorld<'_> {
                         skipped = Some(Skip::Undone);
                         return unchanged;
                     }
+                }
+            }
+            // A take-back or a removal of what the user turned on after the
+            // change came (its detach's change, or its decision) leaves it:
+            // in the reference's order the user's widening comes last
+            // (Codex's eighth review of #704). Read under the store's lock,
+            // as the loop numbers it.
+            if let Some(projection) = narrowed(effect) {
+                let at = widening_bar(detach, decided, admitted, site);
+                if ledger.widened_after(site, projection, at) {
+                    return unchanged;
                 }
             }
             // D17: the reference's detach runs inside the user's change, so
@@ -1528,6 +1582,20 @@ impl ops::Grants for GrantsWorld<'_> {
             crate::grants::Paid::Later => ops::Paid::Later,
             crate::grants::Paid::No => ops::Paid::No,
         }
+    }
+
+    /// After the detach's own change (in a detach of its site), or after
+    /// the running decision came (a journal's whose order isn't known: any
+    /// this process made).
+    fn rewidened(&self, key: &JsString, projection: Projection) -> bool {
+        let _locked = self.store();
+        self.rewidened_now(key.as_str(), projection)
+    }
+
+    fn widened(&mut self, key: &JsString, projection: Projection) {
+        let _locked = self.store();
+        self.ledger
+            .widen_at(key.as_str(), projection, self.admitted);
     }
 
     /// Owed at the op's own number, as its narrowing is.

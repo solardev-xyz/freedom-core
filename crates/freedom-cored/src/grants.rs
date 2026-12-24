@@ -272,8 +272,10 @@ pub enum WriteFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     /// It turns something on (an ACT share too): refused while the site is
-    /// unsettled.
-    Widens,
+    /// unsettled. The user's widening of a projection (one the loop
+    /// reports) is numbered in the ledger as it stands (Codex's eighth
+    /// review of #704).
+    Widens(Option<fc_swarm_provider::stores::manifests::Projection>),
     /// It only takes access away, as it says: never refused, and numbered
     /// in the ledger as it stands.
     Narrows(Narrowing),
@@ -631,16 +633,20 @@ impl Grants {
             change,
             false,
             || match reach {
-                Reach::Widens => ledger.unsettled(key),
+                Reach::Widens(_) => ledger.unsettled(key),
                 Reach::Narrows(_) => None,
             },
-            |effect| {
-                if let (Reach::Narrows(narrowing), Effect::Narrowing) = (reach, effect) {
+            |effect| match (reach, effect) {
+                (Reach::Narrows(narrowing), Effect::Narrowing) => {
                     ledger.note(key, narrowing, detaches);
                     if narrowing == Narrowing::All {
                         connects.forget(key);
                     }
                 }
+                (Reach::Widens(Some(projection)), Effect::Widening) => {
+                    ledger.widen(key, projection);
+                }
+                _ => {}
             },
         )
     }
@@ -1417,7 +1423,7 @@ mod tests {
             "the next start reads it off"
         );
         assert!(store.flag(SITE, SwarmFlag::Signing));
-        let refused = grants.write_swarm(SITE, Reach::Widens, false, |store| {
+        let refused = grants.write_swarm(SITE, Reach::Widens(None), false, |store| {
             store.grant_messaging(SITE, 1)
         });
         assert!(
