@@ -1003,6 +1003,8 @@ mod tests {
             assert_eq!(std::fs::read(aside).unwrap(), whole);
             let now = SwarmStore::load(&std::fs::read(&file).unwrap()).unwrap();
             assert!(now.entry(SITE).is_none(), "{how}");
+            let connects = ["the loop", "the thread"].contains(&how);
+            assert_eq!(now.entry("https://b.example").is_some(), connects, "{how}");
         }
     }
 
