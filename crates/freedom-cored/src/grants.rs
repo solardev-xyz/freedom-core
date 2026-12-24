@@ -471,7 +471,16 @@ pub struct SwarmFile {
 /// against the journal's own position, never against the change that
 /// happens to replay it: it leaves what the user gave, and gives nothing
 /// the user took, after that position ([`LoopConnects::took_after`]).
-/// These numbers go with the entry too.
+/// These numbers go with the entry too, but for one: a loop's disconnect
+/// forgets the site's numbers with its entry, then numbers the disconnect
+/// itself (the connection taken, as the write stands), which stays, so a
+/// journal replayed later doesn't connect the site again nor give it
+/// anything. So the edits hold at most one number per projection for each
+/// site the user changed in this run, and one, the connection's, for a site
+/// since disconnected by the loop, until the permission store is loaded
+/// again ([`LoopConnects::clear`]) or the process ends: a run that connects
+/// and disconnects many sites keeps one small entry for each, as many as
+/// the user's own disconnects.
 #[derive(Debug, Clone, Default)]
 pub struct LoopConnects(Arc<Mutex<Numbers>>);
 
@@ -563,6 +572,12 @@ impl LoopConnects {
         let mut numbers = self.lock();
         numbers.connects.clear();
         numbers.edits.clear();
+    }
+
+    /// How many user's changes' numbers are kept ([`LoopConnects`]).
+    #[cfg(test)]
+    pub fn edits_len(&self) -> usize {
+        self.lock().edits.len()
     }
 
     /// How many connect numbers are kept.
@@ -2032,6 +2047,63 @@ mod tests {
         // The entry goes, and its numbers with it.
         connects.forget(a);
         assert!(!connects.wrote_after(a, rule, revoked));
+    }
+
+    /// Distinct sites connected, given a rule, and disconnected by the loop,
+    /// one after another (the nineteenth look's nit): each disconnect leaves
+    /// one number, the connection's, and nothing else of the site; a site
+    /// connected again and disconnected again still holds one; the connect
+    /// numbers go with the entries; a load of the store clears them all.
+    #[test]
+    fn a_loop_disconnect_leaves_one_number_per_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut grants = Grants::new();
+        grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+        let file = grants.swarm_file().unwrap();
+        let connects = file.connects.clone();
+        let rule = "autoApprove.publish";
+        let churn = |grants: &mut Grants, site: &str| {
+            grants.connect_swarm(site, 1).unwrap();
+            grants
+                .write_swarm_numbered(site, rule, None, |store| {
+                    store.set_flag(site, fc_approval::stores::SwarmFlag::Publish, true)
+                })
+                .unwrap();
+            let forgets = connects.clone();
+            grants
+                .write_swarm_numbered(site, "connection", None, |store| {
+                    let applied = store.revoke(site);
+                    if applied.value {
+                        forgets.forget(site);
+                    }
+                    applied
+                })
+                .unwrap();
+        };
+        let sites: Vec<String> = (0..200)
+            .map(|n| format!("https://site-{n}.example"))
+            .collect();
+        for site in &sites {
+            churn(&mut grants, site);
+        }
+        assert_eq!(
+            connects.len(),
+            0,
+            "the connect numbers went with the entries"
+        );
+        assert_eq!(connects.edits_len(), sites.len(), "one number per site");
+        for site in &sites {
+            assert!(connects.took_after(site, "connection", 0));
+            assert!(!connects.wrote_after(site, rule, 0));
+        }
+        churn(&mut grants, &sites[0]);
+        assert_eq!(
+            connects.edits_len(),
+            sites.len(),
+            "still one for a site churned again"
+        );
+        grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+        assert_eq!(connects.edits_len(), 0, "a load clears them");
     }
 
     /// The files in `dir`, sorted.

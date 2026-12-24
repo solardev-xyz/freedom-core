@@ -9599,3 +9599,144 @@ fn a_delayed_disconnect_journals_its_own_position() {
         "the new connection and its time stand after a restart"
     );
 }
+
+// --- the nineteenth look ----------------------------------------------------
+
+/// The nineteenth look's A4, `under` bytes below the bound. B connected on
+/// its own; its allow of Publish and Messaging (the record manages both,
+/// no `detached` yet); the manifest file padded so that its committed text,
+/// as the core writes it, stands `under` bytes below 1 MiB, and read again
+/// at a restart. The user turns Publish off, then on ("Always allow"),
+/// each numbered and its report drained: the first detach lets the rule go
+/// (the record's `detached` named, one byte longer, so a byte past the
+/// bound at `under == 0`), the second finds it let go. Reopened, a fresh
+/// check finds both manifest files gone and prunes: the rule the record
+/// no longer manages stays on, in memory and on reload. At `under == 1`
+/// (the control) the release fits the bound as it always did.
+fn an_ownership_release_at_the_manifest_bound(under: usize) {
+    use fc_swarm_provider::stores::manifests::{Capability, MAX_FILE_BYTES, Projection};
+    let case = format!("{under} under the bound");
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    grants.connect_swarm(SITE_BZZ, 1).unwrap();
+    let token = consent_with(&mut engine, &mut io, SITE_BZZ, 1, PUBLISH_CHAT_MANIFEST);
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&decide_json(SITE_BZZ, &token)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(
+        !result_of(io.answer_of(2)).contains("error"),
+        "{case}: the allow"
+    );
+    let managed = &manifest_file(&io)["records"][SITE_BZZ]["managed"];
+    assert!(
+        managed.get("autoApprove.publish").is_some()
+            && managed.get("autoApprove.messaging").is_some(),
+        "{case}: the record manages both rules: {managed}"
+    );
+    assert_eq!(publish_rule(&engine, dir.path(), SITE_BZZ), (true, true));
+    // The file padded, its committed text as the core writes it.
+    let text = io.manifest_saves.last().unwrap().clone();
+    let mut doc = fc_json::parse(&text).unwrap();
+    doc.set("pad", fc_json::JsValue::String(fc_json::JsString::from("")));
+    let bare = doc.stringify_pretty().len();
+    let fill = MAX_FILE_BYTES - under - bare;
+    doc.set(
+        "pad",
+        fc_json::JsValue::String(fc_json::JsString::from("x".repeat(fill))),
+    );
+    let padded = doc.stringify_pretty();
+    assert_eq!(padded.len(), MAX_FILE_BYTES - under, "{case}: padded");
+    io.manifest_saves.push(padded);
+    drop((engine, grants));
+    let (mut engine, mut grants, mut io) = reopened(dir.path(), &io);
+    let rule = Projection::AutoApprove(Capability::Publish);
+    // Off, numbered; its report drained.
+    let off = loop_change(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, false)
+    });
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, off, true)
+        .unwrap();
+    engine.tick(&mut io, 0).unwrap();
+    assert!(engine.detaches.is_empty(), "{case}: the off's detach ran");
+    let file = manifest_file(&io);
+    let record = &file["records"][SITE_BZZ];
+    assert!(
+        record["managed"].get("autoApprove.publish").is_none(),
+        "{case}: the record lets the rule go"
+    );
+    assert_eq!(record["detached"]["autoApprove.publish"], true, "{case}");
+    assert_eq!(
+        io.manifest_saves.last().unwrap().len(),
+        MAX_FILE_BYTES + 1 - under,
+        "{case}: the release takes a byte"
+    );
+    // On, numbered ("Always allow"); its report drained.
+    let on = loop_change(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, true)
+    });
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, on, false)
+        .unwrap();
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(engine.detaches.is_empty(), "{case}: the on's detach ran");
+    assert!(
+        manifest_file(&io)["records"][SITE_BZZ]["managed"]
+            .get("autoApprove.publish")
+            .is_none(),
+        "{case}: no managed Publish owner after the edits"
+    );
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (true, true),
+        "{case}: the rule on before the prune"
+    );
+    // Reopened: a fresh check finds both manifest files gone.
+    drop((engine, grants));
+    let (mut engine, _grants, mut io) = reopened(dir.path(), &io);
+    let checked = last_call(&io);
+    engine
+        .op(
+            &mut io,
+            0,
+            9,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    answer_fetches(&mut engine, &mut io, 0, &missing, checked);
+    let _ = io.answer_of(9);
+    engine.tick(&mut io, 240_000).unwrap();
+    assert!(
+        manifest_file(&io)["records"].get(SITE_BZZ).is_none(),
+        "{case}: the check pruned the record"
+    );
+    assert_eq!(
+        publish_rule(&engine, dir.path(), SITE_BZZ),
+        (true, true),
+        "{case}: the rule on after the prune"
+    );
+}
+
+/// The nineteenth look's A4: at the bound, and one byte below it (the
+/// control).
+#[test]
+fn an_ownership_release_at_the_manifest_bound_is_never_refused() {
+    for under in [0, 1] {
+        an_ownership_release_at_the_manifest_bound(under);
+    }
+}

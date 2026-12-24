@@ -70,9 +70,48 @@ pub const BACKUP_NAME: &str = "swarm-manifest-grants.json.bak";
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
 
 /// The most the file may hold while it holds a pending journal: the
-/// committed store within [`MAX_FILE_BYTES`], and the journal's copy of a
-/// record and its operations beside it.
+/// committed store within its bound ([`committed_bound`]), and the
+/// journal's copy of a record and its operations beside it.
 pub const MAX_JOURNAL_FILE_BYTES: usize = 3 * MAX_FILE_BYTES;
+
+/// The most a record's removals can add to it over its life (letting go of
+/// each projection names it in `detached`, a capability's decision becomes
+/// `individual`), past its key's length (design 0015, D17).
+pub const RECORD_REMOVAL_ROOM: usize = 512;
+
+/// The room the removals of `doc`'s records can take ([`RECORD_REMOVAL_ROOM`]).
+fn removal_room(doc: &JsValue) -> usize {
+    doc.get("records")
+        .map(props)
+        .unwrap_or_default()
+        .iter()
+        .map(|(key, _)| RECORD_REMOVAL_ROOM + key.len())
+        .sum()
+}
+
+/// The most `doc`'s committed text may take, as the core writes it and
+/// reads it alike: [`MAX_FILE_BYTES`], and past it the room its records'
+/// removals can take, so letting go of what a record manages (a user's
+/// change's detach) is never refused for the store's size, though a store
+/// written before that room was kept stands at [`MAX_FILE_BYTES`]; never
+/// past twice [`MAX_FILE_BYTES`]. Only a removal is admitted past
+/// [`MAX_FILE_BYTES`] ([`Room`]).
+fn committed_bound(doc: &JsValue) -> usize {
+    (MAX_FILE_BYTES + removal_room(doc)).min(2 * MAX_FILE_BYTES)
+}
+
+/// Which bound a transaction's committed store keeps
+/// ([`ManifestStore::run_transaction`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    /// It only lets go of what a record manages (a user's change's detach,
+    /// a switch to the user's own grants): within [`committed_bound`], or
+    /// no longer than the store.
+    Removal,
+    /// Anything else: within [`MAX_FILE_BYTES`], or no longer than the
+    /// store.
+    Ordinary,
+}
 
 /// The most a manifest may hold, in bytes (`MAX_BYTES`, 8 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 8 * 1024;
@@ -691,6 +730,9 @@ pub struct ManifestStore {
     loaded_from_backup: bool,
     /// The last load found a read the OS failed ([`Unreadable::Failed`]).
     read_failed: bool,
+    /// The committed store's text as the last load or save left it, in
+    /// bytes: a write no longer than it is never refused for size.
+    text_len: usize,
     tokens: Vec<(String, Pending)>,
     completed: Vec<(String, JsValue)>,
     page_tokens: Vec<(String, Pending)>,
@@ -726,13 +768,13 @@ fn read_doc(bytes: &[u8]) -> Option<JsValue> {
     let mut doc = empty_doc();
     super::spread_into(&mut doc, &parsed);
     let journal = doc.get("pending").is_some_and(JsValue::truthy);
-    (readable(&doc) && (journal || bytes.len() <= MAX_FILE_BYTES) && committable(&doc))
+    (readable(&doc) && (journal || bytes.len() <= committed_bound(&doc)) && committable(&doc))
         .then_some(doc)
 }
 
 /// Whether `doc`, a readable store, is one the core can write: as it
 /// writes it (pretty, as `saveStore` does), its pending journal committed
-/// where it holds one, within [`MAX_FILE_BYTES`]. The bound counts the
+/// where it holds one, within its bound ([`committed_bound`]). The bound counts the
 /// text the core writes, not the file's: a compact file within it can pass
 /// it once written, and a journal another writer made can commit a store
 /// past it. Either could never be written again, its journal never
@@ -741,12 +783,24 @@ fn read_doc(bytes: &[u8]) -> Option<JsValue> {
 /// transaction, where it holds one: that transaction's effects on the
 /// grants stand as far as they were made, its record not).
 fn committable(doc: &JsValue) -> bool {
+    committed_of(doc)
+        .is_some_and(|committed| committed.stringify_pretty().len() <= committed_bound(&committed))
+}
+
+/// The length of `doc`'s committed text, as the core writes it.
+fn committed_len(doc: &JsValue) -> usize {
+    committed_of(doc).map_or(0, |committed| committed.stringify_pretty().len())
+}
+
+/// `doc` with its pending journal committed, where it holds one: none
+/// where the journal can't be.
+fn committed_of(doc: &JsValue) -> Option<JsValue> {
     let mut committed = doc.clone();
     if let Some(pending) = doc.get("pending").filter(|p| p.truthy()) {
         let (Some(JsValue::String(origin)), Some(records)) =
             (pending.get("origin"), committed.get_mut("records"))
         else {
-            return false;
+            return None;
         };
         match pending.get("record") {
             None | Some(JsValue::Null) => {
@@ -756,7 +810,7 @@ fn committable(doc: &JsValue) -> bool {
         }
         remove(&mut committed, &JsString::from("pending"));
     }
-    committed.stringify_pretty().len() <= MAX_FILE_BYTES
+    Some(committed)
 }
 
 /// The shape the core reads (module docs).
@@ -903,6 +957,7 @@ impl ManifestStore {
         let bytes = match file {
             FileRead::Missing => {
                 self.doc = Some(empty_doc());
+                self.text_len = 0;
                 return Ok(());
             }
             FileRead::Failed => {
@@ -912,6 +967,7 @@ impl ManifestStore {
             FileRead::Bytes(bytes) => bytes,
         };
         if let Some(doc) = read_doc(bytes) {
+            self.text_len = committed_len(&doc);
             self.doc = Some(doc);
             return Ok(());
         }
@@ -925,6 +981,7 @@ impl ManifestStore {
         };
         match read_doc(&bytes) {
             Some(doc) => {
+                self.text_len = committed_len(&doc);
                 self.doc = Some(doc);
                 self.loaded_from_backup = true;
                 Ok(())
@@ -960,7 +1017,15 @@ impl ManifestStore {
     /// from it. A write that fails, or that would pass the bound, leaves
     /// the store unloaded.
     fn save<W: World>(&mut self, world: &mut W) -> Result<(), ManifestError<W::Error>> {
-        self.save_within(world, MAX_FILE_BYTES)
+        self.save_within(world, MAX_FILE_BYTES.max(self.text_len))
+    }
+
+    /// [`ManifestStore::save`] of a transaction's commit that only lets go
+    /// of what a record manages, or of a replayed journal's (which may be
+    /// one): within the store's own bound ([`committed_bound`]).
+    fn save_committed<W: World>(&mut self, world: &mut W) -> Result<(), ManifestError<W::Error>> {
+        let bound = committed_bound(self.doc()?).max(self.text_len);
+        self.save_within(world, bound)
     }
 
     /// [`ManifestStore::save`] within `bound`.
@@ -978,9 +1043,14 @@ impl ManifestStore {
             text,
             backup: !self.loaded_from_backup,
         };
+        let pending = self.doc()?.get("pending").is_some_and(JsValue::truthy);
+        let len = save.text.len();
         if let Err(e) = world.save(&save) {
             self.doc = None;
             return Err(ManifestError::World(e));
+        }
+        if !pending {
+            self.text_len = len;
         }
         self.loaded_from_backup = false;
         Ok(())
@@ -990,16 +1060,17 @@ impl ManifestStore {
     /// waiting is replayed first, never replaced: the store holds one, and
     /// its effects are owed to the change that wrote it (every operation
     /// replays it before it decides, so this finds none). One whose
-    /// committed store would pass the bound is refused before its journal
-    /// is saved, nothing made ([`ManifestError::Full`]): it never could be
-    /// committed. Its journal may take the file past the bound
-    /// ([`MAX_JOURNAL_FILE_BYTES`]).
+    /// committed store would pass its bound ([`Room`]) is refused before
+    /// its journal is saved, nothing made ([`ManifestError::Full`]): it
+    /// never could be committed. Its journal may take the file past the
+    /// bound ([`MAX_JOURNAL_FILE_BYTES`]).
     fn run_transaction<W: World>(
         &mut self,
         world: &mut W,
         origin: &JsString,
         record: Option<JsValue>,
         operations: &[Operation],
+        room: Room,
     ) -> Result<(), ManifestError<W::Error>> {
         self.recover_pending(world)?;
         // Published before it can be on disk, and its position read; what
@@ -1007,9 +1078,18 @@ impl ManifestStore {
         let position = world.opening(origin);
         let mut record = record;
         let operations = without_superseded(world, origin, &mut record, operations.to_vec());
+        // The store as the file holds it: a caller may have changed the
+        // live record already (a detach lets go of a projection first).
+        let before = self.text_len;
         let mut committed = self.clone();
         committed.commit::<W::Error>(origin, record.clone())?;
-        if committed.doc()?.stringify_pretty().len() > MAX_FILE_BYTES {
+        let committed_doc = committed.doc()?;
+        let len = committed_doc.stringify_pretty().len();
+        let bound = match room {
+            Room::Removal => committed_bound(committed_doc),
+            Room::Ordinary => MAX_FILE_BYTES,
+        };
+        if len > bound && len > before {
             self.doc = None;
             world.standing(None);
             return Err(ManifestError::Full);
@@ -1040,7 +1120,10 @@ impl ManifestStore {
             apply_operation(world, origin, operation)?;
         }
         self.commit(origin, record)?;
-        self.save(world)
+        match room {
+            Room::Removal => self.save_committed(world),
+            Room::Ordinary => self.save(world),
+        }
     }
 
     /// The record in place of the journal: set, or removed for `None`.
@@ -1125,7 +1208,7 @@ impl ManifestStore {
         world.replaying(None);
         let record = replayed?;
         self.commit(&origin, record)?;
-        self.save(world)
+        self.save_committed(world)
     }
 
     /// A pending journal's replay: what the user's changes supersede since
@@ -1404,7 +1487,13 @@ impl ManifestStore {
         if !removal_operations.is_empty() || !removed.is_empty() || !satisfied.is_empty() {
             revision += 1.0;
             record.set("revision", JsValue::Number(revision));
-            self.run_transaction(world, &key, Some(record), &removal_operations)?;
+            self.run_transaction(
+                world,
+                &key,
+                Some(record),
+                &removal_operations,
+                Room::Ordinary,
+            )?;
         } else {
             record.set("revision", JsValue::Number(revision));
             self.records_mut()?.set(key.clone(), record);
@@ -1510,7 +1599,7 @@ impl ManifestStore {
         };
         // The live record changes, so the journal shows it so.
         let operations = remove_owners(record, &Capability::ALL);
-        self.run_transaction(world, key, None, &operations)
+        self.run_transaction(world, key, None, &operations, Room::Ordinary)
     }
 
     // --- decide ----------------------------------------------------------------
@@ -1616,9 +1705,9 @@ impl ManifestStore {
                 receipts.drain(..excess);
             }
             record.set("revision", JsValue::Number(pending.base_revision + 1.0));
-            self.run_transaction(world, &origin, Some(record), &operations)?;
+            self.run_transaction(world, &origin, Some(record), &operations, Room::Ordinary)?;
         } else if pending.first_contact {
-            self.run_transaction(world, &origin, None, &[])?;
+            self.run_transaction(world, &origin, None, &[], Room::Ordinary)?;
         }
         let mut result = object();
         result.set("allowed", JsValue::Bool(outcome != Outcome::Deny));
@@ -1678,7 +1767,7 @@ impl ManifestStore {
         }
         let revision = revision_of(Some(&record)) + 1.0;
         record.set("revision", JsValue::Number(revision));
-        self.run_transaction(world, key, Some(record), &operations)?;
+        self.run_transaction(world, key, Some(record), &operations, Room::Removal)?;
         Ok(true)
     }
 
@@ -1704,6 +1793,7 @@ impl ManifestStore {
                     enabled: false,
                 },
             ],
+            Room::Ordinary,
         )?;
         Ok(true)
     }
@@ -1751,7 +1841,7 @@ impl ManifestStore {
         let revision = revision_of(Some(record)) + 1.0;
         record.set("revision", JsValue::Number(revision));
         let record = record.clone();
-        self.run_transaction(world, key, Some(record), &[])
+        self.run_transaction(world, key, Some(record), &[], Room::Removal)
     }
 }
 
@@ -1918,10 +2008,6 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
     }
 }
 
-/// What takes `projection` back from site `key`, where it still grants:
-/// the effect of a manifest's own `enabled: false` for it
-/// ([`effect_of`]), none where it grants nothing now. The identity has
-/// none: `enabled: false` makes nothing of it.
 /// `operations` less those the user's own changes supersede
 /// ([`World::superseded`]), whose projections `record` lets go of as the
 /// user's change's detach would (`detachManaged`): marked detached, no
@@ -1999,6 +2085,10 @@ fn replay_operations<W: World>(
     Ok(())
 }
 
+/// What takes `projection` back from site `key`, where it still grants:
+/// the effect of a manifest's own `enabled: false` for it
+/// ([`effect_of`]), none where it grants nothing now. The identity has
+/// none: `enabled: false` makes nothing of it.
 pub fn take_back(reads: &impl Reads, key: &JsString, projection: Projection) -> Option<Effect> {
     if !current_value(reads, key, projection) {
         return None;
@@ -2917,7 +3007,7 @@ mod tests {
         assert!(store.pending_journal());
         let other = JsString::from("bzz://6b6b");
         store
-            .run_transaction(&mut world, &other, None, &[])
+            .run_transaction(&mut world, &other, None, &[], Room::Ordinary)
             .unwrap();
         assert_eq!(world.effects, [Effect::Connect], "the journal's, first");
         assert!(!store.pending_journal());
