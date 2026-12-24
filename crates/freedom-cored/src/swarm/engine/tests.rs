@@ -72,6 +72,17 @@ struct Fake {
     /// set, as the OS's are; else the same bytes each time.
     distinct_random: bool,
     randoms: u64,
+    /// `.bak` holds the previous primary, as each save that copies the
+    /// file first leaves it, where set; else `backup` stays as given.
+    backup_follows: bool,
+    /// The next rereads of `swarm-feeds.json` the OS fails, before
+    /// `reread` gives the file's store.
+    reread_fails: u32,
+    /// `swarm-manifest-grants.json` doesn't parse until a save rewrites
+    /// it, as damage stays.
+    damaged: bool,
+    /// How many times `.bak` was read and found, the store loaded from it.
+    backups_loaded: u32,
     /// Whether the last read of the manifest store's files (the file, the
     /// backup it needed, or a save's copy) was one the OS failed.
     last_manifest_read_failed: bool,
@@ -212,6 +223,10 @@ impl Io for Fake {
             self.fail_next_saves -= 1;
             return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
+        if self.backup_follows && save.backup {
+            self.backup = self.manifest_saves.last().cloned();
+        }
+        self.damaged = false;
         self.manifest_saves.push(save.text.clone());
         if let Some((after, dead)) = &self.dies_after
             && self.manifest_saves.len() == *after
@@ -251,6 +266,9 @@ impl Io for Fake {
             return FileRead::Failed;
         }
         self.last_manifest_read_failed = false;
+        if self.damaged {
+            return FileRead::Bytes(Vec::new());
+        }
         if self.fail_reads > 0 {
             if self.fail_reads != u32::MAX {
                 self.fail_reads -= 1;
@@ -275,10 +293,17 @@ impl Io for Fake {
             self.last_manifest_read_failed = true;
             return FileRead::Failed;
         }
+        if self.backup.is_some() {
+            self.backups_loaded += 1;
+        }
         FileRead::found(self.backup.clone().map(String::into_bytes))
     }
     fn reread_feeds(&mut self) -> Option<FeedStore> {
         self.rereads += 1;
+        if self.reread_fails > 0 {
+            self.reread_fails -= 1;
+            return None;
+        }
         self.reread.take()
     }
     fn random(&mut self) -> Option<[u8; 24]> {

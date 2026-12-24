@@ -1194,6 +1194,11 @@ pub struct Engine {
     /// More detaches can go than one turn works on: the thread comes back
     /// to them at once.
     detach_backlog: bool,
+    /// The sites whose notice a settlement's collapse to one per site left
+    /// out, one entry per write so told (design 0015, D2): for the tests'
+    /// count of notices against writes.
+    #[cfg(test)]
+    collapsed: Vec<JsString>,
     /// Whether the Swarm grants are the file's, as this event's first look
     /// found them ([`Engine::grants_readable`]): one read again per event.
     grants_known: Option<bool>,
@@ -1272,6 +1277,8 @@ impl Engine {
             op_ready: VecDeque::new(),
             detaches: VecDeque::new(),
             detach_backlog: false,
+            #[cfg(test)]
+            collapsed: Vec::new(),
             grants_known: None,
             settle_due: None,
             reread: None,

@@ -154,6 +154,16 @@ impl Detach {
     pub(super) fn site(&self) -> &JsString {
         &self.key
     }
+
+    /// The grant it detaches.
+    pub(super) fn projection(&self) -> Projection {
+        self.projection
+    }
+
+    /// Whether the user's change took access away.
+    pub(super) fn narrowed(&self) -> bool {
+        self.narrowed
+    }
 }
 
 /// The detaches the swarm thread works on in one turn, at most: one site's
@@ -814,8 +824,10 @@ impl Engine {
     /// runs now, through SW-1's hold if one stands. Nothing that came before
     /// it can give that access back: the detach only narrows, the site's
     /// earlier immediate ops have had their own bound, and an earlier check
-    /// only removes (it may write back the record it read, which then
-    /// grants nothing). Anything else ends `busy`, having made nothing.
+    /// only removes (it decides against the record as it stands once its
+    /// fetch returns, a journal left meanwhile replayed first, so nothing
+    /// it writes grants what was taken). Anything else ends `busy`, having
+    /// made nothing.
     fn op_blocked_out(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
         // A decide whose consent ran out while it waited answers so.
         let wall = io.wall_ms();
@@ -1034,7 +1046,12 @@ impl Engine {
             None,
             ops::settle_deferred,
         );
-        self.tell_changed(io, owner, changed);
+        // The writes a site's one notice covers, for the tests' count.
+        let collapsed = self.tell_changed(io, owner, changed);
+        #[cfg(test)]
+        self.collapsed.extend(collapsed);
+        #[cfg(not(test))]
+        drop(collapsed);
         settled.map_err(|refused| match refused {
             Some(ops::Outcome::Refused(unready)) => refusal(unready),
             Some(ops::Outcome::Thrown(thrown)) => {
@@ -1072,8 +1089,9 @@ impl Engine {
     /// queued only where it came first (a later one waits for the detach),
     /// as a decide that waited behind an earlier detach, or a check whose
     /// fetch was out: what it gives back the narrowing's detach would take
-    /// again, but memory would grant it until then. What that changes is
-    /// told after the op's answer.
+    /// again, but memory would grant it until then. Each take-back that
+    /// changes the grants is told after the op's answer, one notice per
+    /// write, as the op's own writes are.
     fn close_written(&mut self, io: &mut impl Io, id: u64, before: usize) {
         let written: Vec<JsString> = self
             .ops
@@ -1092,7 +1110,14 @@ impl Engine {
             .collect();
         let mut closed = Vec::new();
         self.close_each(io, queued, &mut closed);
-        self.tell_changed(io, Some(id), closed);
+        match self.ops.get_mut(&id).filter(|op| !op.answered) {
+            Some(op) => op.changed.extend(closed),
+            None => {
+                for key in closed {
+                    io.changed(key.as_str());
+                }
+            }
+        }
     }
 
     /// Each of `detaches`' narrowings made again on the stores, with its
@@ -1128,18 +1153,27 @@ impl Engine {
     /// The Swarm grants a change outside any op's own run made, one
     /// `approval.changed` per site whichever way (its keys collapsed first):
     /// added to op `owner`'s, told after its answer, where that is still to
-    /// come; else told now.
-    fn tell_changed(&mut self, io: &mut impl Io, owner: Option<u64>, mut changed: Vec<JsString>) {
+    /// come; else told now. The writes so left without a notice of their
+    /// own, by site.
+    fn tell_changed(
+        &mut self,
+        io: &mut impl Io,
+        owner: Option<u64>,
+        mut changed: Vec<JsString>,
+    ) -> Vec<JsString> {
         let mut seen = Vec::new();
+        let mut collapsed = Vec::new();
         changed.retain(|key| {
             let fresh = !seen.contains(key);
             if fresh {
                 seen.push(key.clone());
+            } else {
+                collapsed.push(key.clone());
             }
             fresh
         });
         if changed.is_empty() {
-            return;
+            return collapsed;
         }
         match owner
             .and_then(|id| self.ops.get_mut(&id))
@@ -1147,7 +1181,9 @@ impl Engine {
         {
             Some(op) => {
                 for key in changed {
-                    if !op.changed.contains(&key) {
+                    if op.changed.contains(&key) {
+                        collapsed.push(key);
+                    } else {
                         op.changed.push(key);
                     }
                 }
@@ -1158,6 +1194,7 @@ impl Engine {
                 }
             }
         }
+        collapsed
     }
 
     /// Whether a user's change the manifest store detaches could have it
@@ -1208,12 +1245,21 @@ impl Engine {
             // One pending detach per site and projection: a later change of
             // the same projection is folded into it, the latest change's
             // number and direction kept, so repeated changes while it waits
-            // can't grow the queue.
-            if let Some(pending) = self
+            // can't grow the queue. Not past an op of the site that came
+            // after that detach (a decide waiting behind it): folded, the
+            // later change would run before the op, which then could give
+            // back what it took; it waits behind the op instead.
+            let after = self
                 .detaches
-                .iter_mut()
-                .find(|d| d.key == key && d.projection == projection)
-            {
+                .iter()
+                .position(|d| d.key == key && d.projection == projection);
+            let foldable = after.filter(|at| {
+                let seq = self.detaches[*at].seq;
+                !self.ops.values().any(|op| {
+                    !op.answered && op.op.ticket().0 > seq && op.op.manifest_key() == Some(&key)
+                })
+            });
+            if let Some(pending) = foldable.and_then(|at| self.detaches.get_mut(at)) {
                 pending.since = since;
                 pending.narrowed = narrowed;
                 pending.settling = false;
@@ -1222,13 +1268,31 @@ impl Engine {
                 self.next_ticket += 1;
                 self.detaches.push_back(Detach {
                     seq: self.next_ticket,
-                    key,
+                    key: key.clone(),
                     projection,
                     since,
                     narrowed,
                     settling: false,
                     unread: false,
                 });
+            }
+            // A narrowing made again at once where memory grants it: a
+            // replay the worker ran before the report came (of a journal
+            // nothing held then) gave it back, and its detach may wait. With
+            // its own number of the loop's last connect (D17).
+            if narrowed && self.stores_ready(io).is_ok() {
+                let mut changed = Vec::new();
+                with_stores(
+                    &mut self.shared,
+                    io,
+                    &mut changed,
+                    &mut None,
+                    Some((since, &key)),
+                    |stores| ops::close(stores, &key, projection),
+                );
+                for key in changed {
+                    io.changed(key.as_str());
+                }
             }
             self.detach_due = true;
         }
@@ -1259,128 +1323,166 @@ impl Engine {
     /// Whether anything moved.
     pub(super) fn pump_detaches(&mut self, io: &mut impl Io, now: Ms) -> Result<bool, Fault> {
         let mut moved = false;
-        let mut waiting: Vec<JsString> = Vec::new();
-        let mut at = 0;
         let mut steps = 0;
         self.detach_backlog = false;
-        while let Some(detach) = self.detaches.get(at).cloned() {
-            if waiting.contains(&detach.key)
-                || self.manifest_op_before(&detach.key, detach.seq)
-                || (detach.settling && self.settle_due.is_some())
-                || (detach.unread && self.reread.is_some())
-            {
-                waiting.push(detach.key);
-                at += 1;
-                continue;
-            }
-            // A bounded share of the work per turn of the thread: once it is
-            // done, what can go waits for the next turn, which the thread
-            // takes at once, after its mailbox ([`Engine::next_due`]). A
-            // detach SW-1's hold defers does no work, and counts for nothing.
-            if steps == DETACH_STEPS {
-                self.detach_backlog = true;
-                break;
-            }
-            let mut changed = Vec::new();
-            // While the Swarm grants or `swarm-feeds.json` can't be read,
-            // read again first, nothing reaches them: the detach waits as
-            // for an unread manifest store, tried again on the same
-            // schedule. The event loop refuses a user's change while a
-            // store is unread (design 0015); this is a store that became
-            // unread after the change stood.
-            let step = if self.stores_ready(io).is_ok() {
-                let step = with_stores(
-                    &mut self.shared,
-                    io,
-                    &mut changed,
-                    &mut None,
-                    Some((detach.since, &detach.key)),
-                    |stores| detach_step(stores, &detach),
-                );
-                self.close_later(io, at, &mut changed);
-                step
-            } else {
-                DetachStep::Unread
-            };
-            // A narrowing that took a grant (one an older decision gave
-            // again) tells main, as a projection does; it stands in memory
-            // whether written or not.
-            for key in changed {
-                io.changed(key.as_str());
-            }
-            let detached = match step {
-                DetachStep::Held => {
-                    // SW-1's hold defers its feed-store change: tried again
-                    // at the hold's end.
+        // A detach that found the journal it would replay first held for
+        // another site's narrowing waits for that narrowing, not for a
+        // retry's time: once a pass moved anything (that narrowing's detach
+        // replays the journal), the queue is gone through again in this
+        // turn, each site's detaches still in their order.
+        loop {
+            // The held sites as the queue stands at this pass.
+            self.hold_replays();
+            let journal = self.shared.manifests.pending_journal();
+            let mut waiting: Vec<JsString> = Vec::new();
+            let mut at = 0;
+            let mut held_journal = false;
+            let mut progressed = false;
+            while let Some(detach) = self.detaches.get(at).cloned() {
+                if waiting.contains(&detach.key)
+                    || self.manifest_op_before(&detach.key, detach.seq)
+                    || (detach.settling && self.settle_due.is_some())
+                    || (detach.unread && self.reread.is_some())
+                {
                     waiting.push(detach.key);
                     at += 1;
                     continue;
                 }
-                DetachStep::Unread => {
-                    // The manifest store can't be read, or its journal
-                    // replayed: the take-back stands, and the detach waits,
-                    // tried again after 1 s, doubling to a minute (D17).
-                    steps += 1;
-                    if let Some(entry) = self.detaches.get_mut(at) {
-                        entry.unread = true;
+                // A bounded share of the work per turn of the thread: once it is
+                // done, what can go waits for the next turn, which the thread
+                // takes at once, after its mailbox ([`Engine::next_due`]). A
+                // detach SW-1's hold defers does no work, and counts for nothing.
+                if steps == DETACH_STEPS {
+                    self.detach_backlog = true;
+                    break;
+                }
+                let mut changed = Vec::new();
+                // While the Swarm grants or `swarm-feeds.json` can't be read,
+                // read again first, nothing reaches them: the detach waits as
+                // for an unread manifest store, tried again on the same
+                // schedule. The event loop refuses a user's change while a
+                // store is unread (design 0015); this is a store that became
+                // unread after the change stood.
+                let step = if self.stores_ready(io).is_ok() {
+                    // Whether this detach found the journal held: its own
+                    // refusal, not a change's, which the drive loop reads.
+                    let refused = self.shared.replay_refused.replace(false);
+                    let step = with_stores(
+                        &mut self.shared,
+                        io,
+                        &mut changed,
+                        &mut None,
+                        Some((detach.since, &detach.key)),
+                        |stores| detach_step(stores, &detach),
+                    );
+                    let held = self.shared.replay_refused.replace(refused);
+                    self.close_later(io, at, &mut changed);
+                    if held { DetachStep::HeldJournal } else { step }
+                } else {
+                    DetachStep::Unread
+                };
+                // A narrowing that took a grant (one an older decision gave
+                // again) tells main, as a projection does; it stands in memory
+                // whether written or not.
+                for key in changed {
+                    io.changed(key.as_str());
+                }
+                let detached = match step {
+                    DetachStep::Held => {
+                        // SW-1's hold defers its feed-store change: tried again
+                        // at the hold's end.
+                        waiting.push(detach.key);
+                        at += 1;
+                        continue;
                     }
-                    if self.reread.is_none() {
-                        self.reread_tries = self.reread_tries.saturating_add(1);
-                        let wait = settle_after(self.reread_tries);
+                    DetachStep::HeldJournal => {
+                        // Another site's narrowing holds the journal this
+                        // detach would replay first (design 0015): no
+                        // failure of the files, so no retry's time, and the
+                        // detach isn't dropped. It keeps its place, a
+                        // narrowing its take-back, and its site waits; it
+                        // goes once that narrowing has moved.
+                        steps += 1;
+                        if let Some(entry) = self.detaches.get_mut(at) {
+                            entry.unread = false;
+                        }
+                        held_journal = true;
+                        waiting.push(detach.key);
+                        at += 1;
+                        continue;
+                    }
+                    DetachStep::Unread => {
+                        // The manifest store can't be read, or its journal
+                        // replayed: the take-back stands, and the detach waits,
+                        // tried again after 1 s, doubling to a minute (D17).
+                        steps += 1;
+                        if let Some(entry) = self.detaches.get_mut(at) {
+                            entry.unread = true;
+                        }
+                        if self.reread.is_none() {
+                            self.reread_tries = self.reread_tries.saturating_add(1);
+                            let wait = settle_after(self.reread_tries);
+                            crate::log::warn(
+                                "the Swarm manifest store can't be read or its journal replayed: a user's narrowing is taken back, and its detach waits",
+                                serde_json::json!({ "projection": detach.projection.key(), "retry_ms": wait }),
+                            );
+                            self.reread = Some(now.saturating_add(wait));
+                        }
+                        waiting.push(detach.key);
+                        at += 1;
+                        continue;
+                    }
+                    DetachStep::Unsettled => {
+                        // The take-back isn't on disk: the record stays, and the
+                        // detach waits for the thread's settlement, which brings
+                        // it back once the files are written.
+                        steps += 1;
+                        self.reread_tries = 0;
                         crate::log::warn(
-                            "the Swarm manifest store can't be read or its journal replayed: a user's narrowing is taken back, and its detach waits",
-                            serde_json::json!({ "projection": detach.projection.key(), "retry_ms": wait }),
+                            "a user's Swarm narrowing could not be written: its detach waits for it",
+                            serde_json::json!({ "projection": detach.projection.key() }),
                         );
-                        self.reread = Some(now.saturating_add(wait));
+                        if let Some(entry) = self.detaches.get_mut(at) {
+                            entry.settling = true;
+                            entry.unread = false;
+                        }
+                        if self.settle_due.is_none() {
+                            self.settle_due = Some((now.saturating_add(settle_after(1)), 1));
+                        }
+                        waiting.push(detach.key);
+                        at += 1;
+                        continue;
                     }
-                    waiting.push(detach.key);
-                    at += 1;
-                    continue;
-                }
-                DetachStep::Unsettled => {
-                    // The take-back isn't on disk: the record stays, and the
-                    // detach waits for the thread's settlement, which brings
-                    // it back once the files are written.
-                    steps += 1;
+                    DetachStep::Ran(detached) => detached,
+                };
+                steps += 1;
+                if detach.narrowed {
                     self.reread_tries = 0;
+                }
+                if detached == ops::Detached::Refused {
                     crate::log::warn(
-                        "a user's Swarm narrowing could not be written: its detach waits for it",
+                        "a user's Swarm grant change can't detach from its manifest record in this run: the change stands, the record is left",
                         serde_json::json!({ "projection": detach.projection.key() }),
                     );
-                    if let Some(entry) = self.detaches.get_mut(at) {
-                        entry.settling = true;
-                        entry.unread = false;
-                    }
-                    if self.settle_due.is_none() {
-                        self.settle_due = Some((now.saturating_add(settle_after(1)), 1));
-                    }
-                    waiting.push(detach.key);
-                    at += 1;
-                    continue;
                 }
-                DetachStep::Ran(detached) => detached,
-            };
-            steps += 1;
-            if detach.narrowed {
-                self.reread_tries = 0;
+                if detached == ops::Detached::Failed {
+                    // The manifest store can't be read or written: the record
+                    // stays as it was, and grants nothing, the take-back on
+                    // disk before it.
+                    crate::log::warn(
+                        "a user's Swarm grant change could not detach",
+                        serde_json::json!({ "projection": detach.projection.key() }),
+                    );
+                }
+                self.detaches.remove(at);
+                progressed = true;
             }
-            if detached == ops::Detached::Refused {
-                crate::log::warn(
-                    "a user's Swarm grant change can't detach from its manifest record in this run: the change stands, the record is left",
-                    serde_json::json!({ "projection": detach.projection.key() }),
-                );
+            moved |= progressed;
+            let cleared = journal && !self.shared.manifests.pending_journal();
+            if held_journal && (progressed || cleared) && !self.detach_backlog {
+                continue;
             }
-            if detached == ops::Detached::Failed {
-                // The manifest store can't be read or written: the record
-                // stays as it was, and grants nothing, the take-back on
-                // disk before it.
-                crate::log::warn(
-                    "a user's Swarm grant change could not detach",
-                    serde_json::json!({ "projection": detach.projection.key() }),
-                );
-            }
-            self.detaches.remove(at);
-            moved = true;
+            break;
         }
         self.hold_replays();
         let mut blocked: Vec<(u64, u64)> = self
@@ -1532,6 +1634,11 @@ enum DetachStep {
     /// The manifest store can't be read, or its pending journal replayed:
     /// the take-back is made, and no transaction runs.
     Unread,
+    /// The pending journal it would replay first is held for another
+    /// site's narrowing ([`Shared::held_replays`]): a narrowing's take-back
+    /// is made, and no transaction runs. Set by the caller, from the
+    /// refusal's bit.
+    HeldJournal,
     /// Its transaction ran, or failed.
     Ran(ops::Detached),
 }

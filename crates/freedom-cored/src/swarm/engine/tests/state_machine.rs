@@ -1,23 +1,41 @@
 //! A seeded, randomized state machine over the swarm thread's engine and
 //! the event loop's approvals (design 0015's refusal of a user's Swarm
-//! permission change, D17's detaches): random sequences of user changes
-//! from the loop and the worker, manifest checks whose fetches are
-//! answered in random order, decisions, SW-1's holds, one-shot read and
-//! write failures of each store, time passing and restarts from the
-//! files, with four invariants checked after every step:
+//! permission change, D17's detaches). Each seed runs a random sequence of
+//! user changes from the loop and the worker, the loop's reports handed to
+//! the worker later, in order (a response or an op may come first), checks
+//! whose fetches are answered in random order, decisions, SW-1's holds,
+//! one-shot read and write failures of each store (a damaged manifest file
+//! falling back to its real previous primary, a feed file that reads only
+//! after some tries), the wall clock and the monotonic one moving, and
+//! restarts from the files (the stores pending until the thread's first
+//! load). After every step:
 //!
-//! - **Refusal:** a user change answered with a refusal wrote nothing (a
-//!   worker feed change that first settles an older journal may have its
-//!   replay write the feed file before the refusal: the site's own record
-//!   then stays as it was, unless the journal names the site).
-//! - **Revoke:** a change answered as a success that took access away
-//!   leaves it off, in memory and in the files, until a user's change
-//!   gives it back.
-//! - **Status:** while a store a change needs failed its last read, the
-//!   shared status refuses.
-//! - **Notifications:** every site whose grants changed in a step was told
-//!   (`approval.changed`), and the worker told no site more times than its
-//!   writes changed it.
+//! - **Refusal:** a loop change answered with a refusal left the
+//!   permission file's bytes and memory as they were, reported nothing and
+//!   told nothing; a worker feed change refused as it came wrote nothing of
+//!   its own (one that first settles an older journal may have its replay
+//!   write the feed file before the refusal: the site's own record then
+//!   stays as it was, unless the journal names the site).
+//! - **Revoke:** what a user took away, answered as a success, stays off in
+//!   memory and in the files until a user's change gives it back.
+//! - **Grant:** what a user gave (a page's grant, main's feed grant),
+//!   answered as a success, stays on in memory and in the files until a
+//!   user's change takes it away, or a decision the user allowed manages
+//!   it.
+//! - **Status:** the shared status follows the stores' last reads: pending
+//!   until the thread's first load, then the feed store unread while its
+//!   file hasn't read, the manifest store while its last read failed; a
+//!   loop change meets the refusal naming that store, and goes through once
+//!   they read.
+//! - **Notifications:** the loop tells a site once for a change of its
+//!   entry, never for a refusal; the worker tells each write of a site's
+//!   grants once, a settlement's writes once per site, and with no op out
+//!   every write is told.
+//!
+//! Each seed ends with a recovery: the faults gone, the holds released, the
+//! reports delivered, every fetch answered and every answer acknowledged,
+//! time moved past every retry. Every detach, journal and op must then
+//! drain, the invariants hold, and a fresh change of each kind go through.
 //!
 //! Two hundred fixed seeds of forty steps run in every test run;
 //! `FREEDOM_SWARM_STATE_SEEDS` (how many) and `FREEDOM_SWARM_STATE_STEPS`
@@ -27,26 +45,41 @@
 //! its steps, and pinned below once fixed ([`PINNED`]).
 //!
 //! Known limits, left out of the invariants and named where they are: a
-//! restart drops a narrowing whose detach hadn't run (D17's crash window),
-//! so its revoke isn't held to the files past the restart; an op's own
-//! notices are told after its answer (D2), so a change may be owed while
-//! its op is out; the Swarm store calls a rule turned off a narrowing even
-//! where it was off, as the reference notifies each such write, so notices
-//! are counted against effective writes, not changed entries; a refusal
-//! at an op's later run (not as it came) is checked by the revoke
-//! invariant rather than for no write at all.
+//! restart drops a change whose detach hadn't run, or whose report hadn't
+//! reached the worker (D17's crash window), so that change's projection
+//! isn't held past the restart; the Swarm store calls a rule turned off a
+//! narrowing even where it was off, as the reference notifies each such
+//! write, so such a write, which changes no entry, is counted against the
+//! notices in total rather than per site; a narrowing's detach takes its
+//! projection back whenever the user gave it again (main's D17: `close`
+//! leaves a later connect alone, not a later rule, grant or feed grant), so
+//! a grant given while a narrowing that takes it back waits, to detach or
+//! to reach the worker, isn't held; a narrowing whose report hasn't reached
+//! the worker isn't held off meanwhile (main's D17: a replay the worker runs
+//! before it arrives, of a journal no queued narrowing holds, gives back
+//! what it took, until its detach takes it again); a damaged manifest file rolls the
+//! store back to its backup, the previous primary, whose journal may make
+//! again what was committed since (nothing can tell it was), so nothing
+//! the users gave or took is held across that, nor what they give while
+//! that journal waits to replay, nor while a journal a failed Disconnect left
+//! waits (it completes at its replay, as the reference's does), nor while
+//! any journal pending in the file turns a grant off (a detach that failed
+//! after saving its journal is dropped, as on main, and the journal replays
+//! later over what was given since); a refusal at an op's later run
+//! (not as it came) is checked by the revoke and grant invariants rather
+//! than for no write at all.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use fc_approval::stores::{StoreKind, SwarmFlag};
 use fc_protocol::message::{CallerKind, Context, PageContext};
 use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
 use fc_swarm_provider::stores::feeds::FeedStore;
-use fc_swarm_provider::stores::manifests::ManifestStore;
+use fc_swarm_provider::stores::manifests::{Capability, ManifestStore, Projection};
 
 use super::*;
-use crate::approvals::{Approvals, Clocks};
+use crate::approvals::{Approvals, Clocks, SwarmChange};
 
 const SITES: [&str; 2] = [
     "bzz://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -55,10 +88,8 @@ const SITES: [&str; 2] = [
 
 const MANIFEST: &str = r#"{"schema":"swarm-manifest/1","name":"Notes","description":"Notes on Swarm","capabilities":{"swarm":{"publish":{"why":"To publish"}}}}"#;
 
-const CLOCKS: Clocks = Clocks {
-    vault_ms: 10_000,
-    wall_ms: 1_767_225_600_123,
-};
+/// The fake's wall clock at its start.
+const WALL: u64 = 1_767_225_600_123;
 
 /// xorshift64*: enough for picking steps, and the same everywhere.
 struct Rng(u64);
@@ -81,16 +112,27 @@ impl Rng {
         self.next() % n.max(1)
     }
 
+    /// One time in `n`.
+    fn one_in(&mut self, n: u64) -> bool {
+        self.below(n) == 0
+    }
+
+    fn pick<T: Copy>(&mut self, of: &[T]) -> T {
+        of[usize::try_from(self.below(of.len() as u64)).unwrap_or(0)]
+    }
+
     fn site(&mut self) -> &'static str {
-        SITES[usize::try_from(self.below(2)).unwrap_or(0)]
+        self.pick(&SITES)
     }
 }
 
 /// The swarm thread's own Swarm grants' writer to the real file
-/// (`GrantsFile`), noting each write that took effect.
+/// (`GrantsFile`), noting each write that took effect, by the site whose
+/// entry it changed (`None`: it changed none, a rule turned off where it
+/// was off).
 struct CountingWriter {
     file: crate::swarm::thread::GrantsFile,
-    changed: Arc<Mutex<Vec<String>>>,
+    writes: Arc<Mutex<Vec<Option<&'static str>>>>,
 }
 
 impl GrantsWriter for CountingWriter {
@@ -99,12 +141,21 @@ impl GrantsWriter for CountingWriter {
         grants: &Mutex<SwarmStore>,
         change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
     ) -> GrantWritten {
+        let before = snapshot(grants);
         let written = self.file.write(grants, change);
-        // A write that took effect, whatever it changed: the store calls a
-        // rule turned off a narrowing even where it was off, as the
-        // reference notifies each such write.
         if written.effect != GrantEffect::Unchanged {
-            self.changed.lock().unwrap().push(String::new());
+            let after = snapshot(grants);
+            let sites: Vec<&'static str> = SITES
+                .iter()
+                .copied()
+                .filter(|site| before[site] != after[site])
+                .collect();
+            let mut writes = self.writes.lock().unwrap();
+            if sites.is_empty() {
+                writes.push(None);
+            } else {
+                writes.extend(sites.into_iter().map(Some));
+            }
         }
         written
     }
@@ -133,9 +184,9 @@ fn snapshot(grants: &Mutex<SwarmStore>) -> BTreeMap<&'static str, String> {
         .collect()
 }
 
-/// What a site's user took away, which nothing but the user gives back.
+/// A grant a site holds, which its user gives or takes away.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Off {
+enum Access {
     Connection,
     Publish,
     Messaging,
@@ -143,12 +194,49 @@ enum Off {
     FeedGrant,
 }
 
-/// What a user's op does to a site's access if it succeeds.
+impl Access {
+    /// The access a detached projection is.
+    fn of(projection: Projection) -> Option<Access> {
+        match projection {
+            Projection::Connection => Some(Access::Connection),
+            Projection::AutoApprove(Capability::Publish) => Some(Access::Publish),
+            Projection::MessagingGrant => Some(Access::Messaging),
+            Projection::StorageGrant => Some(Access::Storage),
+            _ => None,
+        }
+    }
+
+    /// What taking it away takes: a disconnect, the entry and all it held.
+    fn group(self) -> &'static [Access] {
+        match self {
+            Access::Connection => &[
+                Access::Connection,
+                Access::Publish,
+                Access::Messaging,
+                Access::Storage,
+            ],
+            Access::Publish => &[Access::Publish],
+            Access::Messaging => &[Access::Messaging],
+            Access::Storage => &[Access::Storage],
+            Access::FeedGrant => &[Access::FeedGrant],
+        }
+    }
+}
+
+/// What a worker op does to a site's access if it succeeds.
 #[derive(Debug, Clone)]
 enum Effect {
-    Takes(&'static str, Vec<Off>),
-    Gives(&'static str, Vec<Off>),
+    Takes(&'static str, Vec<Access>),
+    Gives(&'static str, Access),
+    /// Ask each time for publish: the rule it manages goes off.
+    Individual(&'static str),
     Neither,
+}
+
+/// The loop's word to the worker, in the order the loop gave it.
+enum Mail {
+    Change(SwarmChange),
+    Reread,
 }
 
 /// A feed change's view before it runs, for its refusal's check.
@@ -174,21 +262,33 @@ struct World {
     checks: Vec<(u64, &'static str)>,
     /// Consents to decide, by site.
     tokens: Vec<(&'static str, String)>,
-    /// Ops answered later: their ID, and what each takes away or gives
-    /// back if it succeeds.
+    /// Ops answered later: their ID, and what each does if it succeeds.
     pending_ops: Vec<(u64, Effect)>,
+    /// The loop's reports and reread requests not yet with the worker.
+    mailbox: VecDeque<Mail>,
+    /// The thread's first load hasn't said how the stores read.
+    unpublished: bool,
+    /// A journal that may take back what was given since, until it is
+    /// replayed: one a rollback to the manifest file's backup brought back,
+    /// or one a Disconnect left when its answer failed (it completes at its
+    /// replay, as the reference's does).
+    taking_journal: bool,
+    /// Whether the last loop change changed its site's entry.
+    changed_entry: bool,
     /// What the users took away, held off until they give it back.
-    off: BTreeSet<(&'static str, Off)>,
-    changed: Arc<Mutex<Vec<String>>>,
-    /// Sites whose grants changed and aren't told yet: an op's own changes
-    /// are told after its answer (design 0015, D2), so they may wait while
-    /// it is out, but none once no op is.
-    owed: BTreeSet<&'static str>,
-    /// The worker's writes that took effect and its notices, so far:
-    /// notices never pass writes.
-    wrote: usize,
-    told: usize,
-    /// A permission file held unreadable for one step.
+    off: BTreeSet<(&'static str, Access)>,
+    /// What the users gave, held on until they take it away.
+    on: BTreeSet<(&'static str, Access)>,
+    /// What the users gave whose widening hasn't detached yet.
+    awaiting: BTreeSet<(&'static str, Access)>,
+    writes: Arc<Mutex<Vec<Option<&'static str>>>>,
+    /// The worker's writes that took effect, by site, and those that
+    /// changed no entry; its notices, and a settlement's left out, by site.
+    wrote: BTreeMap<&'static str, usize>,
+    unattributed: usize,
+    told: BTreeMap<String, usize>,
+    collapsed: BTreeMap<String, usize>,
+    /// A permission file held unreadable until mended.
     held: Option<crate::unreadable::Unreadable>,
     /// The permission file's bytes while a directory stands in its place.
     broken: Option<Vec<u8>>,
@@ -212,20 +312,17 @@ impl World {
     fn new(distinct: bool) -> World {
         let dir = tempfile::tempdir().unwrap();
         let mut approvals = Approvals::new();
-        approvals.configure_grants(
-            dir.path().to_path_buf(),
-            vec![StoreKind::Swarm],
-            CLOCKS.wall_ms,
-        );
-        let changed = Arc::new(Mutex::new(Vec::new()));
+        approvals.configure_grants(dir.path().to_path_buf(), vec![StoreKind::Swarm], WALL);
+        let writes = Arc::new(Mutex::new(Vec::new()));
         let mut io = Fake {
             reads_saves: true,
             manifest_saves: vec![r#"{"version":1,"records":{}}"#.to_owned()],
             feed_texts: vec![feeds_text()],
             distinct_random: distinct,
+            backup_follows: true,
             ..Fake::default()
         };
-        let engine = Self::engine(&approvals, &mut io, &changed);
+        let engine = Self::engine(&approvals, &mut io, &writes, None, true);
         World {
             dir,
             approvals,
@@ -238,41 +335,78 @@ impl World {
             checks: Vec::new(),
             tokens: Vec::new(),
             pending_ops: Vec::new(),
+            mailbox: VecDeque::new(),
+            unpublished: false,
+            taking_journal: false,
+            changed_entry: false,
             off: BTreeSet::new(),
-            changed,
-            owed: BTreeSet::new(),
+            on: BTreeSet::new(),
+            awaiting: BTreeSet::new(),
+            writes,
+            wrote: BTreeMap::new(),
+            unattributed: 0,
+            told: BTreeMap::new(),
+            collapsed: BTreeMap::new(),
+            held: None,
             broken: None,
             stats: BTreeMap::new(),
-            wrote: 0,
-            told: 0,
-            held: None,
             log: Vec::new(),
         }
     }
 
     /// The engine as the swarm thread starts it: the loop's Swarm grants,
-    /// their file's writer, the feed store from its last text, the manifest
-    /// store loaded from the fake's files as the thread's start loads it
-    /// (a read the OS fails leaving it unread), and the flags published.
-    fn engine(approvals: &Approvals, io: &mut Fake, changed: &Arc<Mutex<Vec<String>>>) -> Engine {
+    /// their file's writer, the feed store from its last text (or, where
+    /// its read fails `feeds_unread` more times, an empty one standing in
+    /// until it reads), the manifest store loaded from the fake's files as
+    /// the thread's start loads it (a read the OS fails leaving it unread),
+    /// and the flags pending until published (`publish`: at once).
+    fn engine(
+        approvals: &Approvals,
+        io: &mut Fake,
+        writes: &Arc<Mutex<Vec<Option<&'static str>>>>,
+        feeds_unread: Option<u32>,
+        publish: bool,
+    ) -> Engine {
         let (grants, file) = approvals.swarm_grants();
         let file = file.unwrap();
         let mut shared = Shared::new(grants, Bindings::default());
         shared.connects = file.connects.clone();
         shared.stores_unread = file.stores_unread.clone();
+        shared.stores_unread.set_pending();
         shared.grants_writer = Some(Box::new(CountingWriter {
             file: crate::swarm::thread::GrantsFile { file },
-            changed: Arc::clone(changed),
+            writes: Arc::clone(writes),
         }));
         let text = io.feed_texts.last().cloned().unwrap_or_else(feeds_text);
-        shared.keeper = Keeper::new(FeedStore::load(Some(text.as_bytes()), 0, |_| false).store);
+        let store = FeedStore::load(Some(text.as_bytes()), 0, |_| false).store;
+        io.reread = None;
+        io.reread_fails = 0;
+        match feeds_unread {
+            Some(fails) => {
+                shared.keeper = Keeper::new(FeedStore::load(None, 0, |_| false).store);
+                shared.feeds_unread = true;
+                io.reread = Some(store);
+                io.reread_fails = fails;
+            }
+            None => shared.keeper = Keeper::new(store),
+        }
         let mut manifests = ManifestStore::new();
         let file = super::Io::read_manifests(io);
         let _ = manifests.load(&file, || super::Io::read_manifests_backup(io));
         shared.manifests = manifests;
         shared.stores_moved = true;
-        shared.publish_stores();
+        if publish {
+            shared.publish_stores();
+        }
         Engine::new(Bounds::default(), shared, true)
+    }
+
+    /// The clocks the loop reads: the fake's wall clock.
+    fn clocks(&self) -> Clocks {
+        Clocks {
+            vault_ms: 10_000 + self.now,
+            wall_ms: WALL + self.io.wall_later,
+        }
     }
 
     fn id(&mut self) -> u64 {
@@ -305,38 +439,140 @@ impl World {
         std::fs::read(self.dir.path().join("swarm-permissions.json")).ok()
     }
 
-    /// A loop request: its reply, the changes it reports handed to the
-    /// worker as serve hands them, and its reread request.
-    fn loop_request(
-        &mut self,
-        method: &str,
-        params: serde_json::Value,
-        context: &Context,
-    ) -> Result<serde_json::Value, ErrorBody> {
-        let reply = self
-            .approvals
-            .request(1, method, &params, context, CLOCKS)
-            .map(|payload| serde_json::from_slice::<serde_json::Value>(&payload).unwrap());
-        reply.map(|reply| reply["result"].clone())
+    /// The thread's first load says how the stores read.
+    fn publish(&mut self) {
+        if std::mem::take(&mut self.unpublished) {
+            self.log.push("stores published".to_owned());
+            self.engine.shared().publish_stores();
+        }
     }
 
-    /// The loop's reports to the worker after a request.
-    fn hand_over(&mut self) {
-        for change in self.approvals.take_swarm_changes() {
-            self.engine
-                .grant_changed(
-                    &mut self.io,
-                    self.now,
-                    &change.key,
-                    change.projection,
-                    change.since,
-                    change.narrowed,
-                )
-                .unwrap();
+    /// The store a loop change must be refused for, as the oracle knows
+    /// the stores' reads: pending, the feed file unread, or the manifest
+    /// file's last read failed.
+    fn refused_for(&self) -> Option<&'static str> {
+        if self.unpublished || self.io.reread.is_some() {
+            Some("swarm_feeds")
+        } else if self.io.last_manifest_read_failed {
+            Some("swarm_manifests")
+        } else {
+            None
         }
-        if self.approvals.take_swarm_reread() {
-            self.engine.reread_stores(&mut self.io, self.now).unwrap();
+    }
+
+    /// A loop change of `site`: its reply, checked against the stores'
+    /// reads and for what it wrote, told and reported; its reports and
+    /// reread request mailed to the worker, half the time handed over now.
+    /// [`World::changed_entry`] says whether it changed the site's entry.
+    #[expect(
+        clippy::print_stderr,
+        reason = "the trace a sweep asks for in its environment"
+    )]
+    fn loop_change(
+        &mut self,
+        rng: &mut Rng,
+        site: &'static str,
+        method: &str,
+        params: &serde_json::Value,
+        context: &Context,
+    ) -> Result<serde_json::Value, ErrorBody> {
+        let bytes = self.permission_bytes();
+        let memory = snapshot(&self.engine.shared().grants);
+        // A page's connect goes on: no detach follows it (design 0015).
+        let connect = params["change"]["op"] == "connect";
+        let refused_for = self.refused_for().filter(|_| !connect);
+        let reply = self
+            .approvals
+            .request(1, method, params, context, self.clocks())
+            .map(|payload| {
+                serde_json::from_slice::<serde_json::Value>(&payload).unwrap()["result"].clone()
+            });
+        let events = self.loop_events();
+        let changes = self.approvals.take_swarm_changes();
+        let reread = self.approvals.take_swarm_reread();
+        let after = snapshot(&self.engine.shared().grants);
+        self.changed_entry = after[site] != memory[site];
+        if std::env::var_os("FREEDOM_SWARM_STATE_TRACE").is_some() {
+            eprintln!("LOOP {method} {site} {reply:?} reports {changes:?} reread {reread}");
         }
+        match &reply {
+            Err(error) => {
+                let applied = error
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.get("applied"))
+                    .is_some_and(|applied| applied == true);
+                if !applied {
+                    assert_eq!(
+                        (&self.permission_bytes(), &after),
+                        (&bytes, &memory),
+                        "a refused change wrote: {error:?}"
+                    );
+                    assert!(changes.is_empty(), "a refused change reported");
+                    assert!(events.is_empty(), "a refused change told {events:?}");
+                }
+                let store = error
+                    .data
+                    .as_ref()
+                    .and_then(|data| data.get("store"))
+                    .and_then(serde_json::Value::as_str);
+                let file_fault = self.held.is_some() || self.broken.is_some();
+                match refused_for {
+                    Some(expected) => {
+                        self.note("loop refused: store unread");
+                        if !file_fault {
+                            assert_eq!(error.code, ErrorCode::Storage, "{error:?}");
+                            assert_eq!(store, Some(expected), "the refusal's store: {error:?}");
+                        }
+                    }
+                    None => assert!(
+                        !matches!(store, Some("swarm_feeds" | "swarm_manifests")),
+                        "refused for a store that reads: {error:?}"
+                    ),
+                }
+            }
+            Ok(_) => {
+                let changed = after[site] != memory[site];
+                if changed {
+                    assert!(
+                        refused_for.is_none(),
+                        "a change taken while {refused_for:?} is unread"
+                    );
+                }
+                // Once for a change of the entry; at most once for a write
+                // that changed none (a rule turned off where it was off,
+                // which the reference tells too).
+                let told = events.iter().filter(|key| *key == site).count();
+                assert!(
+                    told == usize::from(changed) || (!changed && told <= 1),
+                    "the loop's notices of a change: {events:?}"
+                );
+                assert!(
+                    events.iter().all(|key| key == site),
+                    "the loop told another site: {events:?}"
+                );
+            }
+        }
+        // What the user's own change took from the site in memory (a
+        // revoke applied whose write failed; a connect, which replaces the
+        // entry) isn't held on; a disconnect's detach takes the feed grant
+        // too, its report sent though its write failed.
+        for access in Access::Connection.group() {
+            if !self.holds_now(site, *access) {
+                self.ungive(site, *access);
+            }
+        }
+        if memory[site] != "None" && after[site] == "None" {
+            self.ungive(site, Access::FeedGrant);
+        }
+        self.mailbox.extend(changes.into_iter().map(Mail::Change));
+        if reread {
+            self.mailbox.push_back(Mail::Reread);
+        }
+        if rng.one_in(2) {
+            self.deliver(usize::MAX);
+        }
+        reply
     }
 
     /// The `approval.changed` keys the loop sent since the last call.
@@ -350,7 +586,46 @@ impl World {
             .collect()
     }
 
+    /// The loop's next `n` words handed to the worker, in order, once its
+    /// first load has published.
+    fn deliver(&mut self, n: usize) {
+        if self.mailbox.is_empty() {
+            return;
+        }
+        self.publish();
+        for _ in 0..n {
+            let Some(mail) = self.mailbox.pop_front() else {
+                break;
+            };
+            match mail {
+                Mail::Change(change) => {
+                    self.log.push(format!(
+                        "report {} {:?}{}",
+                        change.key,
+                        change.projection,
+                        if change.narrowed { " narrowed" } else { "" }
+                    ));
+                    self.engine
+                        .grant_changed(
+                            &mut self.io,
+                            self.now,
+                            &change.key,
+                            change.projection,
+                            change.since,
+                            change.narrowed,
+                        )
+                        .unwrap();
+                }
+                Mail::Reread => {
+                    self.log.push("reread asked".to_owned());
+                    self.engine.reread_stores(&mut self.io, self.now).unwrap();
+                }
+            }
+        }
+    }
+
     fn worker_op(&mut self, method: &'static str, params: &str, caller: ops::Caller) -> u64 {
+        self.publish();
         let id = self.id();
         self.engine
             .op(&mut self.io, self.now, id, method, Some(params), caller)
@@ -358,16 +633,52 @@ impl World {
         id
     }
 
+    /// A consent for `site`: a check of it, its fetch answered with the
+    /// manifest at once; its token, where the check answered one.
+    fn consent(&mut self, site: &'static str) -> Option<String> {
+        if let Some(at) = self.tokens.iter().position(|(s, _)| *s == site) {
+            return Some(self.tokens.remove(at).1);
+        }
+        let params = format!(
+            r#"{{"op":"check","key":{{"string":"{site}"}},"url":{{"string":"{site}/index.html"}},"eager":{{"boolean":true}}}}"#
+        );
+        let check = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
+        self.checks.push((check, site));
+        if let Some(call) = self.fetches_out().last().copied() {
+            let manifest = serde_json::json!({
+                "status": 200,
+                "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+            });
+            self.answer_fetch(call, &manifest);
+        }
+        self.collect_answers();
+        let at = self.tokens.iter().position(|(s, _)| *s == site)?;
+        Some(self.tokens.remove(at).1)
+    }
+
+    fn decide_params(site: &str, token: &str) -> String {
+        format!(
+            r#"{{"op":"decide","key":{{"string":"{site}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+        )
+    }
+
+    /// A decision allowed by the user: what it grants (the connection
+    /// where it makes it, and the rule it manages) is theirs, now or when
+    /// its journal is replayed, though it fails after saving that journal;
+    /// a grant of the rule they gave before is the manifest's from then.
+    fn allowed(&mut self, site: &'static str) {
+        self.off.remove(&(site, Access::Connection));
+        self.off.remove(&(site, Access::Publish));
+        self.ungive(site, Access::Publish);
+    }
+
     /// One random step, and what it says about the invariants.
     #[expect(clippy::too_many_lines, reason = "one arm per kind of step")]
     fn step(&mut self, rng: &mut Rng) {
         let snapshot_before = snapshot(&self.engine.shared().grants);
-        self.changed.lock().unwrap().clear();
-        self.io.changed.clear();
-        let mut loop_told = Vec::new();
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
-        const WEIGHTS: [(u64, u64); 15] = [
+        const WEIGHTS: [(u64, u64); 19] = [
             (0, 3),  // the loop takes access away
             (3, 3),  // a page gives it back
             (6, 1),  // a feed revoke
@@ -383,6 +694,10 @@ impl World {
             (19, 1), // a restart
             (20, 2), // a decision whose commit fails
             (21, 2), // the loop takes access away while saves fail
+            (22, 4), // the loop's reports reach the worker
+            (23, 2), // two sites' rule-offs around a journal left
+            (24, 2), // a site's rule off and on while another's journal is held
+            (25, 2), // a site connected from the page, then its allow
         ];
         let total: u64 = WEIGHTS.iter().map(|(_, w)| w).sum();
         let mut pick = rng.below(total);
@@ -396,120 +711,64 @@ impl World {
         }
         let site = rng.site();
         self.log.push(format!("(step {kind})"));
+        let rollbacks = self.io.backups_loaded;
         match kind {
             // The chrome takes access away from the loop.
             0..=2 => {
-                let (what, off) = match rng.below(4) {
-                    0 => (serde_json::json!("grant"), Off::Connection),
-                    1 => (serde_json::json!({ "flag": "publish" }), Off::Publish),
-                    2 => (serde_json::json!("messaging"), Off::Messaging),
-                    _ => (serde_json::json!("storage"), Off::Storage),
+                let (what, access) = match rng.below(4) {
+                    0 => (serde_json::json!("grant"), Access::Connection),
+                    1 => (serde_json::json!({ "flag": "publish" }), Access::Publish),
+                    2 => (serde_json::json!("messaging"), Access::Messaging),
+                    _ => (serde_json::json!("storage"), Access::Storage),
                 };
-                let before = (self.permission_bytes(), snapshot_before.clone());
-                let params = serde_json::json!({ "store": "swarm", "key": site, "what": what });
                 self.log.push(format!("loop revoke {site} {what}"));
-                match self.loop_request("approval.revoke", params, &Context::chrome()) {
-                    Err(ref error) if error.code == ErrorCode::Storage => {
-                        self.note("loop refused");
-                        if error
-                            .data
-                            .as_ref()
-                            .is_some_and(|d| d.get("applied").is_none())
-                        {
-                            assert_eq!(
-                                (
-                                    self.permission_bytes(),
-                                    snapshot(&self.engine.shared().grants)
-                                ),
-                                before,
-                                "a refused revoke wrote: {error:?}"
-                            );
-                        }
-                    }
-                    Ok(reply) => {
-                        if reply["revoked"] == true {
-                            self.took_away(site, off);
-                        }
-                    }
-                    Err(error) => {
-                        // Refusal: nothing written.
-                        if error
-                            .data
-                            .as_ref()
-                            .is_some_and(|d| d.get("applied").is_none())
-                        {
-                            assert_eq!(
-                                (
-                                    self.permission_bytes(),
-                                    snapshot(&self.engine.shared().grants)
-                                ),
-                                before,
-                                "a refused revoke wrote: {error:?}"
-                            );
-                        }
-                    }
-                }
-                loop_told.extend(self.loop_events());
-                self.hand_over();
+                let params = serde_json::json!({ "store": "swarm", "key": site, "what": what });
+                let reply =
+                    self.loop_change(rng, site, "approval.revoke", &params, &Context::chrome());
+                self.revoked(site, access, &reply);
             }
             // A page gives access back from the loop.
             3..=5 => {
-                let (change, gives) = match rng.below(4) {
-                    0 => (
-                        serde_json::json!({ "op": "connect" }),
-                        vec![Off::Connection],
-                    ),
+                let (change, access) = match rng.below(4) {
+                    0 => (serde_json::json!({ "op": "connect" }), Access::Connection),
                     1 => (
                         serde_json::json!({ "op": "flag", "flag": "publish" }),
-                        vec![Off::Publish],
+                        Access::Publish,
                     ),
-                    2 => (
-                        serde_json::json!({ "op": "messaging" }),
-                        vec![Off::Messaging],
-                    ),
-                    _ => (serde_json::json!({ "op": "storage" }), vec![Off::Storage]),
+                    2 => (serde_json::json!({ "op": "messaging" }), Access::Messaging),
+                    _ => (serde_json::json!({ "op": "storage" }), Access::Storage),
                 };
-                let before = (self.permission_bytes(), snapshot_before.clone());
                 self.log.push(format!("page grant {site} {change}"));
                 let params = serde_json::json!({ "store": "swarm", "change": change });
-                match self.loop_request("approval.grant", params, &Self::page(site)) {
-                    Ok(_) => {
-                        for off in gives {
-                            self.gave_back(site, off);
-                        }
-                        // A connect replaces the entry: its rules and grants
-                        // start off.
-                    }
-                    Err(error) => {
-                        if error.code == ErrorCode::Storage
-                            && error
-                                .data
-                                .as_ref()
-                                .is_some_and(|d| d.get("applied").is_none())
-                        {
-                            assert_eq!(
-                                (
-                                    self.permission_bytes(),
-                                    snapshot(&self.engine.shared().grants)
-                                ),
-                                before,
-                                "a refused grant wrote: {error:?}"
-                            );
-                        }
+                // Given where the grant gave it, its report detaching it
+                // from a record that managed it; one that found it granted
+                // (a decision's) reports nothing, and the record still
+                // manages it.
+                let had = self.holds_now(site, access);
+                if self
+                    .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
+                    .is_ok()
+                {
+                    // The user gave it back, whatever it found.
+                    self.off.remove(&(site, access));
+                    if !had && self.changed_entry && self.holds_now(site, access) {
+                        self.given(site, access);
                     }
                 }
-                loop_told.extend(self.loop_events());
-                self.hand_over();
             }
             // The chrome revokes a site's feed access on the worker.
             6 => {
                 self.log.push(format!("feed revoke {site}"));
+                // The user asked: made later through a hold, or standing in
+                // memory though its write fails, it isn't held on from now;
+                // off once it answers as a success.
+                self.ungive(site, Access::FeedGrant);
                 let feeds = self.feeds_before(site);
                 let params =
                     format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{site}"}}}}"#);
                 let id = self.worker_op(ops::IDENTITIES, &params, ops::Caller::Chrome);
                 self.pending_ops
-                    .push((id, Effect::Takes(site, vec![Off::FeedGrant])));
+                    .push((id, Effect::Takes(site, vec![Access::FeedGrant])));
                 self.refused_wrote_nothing(id, site, &feeds);
             }
             // Main grants a site's feed access on the worker.
@@ -519,7 +778,7 @@ impl World {
                 let params = format!(r#"{{"op":"grantFeedAccess","key":{{"string":"{site}"}}}}"#);
                 let id = self.worker_op(ops::IDENTITIES, &params, ops::Caller::Shell);
                 self.pending_ops
-                    .push((id, Effect::Gives(site, vec![Off::FeedGrant])));
+                    .push((id, Effect::Gives(site, Access::FeedGrant)));
                 self.refused_wrote_nothing(id, site, &feeds);
             }
             // A manifest check starts.
@@ -533,18 +792,12 @@ impl World {
             }
             // A fetch out is answered: absent, the manifest, or unavailable.
             9 | 10 => {
-                let out: Vec<u64> = self
-                    .io
-                    .sent
-                    .iter()
-                    .filter(|(_, method, _, _)| *method == "shell.swarm_manifest")
-                    .map(|(id, _, _, _)| *id)
-                    .collect();
+                self.publish();
+                let out = self.fetches_out();
                 if let Some(call) = out
                     .get(usize::try_from(rng.below(out.len() as u64)).unwrap_or(0))
                     .copied()
                 {
-                    self.io.sent.retain(|(id, _, _, _)| *id != call);
                     let reply = match rng.below(5) {
                         0 => serde_json::json!({ "status": 404, "body_base64": "" }),
                         1..=3 => serde_json::json!({
@@ -553,11 +806,7 @@ impl World {
                         }),
                         _ => serde_json::json!({ "status": 503, "body_base64": "" }),
                     };
-                    self.log
-                        .push(format!("fetch {call} -> {}", reply["status"]));
-                    self.engine
-                        .response(&mut self.io, self.now, call, Ok(&reply.to_string()))
-                        .unwrap();
+                    self.answer_fetch(call, &reply);
                 }
             }
             // A consent decided: allow.
@@ -567,28 +816,18 @@ impl World {
                 {
                     let (site, token) = self.tokens.remove(at);
                     self.log.push(format!("decide allow {site}"));
-                    let params = format!(
-                        r#"{{"op":"decide","key":{{"string":"{site}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+                    self.allowed(site);
+                    let id = self.worker_op(
+                        ops::MANIFEST,
+                        &Self::decide_params(site, &token),
+                        ops::Caller::Shell,
                     );
-                    let id = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
-                    // The user allowed it: what it grants is theirs, now or
-                    // when its journal is replayed, though it fails after
-                    // saving that journal.
-                    for off in [
-                        Off::Connection,
-                        Off::Publish,
-                        Off::Messaging,
-                        Off::Storage,
-                        Off::FeedGrant,
-                    ] {
-                        self.gave_back(site, off);
-                    }
                     self.pending_ops.push((id, Effect::Neither));
                 }
             }
             // The chrome's Disconnect or Ask each time on the worker.
             12 => {
-                let disconnect = rng.below(2) == 0;
+                let disconnect = rng.one_in(2);
                 self.log.push(format!(
                     "manifest {} {site}",
                     if disconnect {
@@ -604,18 +843,32 @@ impl World {
                         r#"{{"op":"use-individual","origin":{{"string":"{site}"}},"capability":{{"string":"publish"}}}}"#
                     )
                 };
+                // A Disconnect the user asked for may complete later, its
+                // journal saved though its answer fails (as a decision's):
+                // nothing of the site is held on from now; off once it
+                // answers as a success.
+                if disconnect {
+                    for access in Access::Connection.group() {
+                        self.ungive(site, *access);
+                    }
+                    self.ungive(site, Access::FeedGrant);
+                } else {
+                    // Ask each time takes the rule, whoever gave it.
+                    self.ungive(site, Access::Publish);
+                }
                 let id = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
                 // A Disconnect takes the connection and the feed grant.
                 let effect = if disconnect {
-                    Effect::Takes(site, vec![Off::Connection, Off::FeedGrant])
+                    Effect::Takes(site, vec![Access::Connection, Access::FeedGrant])
                 } else {
-                    Effect::Neither
+                    Effect::Individual(site)
                 };
                 self.pending_ops.push((id, effect));
             }
             // SW-1's hold on a site starts, or one ends.
             13 => {
-                if self.holds.is_empty() || rng.below(2) == 0 {
+                self.publish();
+                if self.holds.is_empty() || rng.one_in(2) {
                     self.next_hold += 1;
                     let hold = HoldId(1000 + self.next_hold);
                     self.log.push(format!("hold {site}"));
@@ -625,56 +878,25 @@ impl World {
                         .hold(hold, JsString::from(site));
                     self.holds.push((hold, site));
                 } else {
-                    let (hold, site) = self.holds.remove(0);
+                    let at = usize::try_from(rng.below(self.holds.len() as u64)).unwrap_or(0);
+                    let (hold, site) = self.holds.remove(at);
                     self.log.push(format!("release {site}"));
                     self.engine.release_hold(&mut self.io, hold);
                     self.engine.tick(&mut self.io, self.now).unwrap();
                 }
             }
             // One-shot failures.
-            14 => {
-                let which =
-                    [0, 1, 2, 2, 3, 3, 3, 4, 5, 6][usize::try_from(rng.below(10)).unwrap_or(0)];
-                self.log.push(format!("fail {which}"));
-                match which {
-                    0 => self.io.os_fails_next_reads += 1,
-                    1 => {
-                        self.io.fail_reads += 1;
-                        self.io.os_fails_next_backups += 1;
-                    }
-                    2 => self.io.os_fails_next_copies += 1,
-                    3 => self.io.fail_next_saves += 1,
-                    4 => self.io.fail_next_feeds += 1,
-                    5 => {
-                        let path = self.dir.path().join("swarm-permissions.json");
-                        if path.exists() && self.held.is_none() && self.broken.is_none() {
-                            self.held = crate::unreadable::Unreadable::make(&path);
-                        }
-                    }
-                    // The permission file's writes fail: a directory stands
-                    // where each write renames its temp file to, the file's
-                    // bytes kept to put back.
-                    _ => {
-                        let path = self.dir.path().join("swarm-permissions.json");
-                        if self.held.is_none()
-                            && self.broken.is_none()
-                            && let Ok(bytes) = std::fs::read(&path)
-                        {
-                            std::fs::remove_file(&path).unwrap();
-                            std::fs::create_dir(&path).unwrap();
-                            self.broken = Some(bytes);
-                        }
-                    }
-                }
-            }
-            // Time passes: retries, bounds.
+            14 => self.fail(rng.pick(&[0, 1, 2, 2, 3, 3, 3, 4, 5, 6, 7])),
+            // Time passes: retries, bounds, consents' expiry.
             15..=17 => {
-                let by = [1, 1_000, 10_000, 60_000][usize::try_from(rng.below(4)).unwrap_or(0)];
+                self.publish();
+                let by = rng.pick(&[1, 1_000, 10_000, 60_000, 301_000]);
                 self.now = self.now.saturating_add(by);
+                self.io.wall_later = self.io.wall_later.saturating_add(by);
                 self.log.push(format!("tick {by}"));
                 self.engine.tick(&mut self.io, self.now).unwrap();
             }
-            // A held permission file reads again.
+            // A held permission file reads again, a broken one is mended.
             18 => {
                 if self.held.take().is_some() {
                     self.log.push("permission file readable".to_owned());
@@ -690,64 +912,265 @@ impl World {
                     let (site, token) = self.tokens.remove(at);
                     self.log
                         .push(format!("decide allow {site}, its commit failing"));
-                    for off in [
-                        Off::Connection,
-                        Off::Publish,
-                        Off::Messaging,
-                        Off::Storage,
-                        Off::FeedGrant,
-                    ] {
-                        self.gave_back(site, off);
-                    }
+                    self.allowed(site);
+                    self.publish();
                     self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
-                    let params = format!(
-                        r#"{{"op":"decide","key":{{"string":"{site}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+                    let id = self.worker_op(
+                        ops::MANIFEST,
+                        &Self::decide_params(site, &token),
+                        ops::Caller::Shell,
                     );
-                    let id = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
                     self.pending_ops.push((id, Effect::Neither));
                     self.io.fail_saves_from = None;
                 }
             }
-            // The chrome turns a rule off, or disconnects, while every
-            // manifest save fails: its detach can't commit, and waits.
+            // The chrome turns a rule off, or disconnects, and its report
+            // reaches the worker while every manifest save fails: its
+            // detach can't commit, and waits.
             21 => {
-                let (what, off) = if rng.below(2) == 0 {
-                    (serde_json::json!({ "flag": "publish" }), Off::Publish)
+                let (what, access) = if rng.one_in(2) {
+                    (serde_json::json!({ "flag": "publish" }), Access::Publish)
                 } else {
-                    (serde_json::json!("grant"), Off::Connection)
+                    (serde_json::json!("grant"), Access::Connection)
                 };
                 self.log
                     .push(format!("loop revoke {site} {what}, saves failing"));
                 let params = serde_json::json!({ "store": "swarm", "key": site, "what": what });
-                if let Ok(reply) = self.loop_request("approval.revoke", params, &Context::chrome())
-                    && reply["revoked"] == true
-                {
-                    self.took_away(site, off);
-                }
-                loop_told.extend(self.loop_events());
+                let reply =
+                    self.loop_change(rng, site, "approval.revoke", &params, &Context::chrome());
+                self.revoked(site, access, &reply);
+                self.publish();
                 self.io.fail_saves_from = Some(self.io.manifest_saves.len());
-                self.hand_over();
+                self.deliver(usize::MAX);
                 self.io.fail_saves_from = None;
+            }
+            // The loop's reports reach the worker, some or all.
+            22 => {
+                let n = rng.pick(&[1, 1, 2, usize::MAX]);
+                self.deliver(n);
+            }
+            // Two sites' rule-offs around a journal left: a site's allow
+            // journaled, its commit and every save after it failing; the
+            // other site's rule off, then this site's, each report with the
+            // worker at once; then the saves work again.
+            23 => {
+                if let Some(token) = self.consent(site) {
+                    let other = if site == SITES[0] { SITES[1] } else { SITES[0] };
+                    self.log.push(format!(
+                        "motif: {other}'s rule off, then {site}'s, around {site}'s journal"
+                    ));
+                    self.note("motif: rule-offs around a journal");
+                    self.allowed(site);
+                    self.publish();
+                    self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+                    let id = self.worker_op(
+                        ops::MANIFEST,
+                        &Self::decide_params(site, &token),
+                        ops::Caller::Shell,
+                    );
+                    self.pending_ops.push((id, Effect::Neither));
+                    self.io.fail_saves_from = Some(self.io.manifest_saves.len());
+                    for revoked in [other, site] {
+                        let params = serde_json::json!({ "store": "swarm", "key": revoked, "what": { "flag": "publish" } });
+                        let reply = self.loop_change(
+                            rng,
+                            revoked,
+                            "approval.revoke",
+                            &params,
+                            &Context::chrome(),
+                        );
+                        self.revoked(revoked, Access::Publish, &reply);
+                        self.deliver(usize::MAX);
+                    }
+                    self.io.fail_saves_from = None;
+                }
+            }
+            // While another site's journal is held for its narrowing, a
+            // site's rule off and given back from the page, its reports
+            // with the worker at once: one queued detach, a widening; then
+            // a check of the site, whose absent manifest prunes its record.
+            24 => {
+                let other = if site == SITES[0] { SITES[1] } else { SITES[0] };
+                if self
+                    .engine
+                    .shared()
+                    .held_replays
+                    .iter()
+                    .any(|held| held.as_str() == other)
+                {
+                    self.log.push(format!(
+                        "motif: {site}'s rule off and on, {other}'s journal held"
+                    ));
+                    self.note("motif: rule off and on, a journal held");
+                    let params = serde_json::json!({ "store": "swarm", "key": site, "what": { "flag": "publish" } });
+                    let reply =
+                        self.loop_change(rng, site, "approval.revoke", &params, &Context::chrome());
+                    self.revoked(site, Access::Publish, &reply);
+                    let had = self.holds_now(site, Access::Publish);
+                    let params = serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": "publish" } });
+                    if self
+                        .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
+                        .is_ok()
+                    {
+                        self.off.remove(&(site, Access::Publish));
+                        if !had && self.changed_entry && self.holds_now(site, Access::Publish) {
+                            self.given(site, Access::Publish);
+                        }
+                    }
+                    self.deliver(usize::MAX);
+                    let params = format!(
+                        r#"{{"op":"check","key":{{"string":"{site}"}},"url":{{"string":"{site}/index.html"}},"eager":{{"boolean":true}}}}"#
+                    );
+                    let id = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
+                    self.checks.push((id, site));
+                }
+            }
+            // A site connected from the page, then a check of it answered
+            // with the manifest at once, and its consent allowed: the allow
+            // manages its rule only, the connection the user's.
+            25 => {
+                self.log
+                    .push(format!("motif: {site} connected, then its allow"));
+                self.note("motif: connected, then its allow");
+                let had = self.holds_now(site, Access::Connection);
+                let params = serde_json::json!({ "store": "swarm", "change": { "op": "connect" } });
+                if self
+                    .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
+                    .is_ok()
+                {
+                    self.off.remove(&(site, Access::Connection));
+                    if !had && self.changed_entry && self.holds_now(site, Access::Connection) {
+                        self.given(site, Access::Connection);
+                    }
+                }
+                self.deliver(usize::MAX);
+                if let Some(token) = self.consent(site) {
+                    self.allowed(site);
+                    let id = self.worker_op(
+                        ops::MANIFEST,
+                        &Self::decide_params(site, &token),
+                        ops::Caller::Shell,
+                    );
+                    self.pending_ops.push((id, Effect::Neither));
+                }
             }
             // A restart from the files.
             _ => {
                 if self.holds.is_empty() && self.held.is_none() && self.broken.is_none() {
                     self.log.push("restart".to_owned());
                     self.note("restart");
-                    self.restart();
+                    self.restart(rng);
                 }
             }
         }
         self.collect_answers();
+        // A damaged manifest file's backup loaded: the store rolled back to
+        // it, the previous primary, whose journal may make again what was
+        // committed since, over what the users gave or took meanwhile.
+        // Nothing is held across it.
+        if self.io.backups_loaded > rollbacks {
+            self.log.push("rolled back to the backup".to_owned());
+            self.note("rolled back to the backup");
+            self.off.clear();
+            self.on.clear();
+            self.awaiting.clear();
+            self.taking_journal = true;
+        }
+        if !self.journal_left() {
+            self.taking_journal = false;
+        }
         // A restart reads the grants afresh from the file (one a failed
         // narrowing's write left behind memory gives that grant back, as
-        // its refusal said): main reads them anew too, so the step tells
-        // nothing.
-        let snapshot_before = if self.log.last().is_some_and(|step| step == "restart") {
+        // its refusal said): main reads them anew too.
+        let restarted = self.log.last().is_some_and(|step| step == "restart");
+        let snapshot_before = if restarted {
             snapshot(&self.engine.shared().grants)
         } else {
             snapshot_before
         };
+        self.settle_given();
+        self.note_reached();
+        self.check(&snapshot_before);
+    }
+
+    /// One failure, taking effect at the store's next read or write.
+    fn fail(&mut self, which: u8) {
+        self.log.push(format!("fail {which}"));
+        match which {
+            // The manifest file's next read fails.
+            0 => self.io.os_fails_next_reads += 1,
+            // It doesn't parse until a save rewrites it, and its backup's
+            // next read fails.
+            1 => {
+                self.io.damaged = true;
+                self.io.os_fails_next_backups += 1;
+            }
+            // A save's read of the file it copies fails.
+            2 => self.io.os_fails_next_copies += 1,
+            // A manifest save fails.
+            3 => self.io.fail_next_saves += 1,
+            // A feed write fails.
+            4 => self.io.fail_next_feeds += 1,
+            // The permission file is held unreadable.
+            5 => {
+                let path = self.dir.path().join("swarm-permissions.json");
+                if path.exists() && self.held.is_none() && self.broken.is_none() {
+                    self.held = crate::unreadable::Unreadable::make(&path);
+                }
+            }
+            // The permission file's writes fail: a directory stands where
+            // each write renames its temp file to, the file's bytes kept to
+            // put back.
+            6 => {
+                let path = self.dir.path().join("swarm-permissions.json");
+                if self.held.is_none()
+                    && self.broken.is_none()
+                    && let Ok(bytes) = std::fs::read(&path)
+                {
+                    std::fs::remove_file(&path).unwrap();
+                    std::fs::create_dir(&path).unwrap();
+                    self.broken = Some(bytes);
+                }
+            }
+            // The manifest file doesn't parse until a save rewrites it: its
+            // backup, the previous primary, loads.
+            _ => self.io.damaged = true,
+        }
+    }
+
+    /// The fetches out: their call IDs.
+    fn fetches_out(&self) -> Vec<u64> {
+        self.io
+            .sent
+            .iter()
+            .filter(|(_, method, _, _)| *method == "shell.swarm_manifest")
+            .map(|(id, _, _, _)| *id)
+            .collect()
+    }
+
+    fn answer_fetch(&mut self, call: u64, reply: &serde_json::Value) {
+        self.io.sent.retain(|(id, _, _, _)| *id != call);
+        self.log
+            .push(format!("fetch {call} -> {}", reply["status"]));
+        self.engine
+            .response(&mut self.io, self.now, call, Ok(&reply.to_string()))
+            .unwrap();
+    }
+
+    /// Whether the site holds `access` in memory now.
+    fn holds_now(&self, site: &str, access: Access) -> bool {
+        let shared = self.engine.shared();
+        let memory = shared.grants.lock().unwrap();
+        match access {
+            Access::Connection => memory.entry(site).is_some(),
+            Access::Publish => memory.flag(site, SwarmFlag::Publish),
+            Access::Messaging => memory.has_messaging(site),
+            Access::Storage => memory.has_storage(site),
+            Access::FeedGrant => shared.keeper.store().has_feed_grant(&JsString::from(site)),
+        }
+    }
+
+    fn note_reached(&mut self) {
         if !self.engine.detaches.is_empty() {
             self.note("a detach waiting");
         }
@@ -757,10 +1180,18 @@ impl World {
         if self.engine.shared().stores_unread.manifests() {
             self.note("manifest store unread");
         }
+        if self.engine.shared().stores_unread.feeds() {
+            self.note("feed store unread");
+        }
         if self.engine.shared().manifests.pending_journal() {
             self.note("a journal pending");
         }
-        self.check(&snapshot_before, &loop_told);
+        if !self.mailbox.is_empty() {
+            self.note("a report on its way");
+        }
+        if !self.on.is_empty() {
+            self.note("a grant held");
+        }
     }
 
     /// The permission file back where a directory stood, with the bytes it
@@ -845,111 +1276,350 @@ impl World {
         }
     }
 
-    fn took_away(&mut self, site: &'static str, off: Off) {
-        self.off.insert((site, off));
-        if off == Off::Connection {
-            // A disconnect takes everything the entry held.
-            for off in [Off::Publish, Off::Messaging, Off::Storage] {
-                self.off.insert((site, off));
-            }
+    /// A loop revoke's reply: answered as a success, the user took the
+    /// access away (one applied in memory whose write failed isn't held off
+    /// in a file it never reached; [`World::loop_change`] stops holding it
+    /// on).
+    fn revoked(
+        &mut self,
+        site: &'static str,
+        access: Access,
+        reply: &Result<serde_json::Value, ErrorBody>,
+    ) {
+        if let Ok(reply) = reply
+            && reply["revoked"] == true
+        {
+            self.took_away(site, access);
         }
     }
 
-    fn gave_back(&mut self, site: &'static str, off: Off) {
-        self.off.remove(&(site, off));
-        if off == Off::Connection {
-            for off in [Off::Publish, Off::Messaging, Off::Storage] {
-                self.off.remove(&(site, off));
-            }
+    /// The user gave `access`: held on, unless a narrowing still queued
+    /// takes it back at its detach ([`World::narrowing_queued`]).
+    fn given(&mut self, site: &'static str, access: Access) {
+        let in_entry = matches!(
+            access,
+            Access::Publish | Access::Messaging | Access::Storage
+        );
+        if access == Access::Connection && self.record_manages_connection(site) {
+            // A connect reports nothing: a record that manages the
+            // connection still does, and its prune takes it.
+            self.note("a connect the record manages");
+        } else if in_entry && !self.on.contains(&(site, Access::Connection)) {
+            // The entry it lives in may be a manifest's connection, which
+            // a prune takes with all it holds.
+            self.note("a grant in a connection the user didn't give");
+        } else if self.narrowing_queued(site, access) {
+            self.note("a grant under a queued narrowing");
+        } else if self.taking_journal || self.journal_takes() {
+            // A journal that takes it may replay over the grant.
+            self.note("a grant under a journal that takes it");
+        } else {
+            self.awaiting.insert((site, access));
         }
     }
 
-    /// The worker's answers: a feed revoke that succeeded took access
-    /// away; a check's consent kept to decide.
-    fn collect_answers(&mut self) {
-        let answers = std::mem::take(&mut self.io.answers);
-        for (id, answer) in answers {
-            match &answer {
-                Answer::Error(error) if error.code == ErrorCode::Storage => {
-                    self.note("worker refused: storage");
-                }
-                Answer::Error(error) if error.code == ErrorCode::NotMoved => {
-                    self.note("worker refused: not_moved");
-                }
-                Answer::Error(_) => self.note("worker error"),
-                Answer::Result(text) if text.contains("being settled") => {
-                    self.note("worker refused: journal held");
-                }
-                Answer::Result(text) if text.contains("error_typed") => {
-                    self.note("worker thrown");
-                }
-                Answer::Result(text) if text.contains(r#"["allowed",{"boolean":true}]"#) => {
-                    self.note("decide allowed");
-                }
-                _ => self.note("worker answered"),
-            }
-            if let Some(at) = self.checks.iter().position(|(check, _)| *check == id) {
-                let (_, site) = self.checks.remove(at);
-                if let Answer::Result(text) = &answer
-                    && text.contains(r#"["kind",{"string":"consent"}]"#)
-                    && let Some(token) = text
-                        .split(r#"["token",{"string":""#)
-                        .nth(1)
-                        .and_then(|rest| rest.split('"').next())
-                {
-                    self.tokens.push((site, token.to_owned()));
-                }
+    /// Whether the site's record, as last saved, manages its connection.
+    fn record_manages_connection(&self, site: &str) -> bool {
+        self.io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .is_some_and(|doc| {
+                doc["records"][site]["managed"]["connection"]
+                    .as_array()
+                    .is_some_and(|owners| !owners.is_empty())
+            })
+    }
+
+    /// Drops what the user gave from what is held, or awaited.
+    fn ungive(&mut self, site: &'static str, access: Access) {
+        self.on.remove(&(site, access));
+        self.awaiting.remove(&(site, access));
+    }
+
+    /// Whether the user's widening of `site`'s `access` still waits to
+    /// detach, or to reach the worker: the record may still manage it until
+    /// then, and an op of the site that came before it may take it with the
+    /// record (main's D17: a detach waits for the site's older ops).
+    fn widening_queued(&self, site: &str, access: Access) -> bool {
+        self.engine.detaches.iter().any(|detach| {
+            !detach.narrowed()
+                && Access::of(detach.projection()) == Some(access)
+                && detach.site().as_str() == site
+        }) || self.mailbox.iter().any(|mail| {
+            matches!(mail, Mail::Change(change)
+                if !change.narrowed && Access::of(change.projection) == Some(access) && change.key == site)
+        })
+    }
+
+    /// The grants awaited whose widening has detached (or was dropped):
+    /// held from now where they still stand.
+    fn settle_given(&mut self) {
+        let awaited: Vec<(&'static str, Access)> = self.awaiting.iter().copied().collect();
+        for (site, access) in awaited {
+            if self.widening_queued(site, access) {
                 continue;
             }
-            if let Some(at) = self.pending_ops.iter().position(|(op, _)| *op == id) {
-                let (_, effect) = self.pending_ops.remove(at);
-                let succeeded =
-                    matches!(&answer, Answer::Result(text) if !text.contains("error_typed"));
-                match effect {
-                    Effect::Takes(site, offs) if succeeded => {
-                        for off in offs {
-                            self.took_away(site, off);
-                        }
+            self.awaiting.remove(&(site, access));
+            if self.holds_now(site, access)
+                && !self.narrowing_queued(site, access)
+                && !self.taking_journal
+                && !self.journal_takes()
+                && !(access == Access::Connection && self.record_manages_connection(site))
+            {
+                self.on.insert((site, access));
+            } else {
+                self.note("a grant gone before its detach");
+            }
+        }
+    }
+
+    /// The user took `access` away: it and what it takes are off, and no
+    /// longer held on; a disconnect's detach takes the feed grant too.
+    fn took_away(&mut self, site: &'static str, access: Access) {
+        for taken in access.group() {
+            self.off.insert((site, *taken));
+            self.ungive(site, *taken);
+        }
+        if access == Access::Connection {
+            self.ungive(site, Access::FeedGrant);
+        }
+    }
+
+    /// The worker's answers, each acknowledged as main writes it: what a
+    /// change that succeeded did; a check's consent kept to decide.
+    fn collect_answers(&mut self) {
+        while !self.io.answers.is_empty() {
+            let answers = std::mem::take(&mut self.io.answers);
+            for (id, answer) in answers {
+                self.answered(id, &answer);
+                self.engine.written(&mut self.io, self.now, id).unwrap();
+            }
+        }
+    }
+
+    #[expect(
+        clippy::print_stderr,
+        reason = "the trace a sweep asks for in its environment"
+    )]
+    fn answered(&mut self, id: u64, answer: &Answer) {
+        if std::env::var_os("FREEDOM_SWARM_STATE_TRACE").is_some() {
+            eprintln!("ANSWER {id} {answer:?}");
+        }
+        match answer {
+            Answer::Error(error) if error.code == ErrorCode::Storage => {
+                self.note("worker refused: storage");
+            }
+            Answer::Error(error) if error.code == ErrorCode::NotMoved => {
+                self.note("worker refused: not_moved");
+            }
+            Answer::Error(_) => self.note("worker error"),
+            Answer::Result(text) if text.contains("being settled") => {
+                self.note("worker refused: journal held");
+            }
+            Answer::Result(text) if text.contains("consent expired") => {
+                self.note("worker refused: consent expired");
+            }
+            Answer::Result(text) if text.contains("error_typed") => {
+                self.note("worker thrown");
+            }
+            Answer::Result(text) if text.contains(r#"["allowed",{"boolean":true}]"#) => {
+                self.note("decide allowed");
+            }
+            _ => self.note("worker answered"),
+        }
+        if let Some(at) = self.checks.iter().position(|(check, _)| *check == id) {
+            let (_, site) = self.checks.remove(at);
+            if let Answer::Result(text) = answer
+                && text.contains(r#"["kind",{"string":"consent"}]"#)
+                && let Some(token) = text
+                    .split(r#"["token",{"string":""#)
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+            {
+                self.tokens.push((site, token.to_owned()));
+            }
+            return;
+        }
+        if let Some(at) = self.pending_ops.iter().position(|(op, _)| *op == id) {
+            let (_, effect) = self.pending_ops.remove(at);
+            let succeeded = matches!(answer, Answer::Result(text) if !text.contains("error_typed"));
+            // A Disconnect that failed after saving its journal completes at
+            // the journal's replay.
+            if matches!(effect, Effect::Takes(_, ref taken) if taken.contains(&Access::Connection))
+                && !succeeded
+                && self.journal_left()
+            {
+                self.taking_journal = true;
+            }
+            match effect {
+                Effect::Takes(site, accesses) if succeeded => {
+                    for access in accesses {
+                        self.took_away(site, access);
                     }
-                    Effect::Gives(site, offs) if succeeded => {
-                        for off in offs {
-                            self.gave_back(site, off);
-                        }
-                    }
-                    Effect::Takes(..) | Effect::Gives(..) | Effect::Neither => {}
+                }
+                // Given where the store holds it once answered (main's
+                // grant for a site with no feed record grants nothing), and
+                // held unless a narrowing still queued takes it back.
+                Effect::Gives(site, access) if succeeded && self.holds_now(site, access) => {
+                    self.off.remove(&(site, access));
+                    self.given(site, access);
+                }
+                // Ask each time turned the rule off where the record
+                // managed it: off until the user gives it back.
+                Effect::Individual(site)
+                    if succeeded
+                        && matches!(answer, Answer::Result(text) if text.contains("true"))
+                        && !self.holds_now(site, Access::Publish) =>
+                {
+                    self.off.insert((site, Access::Publish));
+                }
+                Effect::Takes(..) | Effect::Gives(..) | Effect::Individual(_) | Effect::Neither => {
                 }
             }
         }
     }
 
-    fn restart(&mut self) {
-        // D17's crash window: a narrowing whose detach hadn't run is lost
-        // with the thread, so its revoke isn't held past the restart.
-        let pending: BTreeSet<String> = self
+    /// Whether a user's narrowing of `site` that takes `access` back (its
+    /// own projection's, a disconnect's) waits to detach, or to reach the
+    /// worker: its take-back makes it again whenever the grant came (main's
+    /// D17: `close` leaves a later connect alone, not a later rule, grant or
+    /// feed grant); or a take-away of it is still out.
+    fn narrowing_queued(&self, site: &str, access: Access) -> bool {
+        let takes = |projection: Projection| {
+            projection == Projection::Connection || Access::of(projection) == Some(access)
+        };
+        self.engine.detaches.iter().any(|detach| {
+            detach.narrowed() && takes(detach.projection()) && detach.site().as_str() == site
+        }) || self.mailbox.iter().any(|mail| {
+            matches!(mail, Mail::Change(change)
+                if change.narrowed && takes(change.projection) && change.key == site)
+        }) || self.pending_ops.iter().any(|(_, effect)| {
+            // A take-away still out (a Disconnect or a feed revoke a hold
+            // defers), made later over what was given meanwhile.
+            // A Disconnect takes the feed grant with its connection's group.
+            matches!(effect, Effect::Takes(taken, accesses)
+            if *taken == site && accesses.iter().any(|a| {
+                a.group().contains(&access)
+                    || (*a == Access::Connection && access == Access::FeedGrant)
+            }))
+        })
+    }
+
+    /// Whether the journal pending in the file turns any grant off: its
+    /// replay, whenever it comes (a detach or an op that failed after
+    /// saving it, dropped or answered), takes back what was given since,
+    /// as the reference's replay does.
+    fn journal_takes(&self) -> bool {
+        self.io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .and_then(|doc| doc["pending"]["operations"].as_array().cloned())
+            .is_some_and(|operations| operations.iter().any(|op| op["enabled"] == false))
+    }
+
+    /// Whether a journal is pending, in memory or in the file.
+    fn journal_left(&self) -> bool {
+        self.engine.shared().manifests.pending_journal()
+            || self
+                .io
+                .manifest_saves
+                .last()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .is_some_and(|doc| doc.get("pending").is_some_and(|p| !p.is_null()))
+    }
+
+    /// Whether a user's narrowing of `site` that took `access` still waits
+    /// to reach the worker.
+    fn report_in_flight(&self, site: &str, access: Access) -> bool {
+        self.mailbox.iter().any(|mail| {
+            matches!(mail, Mail::Change(change)
+                if change.narrowed
+                    && change.key == site
+                    && Access::of(change.projection).is_some_and(|taken| taken.group().contains(&access)))
+        })
+    }
+
+    /// D17's crash window: a change whose detach hadn't run, or whose
+    /// report hadn't reached the worker, is lost with the thread, so its
+    /// projection isn't held past the restart, either way.
+    fn crash_window(&mut self) {
+        let mut lost: Vec<(String, Projection, bool)> = self
             .engine
             .detaches
             .iter()
-            .map(|detach| detach.site().as_str().to_owned())
+            .map(|detach| {
+                (
+                    detach.site().as_str().to_owned(),
+                    detach.projection(),
+                    detach.narrowed(),
+                )
+            })
             .collect();
-        self.off.retain(|(site, _)| !pending.contains(*site));
+        for mail in &self.mailbox {
+            if let Mail::Change(change) = mail {
+                lost.push((change.key.clone(), change.projection, change.narrowed));
+            }
+        }
+        for (key, projection, narrowed) in lost {
+            let (Some(site), Some(access)) = (
+                SITES.iter().copied().find(|site| *site == key),
+                Access::of(projection),
+            ) else {
+                continue;
+            };
+            if narrowed {
+                for taken in access.group() {
+                    self.off.remove(&(site, *taken));
+                }
+            } else {
+                self.ungive(site, access);
+            }
+        }
+    }
+
+    fn restart(&mut self, rng: &mut Rng) {
+        self.crash_window();
+        self.mailbox.clear();
         let mut approvals = Approvals::new();
         approvals.configure_grants(
             self.dir.path().to_path_buf(),
             vec![StoreKind::Swarm],
-            CLOCKS.wall_ms,
+            self.clocks().wall_ms,
         );
         self.approvals = approvals;
         self.io.sent.clear();
         self.io.answers.clear();
         // The ops out are gone with the thread, and their notices: main
         // reads the grants afresh at a restart.
-        self.owed.clear();
         self.checks.clear();
         self.tokens.clear();
         self.pending_ops.clear();
-        self.engine = Self::engine(&self.approvals, &mut self.io, &self.changed);
-        // The feed grants a user gave back meanwhile (main's grant) are the
-        // file's now.
+        self.writes.lock().unwrap().clear();
+        self.io.changed.clear();
+        self.wrote.clear();
+        self.unattributed = 0;
+        self.told.clear();
+        self.collapsed.clear();
+        // The feed file reads only after some tries, a time in four; the
+        // stores are pending until the thread's first load, a time in
+        // three.
+        let feeds_unread = rng
+            .one_in(4)
+            .then(|| u32::try_from(rng.below(3)).unwrap_or(0));
+        let publish = !rng.one_in(3);
+        if feeds_unread.is_some() {
+            self.log.push("feed file unread".to_owned());
+        }
+        self.engine = Self::engine(
+            &self.approvals,
+            &mut self.io,
+            &self.writes,
+            feeds_unread,
+            publish,
+        );
+        self.unpublished = !publish;
     }
 
     /// The invariants after a step.
@@ -957,12 +1627,47 @@ impl World {
         clippy::print_stderr,
         reason = "the trace a sweep asks for in its environment"
     )]
-    fn check(&mut self, before: &BTreeMap<&'static str, String>, loop_told: &[String]) {
+    fn check(&mut self, before: &BTreeMap<&'static str, String>) {
+        if std::env::var_os("FREEDOM_SWARM_STATE_TRACE").is_some() {
+            eprintln!(
+                "TRACE {:?} told {:?} wrote {:?} collapsed {:?} changed {:?} off {:?} on {:?} detaches {:?} held {:?} pending {} mail {} feeds read {} file journal {} damaged {} backup journal {}",
+                self.log.last(),
+                self.io.changed,
+                self.writes.lock().unwrap(),
+                self.engine.collapsed,
+                SITES
+                    .iter()
+                    .filter(|site| before[*site] != snapshot(&self.engine.shared().grants)[*site])
+                    .collect::<Vec<_>>(),
+                self.off,
+                self.on,
+                self.engine
+                    .detaches
+                    .iter()
+                    .map(|d| format!(
+                        "{}:{:?}{}",
+                        &d.site().as_str()[6..7],
+                        d.projection(),
+                        if d.narrowed() { "-" } else { "+" }
+                    ))
+                    .collect::<Vec<_>>(),
+                self.engine.shared().held_replays,
+                self.engine.shared().manifests.pending_journal(),
+                self.mailbox.len(),
+                self.io.reread.is_none(),
+                self.journal_left(),
+                self.io.damaged,
+                self.io
+                    .backup
+                    .as_deref()
+                    .is_some_and(|b| b.contains("\"pending\"")),
+            );
+        }
         let shared = self.engine.shared();
-        // Revoke: what a user took away stays off, in memory and in the
-        // files.
-        // The permission file as a restart reads it, where it reads: a held
-        // one isn't read (its load would wait out the read's retries).
+        // Revoke and grant: what a user took away stays off, what a user
+        // gave stays on, in memory and in the files. The permission file as
+        // a restart reads it, where it reads: a held one isn't read (its
+        // load would wait out the read's retries).
         let readable = self.held.is_none() && self.broken.is_none();
         let file = if readable {
             self.on_file()
@@ -975,89 +1680,255 @@ impl World {
             .last()
             .map(|text| serde_json::from_str(text).unwrap())
             .unwrap_or(serde_json::Value::Null);
-        for (site, off) in &self.off {
+        // While the feed file is unread, an empty store stands in for it.
+        let feeds_read = self.io.reread.is_none();
+        let held = |site: &str, access: Access| -> (bool, bool) {
             let memory = shared.grants.lock().unwrap();
             let on_disk = file.view::<SwarmStore>(0);
-            let (in_memory, in_file) = match off {
-                Off::Connection => (memory.entry(site).is_some(), on_disk.entry(site).is_some()),
-                Off::Publish => (
+            match access {
+                Access::Connection => (memory.entry(site).is_some(), on_disk.entry(site).is_some()),
+                Access::Publish => (
                     memory.flag(site, SwarmFlag::Publish),
                     on_disk.flag(site, SwarmFlag::Publish),
                 ),
-                Off::Messaging => (memory.has_messaging(site), on_disk.has_messaging(site)),
-                Off::Storage => (memory.has_storage(site), on_disk.has_storage(site)),
-                Off::FeedGrant => (
-                    shared.keeper.store().has_feed_grant(&JsString::from(*site)),
-                    feeds_file["origins"][*site]["feedGranted"] == true,
+                Access::Messaging => (memory.has_messaging(site), on_disk.has_messaging(site)),
+                Access::Storage => (memory.has_storage(site), on_disk.has_storage(site)),
+                Access::FeedGrant => (
+                    shared.keeper.store().has_feed_grant(&JsString::from(site)),
+                    feeds_file["origins"][site]["feedGranted"] == true,
                 ),
-            };
-            assert!(!in_memory, "{site}'s {off:?} back on in memory");
-            if readable {
-                assert!(!in_file, "{site}'s {off:?} back on in its file");
+            }
+        };
+        for (site, access) in &self.off {
+            // A narrowing whose report hasn't reached the worker: a replay
+            // the worker runs meanwhile can give back what it took (main's
+            // D17), until the report arrives and its detach takes it again.
+            if self.report_in_flight(site, *access) {
+                continue;
+            }
+            let (in_memory, in_file) = held(site, *access);
+            if *access != Access::FeedGrant || feeds_read {
+                assert!(!in_memory, "{site}'s {access:?} back on in memory");
+            }
+            if readable || *access == Access::FeedGrant {
+                assert!(!in_file, "{site}'s {access:?} back on in its file");
             }
         }
-        // Status: a store whose last read failed is refused.
-        if self.io.last_manifest_read_failed && !shared.manifests.is_loaded() {
+        for (site, access) in &self.on {
+            let (in_memory, in_file) = held(site, *access);
+            if *access != Access::FeedGrant || feeds_read {
+                assert!(in_memory, "{site}'s {access:?}, given, gone from memory");
+            }
+            if readable || *access == Access::FeedGrant {
+                assert!(in_file, "{site}'s {access:?}, given, gone from its file");
+            }
+        }
+        // Status: the flags follow the stores' last reads.
+        let status = &shared.stores_unread;
+        assert_eq!(status.pending(), self.unpublished, "the status's pending");
+        if !self.unpublished {
+            assert_eq!(
+                status.feeds(),
+                self.io.reread.is_some(),
+                "the feed store's status, its file's read"
+            );
+            assert_eq!(
+                status.manifests(),
+                self.io.last_manifest_read_failed,
+                "the manifest store's status, its file's last read"
+            );
+        }
+        // Notifications: the worker's notices against its writes, by site.
+        let writes: Vec<Option<&'static str>> = std::mem::take(&mut *self.writes.lock().unwrap());
+        let notices = std::mem::take(&mut self.io.changed);
+        let collapsed = std::mem::take(&mut self.engine.collapsed);
+        for write in writes {
+            match write {
+                Some(site) => *self.wrote.entry(site).or_default() += 1,
+                None => self.unattributed += 1,
+            }
+        }
+        for key in notices {
+            *self.told.entry(key).or_default() += 1;
+        }
+        for key in collapsed {
+            *self.collapsed.entry(key.as_str().to_owned()).or_default() += 1;
+        }
+        let told = |site: &str| {
+            self.told.get(site).copied().unwrap_or(0)
+                + self.collapsed.get(site).copied().unwrap_or(0)
+        };
+        for (key, _) in self.told.iter().chain(self.collapsed.iter()) {
+            let wrote = SITES
+                .iter()
+                .find(|site| *site == key)
+                .and_then(|site| self.wrote.get(site))
+                .copied()
+                .unwrap_or(0);
             assert!(
-                shared.stores_unread.manifests(),
-                "the manifest store's read failed, the status clear"
+                told(key) <= wrote + self.unattributed,
+                "{key} told {} times for {wrote} writes ({} changing no entry)",
+                told(key),
+                self.unattributed
             );
         }
-        if shared.feeds_unread {
-            assert!(shared.stores_unread.feeds());
-        }
-        // Notifications: every site whose grants changed was told, and the
-        // worker told no site more times than its writes changed it.
-        let after = snapshot(&shared.grants);
-        if std::env::var_os("FREEDOM_SWARM_STATE_TRACE").is_some() {
-            eprintln!(
-                "TRACE {:?} told {:?} wrote {:?} loop {:?} A {} B {} off {:?} detaches {} held {:?} pending {}",
-                self.log.last(),
-                self.io.changed,
-                self.changed.lock().unwrap(),
-                loop_told,
-                after[SITES[0]],
-                after[SITES[1]],
-                self.off,
-                self.engine.detaches.len(),
-                self.engine.shared().held_replays,
-                self.engine.shared().manifests.pending_journal(),
-            );
-        }
-        let told: Vec<String> = self
-            .io
-            .changed
-            .iter()
-            .cloned()
-            .chain(loop_told.iter().cloned())
-            .collect();
-        for site in SITES {
-            if told.iter().any(|key| key == site) {
-                self.owed.remove(site);
-            } else if before.get(site) != after.get(site) {
-                self.owed.insert(site);
-            }
-        }
-        self.told += self.io.changed.len();
-        self.wrote += self.changed.lock().unwrap().len();
-        assert!(
-            self.told <= self.wrote,
-            "{} notices for {} writes so far",
-            self.told,
-            self.wrote
-        );
         if self.engine.ops.is_empty() {
-            assert!(
-                self.owed.is_empty(),
-                "grants changed untold with no op out: {:?}",
-                self.owed
-            );
+            let mut all_told = 0;
+            for site in SITES {
+                let wrote = self.wrote.get(site).copied().unwrap_or(0);
+                assert!(
+                    told(site) >= wrote,
+                    "{site} written {wrote} times, told {} with no op out",
+                    told(site)
+                );
+                all_told += told(site);
+            }
+            let all_wrote: usize = self.wrote.values().sum::<usize>() + self.unattributed;
+            assert_eq!(all_told, all_wrote, "notices against writes, no op out");
         }
+    }
+
+    /// The end of a seed: the faults gone, the holds released, the reports
+    /// delivered, every fetch answered absent and every answer
+    /// acknowledged, time moved past each retry, until nothing is left. The
+    /// queue, the journal and the ops must drain, the invariants hold with
+    /// no op out, and a fresh change of each kind go through.
+    fn recover(&mut self) {
+        self.log.push("recovery".to_owned());
+        let io = &mut self.io;
+        io.os_fails_next_reads = 0;
+        io.fail_reads = 0;
+        io.os_fails_next_backups = 0;
+        io.os_fails_next_copies = 0;
+        io.fail_next_saves = 0;
+        io.fail_next_feeds = 0;
+        io.fail_saves_from = None;
+        io.reread_fails = 0;
+        // A damaged manifest file stays so until a save rewrites it, and
+        // none can while neither it nor its backup reads as a store: its
+        // narrowings' detaches wait, their take-backs made (as on main). The
+        // user replaces it, here with an empty store.
+        if io.damaged {
+            io.damaged = false;
+            io.manifest_saves
+                .push(r#"{"version":1,"records":{}}"#.to_owned());
+            self.log.push("damaged file replaced".to_owned());
+        }
+        self.held = None;
+        self.mend();
+        self.publish();
+        // Each hold's end is an event the thread drives at once, as step
+        // 13's: what it made is answered before any later deadline.
+        for (hold, _) in std::mem::take(&mut self.holds) {
+            self.engine.release_hold(&mut self.io, hold);
+            self.engine.tick(&mut self.io, self.now).unwrap();
+        }
+        self.collect_answers();
+        let absent = serde_json::json!({ "status": 404, "body_base64": "" });
+        for _ in 0..40 {
+            self.deliver(usize::MAX);
+            // What the loop's refusal would ask: the unread stores read.
+            self.engine.reread_stores(&mut self.io, self.now).unwrap();
+            for call in self.fetches_out() {
+                self.answer_fetch(call, &absent);
+            }
+            self.now = self.now.saturating_add(61_000);
+            self.io.wall_later = self.io.wall_later.saturating_add(61_000);
+            self.engine.tick(&mut self.io, self.now).unwrap();
+            self.collect_answers();
+            // A journal left with nothing queued replays at the store's
+            // next use, as the reference's does: a read of a record.
+            if self.engine.ops.is_empty()
+                && self.engine.detaches.is_empty()
+                && self.engine.shared().manifests.pending_journal()
+            {
+                let get = format!(r#"{{"op":"get","origin":{{"string":"{}"}}}}"#, SITES[0]);
+                self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+                self.collect_answers();
+            }
+            if self.drained() {
+                break;
+            }
+        }
+        assert!(self.mailbox.is_empty(), "reports left");
+        assert!(self.fetches_out().is_empty(), "fetches left");
+        assert!(
+            self.engine.detaches.is_empty(),
+            "detaches left: {:?}",
+            self.engine.detaches
+        );
+        assert!(
+            !self.engine.shared().manifests.pending_journal(),
+            "a journal left"
+        );
+        assert!(self.engine.ops.is_empty(), "ops left");
+        self.settle_given();
+        assert!(self.awaiting.is_empty(), "grants awaiting their detach");
+        let before = snapshot(&self.engine.shared().grants);
+        self.check(&before);
+        // A fresh change of each kind goes through: the loop's, then the
+        // worker's.
+        let mut rng = Rng::new(1);
+        self.log.push("fresh changes".to_owned());
+        let site = SITES[0];
+        let params =
+            serde_json::json!({ "store": "swarm", "key": site, "what": { "flag": "publish" } });
+        let reply = self.loop_change(
+            &mut rng,
+            site,
+            "approval.revoke",
+            &params,
+            &Context::chrome(),
+        );
+        assert!(reply.is_ok(), "a fresh revoke refused: {reply:?}");
+        if reply.is_ok_and(|reply| reply["revoked"] == true) {
+            self.took_away(site, Access::Publish);
+        }
+        self.deliver(usize::MAX);
+        let revoke = format!(
+            r#"{{"op":"revoke-feed-access","origin":{{"string":"{}"}}}}"#,
+            SITES[1]
+        );
+        let id = self.worker_op(ops::IDENTITIES, &revoke, ops::Caller::Chrome);
+        let answer = self
+            .io
+            .answers
+            .iter()
+            .find(|(answered, _)| *answered == id)
+            .map(|(_, answer)| answer.clone());
+        assert!(
+            matches!(&answer, Some(Answer::Result(text)) if text == r#"{"result_typed":{"boolean":true}}"#),
+            "a fresh feed revoke: {answer:?}"
+        );
+        self.pending_ops
+            .push((id, Effect::Takes(SITES[1], vec![Access::FeedGrant])));
+        self.collect_answers();
+        self.now = self.now.saturating_add(61_000);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        assert!(
+            self.engine.detaches.is_empty(),
+            "the fresh revoke's detach left"
+        );
+        self.settle_given();
+        let before = snapshot(&self.engine.shared().grants);
+        self.check(&before);
+    }
+
+    /// Whether nothing is left to drain.
+    fn drained(&self) -> bool {
+        self.mailbox.is_empty()
+            && self.fetches_out().is_empty()
+            && self.engine.detaches.is_empty()
+            && self.engine.ops.is_empty()
+            && !self.engine.shared().manifests.pending_journal()
+            && self.engine.shared().stores_unread.ready().is_ok()
     }
 }
 
-/// One seed's run: its steps, each checked; what it reached. Consent
-/// tokens are distinct, as the OS's random bytes make them.
+/// One seed's run: its steps, each checked, then its recovery; what it
+/// reached. Consent tokens are distinct, as the OS's random bytes make
+/// them.
 fn run(seed: u64, steps: usize) -> BTreeMap<&'static str, usize> {
     run_with(seed, steps, true)
 }
@@ -1066,23 +1937,29 @@ fn run(seed: u64, steps: usize) -> BTreeMap<&'static str, usize> {
 fn run_with(seed: u64, steps: usize, distinct: bool) -> BTreeMap<&'static str, usize> {
     let mut rng = Rng::new(seed);
     let mut world = World::new(distinct);
+    let fail = |world: &World, at: String, panic: Box<dyn std::any::Any + Send>| -> ! {
+        let message = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            .unwrap_or_default();
+        panic!(
+            "seed {seed} failed at {at}: {message}\nsteps:\n{}",
+            world.log.join("\n")
+        );
+    };
     for step in 0..steps {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             world.step(&mut rng);
         }));
         if let Err(panic) = outcome {
-            let message = panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
-                .unwrap_or_default();
-            panic!(
-                "seed {seed} failed at step {step}: {message}\nsteps:\n{}",
-                world.log.join("\n")
-            );
+            fail(&world, format!("step {step}"), panic);
         }
     }
-    world.mend();
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| world.recover()));
+    if let Err(panic) = outcome {
+        fail(&world, "its recovery".to_owned(), panic);
+    }
     world.stats
 }
 
@@ -1093,23 +1970,37 @@ fn env(name: &str, default: u64) -> u64 {
         .unwrap_or(default)
 }
 
-/// Seeds that found a failure, kept: each with the steps it took.
+/// Seeds that found a failure, kept: each with the steps it took. A change
+/// of the steps or their weights replays other sequences under the same
+/// seeds, so each engine case a seed found is also a focused test (named
+/// beside it), which keeps it whatever the steps become.
 const PINNED: &[(u64, usize)] = &[
     // The engine's: a narrowing queued behind its site's own check wasn't
     // held, so another site's detach replayed the site's allow journal and
-    // gave the connection back. The eleventh round held only a narrowing
-    // waiting for its unread store; this seed fails with either hold out.
+    // gave the connection back
+    // (`a_journal_is_held_for_a_narrowing_waiting_behind_its_sites_op`).
     (57, 60),
     // The engine's: a narrowing's retry replayed its site's allow journal
     // and took back only its own rule, its settlement then failing; the
     // user's disconnect queued behind it waited, the connection given
-    // back in memory meanwhile.
+    // back in memory meanwhile
+    // (`a_replay_takes_back_the_sites_later_narrowings_too`).
     (1073, 60),
     // The engine's: an allow that waited behind an earlier detach of its
     // site ran after the user's disconnect, which came after it, and
     // connected the site again while the disconnect's detach waited for an
-    // older check whose fetch was out.
+    // older check whose fetch was out
+    // (`an_older_decide_running_after_a_disconnect_leaves_it_off`).
     (19540, 60),
+    // The engine's: a replay the worker ran before a disconnect's report
+    // came connected the site again, and the report's detach waited
+    // (`a_narrowing_is_made_again_as_its_report_comes`).
+    (8595, 60),
+    // The engine's: a later rule-off folded into the site's earlier
+    // detach, which ran before an allow that came between them; the allow
+    // then gave the rule back
+    // (`a_later_change_isnt_folded_past_an_op_that_came_between`).
+    (1668, 60),
     // The oracle's: a failed narrowing write the test's own writer called
     // unchanged (it uses the thread's writer now); a restart's reread of
     // the permission file counted as notices owed; a refused feed change
@@ -1125,7 +2016,8 @@ const PINNED_SAME_TOKENS: &[(u64, usize)] = &[
     // The engine's: two checks' consents with the same token (the fake's
     // random bytes, then always the same), and a decide under one site's
     // key decided the other's consent, the store taking the first with that
-    // token, so the other site was connected out of its turn. It also runs
+    // token, so the other site was connected out of its turn
+    // (`a_decide_whose_key_isnt_its_tokens_site_is_refused`). It also runs
     // with distinct tokens, as every seed does.
     (4785, 60),
 ];

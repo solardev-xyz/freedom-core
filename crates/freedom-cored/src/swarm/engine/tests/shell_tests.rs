@@ -908,9 +908,9 @@ fn a_users_grant_change_detaches_its_projection() {
 }
 
 /// D17's order: a detach waits for the site's `swarm.manifest` op that came
-/// before it (a check whose fetch is out, which read the record and would
-/// put it back as it read it), and the site's op that comes after it waits
-/// for the detach; another site's op goes on.
+/// before it (a check whose fetch is out, which decides against the record
+/// as it stands once the fetch returns), and the site's op that comes after
+/// it waits for the detach; another site's op goes on.
 #[test]
 fn a_detach_keeps_its_place_among_the_sites_ops() {
     use fc_swarm_provider::stores::manifests::{Capability, Projection};
@@ -4503,11 +4503,14 @@ fn a_settlements_grant_changes_are_told_once() {
 
 /// Ninth look, a failed read published at once: A's disconnect detaches
 /// with the manifest store unloaded (an ordinary failed write) and the OS
-/// failing its file's reads. Before the detach's mandatory close writes the
-/// feed store, the loop's view already refuses (`swarm_manifests`), so a
-/// change the loop takes meanwhile is refused; the close is still made.
-/// Where only the first read fails, the second read already sees the
-/// refusal, and the successful second read clears it at the end.
+/// failing its file's reads. The disconnect is made again as its report
+/// comes (twelfth round), before any read, the status clear; a replay then
+/// gives the feed grant back, and the detach's retry reads again: before
+/// its mandatory close writes the feed store, the loop's view already
+/// refuses (`swarm_manifests`), so a change the loop takes meanwhile is
+/// refused; the close is still made. Where only the first read fails, the
+/// second read already sees the refusal, and the successful second read
+/// clears it at the end.
 #[test]
 fn a_failed_manifest_read_is_published_before_more_work() {
     use fc_swarm_provider::machine::keeper::Keeper;
@@ -4531,6 +4534,20 @@ fn a_failed_manifest_read_is_published_before_more_work() {
         .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
         .unwrap();
     let refused = Some(serde_json::json!({ "store": "swarm_manifests" }));
+    assert_eq!(
+        io.status_at_feed_writes,
+        vec![None],
+        "made as the report came, before any read"
+    );
+    assert!(status.manifests(), "the detach's read failed, published");
+    assert_eq!(engine.detaches.len(), 1, "the detach waits");
+    // A replay gives the feed grant back; the status is clear, as a read
+    // that succeeded in between would leave it; the detach's retry reads
+    // again, and its failure is published before the close writes.
+    engine.shared_mut().keeper = Keeper::new(site_feeds());
+    status.set_manifests(false);
+    io.status_at_feed_writes.clear();
+    engine.tick(&mut io, 120_000).unwrap();
     assert!(!io.status_at_feed_writes.is_empty(), "the close was made");
     assert!(
         io.status_at_feed_writes.iter().all(|seen| *seen == refused),
@@ -5181,20 +5198,58 @@ fn a_returning_check_waits_for_a_held_journal() {
 
 /// The state machine's seed 57: a journal is held for any queued
 /// narrowing of its site, not only one waiting for its recovery's retry.
-/// B's allow saves its journal and makes its grants, its commit failing;
-/// B's check is out; the user disconnects B, whose detach waits behind
-/// that check. Another site's widening detach then runs: its replay of B's
-/// journal is refused, so B stays disconnected. Once B's check answers, the
-/// narrowing replays B's journal itself and disconnects B again.
+/// C is connected on its own, and its allow manages its publish rule. B's
+/// allow saves its journal and makes its grants, its commit failing; B's
+/// check is out; the user disconnects B, whose detach waits behind that
+/// check. The user turns C's rule off, then a page gives it back, folded
+/// into C's queued detach as a widening: its replay of B's journal is
+/// refused, so B stays disconnected, and (twelfth look's P2) it keeps its
+/// place rather than being dropped. Once B's check answers, the narrowing
+/// replays B's journal itself and disconnects B again, and C's widening
+/// then lets the rule go from C's record: pruning C later leaves the
+/// user's grant.
 #[test]
 fn a_journal_is_held_for_a_narrowing_waiting_behind_its_sites_op() {
     use fc_swarm_provider::stores::manifests::{Capability, Projection};
     let c = "bzz://6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+    let c_publish = |engine: &Engine| {
+        engine
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(c, SwarmFlag::Publish)
+    };
     let mut engine = moved(Bounds::default());
     let mut io = Fake {
         reads_saves: true,
+        distinct_random: true,
         ..Fake::default()
     };
+    // C connected on its own; its allow manages its publish rule.
+    let _ = engine.shared_mut().grants.lock().unwrap().connect(c, 1);
+    let c_token = consent_for(&mut engine, &mut io, c, 10);
+    let c_decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{c}"}},"token":{{"string":"{c_token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            11,
+            ops::MANIFEST,
+            Some(&c_decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(11)).contains(r#"["allowed",{"boolean":true}]"#));
+    assert!(c_publish(&engine), "C's allowed rule");
+    assert!(
+        saved_record(&io, c)
+            .unwrap()
+            .contains(r#""autoApprove.publish":["publish"]"#),
+        "C's rule managed"
+    );
     let token = consent_token(&mut engine, &mut io, MANIFEST);
     // B's check out, its first fetch left.
     engine
@@ -5233,11 +5288,27 @@ fn a_journal_is_held_for_a_narrowing_waiting_behind_its_sites_op() {
         .unwrap();
     assert_eq!(engine.detaches.len(), 1, "behind B's check");
     assert!(!connected(&mut engine));
-    // Another site's widening detach: its replay of B's journal is refused.
-    let _ = engine.shared_mut().grants.lock().unwrap().connect(c, 1);
+    // The user turns C's rule off, then a page gives it back: one queued
+    // detach of C's, now a widening, whose replay of B's journal is
+    // refused. It keeps its place.
     let rule = Projection::AutoApprove(Capability::Publish);
+    let _ = engine
+        .shared()
+        .grants
+        .lock()
+        .unwrap()
+        .set_flag(c, SwarmFlag::Publish, false);
+    engine.grant_changed(&mut io, 0, c, rule, 0, true).unwrap();
+    let _ = engine
+        .shared()
+        .grants
+        .lock()
+        .unwrap()
+        .set_flag(c, SwarmFlag::Publish, true);
     engine.grant_changed(&mut io, 0, c, rule, 0, false).unwrap();
+    assert_eq!(engine.detaches.len(), 2, "B's narrowing, C's widening kept");
     assert!(!connected(&mut engine), "B stays disconnected");
+    assert!(c_publish(&engine), "C's rule given back");
     assert!(
         io.manifest_saves.last().unwrap().contains("\"pending\""),
         "B's journal kept"
@@ -5250,12 +5321,45 @@ fn a_journal_is_held_for_a_narrowing_waiting_behind_its_sites_op() {
     engine.response(&mut io, 0, second, Ok(&missing)).unwrap();
     let _ = io.answer_of(3);
     engine.tick(&mut io, 120_000).unwrap();
-    assert!(engine.detaches.is_empty(), "the narrowing ran");
+    assert!(engine.detaches.is_empty(), "the narrowing ran, then C's");
     assert!(!connected(&mut engine), "B disconnected after its replay");
     assert!(
         !io.manifest_saves.last().unwrap().contains("\"pending\""),
         "B's journal committed"
     );
+    // C's widening let the rule go from C's record.
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    let record = &file["records"][c];
+    assert_eq!(record["detached"]["autoApprove.publish"], true, "{record}");
+    assert!(
+        record["managed"].get("autoApprove.publish").is_none(),
+        "{record}"
+    );
+    // C pruned, its manifest gone: the user's grant stays.
+    engine
+        .op(
+            &mut io,
+            120_000,
+            12,
+            ops::MANIFEST,
+            Some(&check_params_for(c)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (first, _, _) = io.last();
+    engine
+        .response(&mut io, 120_000, first, Ok(&missing))
+        .unwrap();
+    let (second, _, _) = io.last();
+    engine
+        .response(&mut io, 120_000, second, Ok(&missing))
+        .unwrap();
+    let _ = io.answer_of(12);
+    assert!(
+        saved_record(&io, c).is_none_or(|record| !record.contains("autoApprove.publish\":[")),
+        "C pruned"
+    );
+    assert!(c_publish(&engine), "the user's grant survives C's prune");
 }
 
 /// Twelfth round, from the state machine's seed 1073: B's allow journaled
@@ -5433,10 +5537,18 @@ fn an_older_decide_running_after_a_disconnect_leaves_it_off() {
     })
     .to_string();
     io.fail_next_saves = 2;
+    io.changed.clear();
     engine.response(&mut io, 0, fetch, Ok(&reply)).unwrap();
     let _ = io.answer_of(3);
+    // Three writes of B's grants, each told: the allow's connection and
+    // rule, and the disconnect made again.
+    let told = io.changed.iter().filter(|key| *key == SITE_BZZ).count();
+    assert_eq!(told, 3, "{:?}", io.changed);
     let decided = result_of(io.answer_of(4));
-    assert!(decided.contains("allowed"), "{decided}");
+    assert!(
+        decided.contains(r#"["allowed",{"boolean":true}]"#),
+        "{decided}"
+    );
     // The disconnect's detach waits behind the second check, still out.
     assert_eq!(engine.detaches.len(), 1, "the disconnect waits");
     assert!(!connected(&mut engine), "B's disconnect made again");
@@ -5552,4 +5664,321 @@ fn a_decide_whose_key_isnt_its_tokens_site_is_refused() {
             "C untouched"
         );
     }
+}
+
+/// Twelfth look's P1, the returning check's setting with C's rule-off
+/// before B's: B's allow journaled, its commit failing, and every save
+/// failing after it. C's rule-off comes first: its detach replays B's
+/// journal (B has no narrowing yet), can't commit it, takes C's rule off
+/// and waits for its retry. B's rule-off comes next: its detach replays its
+/// own journal, can't commit it either, and waits. Saves then work. At the
+/// retry's time C's detach finds B's journal held for B's narrowing: it
+/// keeps its place without arming the retry again, B's detach commits the
+/// journal, and C's then goes, in the same turn. Before, C's refusal armed
+/// the retry before B's turn, every time, and neither ever moved.
+#[test]
+fn a_held_journal_waits_for_its_sites_narrowing_not_a_retry() {
+    use fc_approval::stores::StoreKind;
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = crate::grants::Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.grants_writer = Some(Box::new(FileWriter(grants.swarm_file().unwrap())));
+    shared.keeper = Keeper::new(site_feeds());
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let c = "bzz://6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+    let on_file = |site: &str| {
+        let mut fresh = crate::grants::Grants::new();
+        fresh.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+        fresh.view::<SwarmStore>(0).flag(site, SwarmFlag::Publish)
+    };
+    let publish = |engine: &Engine, site: &str| {
+        engine
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(site, SwarmFlag::Publish)
+    };
+    let rule = Projection::AutoApprove(Capability::Publish);
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    // C connected, its publish rule on.
+    {
+        let shared = engine.shared();
+        let mut store = shared.grants.lock().unwrap();
+        let _ = store.connect(c, 1);
+        let _ = store.set_flag(c, SwarmFlag::Publish, true);
+    }
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    // B's allow: its journal saved, its grants made, its commit failing,
+    // and every save after it.
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(4)).contains("error_typed"));
+    assert!(publish(&engine, SITE_BZZ), "the allow's rule");
+    // C's rule-off first: its detach replays B's journal, can't commit it,
+    // and waits for its retry.
+    let _ = engine
+        .shared()
+        .grants
+        .lock()
+        .unwrap()
+        .set_flag(c, SwarmFlag::Publish, false);
+    engine.grant_changed(&mut io, 0, c, rule, 0, true).unwrap();
+    assert_eq!(engine.detaches.len(), 1, "C's waits");
+    // B's rule-off next: its detach replays its own journal, can't commit
+    // it, and waits too.
+    let _ = engine
+        .shared()
+        .grants
+        .lock()
+        .unwrap()
+        .set_flag(SITE_BZZ, SwarmFlag::Publish, false);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 2, "C's, then B's");
+    assert!(!publish(&engine, c) && !publish(&engine, SITE_BZZ));
+    assert!(
+        io.manifest_saves.last().unwrap().contains("\"pending\""),
+        "B's journal kept"
+    );
+    // Saves work. The retries' times pass, no user change meanwhile: the
+    // queue drains at the first.
+    io.fail_saves_from = None;
+    for now in [2_000, 10_000, 60_000, 180_000] {
+        engine.tick(&mut io, now).unwrap();
+    }
+    assert!(engine.detaches.is_empty(), "both detaches ran");
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert!(
+        file.get("pending").is_none(),
+        "B's journal committed: {file}"
+    );
+    assert_eq!(
+        file["records"][SITE_BZZ]["detached"]["autoApprove.publish"], true,
+        "{file}"
+    );
+    assert!(!publish(&engine, c) && !on_file(c), "C's rule off");
+    assert!(
+        !publish(&engine, SITE_BZZ) && !on_file(SITE_BZZ),
+        "B's rule off"
+    );
+    // A feed change goes through: nothing is left to settle.
+    let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    engine
+        .op(
+            &mut io,
+            180_000,
+            5,
+            ops::IDENTITIES,
+            Some(&revoke),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert_eq!(
+        result_of(io.answer_of(5)),
+        r#"{"result_typed":{"boolean":true}}"#
+    );
+}
+
+/// Twelfth round, from the state machine's seed 8595: B's check out, B's
+/// allow journaled and its commit failing; the user disconnects B, whose
+/// report hasn't reached the worker. Another site's read replays B's
+/// journal (no narrowing of B's is queued to hold it), which connects B
+/// again. When the report comes, its detach waits behind B's check: the
+/// disconnect is made again at once, so memory doesn't grant B's
+/// connection meanwhile, and its detach runs once the check answers.
+#[test]
+fn a_narrowing_is_made_again_as_its_report_comes() {
+    use fc_swarm_provider::stores::manifests::Projection;
+    let c = "bzz://6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    // B's check out, its first fetch left.
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    // B's allow: its journal saved, its grants made, its commit failing.
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(4)).contains("error_typed"));
+    io.fail_saves_from = None;
+    // The user disconnects B, the loop's write; its report is on its way.
+    let _ = engine.shared_mut().grants.lock().unwrap().revoke(SITE_BZZ);
+    // Another site's read replays B's journal meanwhile.
+    engine
+        .op(
+            &mut io,
+            0,
+            5,
+            ops::MANIFEST,
+            Some(&get_params(c)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let _ = io.answer_of(5);
+    assert!(connected(&mut engine), "the replay connected B again");
+    // The report comes: its detach waits behind B's check, and the
+    // disconnect is made again at once.
+    io.changed.clear();
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "behind B's check");
+    assert!(!connected(&mut engine), "the disconnect made again");
+    assert_eq!(io.changed, vec![SITE_BZZ.to_owned()], "told once");
+    // B's check answers: the detach runs.
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    engine.response(&mut io, 0, fetch, Ok(&missing)).unwrap();
+    let (second, _, _) = io.last();
+    engine.response(&mut io, 0, second, Ok(&missing)).unwrap();
+    let _ = io.answer_of(3);
+    assert!(engine.detaches.is_empty(), "the detach ran");
+    assert!(!connected(&mut engine), "B disconnected");
+}
+
+/// Twelfth round, from the state machine's seed 1668: B connected, its
+/// publish rule on, B's check out; the user turns the rule off, its detach
+/// waiting behind the check; B's allow comes next and waits behind that
+/// detach; then the user turns the rule off again. That later change isn't
+/// folded into the earlier detach, which runs before the allow: it waits
+/// behind the allow, and is made again once the allow turns the rule on.
+#[test]
+fn a_later_change_isnt_folded_past_an_op_that_came_between() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let publish = |engine: &Engine| {
+        engine
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    };
+    let mut engine = moved(Bounds::default());
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    let token = consent_token(&mut engine, &mut io, MANIFEST);
+    {
+        let shared = engine.shared();
+        let mut store = shared.grants.lock().unwrap();
+        let _ = store.connect(SITE_BZZ, 1);
+        let _ = store.set_flag(SITE_BZZ, SwarmFlag::Publish, true);
+    }
+    // B's check out, its first fetch left.
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, _, _) = io.last();
+    let rule = Projection::AutoApprove(Capability::Publish);
+    let rule_off =
+        |engine: &mut Engine, io: &mut Fake| {
+            let _ = engine.shared().grants.lock().unwrap().set_flag(
+                SITE_BZZ,
+                SwarmFlag::Publish,
+                false,
+            );
+            engine
+                .grant_changed(io, 0, SITE_BZZ, rule, 0, true)
+                .unwrap();
+        };
+    // The user turns the rule off: its detach waits behind B's check.
+    rule_off(&mut engine, &mut io);
+    assert_eq!(engine.detaches.len(), 1, "behind B's check");
+    // B's allow waits behind that detach.
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(
+        !io.answers.iter().any(|(id, _)| *id == 4),
+        "the allow waits"
+    );
+    // The user turns it off again: queued after the allow, not folded.
+    rule_off(&mut engine, &mut io);
+    assert_eq!(
+        engine.detaches.len(),
+        2,
+        "the later change behind the allow"
+    );
+    // B's check answers, the same manifest again; its save and the earlier
+    // detach's fail, B's record left as it was (the allow's consent
+    // stands): the earlier detach goes, then the allow turns the rule on,
+    // and the later change makes it again.
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(MANIFEST).as_bytes()),
+    })
+    .to_string();
+    io.fail_next_saves = 2;
+    engine.response(&mut io, 0, fetch, Ok(&reply)).unwrap();
+    let _ = io.answer_of(3);
+    let decided = result_of(io.answer_of(4));
+    assert!(
+        decided.contains(r#"["allowed",{"boolean":true}]"#),
+        "{decided}"
+    );
+    assert!(!publish(&engine), "the later rule-off made again");
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(engine.detaches.is_empty(), "both detaches ran");
+    assert!(!publish(&engine), "the rule off");
 }
