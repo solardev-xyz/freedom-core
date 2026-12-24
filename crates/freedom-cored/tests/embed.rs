@@ -279,6 +279,15 @@ fn open_when_free(root: &Path) -> Shell {
     }
 }
 
+/// Whether an address or anything longer is in it. A folder's random name may
+/// have an `0x` as well.
+fn has_an_address(line: &str) -> bool {
+    line.match_indices("0x").any(|(at, _)| {
+        let digits = line[at + 2..].bytes().take(40);
+        digits.filter(u8::is_ascii_hexdigit).count() == 40
+    })
+}
+
 fn b64(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(text)
 }

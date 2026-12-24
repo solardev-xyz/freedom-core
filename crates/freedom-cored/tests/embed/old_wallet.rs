@@ -148,7 +148,7 @@ fn the_old_wallet_is_made_anew() {
             assert_eq!(again["result"], json!({}), "{again}");
             assert_eq!(shell.opens()["result"]["addresses"], *addresses);
             for line in shell.app.lines.lock().unwrap().iter() {
-                assert!(!line.contains("abandon") && !line.contains("0x"), "{line}");
+                assert!(!line.contains("abandon") && !has_an_address(line), "{line}");
             }
             assert_eq!(shell.close(), End::Closed);
         }

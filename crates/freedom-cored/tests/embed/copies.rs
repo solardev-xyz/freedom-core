@@ -147,7 +147,7 @@ fn ids(list: &Value, member: &str) -> Vec<String> {
 fn logged_nothing(shell: &Shell) {
     for line in shell.app.lines.lock().unwrap().iter() {
         assert!(!line.contains("abandon"), "{line}");
-        assert!(!line.contains("0x"), "{line}");
+        assert!(!has_an_address(line), "{line}");
     }
 }
 
