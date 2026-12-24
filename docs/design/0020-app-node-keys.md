@@ -103,7 +103,7 @@ impl Engine {
 
 | Function | What it does |
 |---|---|
-| `freedom_core_start_swarm(engine, folder, config_json, …)` | `ant_init_with_config`, for `Wallet` with `identity_json` put in here. A `config_json` that has one is refused. The nonce is 32 zero bytes, as desktop's antd has it for the wallet's key, so the overlay is the same |
+| `freedom_core_start_swarm(engine, folder, config_json, own, …)` | `ant_init_with_config`, for `Wallet` with `identity_json` put in here. With `own` the core isn't asked, and it is always the identity in the folder. A `config_json` that has one is refused. The nonce is 32 zero bytes, as desktop's antd has it for the wallet's key, so the overlay is the same |
 | `freedom_core_start_radicle(engine, home, alias)` | `start_with_key` or `start` of libradicle's UniFFI crate, so that the calls the app has for the rest find the same node |
 
 Each says which of the three it was, and starts nothing for the last. Neither falls back to the node's own identity.
@@ -112,14 +112,16 @@ Each says which of the three it was, and starts nothing for the last. Neither fa
 
 ## The identity file of the old app
 
-`identity.json` can hold the wallet's key, because the old app wrote it there. As a node's own identity it would outlive the wallet. So the app names Ant's folder in `core.hello` (`swarm_dir`), and **the core removes `identity.json` where it is the one the old app wrote:** its key is this wallet's node key, by the address, its nonce is zero, and it names no key of its own for the network. Every version of the app has written exactly that.
+`identity.json` can hold the wallet's key, because the old app wrote it there. As a node's own identity it would outlive the wallet. So the app names Ant's folder in `core.hello` (`swarm_dir`), and the core takes that file off.
 
-- in each job that has the phrase, once both entries are on the disk and have been read back. A node that runs has read the file already, and goes on;
-- in `quick_unlock.delete` and `vault.discard`, before anything else goes. The first has the phrase. For the second the address is the one in the metadata, if that names this vault, so it works also where the vault can't be opened. If the file can't be read or removed, neither job deletes anything, and both answer `storage`.
+**Its form says who wrote it.** Every version of the app wrote a nonce of zeros and no key for the network. Ant, for an identity of its own, always writes a random nonce and that key. So a file of the first form holds a key that follows from a phrase, and is never the only one. The address of the key says from which wallet.
 
-A file with any other key is the node's own, and stays. So does one whose content is broken, which Ant can't use either.
+- **In each job that has the phrase,** once both entries are on the disk and have been read back, the file goes if it is of this form and this wallet's. A node that runs has read it already, and goes on.
+- **In `quick_unlock.delete` and `vault.discard`** it goes before anything else does. The first has the phrase, and with it the address. For the second the address is the one in the metadata, if that names this vault, so it works also where the vault can't be opened. Where no metadata says whose the vault is, any file of this form goes.
 
-Where a vault is discarded and no metadata names it, nothing says whose the file is. It stays, and the log says so. That takes three things at once: a phone set up from a backup, metadata that is lost, and no unlock since the update. The alternative is to set aside what may be the only key of a node with money.
+If the file can't be read or removed, or the folder not flushed, neither of the two deletes anything, and both answer `storage`. If the vault's own deletion fails after that, the file is gone already. The user has asked for both to go, and asks again.
+
+Any other file is the node's own, and stays. So does one whose content is broken, which Ant can't use either.
 
 ## When the identity changes
 
@@ -127,7 +129,7 @@ Where a vault is discarded and no metadata names it, nothing says whose the file
 
 The app asks after it has made, opened, recovered or deleted a wallet, and compares with what its nodes say they are, as it does today. Where one differs, it stops the node and starts it. **It clears nothing.** Ant sets aside what is another account's, and Radicle's folder holds repositories, which belong to nobody.
 
-**A node's own identity can have money and storage.** The user can't reach them while the node runs as the wallet. So before the first switch away from one, the app asks the node for its balances and its storage. Where there is any, or the node can't tell, the app asks the user, and until they agree it starts Ant on its own identity, without this core.
+**A node's own identity can have money and storage.** The user can't reach them while the node runs as the wallet. So before the first switch away from one, the app asks the node for its balances and its storage. Where there is any, or the node can't tell, the app asks the user, and until they agree it starts Ant with `own`.
 
 The app writes down what was agreed, with the node address of the wallet it was agreed for, and reads it at every start. While Ant's folder has an `identity.json` and nothing is written down for this wallet, the node's own identity runs, and the question is still open. So a restart never decides it. Nothing is lost either way.
 
@@ -155,7 +157,7 @@ The state of the wallet's account stays in `accounts/<address>/`. It holds no ke
 - **A shared key that is gone:** each row of the table above, under both policies of the wallet, with node keys and an RPC API key beside each other. For the node keys' own write, a single `not_found`, and a store that keeps nothing, drop nothing.
 - **A write that fails** leaves the wallet open, and the next unlock writes it.
 - **`node_start` against each vault job** that runs at the same time, one that waits for a face included: it answers at once, and never with a key of a wallet that isn't there.
-- **`identity.json`:** the wallet's, the same key with another nonce, the node's own, broken, unreadable, and none, before each job that removes it, with a crash after every write, and for a discard after a restore, with metadata and without.
+- **`identity.json`:** the wallet's, the same key with another nonce, the node's own, broken, unreadable, and none, before each job that removes it, with a crash after every write, a folder that isn't flushed, and for a discard after a restore, with metadata and without.
 - **The keys are desktop's:** `vectors/` for both derivations, and the address and DID the nodes then report.
 - **No key** in an answer, an event or a log line.
 - **In freedom-mobile-ffi,** with a real Ant: own identity, wallet, own identity again. Each reports its address, the chequebook and the batches of each are back, and nobody's `identity.json` has changed. A stop during a start leaves nothing running, also with a second start that waits. The same for Radicle's DID.
