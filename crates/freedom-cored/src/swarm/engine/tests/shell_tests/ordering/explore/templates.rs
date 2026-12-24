@@ -82,6 +82,16 @@ const TEMPLATES: &[Template] = &[
     ("an allow over unlisted debts", allow_over_unlisted_debts, 3),
     ("a journal's evidence", journal_evidence, 3),
     ("a replay over an owed bit", replay_over_an_owed_bit, 1),
+    (
+        "a widening's detach while another site's journal waits",
+        widening_while_a_journal_waits,
+        4,
+    ),
+    (
+        "an earlier owner and a new capability",
+        earlier_owner_and_a_new_capability,
+        4,
+    ),
 ];
 
 /// Every template over its seeds.
@@ -1401,4 +1411,38 @@ fn replay_over_an_owed_bit(seed: u64) {
     );
     assert!(!text.contains("error_typed"), "{text}");
     assert!(feed(&mut engine, A).1, "the next allow makes the grant");
+}
+
+/// Codex's seventh review, finding 1: a widening's detach for one site,
+/// its report reaching the thread while another site's journal waits on
+/// the feed store, waits too, and runs once the journal is replayed; a
+/// manifest dropping the rule's capability then leaves the user's rule.
+/// The rule (publish or signing) and the user's unrelated changes of the
+/// control drawn from the seed.
+fn widening_while_a_journal_waits(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let rule = if rng.one_in(2) { "publish" } else { "signing" };
+    let most = rng.below(3);
+    widening_detach_waits(rule, &mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
+}
+
+/// Codex's seventh review, finding 2: an earlier allow's owner of the feed
+/// grant, the grant gone since (its debt paid after a lost detach), or the
+/// debts unlisted: a new capability sharing the grant plans it, or is
+/// refused until it can tell. Which capability came first, whether the
+/// debts are listed, and the user's unrelated changes drawn from the seed.
+fn earlier_owner_and_a_new_capability(seed: u64) {
+    let mut rng = Rng::new(seed);
+    let (from, add) = if rng.one_in(2) {
+        ("signing", "feeds")
+    } else {
+        ("feeds", "signing")
+    };
+    let unlisted = cfg!(unix) && rng.one_in(2);
+    let most = rng.below(3);
+    previous_owner(from, add, unlisted, &mut |world: &mut World| {
+        noise(&mut rng, world, SITES[2], most);
+    });
 }

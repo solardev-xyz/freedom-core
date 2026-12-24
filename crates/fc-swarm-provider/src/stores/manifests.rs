@@ -1621,10 +1621,15 @@ impl ManifestStore {
                     acknowledged.set(capability.key(), decision);
                 }
                 if outcome == Outcome::Allow {
-                    operations.extend(
-                        add_managed_capability(&*world, &origin, &mut record, *capability)
-                            .map_err(ManifestError::FeedsUnknown)?,
-                    );
+                    let more = add_managed_capability(
+                        &*world,
+                        &origin,
+                        &mut record,
+                        *capability,
+                        &operations,
+                    )
+                    .map_err(ManifestError::FeedsUnknown)?;
+                    operations.extend(more);
                 } else {
                     operations.extend(remove_owners(&mut record, &[*capability]));
                 }
@@ -1932,12 +1937,14 @@ fn remove_owners(record: &mut JsValue, capabilities: &[Capability]) -> Vec<Opera
 /// each of its projections' owners; a projection not on yet (and not
 /// detached) owned by it alone, and turned on. What the feed store holds
 /// of the site, where it can't be told, refuses the decision
-/// ([`planned_made`]).
+/// ([`planned_made`]). `planned`: what this decision plans already, for
+/// the capabilities it added before this one.
 fn add_managed_capability(
     reads: &impl Reads,
     key: &JsString,
     record: &mut JsValue,
     capability: Capability,
+    planned: &[Operation],
 ) -> Result<Vec<Operation>, UnknownFeeds> {
     let mut operations = Vec::new();
     let detached = record.get("detached").cloned();
@@ -1965,6 +1972,23 @@ fn add_managed_capability(
                 let mut next = owners;
                 next.push(text(capability.key()));
                 managed.set(projection.key(), JsValue::Array(next));
+            }
+            // Owned by an earlier change, what it made may be gone since
+            // (its detach lost to a crash, its revoke owed and paid, a
+            // page's replacement connect): reconciled with what the store
+            // holds, so a capability allowed now never counts on a
+            // projection that isn't made. One missing is planned once, for
+            // the decision (not again where it plans it already); one that
+            // can't be told refuses it (Codex's seventh review of #704).
+            let planned_now = planned
+                .iter()
+                .chain(&operations)
+                .any(|op| op.enabled && op.projection == *projection);
+            if !planned_now && !planned_made(reads, key, *projection)? {
+                operations.push(Operation {
+                    projection: *projection,
+                    enabled: true,
+                });
             }
             continue;
         }

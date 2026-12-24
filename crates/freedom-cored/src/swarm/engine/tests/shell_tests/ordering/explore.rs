@@ -72,6 +72,17 @@ const FOUND: [Option<&str>; 4] = [
     ),
 ];
 
+/// What a manifest check finds under the steered scheduler: signing too
+/// (Codex's seventh review of #704).
+const FOUND_STEERED: [Option<&str>; 6] = [
+    FOUND[0],
+    FOUND[1],
+    FOUND[2],
+    FOUND[3],
+    Some(SIGNING_MANIFEST),
+    Some(SIGNING_FEEDS_MANIFEST),
+];
+
 /// xorshift64*: no dependency, and the same sequence for a seed anywhere.
 struct Rng(u64);
 
@@ -113,13 +124,15 @@ enum Access {
     Connection,
     Publish,
     Feeds,
+    Signing,
     FeedGrant,
 }
 
-const ALL: [Access; 4] = [
+const ALL: [Access; 5] = [
     Access::Connection,
     Access::Publish,
     Access::Feeds,
+    Access::Signing,
     Access::FeedGrant,
 ];
 
@@ -129,10 +142,11 @@ enum Kind {
     DirectGrant(&'static str),
     DirectRevoke(&'static str),
     Check,
-    /// An allow on a consent that asked for feeds, publish.
+    /// An allow on a consent that asked for feeds, publish, signing.
     Decide {
         feeds: bool,
         publish: bool,
+        signing: bool,
     },
     ManifestDisconnect,
     Get,
@@ -204,13 +218,14 @@ enum Made {
     Incomplete,
 }
 
-/// A consent a check answered: its token, and whether it asked for feeds
-/// and for publish.
+/// A consent a check answered: its token, and whether it asked for feeds,
+/// publish and signing.
 #[derive(Debug, Clone)]
 struct Token {
     text: String,
     feeds: bool,
     publish: bool,
+    signing: bool,
 }
 
 /// The run's model of the user's changes and the decisions.
@@ -306,9 +321,15 @@ impl Model {
 /// The feed store the run starts with: each site on the Bee wallet, its
 /// grant off.
 fn start_feeds() -> FeedStore {
+    feeds_with(false)
+}
+
+/// [`start_feeds`], the first site's grant on or off.
+fn feeds_with(first: bool) -> FeedStore {
     let entry = |key: &str| {
+        let granted = first && key == SITES[0];
         format!(
-            r#""{key}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}}}},"feedGranted":false,"grantedAt":1,"feeds":{{}}}}"#
+            r#""{key}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}}}},"feedGranted":{granted},"grantedAt":1,"feeds":{{}}}}"#
         )
     };
     let entries: Vec<String> = SITES.iter().map(|key| entry(key)).collect();
@@ -320,6 +341,54 @@ fn start_feeds() -> FeedStore {
 }
 
 const START_RECORDS: &str = r#"{"version":1,"records":{}}"#;
+
+/// Where a steered run starts (Codex's seventh review of #704: with owners
+/// an earlier change left): the manifest store's file, the feed store, and
+/// the first site's connection and rules, made before the run.
+fn starting(fixture: usize) -> (String, FeedStore, &'static [&'static str]) {
+    let owning = |capability: &str, owned: &str| {
+        format!(
+            r#"{{"version":1,"records":{{"{}":{{"managed":{owned},"acknowledged":{{"{capability}":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":1}}}}}}"#,
+            SITES[0]
+        )
+    };
+    match fixture {
+        // The record owns the connection and the publish rule.
+        0 => (
+            format!(r#"{{"version":1,"records":{{"{}":{MANAGED}}}}}"#, SITES[0]),
+            start_feeds(),
+            &["publish"],
+        ),
+        // An earlier signing allow made the feed grant and the rule.
+        1 => (
+            owning(
+                "signing",
+                r#"{"feedGrant":["signing"],"autoApprove.signing":["signing"]}"#,
+            ),
+            feeds_with(true),
+            &["signing"],
+        ),
+        // So did a feeds allow.
+        2 => (
+            owning(
+                "feeds",
+                r#"{"feedGrant":["feeds"],"autoApprove.feeds":["feeds"]}"#,
+            ),
+            feeds_with(true),
+            &["feeds"],
+        ),
+        // The signing allow's grant is gone since (its revoke paid after
+        // a detach a crash lost), its owner still named.
+        _ => (
+            owning(
+                "signing",
+                r#"{"feedGrant":["signing"],"autoApprove.signing":["signing"]}"#,
+            ),
+            start_feeds(),
+            &[],
+        ),
+    }
+}
 
 /// A one-shot callback, run where it is armed.
 type Hook = Box<dyn FnOnce() + Send>;
@@ -423,10 +492,10 @@ fn loop_action(
 
 /// The access a flag's rule is.
 fn flag_access(flag: &str) -> Access {
-    if flag == "publish" {
-        Access::Publish
-    } else {
-        Access::Feeds
+    match flag {
+        "publish" => Access::Publish,
+        "signing" => Access::Signing,
+        _ => Access::Feeds,
     }
 }
 
@@ -442,6 +511,7 @@ fn owned_by(record: &serde_json::Value) -> BTreeSet<Access> {
             "feedGrant" => Access::FeedGrant,
             "autoApprove.publish" => Access::Publish,
             "autoApprove.feeds" => Access::Feeds,
+            "autoApprove.signing" => Access::Signing,
             _ => continue,
         };
         if owners.as_array().is_some_and(|o| !o.is_empty()) {
@@ -499,15 +569,48 @@ struct Run {
     /// caller told so): the feed revoke stands in memory, and a crash
     /// before the debt is written loses it. The removal it replaced.
     fragile: BTreeMap<&'static str, Option<u64>>,
+    /// The feed store and the manifest store's file as the run started.
+    feeds0: FeedStore,
+    records0: String,
 }
 
 impl Run {
     fn new(seed: u64, probe_every: u64, mode: Mode) -> Run {
+        let mut rng = Rng::new(seed);
+        // Steered, half the runs start from an earlier manifest's owners.
+        let fixture = match mode {
+            Mode::Classic => None,
+            Mode::Steered => Some(rng.below(8)).filter(|n| *n < 4),
+        };
+        let (records0, feeds0, rules) = fixture.map_or_else(
+            || (START_RECORDS.to_owned(), start_feeds(), &[][..]),
+            starting,
+        );
+        let mut world = World::new(&records0, feeds0.clone());
+        if fixture.is_some() {
+            // The manifest store's file, which a read again finds.
+            world.io.manifest_saves.push(records0.clone());
+            world.approve(
+                "approval.grant",
+                &grant(serde_json::json!({ "op": "connect" })),
+                &page(SITES[0]),
+            );
+            for rule in rules {
+                world.approve(
+                    "approval.grant",
+                    &grant(serde_json::json!({ "op": "flag", "flag": rule })),
+                    &page(SITES[0]),
+                );
+            }
+        }
+        let owners = owned_by(
+            &serde_json::from_str::<serde_json::Value>(&records0).unwrap()["records"][SITES[0]],
+        );
         let mut run = Run {
-            rng: Rng::new(seed),
+            rng,
             seed,
             mode,
-            world: World::new(START_RECORDS, start_feeds()),
+            world,
             start: Start::Full,
             model: Model::default(),
             mailbox: VecDeque::new(),
@@ -527,9 +630,14 @@ impl Run {
             owed_fault: false,
             episodes: 0,
             draining: false,
-            owners: BTreeSet::new(),
+            owners,
             fragile: BTreeMap::new(),
+            feeds0,
+            records0,
         };
+        if let Some(fixture) = fixture {
+            run.log.push(format!("0: starts from fixture {fixture}"));
+        }
         let shared = run.world.engine.shared_mut();
         if let Some(inner) = shared.grants_writer.take() {
             shared.grants_writer = Some(Box::new(Hooked {
@@ -787,13 +895,17 @@ impl Run {
                 }
             }
             // A decision may have made what it made whatever it answered.
-            Kind::Decide { feeds, publish } => {
+            Kind::Decide {
+                feeds,
+                publish,
+                signing,
+            } => {
                 self.model.decide(SITES[0], accepted);
                 let allowed = text
                     .as_deref()
                     .is_some_and(|text| text.contains(r#"["allowed",{"boolean":true}]"#));
                 if allowed {
-                    self.check_allowed(accepted, feeds, publish);
+                    self.check_allowed(accepted, feeds, publish, signing);
                 }
             }
             Kind::ManifestDisconnect if text.as_deref() == Some(TRUE) => {
@@ -820,6 +932,7 @@ impl Run {
                         text: token.to_owned(),
                         feeds: changed.contains(r#"["key",{"string":"feeds"}]"#),
                         publish: changed.contains(r#"["key",{"string":"publish"}]"#),
+                        signing: changed.contains(r#"["key",{"string":"signing"}]"#),
                     });
                 }
             }
@@ -854,7 +967,7 @@ impl Run {
     /// with no change of the site after it (nor a hold, nor an identity
     /// change waiting), has the feeds and the publish it asked for in
     /// effect.
-    fn check_allowed(&mut self, accepted: u64, feeds: bool, publish: bool) {
+    fn check_allowed(&mut self, accepted: u64, feeds: bool, publish: bool, signing: bool) {
         let site = SITES[0];
         let quiet = self.start == Start::Full
             && self.model.touched.get(site).is_none_or(|t| *t < accepted)
@@ -876,6 +989,9 @@ impl Run {
         if publish {
             wanted.extend([Access::Connection, Access::Publish]);
         }
+        if signing {
+            wanted.extend([Access::Connection, Access::Signing, Access::FeedGrant]);
+        }
         // A projection the user took from the record (a detach) the record
         // lets go of and won't take back: the allow makes nothing of it.
         let detached = self
@@ -890,6 +1006,7 @@ impl Run {
                 Access::Connection => "connection",
                 Access::Publish => "autoApprove.publish",
                 Access::Feeds => "autoApprove.feeds",
+                Access::Signing => "autoApprove.signing",
                 Access::FeedGrant => "feedGrant",
             };
             detached[key] != true
@@ -906,7 +1023,7 @@ impl Run {
     /// A removal stands: `site`'s feed grant is off on disk, or owed there.
     fn check_owed_or_off(&mut self, site: &'static str, when: &str) {
         let key = JsString::from(site);
-        let on = durable_feeds(&self.world.io, &start_feeds()).feed_granted_on_file(&key);
+        let on = durable_feeds(&self.world.io, &self.feeds0).feed_granted_on_file(&key);
         if on
             && !owed_in(self.world.dir.path())
                 .iter()
@@ -1021,7 +1138,10 @@ impl Run {
             return;
         }
         let (check, fetch) = self.fetches.remove(self.rng.below(self.fetches.len()));
-        let found = FOUND[self.rng.below(FOUND.len())];
+        let found = match self.mode {
+            Mode::Classic => FOUND[self.rng.below(FOUND.len())],
+            Mode::Steered => FOUND_STEERED[self.rng.below(FOUND_STEERED.len())],
+        };
         self.log.push(format!(
             "    check {check}'s fetch {fetch} finds {}",
             found.map_or("nothing", |_| "a manifest")
@@ -1105,6 +1225,7 @@ impl Run {
             Access::Connection => self.world.memory().entry(site).is_some(),
             Access::Publish => self.world.memory().flag(site, SwarmFlag::Publish),
             Access::Feeds => self.world.memory().flag(site, SwarmFlag::Feeds),
+            Access::Signing => self.world.memory().flag(site, SwarmFlag::Signing),
         }
     }
 
@@ -1122,7 +1243,7 @@ impl Run {
         }
         let owed = owed_in(self.world.dir.path());
         // A debt on disk, or the bit off there: the revoke is durable now.
-        let feeds = durable_feeds(&self.world.io, &start_feeds());
+        let feeds = durable_feeds(&self.world.io, &self.feeds0);
         self.fragile.retain(|site, _| {
             !owed.iter().any(|o| o == site) && feeds.feed_granted_on_file(&JsString::from(*site))
         });
@@ -1169,11 +1290,12 @@ impl Run {
             }
             let on = match access {
                 Access::FeedGrant => {
-                    durable_feeds(&self.world.io, &start_feeds()).feed_granted_on_file(&key)
+                    durable_feeds(&self.world.io, &self.feeds0).feed_granted_on_file(&key)
                         && !owed.iter().any(|o| o == site)
                 }
                 Access::Publish => file.flag(site, SwarmFlag::Publish),
                 Access::Feeds => file.flag(site, SwarmFlag::Feeds),
+                Access::Signing => file.flag(site, SwarmFlag::Signing),
                 Access::Connection => false,
             };
             if on {
@@ -1238,8 +1360,11 @@ impl Run {
                 Access::Feeds => {
                     self.start != Start::FeedsOnly && file.flag(site, SwarmFlag::Feeds)
                 }
+                Access::Signing => {
+                    self.start != Start::FeedsOnly && file.flag(site, SwarmFlag::Signing)
+                }
                 Access::FeedGrant => {
-                    durable_feeds(&self.world.io, &start_feeds()).feed_granted_on_file(&key)
+                    durable_feeds(&self.world.io, &self.feeds0).feed_granted_on_file(&key)
                         && !owed_in(self.world.dir.path())
                             .iter()
                             .any(|owed| owed == site)
@@ -1265,6 +1390,9 @@ impl Run {
                 Access::Feeds => {
                     self.start != Start::FeedsOnly && store.flag(site, SwarmFlag::Feeds)
                 }
+                Access::Signing => {
+                    self.start != Start::FeedsOnly && store.flag(site, SwarmFlag::Signing)
+                }
                 Access::FeedGrant => engine.shared_mut().keeper.store().has_feed_grant(&key),
             };
             if on {
@@ -1288,7 +1416,7 @@ impl Run {
         let mut engine = engine_over(
             parts_of(&mut grants),
             &manifests,
-            durable_feeds(&self.world.io, &start_feeds()),
+            durable_feeds(&self.world.io, &self.feeds0),
             &refused,
         );
         let mut io = Fake {
@@ -1315,7 +1443,7 @@ impl Run {
             .manifest_saves
             .last()
             .cloned()
-            .unwrap_or_else(|| START_RECORDS.to_owned())
+            .unwrap_or_else(|| self.records0.clone())
     }
 
     /// The process crashes, and starts again from the files: `start` the
@@ -1331,7 +1459,7 @@ impl Run {
             };
         }
         let manifests = self.manifests_on_disk();
-        let feeds = durable_feeds(&self.world.io, &start_feeds());
+        let feeds = durable_feeds(&self.world.io, &self.feeds0);
         let dir = std::mem::replace(&mut self.world.dir, tempfile::tempdir().unwrap());
         // A read that fails once, at the start: the permissions (read and
         // rename aside), the debts' listing, or the feed store's load.
@@ -1528,6 +1656,7 @@ impl Run {
             Kind::Decide {
                 feeds: token.feeds,
                 publish: token.publish,
+                signing: token.signing,
             },
         );
     }
@@ -1747,11 +1876,7 @@ impl Run {
             }
             60..74 => {
                 let site = self.aim();
-                let flag = if self.rng.one_in(2) {
-                    "publish"
-                } else {
-                    "feeds"
-                };
+                let flag = ["publish", "feeds", "signing"][self.rng.below(3)];
                 let action = match self.rng.below(20) {
                     0..7 => LoopAction::Connect,
                     7..11 => LoopAction::Disconnect,

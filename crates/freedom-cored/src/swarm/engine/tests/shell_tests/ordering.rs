@@ -5312,3 +5312,306 @@ fn sixth_2_a_replay_never_counts_an_owed_bit_as_made() {
         "the next allow makes the grant"
     );
 }
+
+// --- Codex's seventh review of #704 (03f4594) ---------------------------------
+
+/// A second Swarm site, one a manifest can be checked for.
+const SITE_B: &str = "bzz://6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b";
+
+/// A manifest asking for signing.
+const SIGNING_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Sign","description":"Signs on Swarm","capabilities":{"swarm":{"signing":{"why":"To sign your posts"}}}}"#;
+
+/// A manifest asking for signing and feeds.
+const SIGNING_FEEDS_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Sign","description":"Signs on Swarm","capabilities":{"swarm":{"signing":{"why":"To sign your posts"},"feeds":{"why":"To keep your feeds"}}}}"#;
+
+/// A check of `site` whose first file is `manifest`, through `engine`:
+/// its answer, written.
+fn check_site(engine: &mut Engine, io: &mut Fake, id: u64, site: &str, manifest: &str) -> String {
+    engine
+        .op(
+            io,
+            0,
+            id,
+            ops::MANIFEST,
+            Some(&check_params_for(site)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let (fetch, method, _) = io.last();
+    assert_eq!(method, "shell.swarm_manifest");
+    let reply = serde_json::json!({
+        "status": 200,
+        "body_base64": fc_swarm_provider::value::encode_base64(first_file(manifest).as_bytes()),
+    });
+    engine
+        .response(io, 0, fetch, Ok(&reply.to_string()))
+        .unwrap();
+    let text = result_of(io.answer_of(id));
+    engine.written(io, 0, id).unwrap();
+    text
+}
+
+/// A check's consent token, if it asked.
+fn token_of(text: &str) -> Option<String> {
+    text.split(r#"["token",{"string":""#)
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(str::to_owned)
+}
+
+/// Codex's seventh review, finding 1: A's feeds allow left its journal on
+/// disk, and the next start can't read the feed store, so A's replay waits.
+/// B, a second site whose earlier publish allow owns its rule, is replaced
+/// by the page's connect (its rule cleared, no detach) and the page turns
+/// publish on: a widening, outside A's journal. Its report reaches the
+/// thread while A waits: the detach can't start, and waits too, rather
+/// than be dropped. Once the feed store reads, A's journal is replayed and
+/// B's detach runs: the record lets the rule go, so a manifest dropping
+/// publish leaves the user's rule on, in memory, on disk and after a
+/// restart.
+#[test]
+fn seventh_1_a_widenings_detach_waits_for_another_sites_journal() {
+    widening_detach_waits("publish", &mut |_| {});
+}
+
+/// [`seventh_1_a_widenings_detach_waits_for_another_sites_journal`] for B's
+/// `rule` (publish or signing), `surroundings` run on the world first.
+fn widening_detach_waits(rule: &str, surroundings: &mut dyn FnMut(&mut World)) {
+    let b_record = format!(
+        r#"{{"managed":{{"autoApprove.{rule}":["{rule}"]}},"acknowledged":{{"{rule}":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":1}}"#
+    );
+    let records = format!(r#"{{"version":1,"records":{{"{SITE_B}":{b_record}}}}}"#);
+    let flag = SwarmFlag::from_name(rule).unwrap();
+    let mut world = World::new(&records, site_feeds_granted(false));
+    surroundings(&mut world);
+    let connect = grant(serde_json::json!({ "op": "connect" }));
+    let publish_on = grant(serde_json::json!({ "op": "flag", "flag": rule }));
+    world.approve("approval.grant", &connect, &page(SITE_B));
+    // The manifest's rule, made earlier: its report long handled.
+    world.approve("approval.grant", &publish_on, &page(SITE_B));
+    world.approve("approval.grant", &connect, &page(SITE_BZZ));
+    let token = consent_token(&mut world.engine, &mut world.io, FEEDS_MANIFEST);
+    world.io.fail_feeds = true;
+    let admitted = world.accept();
+    world.deliver(2, &decide_params(&token), admitted);
+    world.io.fail_feeds = false;
+    let journal = world.io.manifest_saves.last().unwrap().clone();
+    assert!(journal.contains(r#""pending""#), "{journal}");
+    // The next start, the feed store unreadable.
+    let dir = std::mem::replace(&mut world.dir, tempfile::tempdir().unwrap());
+    drop(world);
+    let mut world = World::in_dir(dir, &journal, FeedStore::empty());
+    world.engine.shared_mut().keeper = Keeper::with_evidence(FeedStore::empty(), false);
+    world.io.manifest_saves.push(journal.clone());
+    world.engine.begin(&mut world.io, 0);
+    world.approve("approval.grant", &connect, &page(SITE_B));
+    assert!(
+        !world.memory().flag(SITE_B, flag),
+        "the replacement cleared the rule"
+    );
+    let reported = world.approve("approval.grant", &publish_on, &page(SITE_B));
+    assert!(
+        reported.iter().any(|change| !change.narrowed),
+        "a widening reported"
+    );
+    world.send(reported);
+    assert_eq!(
+        world.io.manifest_saves.last(),
+        Some(&journal),
+        "A's journal still waits, and B's detach with it"
+    );
+    world.io.reloads = Some(site_feeds_granted(false));
+    for _ in 0..8 {
+        let Some(due) = world.engine.next_due() else {
+            break;
+        };
+        world.engine.tick(&mut world.io, due).unwrap();
+    }
+    let saved = world.io.manifest_saves.last().unwrap().clone();
+    assert!(!saved.contains(r#""pending""#), "A's journal replayed");
+    let record = record_in(&saved, SITE_B);
+    assert!(
+        record["managed"]
+            .get(format!("autoApprove.{rule}"))
+            .is_none(),
+        "B's rule detached: {record}"
+    );
+    // A manifest without the rule's capability.
+    let other = if rule == "publish" {
+        FEEDS_MANIFEST
+    } else {
+        MANIFEST
+    };
+    let text = check_site(&mut world.engine, &mut world.io, 5, SITE_B, other);
+    assert!(!text.contains("error_typed"), "{text}");
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert!(
+            store.flag(SITE_B, flag),
+            "the user's {rule} rule left when {rule} goes, in {read}"
+        );
+    }
+    let saved = world.io.manifest_saves.last().unwrap().clone();
+    let (_engine, _io) = restart_over(&world, &saved, site_feeds_granted(false));
+    assert!(
+        reloaded(world.dir.path()).flag(SITE_B, flag),
+        "and after a restart"
+    );
+}
+
+/// The manifest record that allowed `from` (signing or feeds) for A,
+/// owning the feed grant it made and its rule.
+fn owning_record(from: &str) -> String {
+    format!(
+        r#"{{"version":1,"records":{{"{SITE_BZZ}":{{"managed":{{"feedGrant":["{from}"],"autoApprove.{from}":["{from}"]}},"acknowledged":{{"{from}":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":1}}}}}}"#
+    )
+}
+
+/// Codex's seventh review, finding 2: A, connected by the page, allowed
+/// `from` earlier, the manifest owning the feed grant it made. The user's
+/// disconnect and the page's connect again are on disk, and the process
+/// dies before the thread sees the detach: the record survives, owning the
+/// grant. At the next start the debt is paid (the bit off), or the debts
+/// can't be listed (the old bit on, withheld). A's manifest then adds `add`
+/// (signing and feeds, either way round): the earlier owner doesn't count
+/// for what is made. With the debt paid, the allow plans the grant and
+/// makes it; while the debts can't be listed, it is refused before its
+/// journal, and once listed and paid, a fresh allow makes it. The reply,
+/// the grant (its bit and in effect), the record and the next check agree,
+/// a restart keeps it, and it goes only with its last owner.
+fn previous_owner(from: &str, add: &str, unlisted: bool, surroundings: &mut dyn FnMut(&mut World)) {
+    let key = JsString::from(SITE_BZZ);
+    let case = format!("{from} then {add}, unlisted {unlisted}");
+    let records = owning_record(from);
+    let mut world = World::new(&records, site_feeds());
+    surroundings(&mut world);
+    let connect = grant(serde_json::json!({ "op": "connect" }));
+    world.approve("approval.grant", &connect, &page(SITE_BZZ));
+    world.approve(
+        "approval.grant",
+        &grant(serde_json::json!({ "op": "flag", "flag": from })),
+        &page(SITE_BZZ),
+    );
+    // The detach is lost with the process.
+    world.approve(
+        "approval.revoke",
+        &revoke(SITE_BZZ, serde_json::json!("grant")),
+        &Context::chrome(),
+    );
+    world.approve("approval.grant", &connect, &page(SITE_BZZ));
+    assert_eq!(owed_on_disk(&world), [SITE_BZZ], "{case}");
+    let debts = world.dir.path().join(crate::grants::OWED_REVOKES_DIR);
+    #[cfg(unix)]
+    if unlisted {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&debts, std::fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let (mut engine, mut io) = restart_over(&world, &records, site_feeds());
+    io.manifest_saves.push(records.clone());
+    let both = SIGNING_FEEDS_MANIFEST;
+    let feed = |engine: &mut Engine| {
+        let store = engine.shared_mut().keeper.store();
+        (store.feed_granted_on_file(&key), store.has_feed_grant(&key))
+    };
+    if unlisted {
+        assert_eq!(
+            feed(&mut engine),
+            (true, false),
+            "{case}: the old bit, withheld"
+        );
+        let text = check_site(&mut engine, &mut io, 1, SITE_BZZ, both);
+        let token = token_of(&text).expect("asks for the new capability");
+        let saves = io.manifest_saves.len();
+        let text = op_text(&mut engine, &mut io, 2, &decide_params(&token));
+        assert!(
+            text.contains(r#"["code",{"string":"storage"}]"#)
+                && text.contains(fc_swarm_provider::ops::DEBT_WAITS),
+            "{case}: {text}"
+        );
+        assert_eq!(
+            io.manifest_saves.len(),
+            saves,
+            "{case}: refused before its journal"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&debts, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        for _ in 0..8 {
+            if owed_in(world.dir.path()).is_empty() {
+                break;
+            }
+            let Some(due) = engine.next_due() else {
+                break;
+            };
+            engine.tick(&mut io, due).unwrap();
+        }
+    }
+    assert!(owed_in(world.dir.path()).is_empty(), "{case}: paid");
+    assert_eq!(feed(&mut engine), (false, false), "{case}: the bit off");
+    let text = check_site(&mut engine, &mut io, 3, SITE_BZZ, both);
+    let token = token_of(&text).expect("asks for the new capability");
+    let text = op_text(&mut engine, &mut io, 4, &decide_params(&token));
+    assert!(
+        text.contains(r#"["allowed",{"boolean":true}]"#),
+        "{case}: {text}"
+    );
+    assert_eq!(feed(&mut engine), (true, true), "{case}: the grant made");
+    let saved = io.manifest_saves.last().unwrap().clone();
+    let owners = record_in(&saved, SITE_BZZ)["managed"]["feedGrant"].clone();
+    assert!(
+        owners.to_string().contains(from) && owners.to_string().contains(add),
+        "{case}: both own it: {saved}"
+    );
+    let text = check_site(&mut engine, &mut io, 5, SITE_BZZ, both);
+    assert!(
+        text.contains(r#"["kind",{"string":"ready"}]"#),
+        "{case}: ready: {text}"
+    );
+    let on_disk = durable_feeds(&io, &site_feeds());
+    assert!(on_disk.feed_granted_on_file(&key), "{case}: on disk");
+    drop((engine, io));
+    let (mut engine, mut io) = restart_over(&world, &saved, on_disk.clone());
+    io.manifest_saves.push(saved.clone());
+    assert!(feed(&mut engine).1, "{case}: after a restart");
+    let only = if add == "feeds" {
+        FEEDS_MANIFEST
+    } else {
+        SIGNING_MANIFEST
+    };
+    check_site(&mut engine, &mut io, 6, SITE_BZZ, only);
+    assert!(feed(&mut engine).0, "{case}: kept while {add} owns it");
+    check_site(&mut engine, &mut io, 7, SITE_BZZ, MANIFEST);
+    assert!(!feed(&mut engine).0, "{case}: gone with its last owner");
+    assert!(
+        !durable_feeds(&io, &on_disk).feed_granted_on_file(&key),
+        "{case}: off on disk"
+    );
+}
+
+/// Request `id`, `swarm.manifest` `params` from main, through `engine`:
+/// its answer, written.
+fn op_text(engine: &mut Engine, io: &mut Fake, id: u64, params: &str) -> String {
+    engine
+        .op(io, 0, id, ops::MANIFEST, Some(params), ops::Caller::Shell)
+        .unwrap();
+    let text = result_of(io.answer_of(id));
+    engine.written(io, 0, id).unwrap();
+    text
+}
+
+/// [`previous_owner`], the debt paid at the next start: signing then
+/// signing and feeds, and the reverse.
+#[test]
+fn seventh_2_an_earlier_owner_never_stands_for_a_grant_that_is_gone() {
+    previous_owner("signing", "feeds", false, &mut |_| {});
+    previous_owner("feeds", "signing", false, &mut |_| {});
+}
+
+/// [`previous_owner`], the debts unlisted at the next start.
+#[cfg(unix)]
+#[test]
+fn seventh_2_an_earlier_owner_never_stands_for_an_unlisted_bit() {
+    previous_owner("signing", "feeds", true, &mut |_| {});
+    previous_owner("feeds", "signing", true, &mut |_| {});
+}

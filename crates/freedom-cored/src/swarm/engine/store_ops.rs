@@ -992,10 +992,12 @@ impl Engine {
                 io.changed(key.as_str());
             }
             let detached = match step {
-                DetachStep::Unread => {
+                DetachStep::Unread | DetachStep::Waits => {
                     // The manifest store can't be read, or its journal
-                    // replayed: the take-back stands, and the detach waits,
-                    // tried again after 1 s, doubling to a minute (D17).
+                    // replayed: a narrowing's take-back stands, and the
+                    // detach waits (a widening's too, which takes nothing
+                    // back), tried again after 1 s, doubling to a minute,
+                    // the site's later ops behind it (D17).
                     steps += 1;
                     if let Some(entry) = self.detaches.get_mut(at) {
                         entry.unread = true;
@@ -1004,8 +1006,8 @@ impl Engine {
                         self.reread_tries = self.reread_tries.saturating_add(1);
                         let wait = settle_after(self.reread_tries);
                         crate::log::warn(
-                            "the Swarm manifest store can't be read or its journal replayed: a user's narrowing is taken back, and its detach waits",
-                            serde_json::json!({ "projection": detach.projection.key(), "retry_ms": wait }),
+                            "the Swarm manifest store can't be read or its journal replayed: a user's change's detach waits (a narrowing taken back meanwhile)",
+                            serde_json::json!({ "projection": detach.projection.key(), "narrowed": detach.narrowed, "retry_ms": wait }),
                         );
                         self.reread = Some(now.saturating_add(wait));
                     }
@@ -1037,9 +1039,7 @@ impl Engine {
                 DetachStep::Ran(detached) => detached,
             };
             steps += 1;
-            if detach.narrowed {
-                self.reread_tries = 0;
-            }
+            self.reread_tries = 0;
             if detached == ops::Detached::Failed {
                 // The manifest store can't be read or written: the record
                 // stays as it was, and grants nothing, the take-back on
@@ -1197,6 +1197,11 @@ enum DetachStep {
     /// The manifest store can't be read, or its pending journal replayed:
     /// the take-back is made, and no transaction runs.
     Unread,
+    /// A widening's detach, which takes nothing back, stopped before it
+    /// starts by the same: it waits, tried again as [`DetachStep::Unread`]
+    /// is (Codex's seventh review of #704: dropped, the record kept owning
+    /// a rule the user turned on).
+    Waits,
     /// Its transaction ran, or failed.
     Ran(ops::Detached),
 }
@@ -1222,6 +1227,8 @@ fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
         if !ops::settle(stores) {
             return DetachStep::Unsettled;
         }
+    } else if !ops::recover(stores) {
+        return DetachStep::Waits;
     }
     let detached = ops::detach(stores, &detach.key, detach.projection);
     if detach.narrowed {
