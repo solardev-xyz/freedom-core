@@ -100,14 +100,20 @@ impl Engine {
 - **While the phone is locked** the Keychain gives nothing out (`unavailable`). The app tries again once it is unlocked.
 - **A key that isn't found** is `AfterUnlock`. Nothing is dropped on that account: the unlock looks closer.
 
-**freedom-mobile-ffi** has the two callers, as functions of its C interface. They pass the answer on and add nothing to it:
+**freedom-mobile-ffi** has the two callers, as functions of its C interface, and the two that end what they started. The first two pass the answer on and add nothing to it:
 
 | Function | What it does |
 |---|---|
-| `freedom_core_start_swarm(engine, folder, config_json, own, …)` | `ant_init_with_config`, for `Wallet` with `identity_json` put in here. With `own` the core isn't asked, and it is always the identity in the folder. A `config_json` that has one is refused. The nonce is 32 zero bytes, as desktop's antd has it for the wallet's key, so the overlay is the same |
+| `freedom_core_start_swarm(engine, folder, config_json, own, setup, …)` | `ant_init_with_config`, for `Wallet` with `identity_json` put in here. With `own` the core isn't asked, and it is always the identity in the folder. A `config_json` that has one is refused. The nonce is 32 zero bytes, as desktop's antd has it for the wallet's key, so the overlay is the same |
 | `freedom_core_start_radicle(engine, home, alias)` | `start_with_key` or `start` of libradicle's UniFFI crate, so that the calls the app has for the rest find the same node |
+| `freedom_core_stop_swarm()` | ends the gateway, then the node. Afterwards the app's pointer to the node must not be used |
+| `freedom_core_stop_radicle()` | libradicle's `shutdown`, and its answer |
 
-Each says which of the three it was, and starts nothing for the last. Neither falls back to the node's own identity.
+Each start says which of the three it was, and starts nothing for the last. Neither falls back to the node's own identity.
+
+**`setup` is the app's turn between the start and everyone else's.** Ant's chain transport, its SWAP switch and its gateway have to be set on a node before anyone uses it. So the start calls `setup` once with the node, on its own thread and still under the lock described next. Where it answers that it failed, the node ends, and the start with it.
+
+**The library owns the node, the app borrows it.** The app never calls `ant_shutdown`, or libradicle's own `start`, `start_with_key` and `shutdown`: a node ended past the lock would leave the library with one that isn't there.
 
 **A start is one step, and a stop waits for it.** Today a node that is stopped while it starts is marked as stopped, and ends later. Each of the two therefore has one lock in freedom-mobile-ffi, held from the key to the node that runs, and for the whole of a stop. **A stop also ends the starts that were asked for before it** and still wait for the lock: they answer `stopped`, and start nothing. Both are called off the main thread.
 
@@ -181,7 +187,7 @@ The state of the wallet's account stays in `accounts/<address>/`. It holds no ke
 ## Steps
 
 1. **NOD-1:** the entries, the dropped key, `node_start`, `identity.json`, `nodes.identities`.
-2. **NOD-2,** in freedom-mobile-ffi: the two functions, and the stops.
+2. **NOD-2,** in freedom-mobile-ffi: the four functions.
 
 ## Options weighed
 
