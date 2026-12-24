@@ -6310,13 +6310,17 @@ fn existing_grant_acknowledgement(route: &str, surroundings: &mut dyn FnMut(&mut
         "{route}: the grant goes with its last owner only"
     );
     // What `get` returns, and what the store saved.
-    let got = world.manifest_op(3, &get_params(SITE_BZZ), ops::Caller::Chrome);
-    let got = got
+    let text = world.manifest_op(3, &get_params(SITE_BZZ), ops::Caller::Chrome);
+    let got = text
         .split(r#"["acknowledged","#)
         .nth(1)
         .and_then(|rest| rest.split(r#"["revision""#).next())
-        .unwrap_or_default()
+        .unwrap_or_else(|| panic!("{route}: get returns the acknowledgements: {text}"))
         .to_owned();
+    assert!(
+        got.contains(r#"["signing",{"object":[["decision",{"string":"individual"}]"#),
+        "{route}: get returns signing's individual choice: {got}"
+    );
     let saved = world.io.manifest_saves.last().unwrap().clone();
     let record = record_in(&saved, SITE_BZZ);
     let feeds = &record["acknowledged"]["feeds"];
