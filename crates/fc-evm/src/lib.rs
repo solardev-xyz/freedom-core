@@ -19,7 +19,7 @@ mod signature;
 mod tx;
 mod u256;
 
-pub use address::{address_of, checksum_address, keccak256, parse_address};
+pub use address::{address_of, address_of_public, checksum_address, keccak256, parse_address};
 pub use decode::{AccessListEntry, DecodeError, SignedTx, decode_signed};
 pub use eip712::{
     Base as TypedBase, ParsedTypedData, TypedDataView, TypedField, TypedStruct, TypedValue,
