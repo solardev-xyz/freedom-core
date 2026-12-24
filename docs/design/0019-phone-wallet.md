@@ -107,6 +107,8 @@ In an app the vault has these methods. A method that isn't here is unknown there
 - **`fingerprint`** is `vault.status`'s, of the vault the user was asked about. If it is another by then, the answer is `vault_changed` and nothing happens. So a request that waited, or came twice, never removes a newer wallet.
 - **`policy`** is `"user_presence"` or `"unattended"`, and is required. The Keychain can do both. Whether the phone *has* a passcode only Apple's `LocalAuthentication` says, so Swift asks it. `unattended` is for a phone that surely has none (`passcodeNotSet`, no other failure), and the app says what that means before it makes the wallet. Once such a phone has a passcode, [the app asks by itself](#who-asks-for-face-id), which is more than today.
 - **`vault-meta.json`** is the core's, as with `vault_meta` moved. `userKnowsPassword` is false. On a phone it also names its vault: `vaultFile` is the fingerprint of the vault's file, which the same journal writes. Nothing else on a phone writes that file, so the two always match, unless a journal was set aside between them.
+  - **A vault that opens, beside metadata of another or none,** gets its own: `quick_unlock.unlock` and the exports then write it anew, with the addresses the phrase gives, and rename the other aside. The names and accounts in it were another wallet's. Until that write has worked, the job is `storage`, and the vault stays locked, so that no account of the other is ever shown for this one. The vault, its key and its copies stay as they are.
+  - **Metadata that doesn't read** is renamed aside as on desktop, and is none.
 - **`durable: false`** can stand in the answer of every method that writes, as on desktop: it happened, but the flush after it failed, and a power cut could undo it. After that the app shows no address and removes nothing old until a `quick_unlock.unlock` has worked. Each vault job first settles what stands, and fails if it can't, so one that worked says that the wallet is on the disk. For a delete, that job is `vault.refresh`.
 
 ### Making a wallet
@@ -128,10 +130,11 @@ For `vault.create` and `vault.import`:
 
 `vault.status` can't say what became of a request whose answer was lost, for instance because the app was ended. It answers from what the engine read at its start, and that may have been in the middle of a write that couldn't be finished yet: then it says `storage`, also after the disk works again.
 
-**`vault.refresh {}`** is a job of the vault, so it comes after whatever still runs. It finishes or sets aside a journal, as every vault job does, reads the vault's file again, and answers what `vault.status` says from then on. While a journal can't be finished, it is `storage`, and nothing is known.
+**`vault.refresh {}`** is a job of the vault, so it comes after whatever still runs. It finishes or sets aside a journal, as every vault job does, flushes the directory, reads the vault's file again, and answers what `vault.status` says from then on. While a journal can't be finished, or the directory not flushed, it is `storage`, and nothing is known. The flush is for a removal without a journal, of which nothing else would be left to try again.
 
-- **No vault:** after a create or an import, none was made, and the user begins again. After a delete, it is done, and only then does the app say so and ask about the copy.
-- **A vault:** the app unlocks it. If its key is gone, a recovery that was asked for didn't happen. Otherwise the addresses that gives must be the metadata's, and those the app expects where it expects some. Then it reads the list of copies.
+- **No vault:** after a create or an import, none was made. The app reads the list of copies, for one may have been left, and the user begins again. After a delete or a discard, it is done, and only then does the app say so and ask about the copy.
+- **A vault with the fingerprint that was there before:** what was asked for didn't happen.
+- **Another vault:** the app unlocks it. The addresses that gives must be those the app expects, where it expects some. Then it reads the list of copies. A key that is missing says nothing about the request: the phone may have been set up from a backup since.
 - **Neither:** after `storage`, or an unlock that was cancelled, the app tries again. Before one worked, it shows no address and removes nothing old.
 
 No request can have replaced another's wallet, so there is nothing else to find.
@@ -277,7 +280,7 @@ New ones: `vault_changed`, `key_present`, `other_wallet`, `no_record`, `copy_fai
 - **An id that is taken:** the item there stays as it was.
 - **A cancel at each step,** also while iOS asks.
 - **A lost answer:** each flush of the journal, the vault, the metadata and the unlink fails, through a restart, and works again later. `vault.refresh` then says what there is, after a create, an import, a recovery and a delete, and `vault.status` says the same.
-- **Metadata of another vault:** a journal set aside with the vault installed, and one with the metadata installed. `vault.recover` refuses the phrase of either wallet, before it writes anything.
+- **Metadata of another vault:** a journal set aside with the vault installed, and one with the metadata installed. An unlock writes the vault's own. Without the key, `vault.recover` refuses the phrase of either wallet, before it writes anything.
 - **The two hosts:** each refuses the other's methods and members.
 - **Vectors** for the copy's text (`vectors/wallet-copy.json`), by a generator of their own, since desktop has no such thing: a passphrase, an address and an id that don't match, an unknown version, a text at the bound and past it.
 - **The answers and the log hold no word** of the phrase, but for `quick_unlock.export_mnemonic`.
@@ -304,7 +307,7 @@ New ones: `vault_changed`, `key_present`, `other_wallet`, `no_record`, `copy_fai
 ## Steps
 
 1. **PHW-1:** the backend `ios-keychain`, and `Stores` in `embed`.
-2. **PHW-2:** the phone's methods, its deadline, `vault.refresh`, `vault.create` and `vault.import`, `quick_unlock.delete`.
+2. **PHW-2:** the phone's methods, its deadline, `vault.refresh`, `vault.create` and `vault.import`, the metadata an unlock mends, `quick_unlock.delete`.
 3. **PHW-3:** `vault.recover`, `vault.discard`.
 4. **PHW-4:** the copies.
 
