@@ -235,8 +235,9 @@ impl Built {
     /// site that isn't connected, and with an origin no page has: it only
     /// keeps the others from the batch.
     ///
-    /// With `claims_lost` the rows have none.
-    pub fn swarm(rows: &[Box<RawValue>], claims_lost: bool) -> Result<Built, ErrorBody> {
+    /// With `claims_lost` the rows have none. So it is, too, where there are
+    /// more than a file holds, and the answer says it.
+    pub fn swarm(rows: &[Box<RawValue>], claims_lost: bool) -> Result<(Built, bool), ErrorBody> {
         let mut sites = Vec::new();
         let mut claims = Vec::new();
         let mut batches = std::collections::HashSet::new();
@@ -276,6 +277,7 @@ impl Built {
                 store.grant_storage(&site.origin, at.0);
             }
         }
+        let without_claims = store.clone();
         for claim in &claims {
             let (origin, at) = (&claim.origin, claim.added_at_ms.0);
             // What isn't there is only lent for the record. A grant at 0 is
@@ -301,8 +303,14 @@ impl Built {
         }
         // Both files are written as a whole.
         store.take_claims_write();
-        let taken = sites.len() + claims.len();
-        Ok(Built::new(What::Swarm(store), taken, left))
+        // As above: their number can't be a reason either.
+        let fits = store.text().is_ok() && store.claims_text().is_some_and(|text| text.is_ok());
+        let (store, claims, claims_lost) = match fits {
+            true => (store, claims.len(), claims_lost),
+            false => (without_claims, 0, true),
+        };
+        let taken = sites.len() + claims;
+        Ok((Built::new(What::Swarm(store), taken, left), claims_lost))
     }
 
     pub fn manifests(rows: &[Box<RawValue>]) -> Result<Built, ErrorBody> {

@@ -20,6 +20,13 @@ fn sites(shell: &mut Shell, store: &str) -> Vec<Value> {
     records.unwrap_or_else(|| panic!("no records of {store}"))
 }
 
+/// What `old-app.json` says of claims nobody knows of.
+fn claims_lost(root: &Path) -> bool {
+    let text = std::fs::read_to_string(root.join("identity/old-app.json")).unwrap();
+    let file: Value = serde_json::from_str(&text).unwrap();
+    file["claims_lost"].as_bool().unwrap()
+}
+
 fn origins(shell: &mut Shell, store: &str) -> Vec<String> {
     let origin = |site: &Value| site["origin"].as_str().unwrap().to_owned();
     sites(shell, store).iter().map(origin).collect()
@@ -325,7 +332,35 @@ fn no_claim_is_lost_on_the_way() {
     let mut shell = over(root.path(), &keys, true);
     assert_eq!(state(&shell.hello()), "done");
     assert_eq!(origins(&mut shell, "swarm"), ["a.eth"]);
+    assert!(claims_lost(root.path()));
     assert_eq!(shell.close(), End::Closed);
+}
+
+/// The file with a site's claims, or with those of a site that isn't connected
+/// any more, doesn't read one day: it is moved aside, and the user hears from
+/// then on that another site may use a batch.
+#[test]
+fn claims_that_no_longer_read_are_not_forgotten() {
+    let _alone = alone();
+    for file in ["swarm-permissions.json", "swarm-storage-claims.json"] {
+        let (root, ..) = dirs();
+        let keys = Arc::new(Memory::default());
+        let starts = || {
+            let mut shell = over(root.path(), &keys, false);
+            assert_eq!(state(&shell.hello()), "done");
+            assert_eq!(shell.close(), End::Closed);
+            claims_lost(root.path())
+        };
+        // Nothing there yet, and what reads.
+        assert!(!starts(), "{file}");
+        let path = root.path().join("userData").join(file);
+        std::fs::write(&path, "{}").unwrap();
+        assert!(!starts(), "{file}");
+        std::fs::write(&path, "{").unwrap();
+        assert!(starts(), "{file}");
+        assert!(!path.exists());
+        assert!(starts(), "{file}");
+    }
 }
 
 /// Nor is one a reason to be stuck, whenever the old app says it was made.
@@ -381,6 +416,50 @@ fn more_sites_than_fit_are_no_reason_to_be_stuck() {
     assert_eq!(sites.len(), 4096);
     assert!(!sites.contains(&"site-0.eth".to_owned()));
     assert_eq!(shell.close(), End::Closed);
+}
+
+/// Nor are more claims than fit, of sites that are connected or aren't: the
+/// sites come over, and the answer says that the claims didn't.
+#[test]
+fn more_claims_than_fit_are_no_reason_to_be_stuck() {
+    let _alone = alone();
+    let claim = |site: u32, batch: u32| {
+        let batch = format!("{:064x}", u64::from(site) * 10 + u64::from(batch));
+        let origin = format!("site-{site}.eth");
+        json!({ "claim": { "batch": batch, "origin": origin, "relay": null, "added_at_ms": 1 } })
+    };
+    let connected = |at: u32| json!({ "site": site(&format!("site-{at}.eth"), 1) });
+    let many = 0..4_097;
+    let alone_there: Vec<Value> = many.clone().map(|at| claim(at, 0)).collect();
+    let sites: Vec<Value> = (0..4_000).map(connected).collect();
+    let claims = (0..4_000).flat_map(|at| (0..6).map(move |batch| claim(at, batch)));
+    let theirs: Vec<Value> = sites.iter().cloned().chain(claims).collect();
+    for (rows, taken) in [(alone_there, 0), (theirs, 4_000)] {
+        let (root, ..) = dirs();
+        let keys = Arc::new(Memory::default());
+        let mut shell = over(root.path(), &keys, true);
+        shell.hello();
+        let mut answer = Value::Null;
+        for (at, part) in rows.chunks(1_000).enumerate() {
+            let mut params = takes("swarm", part);
+            params["from"] = json!(at * 1_000);
+            params["last"] = json!((at + 1) * 1_000 >= rows.len());
+            answer = shell.chrome("old_app.take", params);
+        }
+        let left = json!([{ "row": null, "reason": "claims" }]);
+        assert_eq!(
+            answer["result"],
+            json!({ "taken": taken, "left": left }),
+            "{answer}"
+        );
+        finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+        assert_eq!(shell.close(), End::Closed);
+        let mut shell = over(root.path(), &keys, true);
+        assert_eq!(state(&shell.hello()), "done");
+        assert_eq!(origins(&mut shell, "swarm").len(), taken);
+        assert!(claims_lost(root.path()));
+        assert_eq!(shell.close(), End::Closed);
+    }
 }
 
 /// A site that was connected to one wallet never sees the address of the next,

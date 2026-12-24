@@ -142,7 +142,7 @@ impl StoreFile for SwarmStore {
     }
     fn refresh_claims(slot: &mut Self, dir: &Path) {
         if *slot.parked() == Parked::Unreadable {
-            slot.set_parked(load_parked(dir));
+            slot.set_parked(load_parked(dir).0);
         }
     }
 }
@@ -152,22 +152,22 @@ impl StoreFile for SwarmStore {
 /// `<name>.corrupt-<ms>`, byte for byte, and empty claims (or, where that
 /// rename fails, the file left and unreadable); a file that can't be read
 /// (an I/O error, not a regular file the user owns, past the bound), left
-/// where it is and unreadable.
-fn load_parked(dir: &Path) -> Parked {
+/// where it is and unreadable. And whether claims may be missing for it.
+fn load_parked(dir: &Path) -> (Parked, bool) {
     let path = dir.join(STORAGE_CLAIMS_FILE);
     let bytes = match read_file(&path, MAX_FILE_BYTES) {
-        Read::Missing => return Parked::default(),
+        Read::Missing => return (Parked::default(), false),
         Read::Bytes(bytes) => bytes,
         Read::Unreadable | Read::Failed(_) => {
             crate::log::warn(
                 "the storage claims file can't be read: left in place, read as none",
                 serde_json::json!({}),
             );
-            return Parked::Unreadable;
+            return (Parked::Unreadable, true);
         }
     };
     if let Ok(parked) = Parked::read(&bytes) {
-        return parked;
+        return (parked, false);
     }
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -181,12 +181,13 @@ fn load_parked(dir: &Path) -> Parked {
         "the storage claims file doesn't parse: moved aside, the claims start empty",
         serde_json::json!({ "moved": moved.is_ok() }),
     );
-    match moved {
+    let parked = match moved {
         // Renamed: the flush is best effort, as the rename stands.
         Ok(()) => Parked::default(),
         Err(_) if !path.exists() => Parked::default(),
         Err(_) => Parked::Unreadable,
-    }
+    };
+    (parked, true)
 }
 
 impl StoreFile for RadicleStore {
@@ -338,6 +339,8 @@ pub struct Grants {
     dapp: DappStore,
     /// Shared with the swarm thread (D2).
     swarm: Arc<Mutex<SwarmStore>>,
+    /// A file that claims may have been in didn't load.
+    claims_unread: bool,
     /// The Swarm store's file is behind memory, shared with the swarm
     /// thread ([`SwarmFile`]).
     swarm_behind: Arc<AtomicBool>,
@@ -362,9 +365,14 @@ impl Grants {
         Arc::clone(&self.swarm)
     }
 
-    /// Claims of a phone's old app are lost ([`SwarmStore::lose_claims`]).
+    /// There may be claims nobody knows of ([`SwarmStore::lose_claims`]).
     pub fn lose_swarm_claims(&mut self) {
         self.swarm().lose_claims();
+    }
+
+    /// Whether [`Grants::configure`] left claims behind in a file.
+    pub fn claims_unread(&self) -> bool {
+        self.claims_unread
     }
 
     /// `swarm-permissions.json` once the core writes it (`swarm` in
@@ -407,10 +415,12 @@ impl Grants {
         self.root = Some(root);
         self.moved = moved;
         if self.moved(StoreKind::Dapp) {
-            self.dapp = self.load_moved::<DappStore>(wall_s);
+            self.dapp = self.load_moved::<DappStore>(wall_s).unwrap_or_default();
         }
         if self.moved(StoreKind::Swarm) {
-            let mut store = self.load_moved::<SwarmStore>(wall_s);
+            let loaded = self.load_moved::<SwarmStore>(wall_s);
+            self.claims_unread = loaded.is_none();
+            let mut store = loaded.unwrap_or_default();
             if let Some(root) = self.root.as_ref() {
                 if let Err(e) = fsx::remove_temps(root, STORAGE_CLAIMS_FILE) {
                     crate::log::warn(
@@ -418,7 +428,9 @@ impl Grants {
                         serde_json::json!({ "kind": e.kind().to_string() }),
                     );
                 }
-                store.set_parked(load_parked(root));
+                let (parked, unread) = load_parked(root);
+                store.set_parked(parked);
+                self.claims_unread |= unread;
             }
             let mut swarm = self.swarm();
             *swarm = store;
@@ -426,10 +438,10 @@ impl Grants {
             self.swarm_connects.lock().clear();
         }
         if self.moved(StoreKind::Radicle) {
-            self.radicle = self.load_moved::<RadicleStore>(wall_s);
+            self.radicle = self.load_moved::<RadicleStore>(wall_s).unwrap_or_default();
         }
         if self.moved(StoreKind::X402) {
-            self.x402 = self.load_moved::<CapStore>(wall_s);
+            self.x402 = self.load_moved::<CapStore>(wall_s).unwrap_or_default();
         }
     }
 
@@ -442,9 +454,10 @@ impl Grants {
         self.root.as_ref().map(|root| root.join(kind.file_name()))
     }
 
-    fn load_moved<S: StoreFile>(&self, wall_s: u64) -> S {
+    /// `None`: it was there, and starts empty.
+    fn load_moved<S: StoreFile>(&self, wall_s: u64) -> Option<S> {
         let (Some(root), Some(path)) = (self.root.as_ref(), self.path(S::KIND)) else {
-            return S::default();
+            return Some(S::default());
         };
         if let Err(e) = fsx::remove_temps(root, S::KIND.file_name()) {
             crate::log::warn(
@@ -453,12 +466,12 @@ impl Grants {
             );
         }
         let loaded = match read_file(&path, MAX_FILE_BYTES) {
-            Read::Missing => return S::default(),
+            Read::Missing => return Some(S::default()),
             Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).ok(),
             Read::Unreadable | Read::Failed(_) => None,
         };
-        if let Some(store) = loaded {
-            return store;
+        if loaded.is_some() {
+            return loaded;
         }
         // Renamed aside once, and every site asks again (`file-unreadable`).
         let renamed = set_aside(root, S::KIND.file_name());
@@ -466,7 +479,7 @@ impl Grants {
             "a permission file can't be read: renamed aside, the store starts empty",
             serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
         );
-        S::default()
+        None
     }
 
     /// The store as it stands: the core's own once moved, otherwise the

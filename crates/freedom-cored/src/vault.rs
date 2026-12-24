@@ -1705,7 +1705,15 @@ impl Vault {
         self.phone.configure(root.clone());
         self.approvals.configure_grants(root, moved, wall_ms);
         if self.host == Host::App {
-            if old_app::claims_lost(&self.dir) {
+            // The file is moved aside, so the next start wouldn't know.
+            let unread = self.approvals.swarm_claims_unread();
+            if unread && let Err(error) = old_app::lose_claims(&self.dir) {
+                crate::log::error(
+                    "cannot write down that storage claims are lost",
+                    serde_json::json!({ "error": format!("{error:?}") }),
+                );
+            }
+            if unread || old_app::claims_lost(&self.dir) {
                 self.approvals.lose_swarm_claims();
             }
             self.at_the_start();

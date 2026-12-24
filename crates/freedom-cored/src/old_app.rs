@@ -10,7 +10,8 @@
 //! - **It is for good.** What a write left behind is on the disk before
 //!   anything goes by it.
 //! - **The first hello writes the file.** So one that is missing beside a
-//!   vault or a store was lost, and says nothing against them.
+//!   vault or a store was lost, and says nothing against them. In a running
+//!   engine nothing goes on without it ([`Progress::here`]).
 //! - **Each store is written whole** ([`take`]), read back, and only then said
 //!   to be taken. So a crash in between means that it is asked for again, and
 //!   comes to the same.
@@ -216,7 +217,7 @@ impl Take {
             ACCOUNTS => Accounts::new(rows, same_phrase).map(Take::Accounts),
             DAPP => Dapp::new(rows).map(Take::Dapp),
             SWARM => {
-                let built = Built::swarm(rows, claims_lost)?;
+                let (built, claims_lost) = Built::swarm(rows, claims_lost)?;
                 Ok(Take::Swarm { built, claims_lost })
             }
             MANIFESTS => Built::manifests(rows).map(Take::Manifests),
@@ -276,6 +277,12 @@ impl Progress {
             .ok_or(FORM)
     }
 
+    /// The file, which this engine's hello has written or read. Made anew here
+    /// it would say that nothing was ever taken.
+    fn here(dir: &Path) -> Result<Progress, OpError> {
+        Progress::read(dir)?.ok_or(OpError::Storage("missing"))
+    }
+
     /// Whether it says what this core writes.
     fn is_ours(&self) -> bool {
         let is_store = |name: &String| STORES.contains(&name.as_str());
@@ -315,6 +322,7 @@ impl Progress {
 /// What a hello goes by where there is no file, or none of ours. A vault or a
 /// store is this core's then, and it goes on with them: taken over once more,
 /// they would be written over by what the old app still has, which is nothing.
+/// The file that was lost may have said that claims were.
 fn anew(place: &Place, old_app: bool) -> Progress {
     let is_there = |path: PathBuf| match path.symlink_metadata() {
         Ok(_) => true,
@@ -335,6 +343,7 @@ fn anew(place: &Place, old_app: bool) -> Progress {
     };
     Progress {
         state,
+        claims_lost: has_its_own,
         ..Progress::default()
     }
 }
@@ -383,7 +392,11 @@ pub fn starts(place: &Place, old_app: bool) -> State {
                 .retain(|store, answer| reads(place, store, answer, wallet));
             match progress.taken.len() == there {
                 true => State::Done,
-                false => State::Open,
+                // The user is asked again what to go on without.
+                false => {
+                    progress.without.clear();
+                    State::Open
+                }
             }
         }
     };
@@ -440,7 +453,7 @@ fn reads(place: &Place, store: &str, answer: &Value, wallet: Option<&str>) -> bo
 
 /// `old_app.status`: the file.
 pub fn status(dir: &Path) -> Result<Value, OpError> {
-    Ok(Progress::read(dir)?.unwrap_or_default().answer())
+    Ok(Progress::here(dir)?.answer())
 }
 
 /// `old_app.take`, with every row here: what was written of the store, or, if
@@ -453,7 +466,7 @@ pub fn take(
     may: &dyn Fn() -> Result<(), OpError>,
 ) -> Result<Value, OpError> {
     let (dir, name) = (&*place.vault, store.store());
-    let mut progress = Progress::read(dir)?.unwrap_or_default();
+    let mut progress = Progress::here(dir)?;
     if let Some(answer) = progress.taken.get(name) {
         // One before may have failed at the flush.
         fsx::sync_dir(dir).map_err(|error| OpError::Storage(io_kind(&error)))?;
@@ -541,13 +554,23 @@ fn wallet(dir: &Path) -> Result<(VaultMeta, String), OpError> {
     Ok((meta, address))
 }
 
-/// Whether claims of the old app's couldn't be read. Where nothing says so,
-/// they could.
+/// Whether there may be claims nobody knows of. Only the file can say that
+/// there are none.
 pub fn claims_lost(dir: &Path) -> bool {
-    match Progress::read(dir) {
-        Ok(progress) => progress.is_some_and(|progress| progress.claims_lost),
-        Err(_) => true,
+    !Progress::here(dir).is_ok_and(|progress| !progress.claims_lost)
+}
+
+/// Writes that down: a file they were in doesn't read any more.
+pub fn lose_claims(dir: &Path) -> Result<(), OpError> {
+    let progress = Progress::here(dir)?;
+    if progress.claims_lost {
+        return Ok(());
     }
+    Progress {
+        claims_lost: true,
+        ..progress
+    }
+    .write(dir)
 }
 
 /// Whether the vault may be deleted: not while rows of the old app's wait
@@ -568,7 +591,7 @@ pub fn radicle_left(dir: &Path) -> Result<bool, OpError> {
 
 /// Writes that down.
 pub fn leave_radicle(dir: &Path) -> Result<(), OpError> {
-    let progress = Progress::read(dir)?.unwrap_or_default();
+    let progress = Progress::here(dir)?;
     Progress {
         radicle_left: true,
         ..progress
@@ -584,7 +607,7 @@ pub fn finish(place: &Place, without: Vec<String>) -> Result<Value, OpError> {
 
 fn finish_of(stores: &[&str], place: &Place, without: Vec<String>) -> Result<Value, OpError> {
     let dir = &*place.vault;
-    let mut progress = Progress::read(dir)?.unwrap_or_default();
+    let mut progress = Progress::here(dir)?;
     if progress.state != State::Open {
         // One before may have failed at the flush.
         fsx::sync_dir(dir).map_err(|error| OpError::Storage(io_kind(&error)))?;

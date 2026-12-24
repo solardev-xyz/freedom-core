@@ -213,7 +213,11 @@ impl AppNodes {
                     Some(ours) => self.forget_file(&ours),
                     None => Err(OpError::Internal),
                 };
-                self.forget_radicle(radicle).and(file)
+                let radicle = self.old_item().and_then(|old| {
+                    let old = old.as_ref().map(|old| old.as_slice());
+                    self.forget_radicle(old, radicle)
+                });
+                radicle.and(file)
             });
         if gone.is_err() {
             crate::log::warn(
@@ -244,10 +248,10 @@ impl AppNodes {
         }
     }
 
-    /// Removes it if it is `ours`, which the core keeps by now.
-    fn forget_radicle(&self, ours: &Key) -> Result<(), OpError> {
-        let is_ours = |bytes: Zeroizing<Vec<u8>>| bytes.as_slice() == ours.as_slice();
-        if !self.old_item()?.is_some_and(is_ours) {
+    /// Removes the item, which holds `old`, if it is `ours`, which the core
+    /// keeps by now.
+    fn forget_radicle(&self, old: Option<&[u8]>, ours: &Key) -> Result<(), OpError> {
+        if old != Some(ours.as_slice()) {
             return Ok(());
         }
         self.old_app
@@ -274,14 +278,14 @@ impl AppNodes {
                 .keep_node_keys(vault, &kept)
                 .map_err(OpError::Secrets)?;
             fsx::sync_dir(&self.dir).map_err(|e| storage(&e))?;
-            return self.forget_radicle(ours);
+            return self.forget_radicle(Some(&old), ours);
         }
         match self
             .secrets
             .node_key(Node::Radicle, vault)
             .map_err(OpError::Secrets)?
         {
-            Some(ours) => self.forget_radicle(&ours),
+            Some(ours) => self.forget_radicle(Some(&old), &ours),
             None => Ok(()),
         }
     }

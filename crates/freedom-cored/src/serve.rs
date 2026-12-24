@@ -2809,6 +2809,13 @@ impl Core {
             let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
             return Flow::Exit(Exit::Protocol);
         }
+        // Nor the connections, which end with their wallet (design 0021,
+        // "`dapp`"): the next one would be shown to its sites.
+        if self.host == methods::Host::App && !grants.1.contains(&StoreKind::Dapp) {
+            let message = "an app's core.hello names dapp in grant_moved";
+            let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
+            return Flow::Exit(Exit::Protocol);
+        }
         let app = match app_hello(&params, self.host) {
             Ok(app) => app,
             Err(message) => {
