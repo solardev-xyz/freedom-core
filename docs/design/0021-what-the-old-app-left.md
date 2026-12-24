@@ -99,7 +99,7 @@ It answers `{ taken: n, left: [{ row, reason }] }`, with `row` the number in the
 
 ## The nodes until then
 
-- **Swarm** starts on its old `identity.json`, by [0020's table](0020-app-node-keys.md#whose-state-the-folder-holds).
+- **Swarm** starts with `Own` on its old `identity.json`, whosever key that is. If it is the wallet's, the import [removes it](0020-app-node-keys.md#the-identity-file-of-the-old-app), and the node runs on. Ant's folder stays where it is.
 - **Radicle's old key** is a Keychain item, service `freedom.radicle`, account `radicle.node-key`, on this device only. It was the wallet's. While there is no vault and `old-app.json` isn't `done`, `node_start` answers `Wallet` with it. Once the core keeps the wallet's own, it removes the item.
 
 ## In which order
@@ -108,13 +108,13 @@ It answers `{ taken: n, left: [{ row, reason }] }`, with `row` the number in the
 2. `vault.import` with `from_old`. iOS asks for Face ID, as it does for an unlock.
 3. `old_app.take` for each store, `accounts` first, for the rest go by them.
 4. `old_app.done`. It checks that each store is in `taken` or named in `skipped: […]`, so none is forgotten.
-5. The Swarm node is restarted once, for 0020.
-6. The app removes its old rows, and the `device` place of the old wallet.
+5. The app removes its old rows, and the `device` place of the old wallet.
 
 - **Without an old wallet** it goes straight to 3, and `accounts` is skipped.
 - **A wallet that can't be read** doesn't lock the user out. The app shows the reason, offers to look again, and to type the phrase in. With the same phrase nothing is lost but the accounts' names: their addresses come back by adding them. To go on without the wallet is the last choice, after a warning, and deletes nothing.
+- **The old app wiped Ant's folder** where the Keychain item of a password was missing that Bee once needed. That goes with the item: a phone set up from a backup has the folder and not the item.
 - **After `durable: false`** in any answer, the app removes nothing old until a `quick_unlock.unlock` after its next start has worked.
-- **Step 6 can be repeated.** It is done at each start after `done`, until nothing is left.
+- **Step 5 can be repeated.** It is done at each start after `done`, until nothing is left.
 
 ## Tests
 
