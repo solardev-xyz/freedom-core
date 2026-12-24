@@ -43,6 +43,9 @@ use histories::History;
 use sites::{Built, Dapp};
 
 const FILE_NAME: &str = "old-app.json";
+/// How many of a store's rows an answer names that weren't taken. Of more, the
+/// app only hears that there are some.
+const MAX_LEFT: usize = 4_096;
 /// What each store answered is in it.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const VERSION: u32 = 1;
@@ -304,10 +307,6 @@ impl Progress {
 
     fn write(&self, dir: &Path) -> Result<(), OpError> {
         let text = serde_json::to_string(self).map_err(|_| OpError::Internal)?;
-        // It couldn't be read again.
-        if text.len() > MAX_BYTES {
-            return Err(OpError::Invalid("Too many rows can't be taken"));
-        }
         write(&dir.join(FILE_NAME), &text, "old_app")
     }
 
@@ -552,6 +551,10 @@ pub fn take(
         .iter()
         .map(|left| serde_json::json!({ "row": left.row, "reason": left.reason }))
         .collect();
+    if left.len() > MAX_LEFT {
+        left.truncate(MAX_LEFT);
+        left.push(serde_json::json!({ "row": null, "reason": "more" }));
+    }
     if name == SWARM && claims_lost {
         left.push(without_claims());
     }

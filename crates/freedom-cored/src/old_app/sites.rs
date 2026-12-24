@@ -407,14 +407,16 @@ pub fn files() -> [&'static str; 5] {
 /// ([`crate::grants::Grants::configure`]). A copy that nobody can list may be
 /// there.
 pub(super) fn lost_claims(root: &Path) -> bool {
-    let aside = [
-        format!("{}.unreadable", SWARM.file_name()),
-        format!("{STORAGE_CLAIMS_FILE}.corrupt-"),
-    ];
     let is_aside = |entry: std::fs::DirEntry| {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        aside.iter().any(|aside| name.starts_with(aside.as_str()))
+        let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        let after = |file: &str, word: &str| {
+            let rest = name.strip_prefix(file)?.strip_prefix(word)?;
+            Some(rest.strip_prefix('-').map_or(rest.is_empty(), is_number))
+        };
+        after(SWARM.file_name(), ".unreadable") == Some(true)
+            || after(STORAGE_CLAIMS_FILE, ".corrupt") == Some(true)
     };
     match std::fs::read_dir(root) {
         Ok(mut entries) => entries.any(|entry| entry.map_or(true, is_aside)),

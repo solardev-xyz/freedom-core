@@ -83,7 +83,7 @@ An app's `core.hello` says in `old_app` whether there is anything of the old app
 
 With `last` the core writes the store whole, over whatever is there. It reads it back, compares, and adds its answer to `taken`. A crash before that means that it is asked for again from its first row, and comes to the same.
 
-It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, counted over all the requests. The core logs the counts and the reasons, and no row.
+It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, counted over all the requests. After 4,096 of a store's the last is `{ row: null, reason: "more" }`. The core logs the counts and the reasons, and no row.
 
 | Store | Rows | Written to |
 |---|---|---|
