@@ -238,7 +238,11 @@ impl Sends {
         let reply = response
             .as_ref()
             .and_then(|response| response.get("result"));
-        let mined = || receipt::mined(reply?.get("result")?);
+        let mined = |row: &Row| {
+            let receipt = reply?.get("result")?;
+            let is_its = receipt::is_of(receipt, &row.hash);
+            is_its.then(|| receipt::mined(receipt)).flatten()
+        };
         match whose {
             Reader::Request(_) => {}
             Reader::Label(Ask { id, read, .. }) => {
@@ -246,13 +250,14 @@ impl Sends {
                 hold.tracked(|tracker, records| tracker.answered(id, answer, now, records));
             }
             Reader::Watched(row) => {
-                let mined = mined();
+                let mined = mined(&row);
                 self.receipts.looked(&row, mined.is_some(), now.steady);
                 hold.mark(&row, mined);
             }
             Reader::Swept(row) => {
                 self.receipts.reading = false;
-                hold.mark(&row, mined());
+                let mined = mined(&row);
+                hold.mark(&row, mined);
             }
         }
         self.follow(&mut hold, &mut outs);

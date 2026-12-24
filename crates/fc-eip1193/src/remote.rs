@@ -34,6 +34,9 @@ const ASKED: [&str; 5] = [
     "eth_sendTransaction",
 ];
 
+/// `Number.MAX_SAFE_INTEGER`: a prompt has its network as a number.
+const MAX_CHAIN_ID: u64 = (1 << 53) - 1;
+
 const INVALID_PARAMS: i64 = -32602;
 const UNSUPPORTED: i64 = 4200;
 const BUSY: (i64, &str) = (-32002, "Another wallet request is already pending");
@@ -195,14 +198,16 @@ impl Session {
 }
 
 /// The network `typed` data names in its domain. A form this doesn't read is
-/// none, and the data's view then says that the two differ.
+/// none, nor is a number that a prompt can't show exactly, and the data's view
+/// then says that the two differ.
 fn named_chain(typed: &JsValue) -> Option<u64> {
     let parsed = match typed {
         JsValue::String(text) => v8json::parse(text).ok()?,
         typed => typed.clone(),
     };
     let chain = quantity_of(parsed.get("domain")?.get("chainId")?).ok()??;
-    chain.parse().ok()
+    let chain = chain.parse().ok()?;
+    (1..=MAX_CHAIN_ID).contains(&chain).then_some(chain)
 }
 
 fn wallet_at(world: &World, address: [u8; 20]) -> bool {

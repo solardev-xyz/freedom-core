@@ -94,14 +94,17 @@ impl Phone {
 
 /// `address` as a message's signer.
 fn signer(answer: &str) -> String {
+    signer_of(answer, &fc_evm::eip191_digest(b"hello"))
+}
+
+fn signer_of(answer: &str, digest: &[u8; 32]) -> String {
     let answer: Value = serde_json::from_str(answer).unwrap();
     let signature = answer["result"]
         .as_str()
         .unwrap_or_else(|| panic!("{answer}"));
     let signature = fc_evm::parse_bytes(signature, "signature").unwrap();
-    let digest = fc_evm::eip191_digest(b"hello");
     let signature: [u8; 65] = signature.try_into().unwrap();
-    fc_evm::checksum_address(&fc_evm::recover_address(&digest, &signature).unwrap())
+    fc_evm::checksum_address(&fc_evm::recover_address(digest, &signature).unwrap())
 }
 
 fn from(account: &str, value: u64) -> Value {
@@ -161,6 +164,27 @@ fn a_desktop_has_a_message_signed() {
     phone.web.ends();
 }
 
+/// What the user was shown is what the wallet it names signs.
+#[test]
+fn a_desktop_has_typed_data_signed() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut phone = Phone::new(root.path(), &json!({}));
+    for (account, chain) in [(SECOND, None), (FIRST, Some("1")), (SECOND, Some("8453"))] {
+        phone.opens();
+        let id = phone.asks("eth_signTypedData_v4", &json!([account, note(chain)]));
+        let prompt = phone.prompt("eth.sign");
+        let view = &prompt["params"]["view"];
+        assert_eq!(view["account"]["address"], account);
+        let shown = view["typedData"]["hash"].as_str().unwrap();
+        let shown = fc_evm::parse_bytes(shown, "hash").unwrap();
+        phone.web.yes(&prompt, &json!({}));
+        let signed = phone.web.hears(id);
+        assert_eq!(signer_of(&signed, &shown.try_into().unwrap()), account);
+    }
+    phone.web.ends();
+}
+
 /// A desktop names a network before a payment only. So typed data is shown
 /// under the network it names itself, unless the session has one.
 #[test]
@@ -181,11 +205,20 @@ fn typed_data_comes_with_its_network() {
         ])
     };
     let object: Value = serde_json::from_str(note(Some("1")).as_str().unwrap()).unwrap();
+    let differs = json!([100, "Gnosis", ["chain-mismatch"]]);
     for (typed, expected) in [
         (note(Some("1")), json!([1, "Ethereum", []])),
         (note(Some("\"0x1\"")), json!([1, "Ethereum", []])),
         (object, json!([1, "Ethereum", []])),
         (note(Some("8453")), json!([8453, null, []])),
+        (
+            note(Some("9007199254740991")),
+            json!([9_007_199_254_740_991_u64, null, []]),
+        ),
+        // A prompt can't show these exactly.
+        (note(Some("\"9007199254740993\"")), differs.clone()),
+        (note(Some("\"0x20000000000001\"")), differs.clone()),
+        (note(Some("0")), differs.clone()),
         (note(None), json!([100, "Gnosis", ["chain-absent"]])),
     ] {
         assert_eq!(shown(&mut phone, &typed), expected, "{typed}");
@@ -196,7 +229,6 @@ fn typed_data_comes_with_its_network() {
     );
     let switch = json!([{ "chainId": "0x64" }]);
     phone.hears("wallet_switchEthereumChain", &switch);
-    let differs = json!([100, "Gnosis", ["chain-mismatch"]]);
     assert_eq!(shown(&mut phone, &note(Some("1"))), differs);
     phone.web.ends();
 }

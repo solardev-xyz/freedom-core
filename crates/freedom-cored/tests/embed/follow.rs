@@ -46,7 +46,7 @@ fn begin(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir, Days
 
 fn tell(clocks: &[std::path::PathBuf; 2], at: u64) {
     for (clock, start) in clocks.iter().zip([SECOND, START]) {
-        std::fs::write(clock, (start + at).to_string()).unwrap();
+        set_clock(clock, start + at);
     }
 }
 
@@ -92,6 +92,10 @@ impl Days {
     fn wake(&mut self) {
         let status = self.payer.call("vault.status", json!({}));
         assert!(status["result"].is_object(), "{status}");
+        // Nothing to set: the thread that asks the nodes says so itself, once
+        // it has seen to all that came before.
+        let refused = self.payer.call("chain.availability", json!({}));
+        assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
     }
 
     /// Waits for `done`, with the node answering meanwhile.
@@ -193,6 +197,31 @@ fn intent_of(sent: &Value) -> Value {
 }
 
 const RECEIPT: &str = "eth_getTransactionReceipt";
+
+/// `count` other payments, each a second younger than the one before it, from
+/// `at` on.
+fn others(root: &Path, at: u64, count: u64) {
+    let history = rusqlite::Connection::open(root.join("userData/payment-history.sqlite")).unwrap();
+    history.execute_batch("BEGIN").unwrap();
+    for n in 0..count {
+        let sql = "INSERT INTO payments (kind, chain_id, tx_hash, amount, status, created_at, metadata) \
+                   VALUES ('wallet-send', 100, ?1, '1', 'confirmed', ?2, 'no JSON')";
+        let made = i64::try_from(START + at + 1 + n).unwrap();
+        history.execute(sql, (format!("0xb{n}"), made)).unwrap();
+    }
+    history.execute_batch("COMMIT").unwrap();
+}
+
+/// The rows of payments of `amount`: status, hash and metadata.
+fn rows_of(root: &Path, amount: &str) -> Vec<(String, String, Value)> {
+    let history = rusqlite::Connection::open(root.join("userData/payment-history.sqlite")).unwrap();
+    let sql = "SELECT status, tx_hash, metadata FROM payments WHERE amount = ?1";
+    let mut found = history.prepare(sql).unwrap();
+    let row = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, row.get::<_, String>(2)?));
+    let rows = found.query_map([amount], row).unwrap().map(Result::unwrap);
+    rows.map(|(status, hash, metadata)| (status, hash, serde_json::from_str(&metadata).unwrap()))
+        .collect()
+}
 
 /// The only row is as it was before its payment's end was written to it.
 fn forgets_the_end(root: &Path) {
@@ -899,8 +928,7 @@ fn a_cleared_history_gets_what_ends() {
 /// cleared comes back.
 #[test]
 fn a_held_payment_comes_back_into_the_history() {
-    let Some((_alone, _root, mut days)) = begin("a_held_payment_comes_back_into_the_history")
-    else {
+    let Some((_alone, root, mut days)) = begin("a_held_payment_comes_back_into_the_history") else {
         return;
     };
     days.chain(120, 100, json!([]));
@@ -918,9 +946,19 @@ fn a_held_payment_comes_back_into_the_history() {
     assert!(cleared["result"].is_object(), "{cleared}");
     // That it is mined is known without a row as well.
     assert_eq!(days.held()["mined"], true);
+    // A row that says something else in its metadata is in nobody's way.
+    let history = root.path().join("userData/payment-history.sqlite");
+    let history = rusqlite::Connection::open(history).unwrap();
+    let sql = "INSERT INTO payments (kind, chain_id, amount, status, created_at, metadata) \
+               VALUES ('wallet-send', 100, '1', 'confirmed', 1, 'no JSON')";
+    history.execute(sql, ()).unwrap();
+    drop(history);
     days.pass(10 * MINUTE);
     days.quiet();
-    let row = days.row();
+    let rows = days.payer.history();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    // The newest is the first.
+    let row = &rows[0];
     assert_eq!(
         json!([row["status"], row["txHash"], row["metadata"]["outcome"]]),
         json!(["confirmed", hash, "sent"])
@@ -1042,5 +1080,176 @@ fn colibri_is_asked_only_for_what_just_went_out() {
     days.quiet();
     assert_eq!(days.payer.history()[0]["status"], "confirmed");
     assert_eq!(days.payer.colibri, [RECEIPT]);
+    days.ends();
+}
+
+/// The node takes a minute over the bytes, and the payment is final by then.
+#[test]
+fn a_payment_that_ends_while_it_goes_out_has_one_row() {
+    let test = "a_payment_that_ends_while_it_goes_out_has_one_row";
+    let Some((_alone, root, mut days)) = begin(test) else {
+        return;
+    };
+    days.chain(120, 100, json!([]));
+    days.payer.holds("eth_sendRawTransaction");
+    let id = days.payer.starts(0, &coins(5));
+    days.payer.holding(1);
+    let hash = days.held()["hash"].clone();
+    days.chain(150, 130, json!([mined(&hash, 121)]));
+    days.pass(MINUTE);
+    days.until("the end", |payer| payer.held_payments().is_empty());
+    assert_eq!(days.status(), "confirmed");
+    let end = days.row()["metadata"]["finality"].clone();
+    days.payer.lets_go();
+    let answer = days.payer.answer(id);
+    assert_eq!(answer["result"]["hash"], hash, "{answer}");
+    assert_eq!(answer["result"]["payment_id"], days.row()["id"]);
+    days.pass(10 * MINUTE);
+    days.quiet();
+    let rows = rows_of(root.path(), "5");
+    let [(status, of, metadata)] = rows.as_slice() else {
+        panic!("{rows:?}");
+    };
+    assert_eq!((status.as_str(), json!(of)), ("confirmed", hash));
+    assert_eq!(metadata["finality"], end);
+    // Nor is it looked for any more.
+    assert_eq!(days.asked_in(10 * MINUTE), [""; 0]);
+    days.ends();
+}
+
+/// The first one is mined while its replacement goes out, and the user sees
+/// the hash of the one that paid.
+#[test]
+fn a_replacement_that_comes_too_late_leaves_the_row_alone() {
+    let test = "a_replacement_that_comes_too_late_leaves_the_row_alone";
+    let Some((_alone, _root, mut days)) = begin(test) else {
+        return;
+    };
+    for is_final in [false, true] {
+        let head = if is_final { 400 } else { 120 };
+        days.chain(head, head - 20, json!([]));
+        days.payer.broadcasts = VecDeque::from([refuses(-32603, "busy")]);
+        let sent = days.payer.sends(&coins(5));
+        let (intent, first) = (intent_of(&sent), sent["result"]["hash"].clone());
+        days.quiet();
+        let fees = json!({
+            "max_fee_per_gas": (78 * GWEI).to_string(),
+            "max_priority_fee_per_gas": (3 * GWEI).to_string(),
+        });
+        let token = days.payer.issues(json!({
+            "kind": "intent-replace", "fee_ack": true,
+            "payload": { "intent_id": intent, "fees": fees },
+        }));
+        let params = json!({ "intent_id": intent, "fees": fees, "token": token });
+        days.payer.holds("eth_sendRawTransaction");
+        let id = days.payer.shell.begin("shell", "send.replace", params);
+        days.payer.holding(1);
+        let nonce = days.held()["nonce"].clone();
+        let paid = json!([{ "hash": first, "nonce": nonce, "block": head + 1 }]);
+        let finalized = if is_final { head + 10 } else { head };
+        days.chain(head + 30, finalized, paid);
+        days.pass(MINUTE);
+        days.until("the first one's receipt", |payer| {
+            payer.history()[0]["status"] == "confirmed"
+        });
+        days.quiet();
+        days.payer.lets_go();
+        let answer = days.payer.answer(id);
+        assert_ne!(answer["result"]["hash"], first, "{answer}");
+        let row = days.payer.history().remove(0);
+        assert_eq!(
+            (&row["txHash"], &row["status"]),
+            (&first, &json!("confirmed"))
+        );
+        assert_eq!(row["metadata"]["finality"].is_object(), is_final, "{row}");
+        if !is_final {
+            days.chain(
+                head + 60,
+                head + 40,
+                json!([{ "hash": first, "nonce": nonce, "block": head + 1 }]),
+            );
+            days.pass(10 * MINUTE);
+            days.until("the end", |payer| payer.held_payments().is_empty());
+        }
+    }
+    days.ends();
+}
+
+/// However many came after it.
+#[test]
+fn an_old_payment_keeps_its_one_row() {
+    let Some((_alone, root, mut days)) = begin("an_old_payment_keeps_its_one_row") else {
+        return;
+    };
+    days.chain(120, 100, json!([]));
+    days.payer.broadcasts = VecDeque::from([refuses(-32603, "busy")]);
+    let sent = days.payer.sends(&coins(5));
+    days.quiet();
+    others(root.path(), days.at, 501);
+    for _ in 0..3 {
+        days.pass(10 * MINUTE);
+        days.quiet();
+        assert_eq!(rows_of(root.path(), "5").len(), 1);
+    }
+    let again = json!({ "intent_id": intent_of(&sent) });
+    let again = days.payer.call("send.again", again);
+    let hash = again["result"]["hash"].clone();
+    assert_eq!(hash, sent["result"]["hash"], "{again}");
+    assert_eq!(rows_of(root.path(), "5").len(), 1);
+    // Its receipt counts, and its end is written to it.
+    days.chain(150, 100, json!([mined(&hash, 121)]));
+    days.pass(MINUTE);
+    days.until("its receipt", |payer| {
+        payer.held_payments()[0]["mined"] == true
+    });
+    days.quiet();
+    days.chain(150, 130, json!([mined(&hash, 121)]));
+    days.pass(10 * MINUTE);
+    days.until("the end", |payer| payer.held_payments().is_empty());
+    let rows = rows_of(root.path(), "5");
+    let [(status, _, metadata)] = rows.as_slice() else {
+        panic!("{rows:?}");
+    };
+    assert_eq!(status, "confirmed");
+    assert_eq!(metadata["finality"]["label"], "paid");
+    days.ends();
+}
+
+/// One node can mix up its answers, or answer for a transaction that is in no
+/// block. Whoever reads "failed" pays again.
+#[test]
+fn only_its_own_receipt_says_what_became_of_it() {
+    let test = "only_its_own_receipt_says_what_became_of_it";
+    let Some((_alone, _root, mut days)) = begin(test) else {
+        return;
+    };
+    // Read from single nodes.
+    let set = days.payer.call("chain.configure", super::sends::chains());
+    assert!(set["result"].is_object(), "{set}");
+    days.chain(120, 100, json!([]));
+    days.payer.holds(RECEIPT);
+    let sent = days.payer.sends(&coins(5));
+    let hash = &sent["result"]["hash"];
+    let receipt = |of: &Value, block: Value| {
+        json!({
+            "status": "0x0", "blockNumber": block, "blockHash": null,
+            "transactionHash": of, "gasUsed": "0x5208",
+        })
+    };
+    let other = json!(word("dd", 1));
+    for (receipt, status) in [
+        (receipt(&other, json!("0x79")), "pending"),
+        (receipt(&json!(null), json!("0x79")), "pending"),
+        (receipt(hash, json!(null)), "pending"),
+        (receipt(hash, json!("0x79")), "failed"),
+    ] {
+        days.payer.holding(1);
+        let request = days.payer.held.remove(0);
+        days.payer.node(&request, &json!({ "result": receipt }));
+        days.quiet();
+        assert_eq!(days.status(), status, "{receipt}");
+        assert_eq!(days.held()["mined"], status == "failed", "{receipt}");
+        days.pass(2 * SECOND);
+    }
     days.ends();
 }

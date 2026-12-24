@@ -153,6 +153,20 @@ pub const PENDING_SQL: &str = "
       SELECT * FROM payments WHERE status = 'pending' ORDER BY created_at ASC
     ";
 pub const CLEAR_SQL: &str = "DELETE FROM payments";
+// A row's metadata may be no JSON, and `AND` may read its right side first.
+const OF_INTENT_SQL: &str = "
+      SELECT * FROM payments
+      WHERE CASE WHEN json_valid(metadata)
+        THEN json_extract(metadata, '$.intentId') = ? END
+      ORDER BY created_at DESC, id DESC
+    ";
+const UNENDED_SQL: &str = "
+      SELECT * FROM payments
+      WHERE CASE WHEN json_valid(metadata)
+        THEN json_type(metadata, '$.intentId') = 'text'
+          AND json_extract(metadata, '$.finality') IS NULL END
+      ORDER BY created_at DESC, id DESC
+    ";
 const LEGACY_ROWS_SQL: &str =
     "SELECT * FROM payments WHERE kind = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
 
@@ -735,6 +749,23 @@ pub fn pending() -> Statement {
     Statement {
         sql: PENDING_SQL.to_owned(),
         params: Vec::new(),
+    }
+}
+
+/// The rows that name the payment `intent`, or without one those that name any
+/// and don't say how it ended. The reference looks among the 500 newest rows
+/// (deviation `row-lookback`, design 0022): a payment that is older than those
+/// would seem to have none, and get another one with each look.
+pub fn of_intents(intent: Option<&str>) -> Statement {
+    match intent {
+        Some(intent) => Statement {
+            sql: OF_INTENT_SQL.to_owned(),
+            params: vec![Bind::Text(intent.to_owned())],
+        },
+        None => Statement {
+            sql: UNENDED_SQL.to_owned(),
+            params: Vec::new(),
+        },
     }
 }
 
