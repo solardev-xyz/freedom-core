@@ -57,9 +57,10 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use fc_approval::stores::StoreKind;
+use fc_eip1193::remote;
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::frame::{Frame, KIND_JSON};
-use fc_protocol::message::{self, CallerKind, Context, Message, MessageError};
+use fc_protocol::message::{self, CallerKind, Context, Message, MessageError, PageContext};
 use fc_protocol::methods::{self, Admission};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
@@ -447,6 +448,10 @@ const CAPABILITIES: &[&str] = &[
     "intents.hashes",
     // Design 0012: a page's EIP-1193 request, run by the core (APR-5).
     "eip1193.request",
+    // Design 0023: a paired desktop's requests of this phone.
+    "remote.open",
+    "remote.request",
+    "remote.close",
     "dweb.open",
     // Design 0009: verified fetches, whose bodies stream.
     "dweb.verify",
@@ -2306,6 +2311,7 @@ impl Core {
                 }
             }
             "eip1193.request" => self.eip1193(id, params, context),
+            "remote.open" | "remote.close" | "remote.request" => self.remote(id, method, params),
             method if ledger::handles(method) => self.ledger_request(id, method, params),
             method if Vault::handles(method) => {
                 let outs = self.vault.request(id, method, params, context);
@@ -2503,6 +2509,10 @@ impl Core {
         let Some(page) = context.page.as_ref() else {
             return self.error(id, invalid());
         };
+        // A desktop's document is the core's own to make (design 0023).
+        if page.origin == remote::KEY {
+            return self.error(id, invalid());
+        }
         let Ok(mut request) = fc_eip1193::Request::parse(params.unwrap_or("{}")) else {
             return self.error(id, invalid());
         };
@@ -2540,7 +2550,20 @@ impl Core {
             crate::eip1193::own_wallets(&mut request.world, &self.vault);
         }
         let vault = &self.vault;
-        match fc_eip1193::start(&request, key, |key| vault.dapp_entry(key)) {
+        let step = fc_eip1193::start(&request, key, |key| vault.dapp_entry(key));
+        self.eip1193_step(id, &request.method, step, page, received)
+    }
+
+    /// What a document's request does next, from fc-eip1193's start.
+    fn eip1193_step(
+        &mut self,
+        id: u64,
+        method: &str,
+        step: fc_eip1193::Step,
+        page: &PageContext,
+        received: Instant,
+    ) -> Flow {
+        match step {
             fc_eip1193::Step::Answer(answer) => match RawValue::from_string(answer.into_string()) {
                 Ok(answer) => self.result(id, &answer),
                 Err(_) => Flow::Exit(Exit::Internal),
@@ -2578,10 +2601,9 @@ impl Core {
                         Err(_) => Flow::Exit(Exit::Internal),
                     };
                 }
-                let page = page.clone();
                 let outs = self
                     .connects
-                    .send(id, send, &page, received, &mut self.vault);
+                    .send(id, send, page, received, &mut self.vault);
                 self.dispatch(outs)
             }
             // A connect, a chain switch or a signature for a document with
@@ -2590,13 +2612,80 @@ impl Core {
             // main's recheck, its prompt, or the signature's grant, account,
             // view and rule, up to its prompt or its rule.
             step => {
-                let page = page.clone();
-                let outs =
-                    self.connects
-                        .run(id, &request.method, step, &page, received, &mut self.vault);
+                let outs = self
+                    .connects
+                    .run(id, method, step, page, received, &mut self.vault);
                 self.dispatch(outs)
             }
         }
+    }
+
+    /// `remote.*` (design 0023): a session with a paired desktop, and its
+    /// requests, each run as a page's under the document made here.
+    fn remote(&mut self, id: u64, method: &str, params: Option<&str>) -> Flow {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Opens {}
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Closes {
+            session: u64,
+        }
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Asks<'a> {
+            session: u64,
+            #[serde(borrow)]
+            request: &'a RawValue,
+        }
+        let received = Instant::now();
+        let params = params.unwrap_or("{}");
+        let invalid = || ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters");
+        let (ended, answer) = match method {
+            "remote.open" => match serde_json::from_str(params) {
+                Ok(Opens {}) => {
+                    let (session, ended) = self.vault.remote().open();
+                    (ended, serde_json::json!({ "session": session }))
+                }
+                Err(_) => return self.error(id, invalid()),
+            },
+            "remote.close" => match serde_json::from_str(params) {
+                Ok(Closes { session }) => {
+                    let ended = self.vault.remote().close(session);
+                    (ended, serde_json::json!({}))
+                }
+                Err(_) => return self.error(id, invalid()),
+            },
+            _ => {
+                let Ok(Asks { session, request }) = serde_json::from_str(params) else {
+                    return self.error(id, invalid());
+                };
+                let Ok(mut request) = fc_eip1193::Request::parse(request.get()) else {
+                    return self.error(id, invalid());
+                };
+                self.changes.ask(id, method, Some(params));
+                crate::eip1193::own_wallets(&mut request.world, &self.vault);
+                let (connects, sends) = (&self.connects, &self.sends);
+                let open = |id| connects.has(id) || sends.has(id);
+                let step = self.vault.remote().request(session, id, &mut request, open);
+                let page = PageContext {
+                    origin: remote::KEY.to_owned(),
+                    top_origin: remote::KEY.to_owned(),
+                    frame: 0,
+                    navigation: session,
+                    agent: None,
+                    transport_key: None,
+                };
+                return self.eip1193_step(id, &request.method, step, &page, received);
+            }
+        };
+        if let Some(ended) = ended {
+            let outs = self.connects.cancel(ended);
+            if let Flow::Exit(exit) = self.dispatch(outs) {
+                return Flow::Exit(exit);
+            }
+        }
+        self.result(id, &answer)
     }
 
     /// `ledger.accounts` or `ledger.add` (design 0016, "Accounts"): its
@@ -3514,7 +3603,10 @@ mod tests {
                     || dweb::handles(name)
                     || swarm::handles(name)
                     || ledger::handles(name)
-                    || name == "eip1193.request",
+                    || matches!(
+                        name,
+                        "eip1193.request" | "remote.open" | "remote.request" | "remote.close"
+                    ),
                 "{name}"
             );
             assert_eq!(loggable(name), name);
