@@ -1741,6 +1741,14 @@ impl Vault {
         parted
     }
 
+    /// Where a vault is gone, takes off what is left of its Swarm node.
+    fn part_from_node(&self) -> Result<(), ErrorBody> {
+        match (&self.app_nodes, &self.file) {
+            (Some(nodes), Ok(None)) => nodes.settle().map_err(|error| error.body(false)),
+            _ => Ok(()),
+        }
+    }
+
     /// The hello's `store_moved` named `rpc_api_keys`: the core serves the
     /// RPC-key methods, with `rpc-api-keys.json` under `root` (design 0013,
     /// "RPC API keys"). Whether it took the store.
@@ -3883,9 +3891,13 @@ impl Vault {
                 self.reply_error(out, pending.id, error);
                 continue;
             }
-            // No wallet is made beside the connections of the one before.
+            // No wallet is made beside the connections of the one before, or
+            // the identity of its node.
             if matches!(pending.kind, Kind::Make { .. })
-                && let Err(error) = self.vault_exists().and_then(|_| self.part_from_sites(out))
+                && let Err(error) = self
+                    .vault_exists()
+                    .and_then(|_| self.part_from_sites(out))
+                    .and_then(|()| self.part_from_node())
             {
                 self.reply_error(out, pending.id, error);
                 continue;
@@ -6091,12 +6103,14 @@ fn job_discard(
         };
         nodes.leaves_radicle(asked, None)?;
         match (node, nodes.old_identity()?, said) {
+            // The user's word stands, also where something says by now that it
+            // was this wallet's.
+            (_, Some(there), Some((named, false))) if named == there => Ok(()),
             (Some(node), ..) => nodes.leaves(asked, &node),
             (None, None, _) => Ok(()),
             (None, Some(there), Some((named, true))) if named == there => {
                 nodes.leaves(asked, &there)
             }
-            (None, Some(there), Some((named, false))) if named == there => Ok(()),
             (None, Some(there), _) => Err(OpError::WhoseIdentity(there)),
         }
     })
@@ -6162,6 +6176,8 @@ fn remove_named(
         let secrets = secrets.ok_or(OpError::Internal)?;
         let contents = named(dir, asked)?;
         old_app::vault_may_go(dir)?;
+        // What a deletion before this one has left.
+        nodes.map_or(Ok(()), AppNodes::settle)?;
         may(secrets, &contents)?;
         let gate = VaultClaim::deleting_named(dir, asked, control);
         let commit = remove_vault(dir, asked, Some(secrets), &gate);
