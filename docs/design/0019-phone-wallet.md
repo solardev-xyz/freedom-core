@@ -288,7 +288,7 @@ New ones: `vault_changed`, `key_present`, `other_wallet`, `no_record`, `copy_fai
 - **The two hosts:** each refuses the other's methods and members.
 - **Vectors** for the copy's text (`vectors/wallet-copy.json`), by a generator of their own, since desktop has no such thing: a passphrase, an address and an id that don't match, an unknown version, a text at the bound and past it.
 - **The answers and the log hold no word** of the phrase, but for `quick_unlock.export_mnemonic`.
-- **The Keychain backend in an app on a simulator.** A test program without an app has no Keychain there (`errSecMissingEntitlement`).
+- **The Keychain backend in an app on a simulator.** A test program without an app has no Keychain there (`errSecMissingEntitlement`). A simulator gives a `user_presence` key out without asking anyone, so there only the item's protection can be checked, not the question.
 
 ### To check on a device
 
