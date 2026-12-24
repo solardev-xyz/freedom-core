@@ -43,6 +43,9 @@ pub enum ErrorCode {
     /// `core.hello`'s `grant_moved` (design 0012, "The files"): nothing
     /// changed, and `data.store` names the store.
     NotMoved,
+    /// In an app: what the one before it kept isn't all taken over (design
+    /// 0021), and this method needs it.
+    OldAppPending,
     /// The account the core would sign or pay as isn't the one the caller
     /// expected (`expect: { address, kind }`, or the address a token the
     /// core minted binds), or its index names no one account the core

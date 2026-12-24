@@ -672,6 +672,48 @@ fn read_operation(op: &JsValue) -> Option<Operation> {
     })
 }
 
+/// A site's record from the app before this core on a phone, as the core
+/// keeps one (design 0021, "`manifests`"). No rule comes over, so none is a
+/// manifest's either; and that app kept a capability's reason as it is, not
+/// in a `why`. `None` for one the core couldn't read.
+pub fn from_old_app(mut record: JsValue) -> Option<JsValue> {
+    if !readable_record(&record) {
+        return None;
+    }
+    if let Some(managed) = record.get_mut("managed") {
+        for capability in Capability::ALL {
+            let rule = Projection::AutoApprove(capability);
+            remove(managed, &JsString::from(rule.key()));
+        }
+    }
+    let reasons = record
+        .get_mut("observed")
+        .and_then(|observed| observed.get_mut("capabilities"));
+    if let Some(JsValue::Object(reasons)) = reasons {
+        for (_, reason) in reasons {
+            if matches!(reason, JsValue::String(_)) {
+                let mut row = object();
+                row.set("why", std::mem::replace(reason, JsValue::Null));
+                *reason = row;
+            }
+        }
+    }
+    Some(record)
+}
+
+/// The file with these `records`, or `None` if it would pass its bound.
+pub fn file_of(records: Vec<(JsString, JsValue)>) -> Option<String> {
+    let mut doc = empty_doc();
+    doc.set("records", JsValue::Object(records));
+    let text = doc.stringify_pretty();
+    read_doc(text.as_bytes()).map(|_| text)
+}
+
+/// Whether [`ManifestStore::load`] reads the file, without its backup.
+pub fn reads(bytes: &[u8]) -> bool {
+    read_doc(bytes).is_some()
+}
+
 /// `record.revision || 0`, a number (the shape holds it to one).
 fn revision_of(record: Option<&JsValue>) -> f64 {
     match record.and_then(|r| r.get("revision")) {
@@ -2050,6 +2092,43 @@ mod tests {
         assert_eq!(new.fingerprint, before);
         assert_eq!(old.fingerprint, before);
         assert_ne!(new.raw_hash, old.raw_hash, "the bytes' hash is each file's");
+    }
+
+    /// What the old app of a phone wrote: a rule its manifest had turned on
+    /// isn't the manifest's any more, the rest is, and reads as the core's.
+    #[test]
+    fn a_record_of_the_old_app_comes_over_without_its_rules() {
+        let old = r#"{"acknowledged":{"publish":{"decidedAt":1767225600123.456,"decision":"managed","source":"sheet","whyShown":"Posts"}},"app":{"description":"","name":"App"},"detached":{"autoApprove.feeds":true},"managed":{"autoApprove.publish":["publish"],"connection":["publish"],"messagingGrant":["messaging"]},"observed":{"capabilities":{"publish":"Posts"},"checkedAt":1767225600123.456,"fingerprint":"ab","rawHash":"cd"},"receipts":[],"revision":2}"#;
+        let record = from_old_app(fc_json::parse(old).unwrap()).unwrap();
+        let expected = old
+            .replace(r#""autoApprove.publish":["publish"],"#, "")
+            .replace(r#"{"publish":"Posts"}"#, r#"{"publish":{"why":"Posts"}}"#);
+        assert_eq!(record.stringify(), expected);
+        // Once more changes nothing.
+        assert_eq!(from_old_app(record.clone()), Some(record.clone()));
+        let text = file_of(vec![(SITE.into(), record.clone())]).unwrap();
+        assert!(reads(text.as_bytes()));
+        let mut store = ManifestStore::new();
+        store.load(Some(text.as_bytes()), || None).unwrap();
+        assert_eq!(store.record::<()>(&SITE.into()).unwrap(), Some(&record));
+
+        for wrong in [
+            "1",
+            "{}",
+            r#"{"acknowledged":{"other":{}}}"#,
+            r#"{"acknowledged":{},"managed":{"other":[]}}"#,
+            r#"{"acknowledged":{},"revision":"1"}"#,
+        ] {
+            assert_eq!(
+                from_old_app(fc_json::parse(wrong).unwrap()),
+                None,
+                "{wrong}"
+            );
+        }
+        let large = JsValue::string("a".repeat(MAX_FILE_BYTES));
+        let mut record = new_record();
+        record.set("app", large);
+        assert_eq!(file_of(vec![(SITE.into(), record)]), None);
     }
 
     #[test]

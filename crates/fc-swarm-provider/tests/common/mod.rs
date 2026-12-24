@@ -389,6 +389,8 @@ pub struct TestWorld {
     /// the grants' entries in the file's order (`storage?.batches ||
     /// batches`), then the parked claims (the case's `parked`).
     pub claimants: Vec<(JsString, BTreeSet<String>)>,
+    /// There may be others, which nobody knows of (design 0021).
+    pub claims_lost: bool,
 }
 
 impl TestWorld {
@@ -412,6 +414,7 @@ impl TestWorld {
             claims: BTreeMap::new(),
             bee_wallet: None,
             claimants: Vec::new(),
+            claims_lost: false,
         }
     }
 
@@ -592,6 +595,9 @@ impl World for TestWorld {
             .iter()
             .find(|(_, batches)| batches.contains(batch_id))
             .map(|(key, _)| key.clone())
+    }
+    fn may_be_claimed(&self, batch_id: &str) -> bool {
+        self.claims_lost && self.storage_batch_origin(batch_id).is_none()
     }
 }
 

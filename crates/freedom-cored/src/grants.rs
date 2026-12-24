@@ -362,6 +362,11 @@ impl Grants {
         Arc::clone(&self.swarm)
     }
 
+    /// Claims of a phone's old app are lost ([`SwarmStore::lose_claims`]).
+    pub fn lose_swarm_claims(&mut self) {
+        self.swarm().lose_claims();
+    }
+
     /// `swarm-permissions.json` once the core writes it (`swarm` in
     /// `grant_moved`), for the swarm thread's writes ([`write_swarm`]).
     pub fn swarm_file(&self) -> Option<SwarmFile> {

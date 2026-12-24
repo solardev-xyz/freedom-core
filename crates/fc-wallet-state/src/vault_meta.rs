@@ -8,7 +8,8 @@
 //! index's (#1095, its `type` then `mnemonic`), or with `type` `ledger` (`path`, `addressCheck`),
 //! `remote` (`addressCheck`) or `safe` (`owners`, `threshold`, `saltNonce`,
 //! `deployed`). Hardware records, and a mnemonic one with a `path`, take
-//! indices from [`HARDWARE_INDEX_BASE`] up, never given twice.
+//! indices from [`HARDWARE_INDEX_BASE`] up, never given twice. On a phone a
+//! record can be `hidden` (design 0021), which desktop has no word for.
 //!
 //! The core keeps the file's object as JS left it (every field, the ones it
 //! doesn't know included, in JS's property order) and changes it as the
@@ -88,6 +89,7 @@ pub(crate) const MNEMONIC: &str = "mnemonic";
 pub(crate) const LEDGER: &str = "ledger";
 pub(crate) const REMOTE: &str = "remote";
 pub(crate) const SAFE: &str = "safe";
+const HIDDEN: &str = "hidden";
 const MATCHED: &str = "matched";
 const MISMATCHED: &str = "mismatched";
 const UNCHECKED: &str = "unchecked";
@@ -252,6 +254,17 @@ pub struct SafeParams<'a> {
     pub salt_nonce: &'a JsValue,
 }
 
+/// An account of the app before the core on a phone, as its list has it, and
+/// the address the vault gives at its index (design 0021, "Accounts").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OldAccount {
+    pub index: u32,
+    pub name: String,
+    pub hidden: bool,
+    pub active: bool,
+    pub address: String,
+}
+
 /// What a removal takes away: the record's index, and whether it was a
 /// Safe, whose approvals, pending entry and message session the daemon
 /// ends before writing (the reference's order: "cleanup precedes the meta
@@ -347,6 +360,20 @@ impl MnemonicAccount {
     }
 }
 
+/// Whether a record, stored or normalized, is of an account the user has
+/// hidden.
+pub fn is_hidden(record: &JsValue) -> bool {
+    matches!(record.get(HIDDEN), Some(JsValue::Bool(true)))
+}
+
+/// Whether `indices` has each account once, the main one first.
+fn is_an_order(indices: &[f64]) -> bool {
+    let mut sorted = indices.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted.dedup();
+    sorted.len() == indices.len() && indices.first() == Some(&0.0)
+}
+
 /// The last of the `listed` accounts ([`VaultMeta::listed`]) with
 /// `address`, in any case.
 pub fn listed_at<'a>(listed: &'a [JsValue], address: &str) -> Option<&'a JsValue> {
@@ -395,8 +422,11 @@ fn verified_deployments(stored: Option<&JsValue>) -> JsValue {
     deployed
 }
 
-/// `extraRecordFields`, onto `out`.
+/// `extraRecordFields`, onto `out`, and whether it is hidden.
 fn extra_record_fields(record: &JsValue, out: &mut JsValue) {
+    if is_hidden(record) {
+        out.set(HIDDEN, JsValue::Bool(true));
+    }
     if truthy(record.get("path")) {
         out.set(
             "path",
@@ -1073,14 +1103,16 @@ impl VaultMeta {
         })
     }
 
-    /// `setActiveWalletIndex(index)`.
+    /// `setActiveWalletIndex(index)`. A hidden one has to be shown first.
     pub fn set_active(&mut self, index: f64) -> Result<Changed<()>, Refusal> {
         let meta = self.meta.as_ref().ok_or_else(|| Refusal::new(NO_VAULT))?;
-        if !wallet_list(meta)
+        let wallets = wallet_list(meta);
+        let wallet = wallets
             .iter()
-            .any(|wallet| js::equals_number(wallet.get("index"), index))
-        {
-            return Err(missing(index));
+            .find(|wallet| js::equals_number(wallet.get("index"), index))
+            .ok_or_else(|| missing(index))?;
+        if is_hidden(wallet) {
+            return Err(Refusal::new("This account is hidden"));
         }
         let mut next = meta.clone();
         next.set("activeWalletIndex", JsValue::Number(index));
@@ -1108,6 +1140,118 @@ impl VaultMeta {
             value: (),
             wrote: true,
         })
+    }
+
+    /// `accounts.set_hidden` (design 0021): neither the main account nor the
+    /// active one can be hidden. The record stays, so its index is never
+    /// another account's.
+    pub fn set_hidden(&mut self, index: f64, hidden: bool) -> Result<Changed<()>, Refusal> {
+        let meta = self.meta.as_ref().ok_or_else(|| Refusal::new(NO_VAULT))?;
+        let mut wallets = wallet_list(meta);
+        let mut at = wallets
+            .iter_mut()
+            .filter(|wallet| js::equals_number(wallet.get("index"), index));
+        let (record, others) = (at.next().ok_or_else(|| missing(index))?, at.count());
+        if hidden && index == 0.0 {
+            return Err(Refusal::new("Cannot hide the main wallet (index 0)"));
+        }
+        if hidden && self.active_index() == index {
+            return Err(Refusal::new("Cannot hide the active wallet"));
+        }
+        if others > 0 {
+            return Err(Refusal::coded(
+                format!("More than one account has index {}", js::number(index)),
+                codes::ACCOUNT_INDEX_SHARED,
+            ));
+        }
+        if is_hidden(record) == hidden {
+            return Ok(Changed {
+                value: (),
+                wrote: false,
+            });
+        }
+        if hidden {
+            record.set(HIDDEN, JsValue::Bool(true));
+        } else if let JsValue::Object(members) = record {
+            members.retain(|(name, _)| name != HIDDEN);
+        }
+        let mut next = meta.clone();
+        next.set("derivedWallets", JsValue::Array(wallets));
+        self.save(next);
+        Ok(Changed {
+            value: (),
+            wrote: true,
+        })
+    }
+
+    /// `accounts.reorder` (design 0021): the list in the order of `indices`,
+    /// which has each account of it once, the hidden ones too, and the main
+    /// one first.
+    pub fn reorder(&mut self, indices: &[f64]) -> Result<Changed<()>, Refusal> {
+        let meta = self.meta.as_ref().ok_or_else(|| Refusal::new(NO_VAULT))?;
+        let wallets = wallet_list(meta);
+        let ordered: Vec<JsValue> = indices
+            .iter()
+            .filter_map(|index| {
+                let mut there = wallets.iter();
+                there.find(|wallet| js::equals_number(wallet.get("index"), *index))
+            })
+            .cloned()
+            .collect();
+        if !is_an_order(indices) || ordered.len() != indices.len() || ordered.len() != wallets.len()
+        {
+            return Err(Refusal::new(
+                "An order has each account once, the main one first",
+            ));
+        }
+        let wrote = ordered != wallets;
+        if wrote {
+            let mut next = meta.clone();
+            next.set("derivedWallets", JsValue::Array(ordered));
+            self.save(next);
+        }
+        Ok(Changed { value: (), wrote })
+    }
+
+    /// The accounts of the app before the core, in the user's order, in place
+    /// of the list that is there (design 0021, "Accounts"). None may be left
+    /// out: a new account would get its address. So one that can't be is a
+    /// refusal of them all.
+    pub fn take_old(&mut self, accounts: &[OldAccount]) -> Result<(), Refusal> {
+        let meta = self.meta.as_ref().ok_or_else(|| Refusal::new(NO_VAULT))?;
+        let indices: Vec<f64> = accounts.iter().map(|a| f64::from(a.index)).collect();
+        let mut active = accounts.iter().filter(|account| account.active);
+        let is_a_list = is_an_order(&indices)
+            && indices.iter().all(|index| *index < HARDWARE_INDEX_BASE)
+            && accounts
+                .iter()
+                .all(|a| !a.hidden || (a.index != 0 && !a.active));
+        let (Some(active), None, true) = (active.next(), active.next(), is_a_list) else {
+            return Err(Refusal::new(
+                "Not a list of accounts: each once, the main one first, one of them active, and neither of the two hidden",
+            ));
+        };
+        let records = accounts.iter().map(|account| {
+            let mut record = object();
+            let index = f64::from(account.index);
+            let name = crate::account_list::name(Some(&string(&account.name)));
+            let name = name.unwrap_or_else(|| match account.index {
+                0 => "Main Wallet".into(),
+                _ => format!("Wallet {}", js::number(index + 1.0)).into(),
+            });
+            record.set("index", JsValue::Number(index));
+            record.set("name", JsValue::String(name));
+            record.set("address", string(&account.address));
+            if account.hidden {
+                record.set(HIDDEN, JsValue::Bool(true));
+            }
+            record
+        });
+        let mut next = meta.clone();
+        next.set("derivedWallets", JsValue::Array(records.collect()));
+        next.set("activeWalletIndex", JsValue::Number(active.index.into()));
+        self.save(next);
+        Ok(())
     }
 
     /// `deleteDerivedWallet(index)`'s refusals: the main wallet, no file, no
