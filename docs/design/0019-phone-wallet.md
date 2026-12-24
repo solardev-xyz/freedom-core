@@ -101,7 +101,7 @@ In an app the vault has these methods. A method that isn't here is unknown there
 | `quick_unlock.delete { fingerprint }` **new** | removes a wallet that opens |
 | `wallet_copy.list`, `wallet_copy.make`, `wallet_copy.delete` **new** | [the copies](#the-backup-copy) |
 
-- **Callers:** `chrome` and `shell`. No page, node or agent.
+- **Callers:** `chrome`, the app's own interface, and for `vault.*` and `wallet_copy.*` also `shell`, as on desktop. No page, node or agent.
 - **Not there:** `vault.unlock`, `vault.verify_password`, `vault.change_password`, `vault.delete`, `vault.export_mnemonic`, `vault.export_private_key`, `vault.reconcile`, `quick_unlock.enroll`, `quick_unlock.disable`. Each takes a password nobody has, or would leave the vault without the only thing that opens it.
 - **No overwrite.** `vault.create` and `vault.import` answer `vault_exists` where there is one. A user who wants another wallet deletes the first, and is asked about it there.
 - **`fingerprint`** is `vault.status`'s, of the vault the user was asked about. If it is another by then, the answer is `vault_changed` and nothing happens. So a request that waited, or came twice, never removes a newer wallet.
@@ -130,7 +130,7 @@ For `vault.create` and `vault.import`:
 
 `vault.status` can't say what became of a request whose answer was lost, for instance because the app was ended. It answers from what the engine read at its start, and that may have been in the middle of a write that couldn't be finished yet: then it says `storage`, also after the disk works again.
 
-**`vault.refresh {}`** is a job of the vault, so it comes after whatever still runs. It finishes or sets aside a journal, as every vault job does, flushes the directory, reads the vault's file again, and answers what `vault.status` says from then on. While a journal can't be finished, or the directory not flushed, it is `storage`, and nothing is known. The flush is for a removal without a journal, of which nothing else would be left to try again.
+**`vault.refresh {}`** is a job of the vault, so it comes after whatever still runs. It finishes or sets aside a journal, as every vault job does, flushes the directory, reads the vault's file again, and answers what `vault.status` says from then on. While a journal can't be finished, or the directory not flushed, it is `storage`, and nothing is known. The flush is for a removal without a journal, of which nothing else would be left to try again. Where there is no vault, the engine is locked: a create or an import unlocks what it made, also where that couldn't be finished and is set aside later.
 
 - **No vault:** after a create or an import, none was made. The app reads the list of copies, for one may have been left, and the user begins again. After a delete or a discard, it is done, and only then does the app say so and ask about the copy.
 - **A vault with the fingerprint that was there before:** it wasn't replaced or removed. A recovery may still have taken its old entry off and left a copy, so the app reads the list of copies here too, and can ask for the recovery again: it doesn't need that entry.

@@ -53,6 +53,7 @@ use fc_keys::freedom::{self, FreedomKeys};
 use fc_keys::{Mnemonic, Secp256k1Key, WalletPath, WordCount, multiformats};
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::{self, Context};
+use fc_protocol::methods::Host;
 use fc_protocol::secret::{SecretBytes, SecretResponse};
 use fc_store::fsx::{self, Done};
 use fc_vault::format::{self, SealParams};
@@ -79,8 +80,6 @@ pub(crate) const MAX_VAULT_BYTES: u64 = 1 << 20;
 /// this one keeps the vault within [`MAX_VAULT_BYTES`] however its JSON
 /// escapes it, so a vault written is a vault that opens.
 const MAX_PASSPHRASE_BYTES: usize = 64 << 10;
-/// Total budget for a KDF method, from admission (design 0001).
-const KDF_DEADLINE: Duration = Duration::from_secs(30);
 /// Queued KDF requests before `busy`.
 const MAX_QUEUED: usize = 32;
 /// Most indices per `keys.addresses` request.
@@ -360,6 +359,8 @@ pub enum JobOutput {
     /// A password check the throttle refused: what the file says, before
     /// `throttled` (#82).
     Prechecked(Result<(), OpError>),
+    /// `vault.refresh`: the vault file as it is now, once no journal stands.
+    Refreshed(FileSnapshot),
     /// An RPC-key method's answer (design 0013, "RPC API keys").
     RpcKeys(Result<RpcAnswer, ErrorBody>),
 }
@@ -388,12 +389,14 @@ enum ReconcileOp {
 }
 
 impl JobOutput {
-    /// The vault file after a committed change, if this job made one.
-    fn committed_file(&self) -> Option<Option<String>> {
+    /// The vault file after a committed change, if this job made one, or as
+    /// `vault.refresh` found it.
+    fn file(&self) -> Option<FileSnapshot> {
         match self {
             JobOutput::Checked { commit, .. }
             | JobOutput::Written { commit, .. }
-            | JobOutput::Changed { commit, .. } => commit.as_ref().map(|c| c.file.clone()),
+            | JobOutput::Changed { commit, .. } => commit.as_ref().map(|c| Ok(c.file.clone())),
+            JobOutput::Refreshed(file) => Some(file.clone()),
             // Unlock and reconcile are read-only; node writes don't touch the
             // vault file.
             JobOutput::Unlocked(_)
@@ -407,6 +410,8 @@ impl JobOutput {
 }
 
 enum Kind {
+    /// `vault.refresh` (design 0019, "After an answer that never came").
+    Refresh,
     Unlock {
         password: SecretBytes,
     },
@@ -522,7 +527,8 @@ impl Kind {
             | Kind::ExportMnemonic { .. }
             | Kind::ExportPrivateKey { .. }
             | Kind::QuickEnroll { .. } => true,
-            Kind::Create { .. }
+            Kind::Refresh
+            | Kind::Create { .. }
             | Kind::Import { .. }
             | Kind::Reconcile { .. }
             | Kind::NodeWrite { .. }
@@ -573,7 +579,8 @@ impl Kind {
             | Kind::ExportPrivateKey { .. }
             | Kind::QuickEnroll { .. } => true,
             Kind::Reconcile { op, .. } => *op != ReconcileOp::Delete,
-            Kind::Create { .. }
+            Kind::Refresh
+            | Kind::Create { .. }
             | Kind::Import { .. }
             | Kind::NodeWrite { .. }
             | Kind::OpStatus { .. }
@@ -665,6 +672,7 @@ impl JobControl {
 
 /// What the loop must remember about the running job.
 enum RunningKind {
+    Refresh,
     Unlock,
     Verify,
     ChangePassword,
@@ -726,6 +734,7 @@ impl RunningKind {
                 commit: None,
             },
             RunningKind::Precheck { .. } => |error| JobOutput::Prechecked(Err(error)),
+            RunningKind::Refresh => |error| JobOutput::Refreshed(Err(error)),
             RunningKind::Reconcile { .. }
             | RunningKind::NodeWrite
             | RunningKind::OpStatus
@@ -779,6 +788,8 @@ pub struct Vault {
     queue: VecDeque<Pending>,
     running: Option<Running>,
     next_job: u64,
+    /// The total budget of a KDF method, from admission (design 0001):
+    /// [`fc_protocol::methods::vault_ms`].
     kdf_deadline: Duration,
     /// The secrets file and the key store, for quick unlock (design 0013):
     /// `None` until serve sets it.
@@ -1172,7 +1183,7 @@ impl Drop for Vault {
 }
 
 impl Vault {
-    pub fn new(dir: PathBuf, lock_dir: PathBuf, auto_lock_ms: u64) -> Self {
+    pub fn new(host: Host, dir: PathBuf, lock_dir: PathBuf, auto_lock_ms: u64) -> Self {
         Vault {
             // Replaced by the startup snapshot before core.hello is answered,
             // and no vault request is accepted before that.
@@ -1192,7 +1203,9 @@ impl Vault {
             queue: VecDeque::new(),
             running: None,
             next_job: 1,
-            kdf_deadline: crate::testhooks::kdf_deadline(KDF_DEADLINE),
+            kdf_deadline: crate::testhooks::kdf_deadline(Duration::from_millis(
+                fc_protocol::methods::vault_ms(host),
+            )),
             secrets: None,
             rpc_keys: None,
             safe_pending: Arc::new(crate::safe_pending::SafePending::new()),
@@ -2192,6 +2205,7 @@ impl Vault {
                 | "vault.status"
                 | "vault.lock"
                 | "vault.touch"
+                | "vault.refresh"
                 | "vault.unlock"
                 | "vault.verify_password"
                 | "vault.change_password"
@@ -3015,6 +3029,7 @@ impl Vault {
     /// Validates a KDF request's parameters and pre-checks, then queues it.
     fn enqueue(&mut self, id: u64, method: &str, raw: Option<&str>) -> Result<(), ErrorBody> {
         let kind = match method {
+            "vault.refresh" => Kind::Refresh,
             "vault.unlock" => Kind::Unlock {
                 password: secret(params::<PasswordParams>(raw)?.password_b64)?,
             },
@@ -3359,6 +3374,10 @@ impl Vault {
     fn job_for(&self, kind: Kind, control: Arc<JobControl>) -> (RunningKind, Job) {
         type Run = Box<dyn FnOnce(&Path, &JobControl) -> JobOutput + Send>;
         let (kind, run): (RunningKind, Run) = match kind {
+            Kind::Refresh => (
+                RunningKind::Refresh,
+                Box::new(|dir, _control| JobOutput::Refreshed(job_refresh(dir))),
+            ),
             Kind::Unlock { password } => (
                 RunningKind::Unlock,
                 Box::new(move |dir, control| {
@@ -3667,9 +3686,9 @@ impl Vault {
     fn job_finished(&mut self, job: u64, finished: Finished) -> Vec<Out> {
         let mut out = Vec::new();
         let output = finished.0;
-        // The snapshot follows our own commits.
-        if let Some(file) = output.committed_file() {
-            self.file = Ok(file);
+        // The snapshot follows our own commits, and what a refresh found.
+        if let Some(file) = output.file() {
+            self.file = file;
         }
         let Some(mut running) = self.running.take_if(|r| r.job == job) else {
             return out;
@@ -3876,6 +3895,17 @@ impl Vault {
             }
             (RunningKind::RpcKeys, JobOutput::RpcKeys(answer)) => {
                 (Outcome::NotTried, answer.map(|a| rpc_reply(request, &a)))
+            }
+            // What `vault.status` answers from here on.
+            (RunningKind::Refresh, JobOutput::Refreshed(file)) => {
+                // A write unlocks what it made. Where recovery had to set it
+                // aside, the secrets of a wallet that isn't there go too.
+                if matches!(file, Ok(None))
+                    && let Some(locked) = self.state.lock(LockReason::Delete)
+                {
+                    out.push(Out::Send(locked_event(locked)));
+                }
+                (Outcome::NotTried, self.status(request))
             }
             (RunningKind::OpStatus, JobOutput::OpStatus(result)) => {
                 let reply = result
@@ -4147,6 +4177,7 @@ fn throttle_outcome(output: &JobOutput) -> Outcome {
         | JobOutput::NodeWritten(_)
         | JobOutput::OpStatus(_)
         | JobOutput::Prechecked(_)
+        | JobOutput::Refreshed(_)
         | JobOutput::RpcKeys(_) => return Outcome::NotTried,
     };
     match result {
@@ -4683,6 +4714,19 @@ fn addresses_of(prepared_from: &Mnemonic) -> Result<Addresses, OpError> {
         user_wallet: keys.user_wallet.address().to_string(),
         bee_wallet: keys.bee_wallet.address().to_string(),
     })
+}
+
+/// `vault.refresh` (design 0019, "After an answer that never came"), once
+/// recovery has settled the journals: what is on the disk now. The
+/// directory is flushed first: a removal without a journal
+/// ([`Secrets::delete_vault`]) whose flush failed leaves nothing else to
+/// try again, and a power cut could still undo it.
+fn job_refresh(dir: &Path) -> FileSnapshot {
+    if crate::testhooks::grant_write_fails("vault", "refresh-flush") {
+        return Err(OpError::Storage("other"));
+    }
+    fsx::sync_dir(dir).map_err(|e| storage(&e))?;
+    snapshot(dir)
 }
 
 fn job_unlock(
@@ -5955,6 +5999,7 @@ pub(crate) mod tests {
     /// auto-lock.
     pub(crate) fn unlocked() -> Vault {
         let mut vault = Vault::new(
+            Host::Process,
             PathBuf::from("/nonexistent"),
             PathBuf::from("/nonexistent-locks"),
             15 * 60 * 1000,

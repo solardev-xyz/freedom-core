@@ -1,6 +1,6 @@
 # 0001: `freedom-cored`, the desktop core process
 
-**Status:** draft, revision 6. It incorporates Codex's four reviews on PR #1. Revision 6 replaces the core's exit on a full reply queue with backpressure ([Transport and framing](#transport-and-framing)). [0012](0012-approvals.md#amendments) (decided) amends [Messages](#messages): the methods that admit `page`, the `not_authorized` and `not_moved` errors, and `core.hello`'s `grant_root` and `grant_moved`. **Scope:** Phase 1 of [freedom-browser#644](https://github.com/solardev-xyz/freedom-browser/issues/644), plus the protocol contract that Phases 2–5 extend.
+**Status:** draft, revision 6. It incorporates Codex's four reviews on PR #1. Revision 6 replaces the core's exit on a full reply queue with backpressure ([Transport and framing](#transport-and-framing)). [0012](0012-approvals.md#amendments) (decided) amends [Messages](#messages): the methods that admit `page`, the `not_authorized` and `not_moved` errors, and `core.hello`'s `grant_root` and `grant_moved`. [0019](0019-phone-wallet.md#a-phones-vault-methods): in an app the vault has methods of its own, and those that take its password aren't served there. **Scope:** Phase 1 of [freedom-browser#644](https://github.com/solardev-xyz/freedom-browser/issues/644), plus the protocol contract that Phases 2–5 extend.
 
 ## Summary
 
@@ -248,7 +248,7 @@ Electron main (profile P) ──spawn──▶ freedom-cored serve --data-dir <i
 - **Deadlines:**
   - A deadline is a total budget on a monotonic clock, starting when the core admits the request (queue time included). Each method has one of three classes, in the method table (`fc_protocol::methods`, and `protocol/schema.json` generated from it):
     - **immediate:** answered at once, on the loop or its thread, with no deadline;
-    - **vault:** 30 s, for every request on the vault queue, KDF methods included;
+    - **vault:** 30 s, for every request on the vault queue, KDF methods included. In an app 5 minutes, since iOS asks for a face or a passcode meanwhile ([0019](0019-phone-wallet.md#prompts-and-deadlines));
     - **session:** 120 s, for naming, chain and `dweb.open` sessions, or the caller's shorter `deadline_ms` where the method takes one (0004, 0005).
   - **The core enforces deadlines and always replies.** Main doesn't settle requests on its own timer. It runs only a hang watchdog on every request: core deadline + 15 s, or 15 s for an immediate method. If the watchdog fires, main treats the core as hung, kills it, restarts it and [reconciles](#reconciliation). The process's own lifecycle has its own bounds instead: main waits 10 s for `core.hello`'s reply, and gives `core.shutdown` 3 s before it kills the process.
 - **Before the commit point,** a deadline or `cancel` stops the operation and returns `deadline` or `cancelled`. Throttle attempts are reserved before a KDF starts, so concurrent guesses can't all slip past the check.
