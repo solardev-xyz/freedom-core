@@ -235,6 +235,9 @@ pub use crate::secrets::nodes::Node;
 pub enum NodeStart {
     /// The wallet's key.
     Wallet(NodeKey),
+    /// Radicle's of the app before this core (design 0021): the node goes on
+    /// with it.
+    Kept(NodeKey),
     /// There is no wallet: the identity in the node's own folder.
     Own,
     /// There is one, and its key isn't kept: after the next unlock.
@@ -471,6 +474,7 @@ impl Engine {
         }
         match start {
             Ok(app_nodes::Start::Wallet(key)) => Ok(NodeStart::Wallet(NodeKey(key))),
+            Ok(app_nodes::Start::Old { key, .. }) => Ok(NodeStart::Kept(NodeKey(key))),
             Ok(app_nodes::Start::Own) => Ok(NodeStart::Own),
             Ok(app_nodes::Start::AfterUnlock) => Ok(NodeStart::AfterUnlock),
             Err(error) if error.is_key_store() => Err(NodeStartError::Unavailable),

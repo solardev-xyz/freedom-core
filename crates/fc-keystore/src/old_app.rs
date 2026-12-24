@@ -13,6 +13,9 @@ pub enum OldItem {
     WalletBlob,
     /// The key it is sealed under.
     WalletKey,
+    /// The Ed25519 secret seed the Radicle node started with, 32 bytes. Only
+    /// ever on this device.
+    RadicleKey,
 }
 
 /// The old app's items, which nothing here writes.

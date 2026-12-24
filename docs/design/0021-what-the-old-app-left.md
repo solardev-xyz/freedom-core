@@ -127,9 +127,10 @@ It answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, count
 
 - **Swarm** starts with `Own` on its old `identity.json`, whosever key that is. If it is the wallet's, the import [removes it](0020-app-node-keys.md#the-identity-file-of-the-old-app), and the node runs on. Ant's folder stays where it is.
 - **Radicle's old key** is a Keychain item, service `freedom.radicle`, account `radicle.node-key`, on this device only. It is an identity others know, and can be from another wallet than the one the user picks, where a change was interrupted. So:
-  - Without a vault, and as long as the item is there, `node_start` answers a fourth thing: `Kept(NodeKey)`, and `nodes.identities` says `old_app`, with its DID.
+  - As long as the item is there and isn't the wallet's own, `node_start` answers a fourth thing: `Kept(NodeKey)`, with a vault and without. `nodes.identities` says `{ from: "old_app", did }`.
   - A job that has the phrase removes the item if its key is the wallet's own, once the core keeps that one.
-  - If it is another's, the item stays, and the node goes on with it. `nodes.identities` says so (`other: did`), and the app asks before it changes to the wallet's, as for [a Swarm node with money](0020-app-node-keys.md#when-the-identity-changes). `nodes.use_wallet {}` is the answer. The item stays even then, for whoever wants it back.
+  - If it is another's, the item stays, and the node goes on with it. `nodes.identities` has the wallet's own DID beside it (`wallet`), and the app asks before it changes to that, as for [a Swarm node with money](0020-app-node-keys.md#when-the-identity-changes). `nodes.use_wallet {}` is the answer, and `old-app.json` has it from then on (`radicle_left`), also over a deletion of the wallet. The item stays even then, for whoever wants it back.
+  - **It goes with its wallet, too.** `quick_unlock.delete` and `vault.discard` first take the item off if it is the wallet's, or the node would go on as the deleted one's. The core has the key then, so nothing is lost if the deletion fails, and a deletion that can't take it off doesn't happen. Where a discard has no key to compare it with, the item stays: nothing says whose it is.
 
 ## In which order
 

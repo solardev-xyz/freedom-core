@@ -392,6 +392,10 @@ pub const METHODS: &[Method] = &[
     row("nodes.adopt_bee_password", SHELL, false, KEYSTORE).only(PROCESS),
     // Design 0020: what the nodes in an app's own process should be.
     row("nodes.identities", CS, false, VAULT).only(APP).early(),
+    // Design 0021, "The nodes until then": the user's own answer.
+    row("nodes.use_wallet", CHROME, false, VAULT)
+        .only(APP)
+        .early(),
     row("keys.generate_mnemonic", CS, false, NOW).early(),
     row("keys.validate_mnemonic", CS, false, NOW).early(),
     // freedom-browser #1107: the address an import would give.
@@ -740,6 +744,7 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("nodes.op_status", READ),
         ("nodes.seal_radicle_key", CHANGE),
         ("nodes.identities", READ),
+        ("nodes.use_wallet", CHANGE),
         ("nodes.bee_handoff", CHANGE),
         ("nodes.bee_handoff_done", CHANGE),
         ("nodes.adopt_bee_password", CHANGE),
@@ -1667,6 +1672,7 @@ mod tests {
                 "old_app.status",
                 "old_app.finish",
                 "nodes.identities",
+                "nodes.use_wallet",
             ]
         );
         assert!(matches!(
@@ -1757,6 +1763,7 @@ mod tests {
                 "secrets.set_rpc_api_key",
                 "secrets.remove_rpc_api_key",
                 "nodes.identities",
+                "nodes.use_wallet",
                 "keys.generate_mnemonic",
                 "keys.validate_mnemonic",
                 "keys.preview_import",

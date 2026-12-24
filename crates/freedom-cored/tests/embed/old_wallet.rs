@@ -31,6 +31,22 @@ impl OldApp {
         }
     }
 
+    /// The Radicle key it keeps for its node.
+    pub fn put_radicle_key(&self, key: &[u8]) {
+        let at = (Place::Device, OldItem::RadicleKey);
+        self.items.lock().unwrap().insert(at, key.into());
+    }
+
+    pub fn radicle_key(&self) -> Option<Vec<u8>> {
+        let items = self.items.lock().unwrap();
+        items.get(&(Place::Device, OldItem::RadicleKey)).cloned()
+    }
+
+    /// Reading or removing `item` fails from here on.
+    pub fn fail(&self, item: OldItem, error: Option<KeyStoreError>) {
+        *self.fails.lock().unwrap() = error.map(|error| (item, error));
+    }
+
     /// The items of the fixture named `name`, in `place`.
     fn put(&self, place: Place, name: &str) {
         let cases = include_str!("../../../fc-vault/tests/fixtures/old-wallet.json");
@@ -288,7 +304,7 @@ fn a_deletion_that_was_cut_off_goes_on() {
                 let failed = json!([{ "place": "device", "reason": "incomplete" }]);
                 json!({ "wallets": [], "failed": failed })
             }
-            OldItem::WalletKey => json!({ "wallets": [], "failed": [] }),
+            _ => json!({ "wallets": [], "failed": [] }),
         };
         assert_eq!(wallets, expected);
         // Not another wallet's, as long as anything says whose it is.

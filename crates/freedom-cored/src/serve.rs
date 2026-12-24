@@ -321,6 +321,7 @@ const CAPABILITIES: &[&str] = &[
     "nodes.bee_handoff_done",
     "nodes.adopt_bee_password",
     "nodes.identities",
+    "nodes.use_wallet",
     "keys.generate_mnemonic",
     "keys.validate_mnemonic",
     "keys.preview_import",
