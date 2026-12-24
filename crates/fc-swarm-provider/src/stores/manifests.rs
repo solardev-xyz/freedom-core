@@ -1388,35 +1388,17 @@ impl ManifestStore {
         }
         let mut record = existing.clone().unwrap_or_else(new_record);
         let removal_operations = remove_owners(&mut record, &removed);
-        // A capability acknowledged only because its grants were on
-        // (`existing-grant`) loses that acknowledgement when this change
-        // takes one of them away: the check asks for it again, rather than
-        // answer ready with the grant gone (Codex's ninth review of #704).
-        // An individual choice the user made stays.
-        let stale: Vec<Capability> = next
-            .iter()
-            .copied()
-            .filter(|c| {
-                acknowledged
-                    .get(c.key())
-                    .and_then(|a| a.get("source"))
-                    .is_some_and(
-                        |source| matches!(source, JsValue::String(s) if s == "existing-grant"),
-                    )
-                    && c.projections().iter().any(|p| {
-                        removal_operations
-                            .iter()
-                            .any(|op| !op.enabled && op.projection == *p)
-                    })
-            })
-            .collect();
+        // A capability acknowledged only because its grants were on loses
+        // that acknowledgement when this change takes one of them away
+        // ([`forget_existing_grants`]): the check asks for it again.
+        let stale = forget_existing_grants(&mut record, &removal_operations);
         let additions: Vec<Capability> = next
             .iter()
             .copied()
             .filter(|c| !truthy(acknowledged.get(c.key())) || stale.contains(c))
             .collect();
         if let Some(acknowledged) = record.get_mut("acknowledged") {
-            for capability in removed.iter().chain(&stale) {
+            for capability in &removed {
                 remove(acknowledged, &JsString::from(capability.key()));
             }
         }
@@ -1670,6 +1652,7 @@ impl ManifestStore {
                     operations.extend(remove_owners(&mut record, &[*capability]));
                 }
             }
+            forget_existing_grants(&mut record, &operations);
             if !truthy(record.get("receipts")) {
                 record.set("receipts", JsValue::Array(Vec::new()));
             }
@@ -1745,6 +1728,7 @@ impl ManifestStore {
         }
         detach_connection(&mut record);
         let operations = remove_owners(&mut record, &[capability]);
+        forget_existing_grants(&mut record, &operations);
         let mut decision = acknowledged.as_ref().map_or_else(object, spread);
         decision.set("decision", text("individual"));
         decision.set("decidedAt", time(now_ms));
@@ -1967,6 +1951,37 @@ fn remove_owners(record: &mut JsValue, capabilities: &[Capability]) -> Vec<Opera
         .partition(|op| op.projection != Projection::Connection);
     rest.extend(connection);
     rest
+}
+
+/// Each capability acknowledged only because its grants were on
+/// (`existing-grant`) whose grant `operations` take away (the last owner of
+/// a shared grant leaving: a check's removal, an individual choice, "Ask
+/// each time") loses that acknowledgement, so a later check asks for it
+/// again rather than answer ready with the grant gone (Codex's ninth and
+/// eleventh reviews of #704); the ones it forgot. A choice the user made on
+/// a sheet stays.
+fn forget_existing_grants(record: &mut JsValue, operations: &[Operation]) -> Vec<Capability> {
+    let Some(acknowledged) = record.get_mut("acknowledged") else {
+        return Vec::new();
+    };
+    let forgotten: Vec<Capability> = props(acknowledged)
+        .iter()
+        .filter(|(_, decision)| {
+            matches!(decision.get("source"), Some(JsValue::String(s)) if s == "existing-grant")
+        })
+        .filter_map(|(c, _)| Capability::from_key(c.as_str()))
+        .filter(|c| {
+            c.projections().iter().any(|p| {
+                operations
+                    .iter()
+                    .any(|op| !op.enabled && op.projection == *p)
+            })
+        })
+        .collect();
+    for capability in &forgotten {
+        remove(acknowledged, &JsString::from(capability.key()));
+    }
+    forgotten
 }
 
 /// `addManagedCapability(origin, record, capability)`: the capability among

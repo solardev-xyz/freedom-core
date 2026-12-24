@@ -126,7 +126,7 @@ const TEMPLATES: &[Template] = &[
     (
         "an existing-grant acknowledgement",
         existing_grant_acknowledgement_and_its_grant,
-        2,
+        4,
     ),
 ];
 
@@ -1553,7 +1553,7 @@ fn split_starts_widening(seed: u64) {
 /// when it doesn't; a check after the allow may take it away.
 fn allow_and_an_earlier_check_of_its_site(seed: u64) {
     let mut rng = Rng::new(seed);
-    let case = ["changed", "unchanged", "later check"][rng.below(3)];
+    let case = ["changed", "unchanged", "later check"][(seed % 3) as usize];
     let most = rng.below(3);
     allow_and_an_earlier_check(case, &mut |world: &mut World| {
         noise(&mut rng, world, SITES[2], most);
@@ -1575,7 +1575,14 @@ fn queued_disconnect_and_a_later_direct_grant(seed: u64) {
 fn existing_grant_acknowledgement_and_its_grant(seed: u64) {
     let mut rng = Rng::new(seed);
     let most = rng.below(3);
-    existing_grant_acknowledgement(&mut |world: &mut World| {
+    // Each route in turn, so every seed count covers them all.
+    let route = [
+        "drop",
+        "ask each time",
+        "ask each time, feeds owns it too",
+        "individual on a sheet",
+    ][(seed % 4) as usize];
+    existing_grant_acknowledgement(route, &mut |world: &mut World| {
         noise(&mut rng, world, SITES[2], most);
     });
 }

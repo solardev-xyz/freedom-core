@@ -28,14 +28,16 @@
 //!   decided before the removal: what is on was turned on by the user, or
 //!   by a decision accepted, after the last removal. A decision counts for
 //!   what it made: nothing when refused before it ran (the door, a stale or
-//!   expired consent, `busy`), what it asked for when allowed, and else
-//!   only what it asked for that its record owns.
+//!   expired consent, `busy`, `refused` for a sheet gone), what it asked
+//!   for when allowed, and else only what one of its capabilities came to
+//!   own in its record since it was accepted.
 //! - **No grant lost.** A direct feed grant answered as made, with no
 //!   removal after it, is on (its bit, and in effect); an allow answered as
 //!   made, with no change of the site after it, has the feeds and publish
 //!   it asked for in effect, and after a restart from the files, and keeps
 //!   them in the files until a removal of the user's, a connect replacing
-//!   the entry, or a check that leaves the record no longer owning them.
+//!   the entry, or a check after it that found a manifest no longer
+//!   listing any capability that made them.
 //! - **A removal stands.** The chrome's feed revoke answers made unless
 //!   the debts can't be written; a manifest disconnect that fails leaves
 //!   the feed grant off on disk, or owed there.
@@ -50,8 +52,10 @@
 //!   owned.
 //!
 //! The drain at the end concludes everything: no fetch out (a first miss's
-//! fallback answered too), no mail, no request unanswered; a run whose
-//! drain stops at its bounds with work left fails.
+//! fallback answered too), no mail, no request unanswered (but, under the
+//! classic scheduler, which leaves the holds be, a held site's feed change
+//! waiting for its hold); a run whose drain stops at its bounds with work
+//! left fails.
 //!
 //! Each of Codex's missed cases on #704, and each of its fifth and sixth
 //! reviews' sequences, also runs as a template ([`templates`]): its causal
@@ -273,13 +277,71 @@ struct Model {
     /// until the user removes that grant.
     grants: BTreeMap<&'static str, u64>,
     /// What a quiet allow was found to have made (each when it was
-    /// accepted), until a later change supersedes it: a removal of the
-    /// user's, a connect replacing the entry, or a check that came after it
-    /// and left the record no longer owning it (Codex's ninth and tenth
-    /// reviews of #704).
-    allowed: BTreeMap<(&'static str, Access), u64>,
-    /// When a check of the site was last accepted.
-    checked: BTreeMap<&'static str, u64>,
+    /// accepted, and the capabilities that made it), until a later change
+    /// supersedes it: a removal of the user's, a connect replacing the
+    /// entry, or a check that came after it and found a manifest without
+    /// any of those capabilities (Codex's ninth to eleventh reviews of
+    /// #704).
+    allowed: BTreeMap<(&'static str, Access), (u64, Caps)>,
+}
+
+/// Which of feeds, publish and signing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Caps {
+    feeds: bool,
+    publish: bool,
+    signing: bool,
+}
+
+impl Caps {
+    /// The capabilities a manifest found lists (none: no manifest).
+    fn of(found: Option<&str>) -> Caps {
+        let found = found.unwrap_or_default();
+        Caps {
+            feeds: found.contains(r#""feeds":{"#),
+            publish: found.contains(r#""publish":{"#),
+            signing: found.contains(r#""signing":{"#),
+        }
+    }
+
+    fn and(self, other: Caps) -> Caps {
+        Caps {
+            feeds: self.feeds && other.feeds,
+            publish: self.publish && other.publish,
+            signing: self.signing && other.signing,
+        }
+    }
+
+    fn or(self, other: Caps) -> Caps {
+        Caps {
+            feeds: self.feeds || other.feeds,
+            publish: self.publish || other.publish,
+            signing: self.signing || other.signing,
+        }
+    }
+
+    /// Whether one of them makes `access`.
+    fn make(self, access: Access) -> bool {
+        match access {
+            Access::Connection => self.feeds || self.publish || self.signing,
+            Access::Publish => self.publish,
+            Access::Feeds => self.feeds,
+            Access::Signing => self.signing,
+            Access::FeedGrant => self.feeds || self.signing,
+        }
+    }
+
+    /// Their capability keys.
+    fn keys(self) -> Vec<&'static str> {
+        [
+            (self.feeds, "feeds"),
+            (self.publish, "publish"),
+            (self.signing, "signing"),
+        ]
+        .into_iter()
+        .filter_map(|(on, key)| on.then_some(key))
+        .collect()
+    }
 }
 
 impl Model {
@@ -330,15 +392,26 @@ impl Model {
             .collect()
     }
 
-    /// What quiet allows made that no removal since supersedes, each with
-    /// whether a check came after it (which supersedes it only where it
-    /// left the record no longer owning it).
-    fn standing_allowed(&self) -> Vec<((&'static str, Access), bool)> {
+    /// What quiet allows made that no removal since supersedes.
+    fn standing_allowed(&self) -> Vec<(&'static str, Access)> {
         self.allowed
             .iter()
-            .filter(|((site, access), at)| !self.removed_since(site, *access, **at))
-            .map(|(key, at)| (*key, self.checked.get(key.0).is_some_and(|c| *c > *at)))
+            .filter(|((site, access), (at, _))| !self.removed_since(site, *access, *at))
+            .map(|(key, _)| *key)
             .collect()
+    }
+
+    /// A check of `site` accepted at `accepted` answered, having found a
+    /// manifest listing `found`: what an allow before it made stays
+    /// expected only where a capability that made it is still listed.
+    fn checked(&mut self, site: &'static str, accepted: u64, found: Caps) {
+        self.allowed.retain(|(s, access), (at, caps)| {
+            if *s != site || *at >= accepted {
+                return true;
+            }
+            *caps = caps.and(found);
+            caps.make(*access)
+        });
     }
 
     fn standing_grants(&self) -> Vec<&'static str> {
@@ -601,15 +674,17 @@ fn owned_by(record: &serde_json::Value) -> BTreeSet<Access> {
 }
 
 /// Whether a decision's answer says it ran nothing: refused before its
-/// change, by the door (no result), a stale or expired consent, or `busy`
-/// (an identity change waiting, its bound behind an earlier op, the
-/// queue): Codex's tenth review of #704.
+/// change, by the door (no result), a stale or expired consent, `busy` (an
+/// identity change waiting, its bound behind an earlier op, the queue), or
+/// `refused` (main's `live: false`, the sheet's document gone): Codex's
+/// tenth and eleventh reviews of #704.
 fn decided_nothing(text: Option<&str>) -> bool {
     let Some(text) = text else {
         return true;
     };
     text.contains("stale")
         || text.contains("expired")
+        || text.contains(r#"["refused",{"boolean":true}]"#)
         || text.contains(r#"["code",{"string":"busy"}]"#)
         || text.contains(r#"["code",{"number":"4900"}]"#)
 }
@@ -655,10 +730,15 @@ fn record_shape(record: &serde_json::Value) -> Option<String> {
     None
 }
 
-/// Whether a manifest save left a journal waiting.
-fn record_pending(saved: &str) -> bool {
-    let doc: serde_json::Value = serde_json::from_str(saved).unwrap();
-    doc.get("pending").is_some_and(|p| !p.is_null())
+/// The record's key for `access`'s projection.
+fn projection_key(access: Access) -> &'static str {
+    match access {
+        Access::Connection => "connection",
+        Access::Publish => "autoApprove.publish",
+        Access::Feeds => "autoApprove.feeds",
+        Access::Signing => "autoApprove.signing",
+        Access::FeedGrant => "feedGrant",
+    }
 }
 
 /// [`owned_by`], the connection too.
@@ -692,6 +772,10 @@ struct Run {
     fetches: Vec<(u64, u64)>,
     /// The fetches answered.
     responded: BTreeSet<u64>,
+    /// What each check's last fetch answered found.
+    found: BTreeMap<u64, Option<&'static str>>,
+    /// Each decision's site's owners when it was accepted.
+    decide_before: BTreeMap<u64, BTreeMap<String, BTreeSet<String>>>,
     /// Consents a check answered.
     tokens: Vec<Token>,
     /// Holds started, by ID, with their sites.
@@ -775,6 +859,8 @@ impl Run {
             waiting: BTreeMap::new(),
             fetches: Vec::new(),
             responded: BTreeSet::new(),
+            found: BTreeMap::new(),
+            decide_before: BTreeMap::new(),
             tokens: Vec::new(),
             holds: Vec::new(),
             next_id: 10,
@@ -975,8 +1061,8 @@ impl Run {
         if matches!(kind, Kind::Check | Kind::ManifestDisconnect) {
             self.model.may_disconnect(SITES[0], self.step);
         }
-        if matches!(kind, Kind::Check) {
-            self.model.checked.insert(SITES[0], self.step);
+        if matches!(kind, Kind::Decide { .. }) {
+            self.decide_before.insert(id, self.owner_map(SITES[0]));
         }
         self.mailbox.push_back(Mail::Own {
             id,
@@ -1015,7 +1101,7 @@ impl Run {
                 }
             };
             if let Some((kind, accepted)) = self.waiting.remove(&id) {
-                self.answered(kind, accepted, text);
+                self.answered(id, kind, accepted, text);
             }
             let sent = self.world.io.sent.len();
             self.world
@@ -1042,7 +1128,7 @@ impl Run {
     }
 
     /// Request `kind`, accepted at `accepted`, answered (`None`: an error).
-    fn answered(&mut self, kind: Kind, accepted: u64, text: Option<String>) {
+    fn answered(&mut self, id: u64, kind: Kind, accepted: u64, text: Option<String>) {
         let ok = text
             .as_ref()
             .is_some_and(|text| !text.contains("error_typed"));
@@ -1068,12 +1154,13 @@ impl Run {
                 }
             }
             // A decision justifies what it made, and nothing else (Codex's
-            // ninth and tenth reviews): nothing when it was refused before
-            // it ran (the door, a stale or expired consent, `busy`); what
-            // it asked for when it answered allowed; and otherwise (an
-            // error partway: an enable its store can't take, a debt that
-            // can't be paid, a save that failed) only what it asked for
-            // that the record it left (or its journal) owns.
+            // ninth to eleventh reviews): nothing when it was refused
+            // before it ran (the door, a stale or expired consent, `busy`,
+            // `refused` for a sheet gone); what it asked for when it
+            // answered allowed; and otherwise (an error partway: an enable
+            // its store can't take, a debt that can't be paid, a save that
+            // failed) only what one of its capabilities came to own since
+            // it was accepted, in the record it left (or its journal).
             Kind::Decide {
                 feeds,
                 publish,
@@ -1094,9 +1181,22 @@ impl Run {
                     if signing {
                         asked.extend([Access::Signing, Access::FeedGrant]);
                     }
-                    let owns = self.record_owns(site);
+                    let before = self.decide_before.remove(&id).unwrap_or_default();
+                    let after = self.owner_map(site);
+                    let made = Caps {
+                        feeds,
+                        publish,
+                        signing,
+                    };
+                    let gained = |access: Access| {
+                        let key = projection_key(access);
+                        made.keys().iter().any(|c| {
+                            after.get(key).is_some_and(|o| o.contains(*c))
+                                && !before.get(key).is_some_and(|o| o.contains(*c))
+                        })
+                    };
                     for access in asked {
-                        if allowed || owns.contains(&access) {
+                        if allowed || gained(access) {
                             self.model.enable(site, access, accepted);
                         }
                     }
@@ -1126,6 +1226,12 @@ impl Run {
                 }
             }
             Kind::Check => {
+                // What it found ends what an earlier allow made that no
+                // capability it lists makes any more.
+                if ok {
+                    let found = Caps::of(self.found.remove(&id).flatten());
+                    self.model.checked(SITES[0], accepted, found);
+                }
                 if let Some(token) = text
                     .as_deref()
                     .and_then(|text| text.split(r#"["token",{"string":""#).nth(1))
@@ -1244,7 +1350,17 @@ impl Run {
                 ));
             }
             if !self.faulted {
-                self.model.allowed.insert((site, *access), accepted);
+                let made = Caps {
+                    feeds,
+                    publish,
+                    signing,
+                };
+                let slot = self
+                    .model
+                    .allowed
+                    .entry((site, *access))
+                    .or_insert((accepted, made));
+                *slot = (slot.0.max(accepted), slot.1.or(made));
             }
         }
         // And in effect after a restart from the files as they are now, its
@@ -1414,7 +1530,8 @@ impl Run {
     }
 
     /// Check `check`'s fetch `fetch` answered: `found`, or nothing.
-    fn respond(&mut self, check: u64, fetch: u64, found: Option<&str>) {
+    fn respond(&mut self, check: u64, fetch: u64, found: Option<&'static str>) {
+        self.found.insert(check, found);
         self.log.push(format!(
             "    check {check}'s fetch {fetch} finds {}",
             found.map_or("nothing", |_| "a manifest")
@@ -1503,6 +1620,35 @@ impl Run {
         }
     }
 
+    /// Each projection's owners in `site`'s record as the last manifest
+    /// save left it (its waiting journal's record if one waits for it).
+    fn owner_map(&self, site: &str) -> BTreeMap<String, BTreeSet<String>> {
+        let Some(saved) = self.world.io.manifest_saves.last() else {
+            return BTreeMap::new();
+        };
+        let doc: serde_json::Value = serde_json::from_str(saved).unwrap();
+        let pending = &doc["pending"];
+        let record = if pending["origin"] == site {
+            &pending["record"]
+        } else {
+            &doc["records"][site]
+        };
+        record["managed"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(projection, owners)| {
+                let owners = owners
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|o| o.as_str().map(str::to_owned))
+                    .collect();
+                (projection.clone(), owners)
+            })
+            .collect()
+    }
+
     /// What `site`'s record owns as the last manifest save left it: its
     /// waiting journal's record if one waits for the site.
     fn record_owns(&self, site: &str) -> BTreeSet<Access> {
@@ -1515,15 +1661,6 @@ impl Run {
             return owned_with_connection(&pending["record"]);
         }
         owned_with_connection(&doc["records"][site])
-    }
-
-    /// Whether the last manifest save left a journal waiting.
-    fn journal_waits(&self) -> bool {
-        self.world
-            .io
-            .manifest_saves
-            .last()
-            .is_some_and(|saved| record_pending(saved))
     }
 
     /// The invariants every step keeps: ownership, debts withholding,
@@ -1585,20 +1722,7 @@ impl Run {
                     ));
                 }
             }
-            // A check after the allow supersedes it only where the record
-            // it left stops owning it; while a journal waits, the record
-            // isn't settled.
-            let settled = !self.journal_waits();
-            for ((site, access), checked) in self.model.standing_allowed() {
-                if checked {
-                    if !settled {
-                        continue;
-                    }
-                    if !self.record_owns(site).contains(&access) {
-                        self.model.allowed.remove(&(site, access));
-                        continue;
-                    }
-                }
+            for (site, access) in self.model.standing_allowed() {
                 // Each read as the next start reads it: the grants file, and
                 // the feed store's last text on disk.
                 let on = match access {
@@ -1930,6 +2054,8 @@ impl Run {
         self.waiting.clear();
         self.fetches.clear();
         self.responded.clear();
+        self.found.clear();
+        self.decide_before.clear();
         self.tokens.clear();
         self.holds.clear();
     }
@@ -2033,10 +2159,20 @@ impl Run {
     }
 
     fn decide(&mut self, token: Token, at: u64) {
-        self.log.push(format!("{at}: main allows a manifest"));
+        // Steered, now and then the sheet's document is gone (main's
+        // `live: false`), by the step, so no draw is spent.
+        let live = self.mode == Mode::Classic || at % 8 != 5;
+        self.log.push(format!(
+            "{at}: main allows a manifest{}",
+            if live { "" } else { " (its document gone)" }
+        ));
+        let mut params = decide_params(&token.text);
+        if !live {
+            params = params.replace(r#""live":{"boolean":true}"#, r#""live":{"boolean":false}"#);
+        }
         self.accept(
             ops::MANIFEST,
-            decide_params(&token.text),
+            params,
             ops::Caller::Shell,
             Kind::Decide {
                 feeds: token.feeds,
@@ -2428,9 +2564,10 @@ impl Run {
             .collect()
     }
 
-    /// The drain concluded everything (Codex's tenth review of #704): no
-    /// fetch out (a first miss's fallback answered too), no mail, and no
-    /// request unanswered; or the bounds it stopped at, and what they left.
+    /// The drain concluded everything (Codex's tenth and eleventh reviews
+    /// of #704): no fetch out (a first miss's fallback answered too), no
+    /// mail, and no request unanswered but, classic, a held site's feed
+    /// change; or the bounds it stopped at, and what they left.
     fn finished(&self) {
         let mut left = Vec::new();
         if !self.fetches.is_empty() {
@@ -2439,11 +2576,18 @@ impl Run {
         if !self.mailbox.is_empty() {
             left.push(format!("{} mails", self.mailbox.len()));
         }
-        // Classic leaves the holds be, and what waits for them.
+        // Classic leaves the holds be: only a change of a held site's feed
+        // access may wait for one (Codex's eleventh review of #704).
+        let held = |site: &str| self.holds.iter().any(|(_, s)| *s == site);
         let waiting: Vec<_> = self
             .waiting
             .iter()
-            .filter(|(_, (kind, _))| self.mode == Mode::Steered || matches!(kind, Kind::Check))
+            .filter(|(_, (kind, _))| match kind {
+                Kind::Identity(site) | Kind::DirectGrant(site) | Kind::DirectRevoke(site) => {
+                    self.mode == Mode::Steered || !held(site)
+                }
+                _ => true,
+            })
             .map(|(id, (kind, _))| format!("{id}: {kind:?}"))
             .collect();
         if !waiting.is_empty() {
@@ -2600,7 +2744,7 @@ fn a_dropped_manifest_owner_with_its_rule_left_on_is_caught() {
     for lingering in [false, true] {
         let mut run = Run::new(1, 1, Mode::Classic);
         let site = SITES[0];
-        let check = |run: &mut Run, step: u64, found: &str| {
+        let check = |run: &mut Run, step: u64, found: &'static str| {
             run.step = step;
             run.check(step);
             run.thread_step();
@@ -2727,10 +2871,77 @@ fn a_decision_refused_before_it_ran_is_told_apart() {
     assert!(decided_nothing(Some(
         r#"{"error_typed":{"object":[["message",{"string":"Manifest consent expired"}]]}}"#
     )));
+    assert!(decided_nothing(Some(
+        r#"{"error_typed":{"object":[["message",{"string":"Manifest consent is stale"}]]}}"#
+    )));
+    // Main's `live: false`: the sheet's document gone, the token released.
+    assert!(decided_nothing(Some(
+        r#"{"result_typed":{"object":[["refused",{"boolean":true}]]}}"#
+    )));
     assert!(!decided_nothing(Some(
         r#"{"error_typed":{"object":[["message",{"string":"full"}],["code",{"string":"store_full"}]]}}"#
     )));
     assert!(!decided_nothing(Some(
         r#"{"result_typed":{"object":[["allowed",{"boolean":true}]]}}"#
     )));
+}
+
+/// Codex's eleventh review: the drain's report covers every request left
+/// unanswered, not only checks: a `Get` waiting with no mail and no fetch
+/// fails it, under either scheduler; a held site's feed change waiting in
+/// classic, which leaves the holds be, doesn't.
+#[test]
+fn the_drain_reports_any_request_left_unanswered() {
+    for mode in [Mode::Classic, Mode::Steered] {
+        let mut run = Run::new(1, 1, mode);
+        run.finished();
+        run.waiting.insert(99, (Kind::Get, 1));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.finished()));
+        assert!(caught.is_err(), "{mode:?}: a Get left waiting");
+    }
+    let mut run = Run::new(1, 1, Mode::Classic);
+    run.holds.push((1, SITES[1]));
+    run.waiting.insert(99, (Kind::Identity(SITES[1]), 1));
+    run.finished();
+    run.waiting.insert(100, (Kind::Identity(SITES[2]), 1));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.finished()));
+    assert!(caught.is_err(), "a site no hold holds");
+}
+
+/// Codex's eleventh review: a check after an allow ends what the allow made
+/// only where the manifest it found no longer lists a capability that made
+/// it; the shared feed grant stays while one of its makers is listed.
+#[test]
+fn a_check_ends_only_what_its_manifest_no_longer_makes() {
+    let site = SITES[0];
+    let mut model = Model::default();
+    let made = Caps {
+        feeds: true,
+        publish: false,
+        signing: true,
+    };
+    for access in [
+        Access::Connection,
+        Access::Feeds,
+        Access::Signing,
+        Access::FeedGrant,
+    ] {
+        model.allowed.insert((site, access), (5, made));
+    }
+    // A check accepted before the allow ends nothing.
+    model.checked(site, 4, Caps::default());
+    assert_eq!(model.standing_allowed().len(), 4);
+    // Signing dropped: its rule goes, the grant and the connection stay.
+    model.checked(site, 6, Caps::of(Some(FEEDS_MANIFEST)));
+    let standing = model.standing_allowed();
+    assert!(!standing.contains(&(site, Access::Signing)), "{standing:?}");
+    for access in [Access::Connection, Access::Feeds, Access::FeedGrant] {
+        assert!(
+            standing.contains(&(site, access)),
+            "{access:?}: {standing:?}"
+        );
+    }
+    // Nothing found: the rest goes.
+    model.checked(site, 7, Caps::of(None));
+    assert!(model.standing_allowed().is_empty());
 }

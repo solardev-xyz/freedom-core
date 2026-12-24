@@ -6165,16 +6165,46 @@ fn allow_and_an_earlier_check(case: &str, surroundings: &mut dyn FnMut(&mut Worl
 /// (`existing-grant`); a later check dropping signing takes the grant with
 /// signing's last owner, so that acknowledgement goes too: the check asks
 /// for feeds again rather than answer ready, and the allow makes the grant.
+///
+/// Codex's eleventh review: so does "Ask each time" for signing (the
+/// chrome's `use-individual`), which takes the grant with signing's last
+/// owner: the feeds acknowledgement goes, as `get` returns it and after a
+/// reload, and the next check of the same manifest asks for feeds again.
+/// The control: feeds owns the grant too, which stays, and so does its
+/// acknowledgement (the check answers ready). So too an individual choice
+/// on a sheet: signing still owns the grant though no longer acknowledged
+/// (an allow whose later enable was skipped), its rule off, so the check
+/// asks for signing; choosing "individual" takes the grant with signing's
+/// last owner, and feeds' acknowledgement with it.
 #[test]
 fn ninth_2_an_existing_grant_acknowledgement_goes_with_its_grant() {
-    existing_grant_acknowledgement(&mut |_| {});
+    for route in [
+        "drop",
+        "ask each time",
+        "ask each time, feeds owns it too",
+        "individual on a sheet",
+    ] {
+        existing_grant_acknowledgement(route, &mut |_| {});
+    }
 }
 
 /// [`ninth_2_an_existing_grant_acknowledgement_goes_with_its_grant`]'s
-/// sequence.
-fn existing_grant_acknowledgement(surroundings: &mut dyn FnMut(&mut World)) {
+/// sequence, by `route`.
+fn existing_grant_acknowledgement(route: &str, surroundings: &mut dyn FnMut(&mut World)) {
     let key = JsString::from(SITE_BZZ);
-    let records = owning_record("signing");
+    let shared = route == "ask each time, feeds owns it too";
+    let sheet = route == "individual on a sheet";
+    let records = if sheet {
+        format!(
+            r#"{{"version":1,"records":{{"{SITE_BZZ}":{{"managed":{{"feedGrant":["signing"],"autoApprove.signing":["signing"]}},"acknowledged":{{}},"revision":1}}}}}}"#
+        )
+    } else if shared {
+        format!(
+            r#"{{"version":1,"records":{{"{SITE_BZZ}":{{"managed":{{"feedGrant":["signing","feeds"],"autoApprove.signing":["signing"]}},"acknowledged":{{"signing":{{"decision":"managed","source":"sheet","decidedAt":1}},"feeds":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":1}}}}}}"#
+        )
+    } else {
+        owning_record("signing")
+    };
     let mut world = World::new(&records, site_feeds());
     surroundings(&mut world);
     world.io.manifest_saves.push(records.clone());
@@ -6183,13 +6213,18 @@ fn existing_grant_acknowledgement(surroundings: &mut dyn FnMut(&mut World)) {
         &grant(serde_json::json!({ "op": "connect" })),
         &page(SITE_BZZ),
     );
-    for rule in ["signing", "feeds"] {
+    let rules: &[&str] = if sheet {
+        &["feeds"]
+    } else {
+        &["signing", "feeds"]
+    };
+    for rule in rules {
         let reported = world.approve(
             "approval.grant",
             &grant(serde_json::json!({ "op": "flag", "flag": rule })),
             &page(SITE_BZZ),
         );
-        if rule == "feeds" {
+        if *rule == "feeds" {
             world.send(reported);
         }
     }
@@ -6200,42 +6235,131 @@ fn existing_grant_acknowledgement(surroundings: &mut dyn FnMut(&mut World)) {
         SITE_BZZ,
         SIGNING_FEEDS_MANIFEST,
     );
-    assert!(
-        text.contains(r#"["kind",{"string":"ready"}]"#),
-        "feeds acknowledged by the grant on: {text}"
-    );
-    let text = check_site(
-        &mut world.engine,
-        &mut world.io,
-        2,
-        SITE_BZZ,
-        FEEDS_MANIFEST,
-    );
-    assert!(
-        !world
-            .engine
+    let acknowledged = |world: &World| {
+        let saved = world.io.manifest_saves.last().unwrap();
+        record_in(saved, SITE_BZZ)["acknowledged"]["feeds"]["source"].clone()
+    };
+    let source = if shared { "sheet" } else { "existing-grant" };
+    assert_eq!(acknowledged(&world), source, "{route}");
+    if sheet {
+        assert!(
+            text.contains(r#"["kind",{"string":"consent"}]"#),
+            "{route}: asks for signing: {text}"
+        );
+        let token = token_of(&text).unwrap();
+        let individual = decide_params(&token).replace(
+            r#""outcome":{"string":"allow"}"#,
+            r#""outcome":{"string":"individual"}"#,
+        );
+        let text = op_text(&mut world.engine, &mut world.io, 2, &individual);
+        assert!(!text.contains("error_typed"), "{route}: {text}");
+    } else {
+        assert!(
+            text.contains(r#"["kind",{"string":"ready"}]"#),
+            "{route}: feeds acknowledged by the grant on: {text}"
+        );
+    }
+    let granted = |engine: &mut Engine| {
+        engine
             .shared_mut()
             .keeper
             .store()
-            .feed_granted_on_file(&key),
-        "the grant went with signing"
+            .feed_granted_on_file(&key)
+    };
+    if route == "drop" {
+        let text = check_site(
+            &mut world.engine,
+            &mut world.io,
+            2,
+            SITE_BZZ,
+            FEEDS_MANIFEST,
+        );
+        assert!(!granted(&mut world.engine), "the grant went with signing");
+        assert!(
+            text.contains(r#"["kind",{"string":"consent"}]"#),
+            "asks again: {text}"
+        );
+        let token = token_of(&text).unwrap();
+        let text = op_text(&mut world.engine, &mut world.io, 3, &decide_params(&token));
+        assert!(!text.contains("error_typed"), "{text}");
+        assert!(
+            world
+                .engine
+                .shared_mut()
+                .keeper
+                .store()
+                .has_feed_grant(&key),
+            "made again"
+        );
+        return;
+    }
+    if !sheet {
+        // "Ask each time" for signing.
+        let text = world.manifest_op(
+            2,
+            &format!(
+                r#"{{"op":"use-individual","origin":{{"string":"{SITE_BZZ}"}},"capability":{{"string":"signing"}}}}"#
+            ),
+            ops::Caller::Chrome,
+        );
+        assert!(!text.contains("error_typed"), "{route}: {text}");
+    }
+    assert_eq!(
+        granted(&mut world.engine),
+        shared,
+        "{route}: the grant goes with its last owner only"
     );
-    assert!(
-        text.contains(r#"["kind",{"string":"consent"}]"#),
-        "asks again: {text}"
+    // What `get` returns, and what the store saved.
+    let got = world.manifest_op(3, &get_params(SITE_BZZ), ops::Caller::Chrome);
+    let got = got
+        .split(r#"["acknowledged","#)
+        .nth(1)
+        .and_then(|rest| rest.split(r#"["revision""#).next())
+        .unwrap_or_default()
+        .to_owned();
+    let saved = world.io.manifest_saves.last().unwrap().clone();
+    let record = record_in(&saved, SITE_BZZ);
+    let feeds = &record["acknowledged"]["feeds"];
+    if shared {
+        assert_eq!(feeds["decision"], "managed", "{route}: {record}");
+        assert!(
+            got.contains(r#"["feeds",{"object":[["decision",{"string":"managed"}]"#),
+            "{route}: get returns it: {got}"
+        );
+    } else {
+        assert!(
+            feeds.is_null(),
+            "{route}: the feeds acknowledgement went: {record}"
+        );
+        assert!(!got.contains("feeds"), "{route}: get returns none: {got}");
+    }
+    assert_eq!(
+        record["acknowledged"]["signing"]["decision"], "individual",
+        "{route}: {record}"
     );
-    let token = token_of(&text).unwrap();
-    let text = op_text(&mut world.engine, &mut world.io, 3, &decide_params(&token));
-    assert!(!text.contains("error_typed"), "{text}");
-    assert!(
-        world
-            .engine
-            .shared_mut()
-            .keeper
-            .store()
-            .has_feed_grant(&key),
-        "made again"
-    );
+    // After a reload, the next check of the same manifest.
+    let feeds_store = durable_feeds(&world.io, &site_feeds());
+    let (mut engine, mut io) = restart_over(&world, &saved, feeds_store);
+    let text = check_site(&mut engine, &mut io, 4, SITE_BZZ, SIGNING_FEEDS_MANIFEST);
+    if shared {
+        assert!(
+            text.contains(r#"["kind",{"string":"ready"}]"#),
+            "{route}: feeds still owns its grant: {text}"
+        );
+        assert!(engine.shared_mut().keeper.store().has_feed_grant(&key));
+    } else {
+        assert!(
+            text.contains(r#"["kind",{"string":"consent"}]"#),
+            "{route}: asks for feeds again: {text}"
+        );
+        let token = token_of(&text).unwrap();
+        let text = op_text(&mut engine, &mut io, 5, &decide_params(&token));
+        assert!(!text.contains("error_typed"), "{route}: {text}");
+        assert!(
+            engine.shared_mut().keeper.store().has_feed_grant(&key),
+            "{route}: the allow makes the grant"
+        );
+    }
 }
 
 /// Codex's ninth review, the early debt (found by the explorer, classic
