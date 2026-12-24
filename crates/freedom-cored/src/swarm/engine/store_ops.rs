@@ -134,8 +134,9 @@ pub(super) struct Detach {
     seq: u64,
     key: JsString,
     projection: Projection,
-    /// The number of the event loop's last Swarm connect when the change
-    /// stood: a site the loop connected after it is left alone.
+    /// The user's change's own sequence number (the event loop's): a site
+    /// the loop connected after it, and what a user's change after it gave,
+    /// are left alone.
     since: u64,
     /// The user's change took access away: taken back first, on disk
     /// before the transaction runs, and again after it ([`ops::close`]).
@@ -1704,6 +1705,7 @@ fn with_stores<R>(
         held: &shared.held_replays,
         refused: &shared.replay_refused,
         owed: &shared.owed,
+        replay: None,
     };
     let mut files = OpIo {
         io,
@@ -1875,6 +1877,9 @@ struct GrantsWorld<'a> {
     /// What queued narrowings take back, per site ([`Shared::owed`]):
     /// nothing written here gives it.
     owed: &'a [(JsString, Projection)],
+    /// A journal's replay under way: its origin, and its position where
+    /// this run saved it ([`ops::Grants::replaying`]).
+    replay: Option<(JsString, Option<u64>)>,
 }
 
 impl GrantsWorld<'_> {
@@ -1917,6 +1922,18 @@ impl ops::Grants for GrantsWorld<'_> {
     /// The grant taken away alone, written as [`ops::Grants::apply`]'s.
     fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString> {
         self.make(key, Made::GrantAlone(capability))
+    }
+
+    /// The loop's last number put in place, read under the store's lock,
+    /// as the loop sets it: a transaction's position as its journal is
+    /// saved.
+    fn position(&self) -> Option<u64> {
+        let _held = self.store();
+        Some(self.connects.latest())
+    }
+
+    fn replaying(&mut self, replay: Option<(JsString, Option<u64>)>) {
+        self.replay = replay;
     }
 
     /// A copy of the grants as they stand, for a transaction's preflight.
@@ -1965,12 +1982,19 @@ struct GrantsCopy {
 }
 
 impl GrantsCopy {
-    /// `change` made on a copy of the copy, kept where its file would fit.
-    fn make(&mut self, change: impl FnOnce(&mut SwarmStore)) -> Result<(), JsString> {
+    /// `change` made on a copy of the copy, kept where its file would fit
+    /// as the writer would write it (a narrowing compact past the bound).
+    fn make(
+        &mut self,
+        change: impl FnOnce(&mut SwarmStore) -> GrantEffect,
+    ) -> Result<(), JsString> {
         use crate::grants::StoreFile;
         let mut next = self.store.clone();
-        change(&mut next);
-        if next.file_text().is_err() {
+        let effect = change(&mut next);
+        if next
+            .file_text_after(&self.store, effect == GrantEffect::Narrowing)
+            .is_err()
+        {
             return Err(JsString::from(ops::GRANTS_FULL));
         }
         self.store = next;
@@ -1998,32 +2022,28 @@ impl ops::Grants for GrantsCopy {
     fn apply(&mut self, key: &JsString, effect: Projected) -> Result<(), JsString> {
         let site = key.as_str();
         let now = self.now_ms;
-        self.make(|store| {
-            let _ = match effect {
-                Projected::Connect if store.entry(site).is_some() => return,
-                Projected::Connect => store.connect(site, now).effect,
-                Projected::Disconnect => store.revoke(site).effect,
-                Projected::Flag {
-                    capability,
-                    enabled,
-                } => store.set_flag(site, flag_of(capability), enabled).effect,
-                Projected::Messaging(true) => store.grant_messaging(site, now).effect,
-                Projected::Messaging(false) => store.revoke_messaging(site).effect,
-                Projected::Storage(true) => store.grant_storage(site, now).effect,
-                Projected::Storage(false) => store.revoke_storage(site).effect,
-                Projected::FeedGrant(_) | Projected::CreateIdentity => return,
-            };
+        self.make(|store| match effect {
+            Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
+            Projected::Connect => store.connect(site, now).effect,
+            Projected::Disconnect => store.revoke(site).effect,
+            Projected::Flag {
+                capability,
+                enabled,
+            } => store.set_flag(site, flag_of(capability), enabled).effect,
+            Projected::Messaging(true) => store.grant_messaging(site, now).effect,
+            Projected::Messaging(false) => store.revoke_messaging(site).effect,
+            Projected::Storage(true) => store.grant_storage(site, now).effect,
+            Projected::Storage(false) => store.revoke_storage(site).effect,
+            Projected::FeedGrant(_) | Projected::CreateIdentity => GrantEffect::Unchanged,
         })
     }
 
     fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString> {
         let site = key.as_str();
-        self.make(|store| {
-            let _ = match capability {
-                Capability::Messaging => store.revoke_messaging_alone(site),
-                Capability::Storage => store.revoke_storage_alone(site),
-                _ => return,
-            };
+        self.make(|store| match capability {
+            Capability::Messaging => store.revoke_messaging_alone(site).effect,
+            Capability::Storage => store.revoke_storage_alone(site).effect,
+            _ => GrantEffect::Unchanged,
         })
     }
 }
@@ -2046,21 +2066,40 @@ impl GrantsWorld<'_> {
         };
         let site = key.as_str();
         let now = self.now_ms;
-        let (connects, detach, owed) = (self.connects, self.detach, self.owed);
-        // A take-back made for a user's change (a detach's) leaves what a
-        // user's change numbered after it gave, read under the store's lock
-        // as the loop sets it, though that change's report hasn't come
-        // (D17, [`crate::grants::LoopConnects::wrote_after`]).
+        let (connects, owed) = (self.connects, self.owed);
+        // What a write is read against: a replayed journal's own position
+        // (where this run saved it; its own site's narrowing's number, a
+        // bound after it, where the journal is that site's), never the
+        // change that happens to replay it; else the detach's own change.
+        let detach = match &self.replay {
+            Some((origin, position)) => {
+                position.or(self.detach.filter(|_| self.own.as_ref() == Some(origin)))
+            }
+            None => self.detach,
+        };
+        // A write made for a user's change (a detach's take-back) or for an
+        // older journal leaves what a user's change numbered after it gave,
+        // and gives nothing a user's change after it took, read under the
+        // store's lock as the loop sets them, though their reports haven't
+        // come (D17, [`crate::grants::LoopConnects`]).
         let newer = |projection: Projection| {
             detach.is_some_and(|since| connects.wrote_after(site, projection.key(), since))
+        };
+        let taken = |projection: Projection| {
+            detach.is_some_and(|since| {
+                connects.took_after(site, projection.key(), since)
+                    || connects.took_after(site, Projection::Connection.key(), since)
+            })
         };
         // Nothing gives what a queued narrowing of the site still takes
         // back (a replay's enable, an older op's): there is then no
         // take-back left to make, nor one to fail for room.
         let owes = |projection: Projection| {
-            owed.iter().any(|(owing, taken)| {
-                owing.as_str() == site && (*taken == projection || *taken == Projection::Connection)
-            })
+            taken(projection)
+                || owed.iter().any(|(owing, owed)| {
+                    owing.as_str() == site
+                        && (*owed == projection || *owed == Projection::Connection)
+                })
         };
         let unchanged = GrantEffect::Unchanged;
         let project = |store: &mut SwarmStore| -> GrantEffect {

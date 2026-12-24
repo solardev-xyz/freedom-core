@@ -746,10 +746,11 @@ pub enum Narrowed {
 pub struct SwarmChange {
     pub key: String,
     pub projection: Projection,
-    /// The number of the loop's last Swarm connect when the change stood:
-    /// its detach leaves alone a site the loop connected after it, as the
-    /// reference's, run inside the change, comes before any such connect
-    /// (D17, [`crate::grants::LoopConnects`]).
+    /// The change's own sequence number, after every Swarm change and
+    /// connect the loop made before it: its detach leaves alone a site the
+    /// loop connected after it, and what a user's change after it gave, as
+    /// the reference's, run inside the change, comes before them (D17,
+    /// [`crate::grants::LoopConnects`]).
     pub since: u64,
     /// The change took access away (a revoke, a rule turned off, the
     /// messaging grant revoked): its detach makes it again on the grants,
@@ -2410,9 +2411,16 @@ impl Approvals {
         // leaves it (D17, [`crate::grants::LoopConnects::wrote_after`]).
         self.reread::<SwarmStore>();
         let mut effect = Effect::Unchanged;
+        // A grant's revoke takes its rule with it (`revokeMessaging`,
+        // `revokeStorage`): that rule's off is numbered with it.
+        let rule_too = match projection {
+            Projection::MessagingGrant => Some("autoApprove.messaging"),
+            Projection::StorageGrant => Some("autoApprove.storage"),
+            _ => None,
+        };
         let result = self
             .grants
-            .write_swarm_numbered(key, projection.key(), |store| {
+            .write_swarm_numbered(key, projection.key(), rule_too, |store| {
                 let applied = change(store);
                 effect = applied.effect;
                 applied

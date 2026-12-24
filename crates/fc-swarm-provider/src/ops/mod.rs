@@ -205,6 +205,17 @@ pub trait Grants {
     fn dry_run(&self) -> Option<Box<dyn Grants>> {
         None
     }
+    /// The position of the user's changes now, as a transaction's journal
+    /// is saved. None by default.
+    fn position(&self) -> Option<u64> {
+        None
+    }
+    /// A journal's replay starts (its origin, and its position where known)
+    /// or ends (`None`) ([`crate::stores::manifests::World::replaying`]).
+    /// Nothing by default.
+    fn replaying(&mut self, replay: Option<(JsString, Option<u64>)>) {
+        let _ = replay;
+    }
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands
     /// in memory alone); the write's text if it fails. The manifest store
@@ -232,8 +243,8 @@ pub trait Grants {
 
 /// What a write of the Swarm grants answers where the permission file's
 /// bound refuses it ([`Grants::apply`]): refused before anything changed,
-/// in memory too, and refused again however often it is tried, unlike an
-/// I/O failure.
+/// in memory too, and refused again while the file stays as it is, unlike
+/// an I/O failure (a later change elsewhere can make room).
 pub const GRANTS_FULL: &str = "The Swarm permissions are full";
 
 /// The stores' files, their randomness and the history's database: the

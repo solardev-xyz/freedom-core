@@ -402,6 +402,18 @@ pub trait World: Reads {
         let _ = error;
         false
     }
+    /// The position of the user's changes as a transaction's journal is
+    /// saved: its replay is read against it. None by default.
+    fn position(&self) -> Option<u64> {
+        None
+    }
+    /// A journal's replay starts (its origin, and its position where this
+    /// run saved it) or ends (`None`): what it writes is read against that
+    /// position, not against the change that happens to replay it. Nothing
+    /// by default.
+    fn replaying(&mut self, replay: Option<(JsString, Option<u64>)>) {
+        let _ = replay;
+    }
 }
 
 /// One write of the store's file.
@@ -664,6 +676,12 @@ pub struct ManifestStore {
     completed: Vec<(String, JsValue)>,
     page_tokens: Vec<(String, Pending)>,
     backoff: Vec<(JsString, Backoff)>,
+    /// The journal this store last saved and the world's position then
+    /// ([`World::position`]): its replay, while that journal is still the
+    /// pending one (a failed commit, a reload of the same file), is read
+    /// against that position. Memory alone: a journal another run saved
+    /// has none.
+    journal_position: Option<(JsValue, u64)>,
 }
 
 fn empty_doc() -> JsValue {
@@ -987,8 +1005,9 @@ impl ManifestStore {
             "operations",
             JsValue::Array(operations.iter().map(|op| op.json()).collect()),
         );
-        self.doc_mut()?.set("pending", pending);
+        self.doc_mut()?.set("pending", pending.clone());
         self.save_within(world, MAX_JOURNAL_FILE_BYTES)?;
+        self.journal_position = world.position().map(|position| (pending, position));
         for operation in operations {
             apply_operation(world, origin, *operation)?;
         }
@@ -1062,46 +1081,20 @@ impl ManifestStore {
         // sites, or its bytes, used up since the journal was admitted): the
         // record lets go of it, and of everything after a connection it
         // couldn't make, which nothing is granted without; the rest is
-        // replayed. A bound refuses however often it is tried, unlike an
-        // I/O failure, which leaves the journal for a retry; so another
-        // site's change that settles this journal first (a feed revoke) is
-        // never held behind it.
-        let mut without_identity = false;
-        let mut without_connection = false;
-        let let_go = |record: &mut Option<JsValue>,
-                      projections: &mut dyn Iterator<Item = Projection>| {
-            if let Some(managed) = record.as_mut().and_then(|r| r.get_mut("managed")) {
-                for projection in projections {
-                    remove(managed, &JsString::from(projection.key()));
-                }
-            }
-        };
-        for operation in operations {
-            let needs_identity = operation.enabled && operation.projection.needs_identity();
-            if (without_identity && needs_identity) || (without_connection && operation.enabled) {
-                continue;
-            }
-            match apply_operation(world, &origin, operation) {
-                Err(ManifestError::World(error)) if needs_identity && W::is_feeds_full(&error) => {
-                    without_identity = true;
-                    let_go(
-                        &mut record,
-                        &mut all_projections().filter(|p| p.needs_identity()),
-                    );
-                }
-                Err(ManifestError::World(error))
-                    if operation.enabled && W::is_grants_full(&error) =>
-                {
-                    if operation.projection == Projection::Connection {
-                        without_connection = true;
-                        let_go(&mut record, &mut all_projections());
-                    } else {
-                        let_go(&mut record, &mut std::iter::once(operation.projection));
-                    }
-                }
-                other => other?,
-            }
-        }
+        // replayed. A bound refuses while the file stays as it is, however
+        // often it is tried, unlike an I/O failure, which leaves the journal
+        // for a retry; so another site's change that settles this journal
+        // first (a feed revoke) is never held behind it. An off always has
+        // room: the permission file is written compact where it must be.
+        let position = self
+            .journal_position
+            .as_ref()
+            .filter(|(journal, _)| *journal == pending)
+            .map(|(_, position)| *position);
+        world.replaying(Some((origin.clone(), position)));
+        let replayed = replay_operations(world, &origin, &mut record, operations);
+        world.replaying(None);
+        replayed?;
         self.commit(&origin, record)?;
         self.save(world)
     }
@@ -1854,6 +1847,51 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
 /// the effect of a manifest's own `enabled: false` for it
 /// ([`effect_of`]), none where it grants nothing now. The identity has
 /// none: `enabled: false` makes nothing of it.
+/// A journal's operations replayed in order ([`ManifestStore::recover_pending`]),
+/// what can never be made let go of from `record`.
+fn replay_operations<W: World>(
+    world: &mut W,
+    origin: &JsString,
+    record: &mut Option<JsValue>,
+    operations: Vec<Operation>,
+) -> Result<(), ManifestError<W::Error>> {
+    let mut without_identity = false;
+    let mut without_connection = false;
+    let let_go = |record: &mut Option<JsValue>,
+                  projections: &mut dyn Iterator<Item = Projection>| {
+        if let Some(managed) = record.as_mut().and_then(|r| r.get_mut("managed")) {
+            for projection in projections {
+                remove(managed, &JsString::from(projection.key()));
+            }
+        }
+    };
+    for operation in operations {
+        let needs_identity = operation.enabled && operation.projection.needs_identity();
+        if (without_identity && needs_identity) || (without_connection && operation.enabled) {
+            continue;
+        }
+        match apply_operation(world, origin, operation) {
+            Err(ManifestError::World(error)) if needs_identity && W::is_feeds_full(&error) => {
+                without_identity = true;
+                let_go(
+                    record,
+                    &mut all_projections().filter(|p| p.needs_identity()),
+                );
+            }
+            Err(ManifestError::World(error)) if operation.enabled && W::is_grants_full(&error) => {
+                if operation.projection == Projection::Connection {
+                    without_connection = true;
+                    let_go(record, &mut all_projections());
+                } else {
+                    let_go(record, &mut std::iter::once(operation.projection));
+                }
+            }
+            other => other?,
+        }
+    }
+    Ok(())
+}
+
 pub fn take_back(reads: &impl Reads, key: &JsString, projection: Projection) -> Option<Effect> {
     if !current_value(reads, key, projection) {
         return None;

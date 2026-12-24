@@ -95,6 +95,14 @@ pub trait StoreFile: Clone + Default {
     /// on the wall clock as they load).
     fn from_bytes(bytes: &[u8], wall_s: u64) -> Result<Self, Unreadable>;
     fn file_text(&self) -> Result<String, Refused>;
+    /// The file's text after a change from `before`, `narrowing` as the
+    /// change classed itself: as [`StoreFile::file_text`] by default; the
+    /// Swarm file's keeps room for its rules' take-backs past the bound
+    /// (design 0015, Budgets).
+    fn file_text_after(&self, before: &Self, narrowing: bool) -> Result<String, Refused> {
+        let _ = (before, narrowing);
+        self.file_text()
+    }
     /// The store in memory: borrowed, or a copy taken under the shared
     /// Swarm store's lock.
     fn slot(grants: &Grants) -> Cow<'_, Self>;
@@ -141,6 +149,9 @@ impl StoreFile for SwarmStore {
     }
     fn file_text(&self) -> Result<String, Refused> {
         self.text()
+    }
+    fn file_text_after(&self, before: &Self, narrowing: bool) -> Result<String, Refused> {
+        self.text_after(before, narrowing)
     }
     fn slot(grants: &Grants) -> Cow<'_, Self> {
         Cow::Owned(grants.swarm().clone())
@@ -447,24 +458,31 @@ pub struct SwarmFile {
 /// entries. Once the entry is gone, a detach that runs later finds nothing
 /// of the loop's to leave.
 ///
-/// The same holds for what a user gives back inside an entry: the loop
-/// numbers each user's change it reports, and keeps, per site and per
-/// projection (the messaging and the storage grant, each rule), the number
-/// of the last one that gave it ([`Grants::write_swarm_numbered`]). A take-
-/// back made for a user's change numbered `since` (a revoke's detach, as
-/// it runs, after a replay, after an older op, as its report arrives)
-/// leaves what the user gave after it ([`LoopConnects::wrote_after`]),
-/// even where that change's report hasn't reached the swarm thread yet.
+/// The same holds for what a user changes inside an entry: the loop numbers
+/// each user's change it reports (its own sequence number, after every
+/// change and connect before it), and keeps, per site and per projection
+/// (the connection, the messaging and the storage grant, each rule), the
+/// number of the last one and whether it gave or took ([`Grants::write_swarm_numbered`],
+/// set as the write stands, under the store's lock: published at once, not
+/// when its report reaches the swarm thread). A take-back made for a user's
+/// change numbered `since` (a revoke's detach, as it runs, after an older
+/// op, as its report arrives) leaves what the user gave after it
+/// ([`LoopConnects::wrote_after`]); a manifest journal's replay is read
+/// against the journal's own position, never against the change that
+/// happens to replay it: it leaves what the user gave, and gives nothing
+/// the user took, after that position ([`LoopConnects::took_after`]).
 /// These numbers go with the entry too.
 #[derive(Debug, Clone, Default)]
 pub struct LoopConnects(Arc<Mutex<Numbers>>);
 
 /// [`LoopConnects`]' numbers: per site, the last connect; per site and
-/// projection key, the last user's change that gave it.
+/// projection key, the last user's change of it, and whether it gave; the
+/// last number put in place.
 #[derive(Debug, Default)]
 struct Numbers {
     connects: HashMap<String, u64>,
-    gave: HashMap<(String, String), u64>,
+    edits: HashMap<(String, String), (u64, bool)>,
+    latest: u64,
 }
 
 impl LoopConnects {
@@ -477,14 +495,25 @@ impl LoopConnects {
             .is_some_and(|number| *number > since)
     }
 
-    /// Whether a user's change numbered after `since` gave site `key`'s
-    /// `projection` (its key, `messagingGrant`, `autoApprove.<rule>`).
-    /// Read under the Swarm store's lock.
+    /// Whether the user's last change of site `key`'s `projection` (its
+    /// key, `connection`, `messagingGrant`, `autoApprove.<rule>`) came after
+    /// `since` and gave it. Read under the Swarm store's lock.
     pub fn wrote_after(&self, key: &str, projection: &str, since: u64) -> bool {
-        self.lock()
-            .gave
-            .get(&(key.to_owned(), projection.to_owned()))
-            .is_some_and(|number| *number > since)
+        self.last(key, projection)
+            .is_some_and(|(number, gave)| gave && number > since)
+    }
+
+    /// Whether the user's last change of site `key`'s `projection` came
+    /// after `since` and took it away. Read under the Swarm store's lock.
+    pub fn took_after(&self, key: &str, projection: &str, since: u64) -> bool {
+        self.last(key, projection)
+            .is_some_and(|(number, gave)| !gave && number > since)
+    }
+
+    /// The number the loop last put in place: a manifest transaction's
+    /// position, read under the Swarm store's lock as its journal is saved.
+    pub fn latest(&self) -> u64 {
+        self.lock().latest
     }
 
     /// Site `key`'s entry has gone: its numbers go too. Under the Swarm
@@ -492,7 +521,14 @@ impl LoopConnects {
     pub fn forget(&self, key: &str) {
         let mut numbers = self.lock();
         numbers.connects.remove(key);
-        numbers.gave.retain(|(site, _), _| site != key);
+        numbers.edits.retain(|(site, _), _| site != key);
+    }
+
+    fn last(&self, key: &str, projection: &str) -> Option<(u64, bool)> {
+        self.lock()
+            .edits
+            .get(&(key.to_owned(), projection.to_owned()))
+            .copied()
     }
 
     /// Every number goes: a store just loaded holds none of the loop's
@@ -500,7 +536,7 @@ impl LoopConnects {
     fn clear(&self) {
         let mut numbers = self.lock();
         numbers.connects.clear();
-        numbers.gave.clear();
+        numbers.edits.clear();
     }
 
     /// How many connect numbers are kept.
@@ -512,15 +548,26 @@ impl LoopConnects {
     /// Site `key`'s connect, numbered `number`, put in place. Set under the
     /// Swarm store's lock.
     fn connected(&self, key: &str, number: u64) {
-        self.lock().connects.insert(key.to_owned(), number);
+        let mut numbers = self.lock();
+        numbers.connects.insert(key.to_owned(), number);
+        numbers.latest = numbers.latest.max(number);
     }
 
-    /// A user's change numbered `number` gave site `key`'s `projection`,
-    /// put in place. Set under the Swarm store's lock.
-    fn gave(&self, key: &str, projection: &str, number: u64) {
-        self.lock()
-            .gave
-            .insert((key.to_owned(), projection.to_owned()), number);
+    /// A user's change numbered `number` of site `key`'s `projection` put
+    /// in place, which gave it or took it. Set under the Swarm store's
+    /// lock.
+    fn edited(&self, key: &str, projection: &str, number: u64, gave: bool) {
+        let mut numbers = self.lock();
+        numbers
+            .edits
+            .insert((key.to_owned(), projection.to_owned()), (number, gave));
+        numbers.latest = numbers.latest.max(number);
+    }
+
+    /// A number put in place that changed nothing numbered.
+    fn passed(&self, number: u64) {
+        let mut numbers = self.lock();
+        numbers.latest = numbers.latest.max(number);
     }
 
     /// A poisoned lock still holds whole numbers: each is set in one
@@ -679,8 +726,9 @@ impl Grants {
         })
     }
 
-    /// The number of the loop's last Swarm connect, which a user's change
-    /// carries to its detach (D17, [`LoopConnects`]).
+    /// The loop's last sequence number (a connect's, or a user's change's):
+    /// right after a user's change, its own, which it carries to its detach
+    /// (D17, [`LoopConnects`]).
     pub fn swarm_connected(&self) -> u64 {
         self.swarm_connected
     }
@@ -937,23 +985,30 @@ impl Grants {
         &mut self,
         key: &str,
         projection: &str,
+        rule_too: Option<&str>,
         change: impl FnOnce(&mut SwarmStore) -> Applied<T>,
     ) -> Result<Written<T>, WriteFailure> {
         self.swarm_connected += 1;
         let number = self.swarm_connected;
         let connects = self.swarm_connects.clone();
-        let gave = std::cell::Cell::new(false);
+        let effect = std::cell::Cell::new(Effect::Unchanged);
         self.write_change(
             |store: &mut SwarmStore| {
                 let applied = change(store);
-                gave.set(applied.effect == Effect::Widening);
+                effect.set(applied.effect);
                 applied
             },
             false,
-            || {
-                if gave.get() {
-                    connects.gave(key, projection, number);
+            || match effect.get() {
+                Effect::Widening => connects.edited(key, projection, number, true),
+                // A grant's revoke takes its rule with it: both numbered.
+                Effect::Narrowing => {
+                    connects.edited(key, projection, number, false);
+                    if let Some(rule) = rule_too {
+                        connects.edited(key, rule, number, false);
+                    }
                 }
+                _ => connects.passed(number),
             },
         )
     }
@@ -1115,7 +1170,7 @@ fn write_slot<S: StoreFile, T>(
         };
         return (Ok(written), File::Unchanged);
     }
-    let text = match next.file_text() {
+    let text = match next.file_text_after(slot, applied.effect == Effect::Narrowing) {
         Ok(text) => text,
         Err(refused) => return (Err(WriteFailure::Bounds(refused)), File::Unchanged),
     };
@@ -1859,22 +1914,26 @@ mod tests {
         grants.connect_swarm(a, 1).unwrap();
         let before = grants.swarm_connected();
         grants
-            .write_swarm_numbered(a, messaging, |store| store.grant_messaging(a, 2))
+            .write_swarm_numbered(a, messaging, None, |store| store.grant_messaging(a, 2))
             .unwrap();
         let given = grants.swarm_connected();
         assert!(given > before);
         assert!(connects.wrote_after(a, messaging, before));
         assert!(!connects.wrote_after(a, messaging, given));
         assert!(!connects.wrote_after(a, rule, before));
-        // A narrowing is numbered, and gives nothing.
+        // A narrowing is numbered and takes, the grant's rule with it.
         grants
-            .write_swarm_numbered(a, messaging, |store| store.revoke_messaging(a))
+            .write_swarm_numbered(a, messaging, Some(rule), |store| store.revoke_messaging(a))
             .unwrap();
         let revoked = grants.swarm_connected();
         assert!(revoked > given);
         assert!(!connects.wrote_after(a, messaging, given));
+        assert!(connects.took_after(a, messaging, given));
+        assert!(connects.took_after(a, rule, given));
+        assert!(!connects.took_after(a, messaging, revoked));
+        assert_eq!(connects.latest(), revoked);
         grants
-            .write_swarm_numbered(a, rule, |store| {
+            .write_swarm_numbered(a, rule, None, |store| {
                 store.set_flag(a, fc_approval::stores::SwarmFlag::Messaging, true)
             })
             .unwrap();

@@ -225,6 +225,43 @@ fn text_of(map: &JsValue) -> Result<String, Refused> {
     Ok(text)
 }
 
+/// The Swarm file's text (design 0015, Budgets): as [`text_of`], or, where
+/// that passes [`MAX_FILE_BYTES`], the same sites compact, which any reader
+/// reads alike, so a change that only takes access away (a rule turned off,
+/// a byte more) always fits a file the core wrote. [`Refused::TooLarge`]
+/// where even that passes it.
+fn bounded_text_of(map: &JsValue) -> Result<String, Refused> {
+    match text_of(map) {
+        Err(Refused::TooLarge) => {
+            let text = map.stringify();
+            if text.len() > MAX_FILE_BYTES {
+                return Err(Refused::TooLarge);
+            }
+            Ok(text)
+        }
+        other => other,
+    }
+}
+
+/// The Swarm file's text after a change from `before` to `next` that gives
+/// something (or changes nothing it grants): as [`text_of`] where that
+/// fits; else, while takings away left the file past the bound as the
+/// reference writes it, compact where the change doesn't grow the sites
+/// compact and room stays for every rule still on to be turned off
+/// (`reserve`, its bytes); else refused.
+fn text_after(before: &JsValue, next: &JsValue, reserve: usize) -> Result<String, Refused> {
+    match text_of(next) {
+        Err(Refused::TooLarge) => {
+            let text = next.stringify();
+            if text.len() > before.stringify().len() || text.len() + reserve > MAX_FILE_BYTES {
+                return Err(Refused::TooLarge);
+            }
+            Ok(text)
+        }
+        other => other,
+    }
+}
+
 /// A new, empty object.
 fn object() -> JsValue {
     JsValue::Object(Vec::new())

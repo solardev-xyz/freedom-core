@@ -112,6 +112,20 @@ const FULL_SECOND: &str = "bzz://c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c
 const BOUND_SITE: &str = "bzz://c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4";
 const BOUND_PAD: &str = "bzz://e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1";
 
+const AFTER_COMMIT_SITE: &str =
+    "bzz://c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6";
+const CLEANUP_SITE: &str = "bzz://c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7";
+const REPLAYED_SITE: &str =
+    "bzz://c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8";
+const READ_SITE: &str = "bzz://c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9";
+const OFF_SITE: &str = "bzz://cacacacacacacacacacacacacacacacacacacacacacacacacacacacacacacaca";
+const OTHER_OFF_SITE: &str =
+    "bzz://cbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcbcb";
+const BYTE_PAD: &str = "bzz://e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2";
+
+/// Publish and messaging, for a record that manages both rules.
+const PUBLISH_CHAT_MANIFEST: &str = r#"{"schema":"swarm-manifest/1","name":"Notes","description":"Notes and chat on Swarm","capabilities":{"swarm":{"publish":{"why":"To publish"},"messaging":{"why":"To chat"}}}}"#;
+
 /// Messaging and storage, for the mixed journal.
 const CHAT_DRIVE_MANIFEST: &str = r#"{"schema":"swarm-manifest/1","name":"Chat","description":"Chat and files on Swarm","capabilities":{"swarm":{"messaging":{"why":"To chat"},"storage":{"why":"To keep your files"}}}}"#;
 
@@ -323,6 +337,12 @@ struct World {
     full: bool,
     /// Whether the seed ran its permission-bound template.
     bound: bool,
+    /// Whether the seed ran its newer-rule-after-a-failed-commit template.
+    after_commit: bool,
+    /// Whether the seed ran its replay-at-its-own-position template.
+    own_position: bool,
+    /// Whether the seed ran its rule-off-at-the-byte-bound template.
+    byte_bound: bool,
     /// What the users took away, held off until they give it back.
     off: BTreeSet<(&'static str, Access)>,
     /// What the users gave, held on until they take it away.
@@ -394,6 +414,9 @@ impl World {
             newer: false,
             full: false,
             bound: false,
+            after_commit: false,
+            own_position: false,
+            byte_bound: false,
             off: BTreeSet::new(),
             on: BTreeSet::new(),
             awaiting: BTreeSet::new(),
@@ -738,7 +761,7 @@ impl World {
         let snapshot_before = snapshot(&self.engine.shared().grants);
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
-        const WEIGHTS: [(u64, u64); 27] = [
+        const WEIGHTS: [(u64, u64); 30] = [
             (0, 3),  // the loop takes access away
             (3, 3),  // a page gives it back
             (6, 1),  // a feed revoke
@@ -766,6 +789,9 @@ impl World {
             (31, 1), // an older revoke's report and a newer rule
             (32, 1), // the permission file at its 4,096 sites
             (33, 1), // the permission file at its bound, a mixed journal
+            (34, 1), // a newer rule after Ask each time's failed commit
+            (35, 1), // another site's cleanup replays a journal
+            (36, 1), // a rule-off past the permission file's byte bound
         ];
         let total: u64 = WEIGHTS.iter().map(|(_, w)| w).sum();
         let mut pick = rng.below(total);
@@ -1349,7 +1375,37 @@ impl World {
             // made, the grant alone.
             33 => {
                 if !self.bound {
-                    self.bound = self.permission_bound();
+                    self.bound = self.permission_bound(rng);
+                }
+            }
+            // A newer rule after Ask each time's failed commit (the
+            // seventeenth look's last P2): a site of its own, its publish rule
+            // managed by its allow; Ask each time journaled, its write made,
+            // its commit failing; "Always allow" on the loop, maybe another
+            // site's read first; its report's detach replays the journal at
+            // the journal's own position: the newer rule stands.
+            34 => {
+                if !self.after_commit {
+                    self.after_commit = self.newer_after_commit(rng);
+                }
+            }
+            // Another site's cleanup replays a journal (the seventeenth
+            // look's P1): an older cleanup waits for its retry; a site's
+            // prune journaled after its own hand changes, or its allow after
+            // the loop connected it, the first write failing; the replay,
+            // the cleanup's or a read's, is read at the journal's position.
+            35 => {
+                if !self.own_position {
+                    self.own_position = self.replay_at_own_position(rng);
+                }
+            }
+            // A rule-off past the permission file's byte bound (the
+            // seventeenth look's second P2): the file a byte below it; the
+            // loop takes the last byte; a site's Ask each time is admitted
+            // and written compact (or, its write failing, replayed later).
+            36 => {
+                if !self.byte_bound {
+                    self.byte_bound = self.rule_off_at_byte_bound(rng);
                 }
             }
             // A restart from the files.
@@ -1420,15 +1476,7 @@ impl World {
             // each write renames its temp file to, the file's bytes kept to
             // put back.
             6 => {
-                let path = self.dir.path().join("swarm-permissions.json");
-                if self.held.is_none()
-                    && self.broken.is_none()
-                    && let Ok(bytes) = std::fs::read(&path)
-                {
-                    std::fs::remove_file(&path).unwrap();
-                    std::fs::create_dir(&path).unwrap();
-                    self.broken = Some(bytes);
-                }
+                let _ = self.break_file();
             }
             // The manifest file doesn't parse until a save rewrites it: its
             // backup, the previous primary, loads.
@@ -1494,6 +1542,31 @@ impl World {
 
     /// The permission file back where a directory stood, with the bytes it
     /// had: the writes that failed meanwhile never reached it.
+    /// A directory stands where the permission file is renamed to: its
+    /// writes fail until [`World::mend`]. Whether it broke it.
+    fn break_file(&mut self) -> bool {
+        let path = self.dir.path().join("swarm-permissions.json");
+        if self.held.is_none()
+            && self.broken.is_none()
+            && let Ok(bytes) = std::fs::read(&path)
+        {
+            std::fs::remove_file(&path).unwrap();
+            std::fs::create_dir(&path).unwrap();
+            self.broken = Some(bytes);
+            return true;
+        }
+        false
+    }
+
+    /// The answer to worker op `id` so far, read without taking it.
+    fn peek_answer(&self, id: u64) -> Option<String> {
+        self.io
+            .answers
+            .iter()
+            .find(|(answered, _)| *answered == id)
+            .map(|(_, answer)| format!("{answer:?}"))
+    }
+
     fn mend(&mut self) {
         if let Some(bytes) = self.broken.take() {
             let path = self.dir.path().join("swarm-permissions.json");
@@ -2387,13 +2460,30 @@ impl World {
         let mut ruled = !behind_check && self.loop_ok("approval.grant", &always, &Self::page(site));
         // The revoke's report alone.
         self.deliver(1);
+        let mut waited = false;
         if behind_check {
+            // The revoke's ticket waits behind the check.
+            waited = self
+                .engine
+                .detaches
+                .iter()
+                .any(|detach| detach.site().as_str() == site);
             // "Always allow" now, its report still to come; the check
-            // answers, and the revoke's detach runs.
+            // answers (its fetch and the fallback it leads to), and the
+            // revoke's detach runs.
             ruled = self.loop_ok("approval.grant", &always, &Self::page(site));
             if let Some(call) = fetch {
                 let missing = serde_json::json!({ "status": 404, "body_base64": "" });
+                let before = self.fetches_out();
                 self.answer_fetch(call, &missing);
+                let next = self
+                    .fetches_out()
+                    .into_iter()
+                    .filter(|call| !before.contains(call))
+                    .max();
+                if let Some(next) = next {
+                    self.answer_fetch(next, &missing);
+                }
             }
         }
         self.engine.tick(&mut self.io, self.now).unwrap();
@@ -2420,8 +2510,19 @@ impl World {
             }
         };
         let required = revoked && self.quiet_faults();
+        if required && behind_check && waited {
+            assert!(
+                drained(self),
+                "{site}'s revoke's detach drained before the rule's report"
+            );
+        }
         if required && drained(self) {
             self.note("template: an older revoke's report and a newer rule");
+            self.note(if behind_check {
+                "template 31: behind a check"
+            } else {
+                "template 31: both writes first"
+            });
             check(self, "before the rule's report");
         }
         self.deliver(usize::MAX);
@@ -2549,6 +2650,12 @@ impl World {
                     &Self::decide_params(FULL_SECOND, &token),
                     ops::Caller::Shell,
                 );
+                let answered = self.peek_answer(id).unwrap_or_default();
+                assert!(
+                    answered.contains("store_full")
+                        && answered.contains(fc_swarm_provider::ops::GRANTS_FULL),
+                    "an allow past the bound refused store_full: {answered}"
+                );
                 self.pending_ops.push((id, Effect::Neither));
                 self.collect_answers();
                 assert_eq!(
@@ -2567,7 +2674,10 @@ impl World {
 
     /// Template 33: the permission file at its bound, a mixed journal.
     /// Whether it ran (else it waits for a quiet turn).
-    fn permission_bound(&mut self) -> bool {
+    fn permission_bound(&mut self, rng: &mut Rng) -> bool {
+        // Another site's read replays the journal before the revoke's
+        // report (the seventeenth look's first P1), half the time.
+        let read_first = rng.one_in(2);
         use fc_approval::stores::MAX_FILE_BYTES;
         let site = BOUND_SITE;
         self.publish();
@@ -2663,6 +2773,15 @@ impl World {
         // The user revokes messaging; its detach replays the journal.
         let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": "messaging" });
         let revoked = self.loop_ok("approval.revoke", &revoke, &Context::chrome());
+        if read_first {
+            // The journal, saved before the reload, has no position here:
+            // the read makes the messaging rule again, and everything fits;
+            // the report's take-back then needs a byte past the bound as the
+            // reference writes the file, and is written compact.
+            let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
+            self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+            self.collect_answers();
+        }
         self.deliver(usize::MAX);
         self.engine.tick(&mut self.io, self.now).unwrap();
         self.collect_answers();
@@ -2675,8 +2794,16 @@ impl World {
                 && !world.journal_left()
         };
         let required = revoked && self.quiet_faults() && self.refused_for().is_none();
+        if required {
+            assert!(drained(self), "{site}'s revoke drained at the bound");
+        }
         if required && drained(self) {
             self.note("template: the permission file at its bound");
+            self.note(if read_first {
+                "template 33: a read before the report"
+            } else {
+                "template 33: the report first"
+            });
             let (memory, file) = pair(self, true);
             assert_eq!(
                 memory,
@@ -2692,8 +2819,8 @@ impl World {
             }
             assert_eq!(
                 pair(self, false).0,
-                (true, false),
-                "{site}'s storage grant made, its rule let go of"
+                (true, read_first),
+                "{site}'s storage grant made, its rule as the replay could make it"
             );
         }
         // Room made, and the grant alone given back.
@@ -2720,6 +2847,535 @@ impl World {
                 );
             }
         }
+        true
+    }
+
+    /// A site connected from the page, and its allow of `manifest`, which
+    /// manages what the site doesn't hold already. Whether the allow stood.
+    fn allowed_from_page(&mut self, site: &'static str, manifest: &str) -> bool {
+        let connect = serde_json::json!({ "store": "swarm", "change": { "op": "connect" } });
+        self.loop_plain("approval.grant", &connect, &Self::page(site));
+        self.deliver(usize::MAX);
+        let Some(token) = self.consent_with(site, manifest) else {
+            return false;
+        };
+        let id = self.worker_op(
+            ops::MANIFEST,
+            &Self::decide_params(site, &token),
+            ops::Caller::Shell,
+        );
+        let answered = self.peek_answer(id).unwrap_or_default();
+        self.pending_ops.push((id, Effect::Neither));
+        self.collect_answers();
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        !answered.contains("Error")
+    }
+
+    /// The pending journal in the file: its origin and operations.
+    fn pending_journal(&self) -> (serde_json::Value, serde_json::Value) {
+        let doc = self
+            .io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .unwrap_or_default();
+        (
+            doc["pending"]["origin"].clone(),
+            doc["pending"]["operations"].clone(),
+        )
+    }
+
+    /// The record of `site` in the manifest file.
+    fn saved_record(&self, site: &str) -> serde_json::Value {
+        self.io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .map(|doc| doc["records"][site].clone())
+            .unwrap_or_default()
+    }
+
+    /// `site`'s publish rule, in memory and in the file (where it can be
+    /// read and isn't behind memory).
+    fn publish_pair(&self, site: &str) -> (bool, Option<bool>) {
+        let shared = self.engine.shared();
+        let memory = shared.grants.lock().unwrap().flag(site, SwarmFlag::Publish);
+        let behind = shared
+            .grants_writer
+            .as_deref()
+            .is_some_and(|writer| writer.behind());
+        let file = (self.held.is_none() && self.broken.is_none() && !behind).then(|| {
+            self.on_file()
+                .view::<SwarmStore>(0)
+                .flag(site, SwarmFlag::Publish)
+        });
+        (memory, file)
+    }
+
+    /// Template 34: a newer rule after Ask each time's failed commit.
+    /// Whether it ran (else it waits for a quiet turn).
+    fn newer_after_commit(&mut self, rng: &mut Rng) -> bool {
+        let site = AFTER_COMMIT_SITE;
+        let read_first = rng.one_in(2);
+        let revoke_mode = rng.one_in(2);
+        self.publish();
+        if !self.quiet(site) || self.refused_for().is_some() {
+            return false;
+        }
+        if revoke_mode {
+            return self.revoke_before_a_replay(site);
+        }
+        self.log.push(format!(
+            "template: {site}'s newer rule after a failed commit (read first {read_first})"
+        ));
+        if !self.allowed_from_page(site, MANIFEST) || !self.publish_pair(site).0 {
+            return true;
+        }
+        // Ask each time: journaled, its write made, its commit failing.
+        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        let individual = format!(
+            r#"{{"op":"use-individual","origin":{{"string":"{site}"}},"capability":{{"string":"publish"}}}}"#
+        );
+        let id = self.worker_op(ops::MANIFEST, &individual, ops::Caller::Shell);
+        self.pending_ops.push((id, Effect::Neither));
+        self.io.fail_saves_from = None;
+        self.collect_answers();
+        let (origin, operations) = self.pending_journal();
+        if origin != site
+            || operations
+                != serde_json::json!([{ "projection": "autoApprove.publish", "enabled": false }])
+            || self.publish_pair(site).0
+        {
+            return true;
+        }
+        // "Always allow" on the loop; maybe another site's read first.
+        let always =
+            serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": "publish" } });
+        let ruled = self.loop_ok("approval.grant", &always, &Self::page(site));
+        if read_first {
+            let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
+            self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+            self.collect_answers();
+        }
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        let drained = !self
+            .engine
+            .detaches
+            .iter()
+            .any(|detach| detach.site().as_str() == site)
+            && !self.journal_left();
+        if ruled && self.quiet_faults() && self.refused_for().is_none() {
+            assert!(drained, "{site}'s rule's detach and the journal drained");
+            self.note("template: a newer rule after a failed commit");
+            let (memory, file) = self.publish_pair(site);
+            assert!(memory, "{site}'s newer rule stands, in memory");
+            assert!(
+                file.unwrap_or(true),
+                "{site}'s newer rule stands, in the file"
+            );
+            assert_eq!(
+                self.saved_record(site)["detached"]["autoApprove.publish"],
+                true,
+                "{site}'s record lets the rule go"
+            );
+        }
+        true
+    }
+
+    /// Template 34's other mode (the seventeenth look's first P1, a journal
+    /// this run saved): `site` connected and given messaging from the page;
+    /// its allow of a messaging manifest journaled, its first write failing
+    /// (nothing made); the user revokes messaging on the loop; before that
+    /// report, another site's read replays the journal, read against its
+    /// position: the rule the user took after it isn't made.
+    fn revoke_before_a_replay(&mut self, site: &'static str) -> bool {
+        self.log
+            .push(format!("template: {site}'s revoke before a replay"));
+        let grant =
+            |change: serde_json::Value| serde_json::json!({ "store": "swarm", "change": change });
+        for change in [
+            serde_json::json!({ "op": "connect" }),
+            serde_json::json!({ "op": "messaging" }),
+        ] {
+            self.loop_plain("approval.grant", &grant(change), &Self::page(site));
+        }
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        if self.grant_pair(site, true, SwarmFlag::Messaging).0 != (true, false) {
+            return true;
+        }
+        let Some(token) = self.consent_with(site, CHAT_MANIFEST) else {
+            return true;
+        };
+        if !self.break_file() {
+            return true;
+        }
+        let id = self.worker_op(
+            ops::MANIFEST,
+            &Self::decide_params(site, &token),
+            ops::Caller::Shell,
+        );
+        self.pending_ops.push((id, Effect::Neither));
+        self.collect_answers();
+        self.mend();
+        let (origin, _) = self.pending_journal();
+        if origin != site || self.grant_pair(site, true, SwarmFlag::Messaging).0 != (true, false) {
+            return true;
+        }
+        let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": "messaging" });
+        let revoked = self.loop_ok("approval.revoke", &revoke, &Context::chrome());
+        let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
+        self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+        self.collect_answers();
+        let replayed = !self.journal_left();
+        let before_report = self.grant_pair(site, true, SwarmFlag::Messaging);
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        if revoked && replayed && self.quiet_faults() && self.refused_for().is_none() {
+            self.note("template: a revoke before a replay");
+            assert_eq!(
+                before_report.0,
+                (false, false),
+                "{site}'s replay before the revoke's report gives back nothing the user took"
+            );
+            let (memory, file) = self.grant_pair(site, true, SwarmFlag::Messaging);
+            assert_eq!(memory, (false, false), "{site}'s messaging off, in memory");
+            assert_eq!(
+                file.unwrap_or((false, false)),
+                (false, false),
+                "{site}'s messaging off, in the file"
+            );
+        }
+        true
+    }
+
+    /// Template 35: another site's cleanup replays a journal at the
+    /// journal's own position. Whether it ran (else it waits for a quiet
+    /// turn).
+    fn replay_at_own_position(&mut self, rng: &mut Rng) -> bool {
+        let (a, b) = (CLEANUP_SITE, REPLAYED_SITE);
+        let prune = rng.one_in(2);
+        let cleanup_first = rng.one_in(2);
+        self.publish();
+        if !self.quiet(a) || !self.quiet(b) || self.refused_for().is_some() {
+            return false;
+        }
+        self.log.push(format!(
+            "template: a journal replayed at its own position (prune {prune}, the cleanup first {cleanup_first})"
+        ));
+        let grant =
+            |change: serde_json::Value| serde_json::json!({ "store": "swarm", "change": change });
+        if prune {
+            // B connected and given messaging, before A's cleanup.
+            self.loop_plain(
+                "approval.grant",
+                &grant(serde_json::json!({ "op": "connect" })),
+                &Self::page(b),
+            );
+            self.loop_plain(
+                "approval.grant",
+                &grant(serde_json::json!({ "op": "messaging" })),
+                &Self::page(b),
+            );
+        }
+        // A connected, its rule on; its rule-off's detach finds the
+        // manifest store unread and waits for its retry.
+        self.loop_plain(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "connect" })),
+            &Self::page(a),
+        );
+        self.loop_plain(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "flag", "flag": "publish" })),
+            &Self::page(a),
+        );
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        if !self.engine.detaches.is_empty() {
+            return true;
+        }
+        self.engine.shared_mut().manifests = ManifestStore::new();
+        self.io.os_fails_next_reads = 2;
+        let off = serde_json::json!({ "store": "swarm", "key": a, "what": { "flag": "publish" } });
+        self.loop_plain("approval.revoke", &off, &Context::chrome());
+        self.deliver(usize::MAX);
+        let waiting = |world: &World| {
+            world
+                .engine
+                .detaches
+                .iter()
+                .any(|detach| detach.site().as_str() == a)
+        };
+        // A read of a third site reads the store again (its stores ready
+        // for the loop); A's cleanup still waits.
+        let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
+        self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+        self.collect_answers();
+        if !waiting(self) || self.refused_for().is_some() {
+            return true;
+        }
+        let expected = if prune {
+            // B's messaging rule on and off by hand, after A's change.
+            let rule = |on: bool| {
+                if on {
+                    (
+                        "approval.grant",
+                        grant(serde_json::json!({ "op": "flag", "flag": "messaging" })),
+                        Self::page(b),
+                    )
+                } else {
+                    (
+                        "approval.revoke",
+                        serde_json::json!({ "store": "swarm", "key": b, "what": { "flag": "messaging" } }),
+                        Context::chrome(),
+                    )
+                }
+            };
+            for on in [true, false] {
+                let (method, params, context) = rule(on);
+                self.loop_plain(method, &params, &context);
+            }
+            self.deliver(usize::MAX);
+            self.engine.tick(&mut self.io, self.now).unwrap();
+            // B's allow manages both rules; its check finds it gone; the
+            // prune's journal left, its first write failing.
+            let Some(token) = self.consent_with(b, PUBLISH_CHAT_MANIFEST) else {
+                return true;
+            };
+            let id = self.worker_op(
+                ops::MANIFEST,
+                &Self::decide_params(b, &token),
+                ops::Caller::Shell,
+            );
+            self.pending_ops.push((id, Effect::Neither));
+            self.collect_answers();
+            let params = format!(
+                r#"{{"op":"check","key":{{"string":"{b}"}},"url":{{"string":"{b}/index.html"}},"eager":{{"boolean":true}}}}"#
+            );
+            let check = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
+            self.checks.push((check, b));
+            let missing = serde_json::json!({ "status": 404, "body_base64": "" });
+            let Some(call) = self.fetches_out().last().copied() else {
+                return true;
+            };
+            if !self.break_file() {
+                return true;
+            }
+            let before = self.fetches_out();
+            self.answer_fetch(call, &missing);
+            if let Some(next) = self
+                .fetches_out()
+                .into_iter()
+                .filter(|c| !before.contains(c))
+                .max()
+            {
+                self.answer_fetch(next, &missing);
+            }
+            self.collect_answers();
+            self.mend();
+            let (origin, operations) = self.pending_journal();
+            if origin != b
+                || operations
+                    != serde_json::json!([
+                        { "projection": "autoApprove.publish", "enabled": false },
+                        { "projection": "autoApprove.messaging", "enabled": false },
+                    ])
+            {
+                return true;
+            }
+            false
+        } else {
+            // B connected by the loop after A's change; its allow
+            // journaled, the rule's write failing.
+            self.loop_plain(
+                "approval.grant",
+                &grant(serde_json::json!({ "op": "connect" })),
+                &Self::page(b),
+            );
+            self.deliver(usize::MAX);
+            let Some(token) = self.consent_with(b, MANIFEST) else {
+                return true;
+            };
+            if !self.break_file() {
+                return true;
+            }
+            let id = self.worker_op(
+                ops::MANIFEST,
+                &Self::decide_params(b, &token),
+                ops::Caller::Shell,
+            );
+            self.pending_ops.push((id, Effect::Neither));
+            self.collect_answers();
+            self.mend();
+            let (origin, operations) = self.pending_journal();
+            if origin != b
+                || operations
+                    != serde_json::json!([{ "projection": "autoApprove.publish", "enabled": true }])
+            {
+                return true;
+            }
+            true
+        };
+        if !waiting(self) {
+            return true;
+        }
+        // The first replay: A's cleanup, at its retry, or a read.
+        if !cleanup_first {
+            let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
+            self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+            self.collect_answers();
+        }
+        for later in [60_000, 600_000] {
+            self.now += later;
+            self.engine.tick(&mut self.io, self.now).unwrap();
+            self.collect_answers();
+        }
+        let drained = self.engine.detaches.is_empty() && !self.journal_left();
+        if self.quiet_faults() && self.refused_for().is_none() {
+            assert!(drained, "{b}'s journal and A's cleanup drained");
+            self.note(if prune {
+                "template 35: a prune replayed at its position"
+            } else {
+                "template 35: an allow replayed at its position"
+            });
+            let (memory, file) = self.publish_pair(b);
+            assert_eq!(memory, expected, "{b}'s publish rule, in memory");
+            assert_eq!(
+                file.unwrap_or(expected),
+                expected,
+                "{b}'s publish rule, in the file"
+            );
+            if prune {
+                let (messaging, file) = self.grant_pair(b, true, SwarmFlag::Messaging);
+                assert_eq!(
+                    messaging,
+                    (true, false),
+                    "{b}'s messaging rule off, in memory"
+                );
+                assert_eq!(
+                    file.unwrap_or((true, false)),
+                    (true, false),
+                    "{b}'s messaging rule off, in the file"
+                );
+                assert!(self.saved_record(b).is_null(), "{b}'s record gone");
+            } else {
+                assert_eq!(
+                    self.saved_record(b)["managed"]["autoApprove.publish"],
+                    serde_json::json!(["publish"]),
+                    "{b}'s record manages the rule"
+                );
+            }
+        }
+        true
+    }
+
+    /// Template 36: a rule-off past the permission file's byte bound.
+    /// Whether it ran (else it waits for a quiet turn).
+    fn rule_off_at_byte_bound(&mut self, rng: &mut Rng) -> bool {
+        use fc_approval::stores::MAX_FILE_BYTES;
+        let (b, c) = (OFF_SITE, OTHER_OFF_SITE);
+        let pending = rng.one_in(2);
+        self.publish();
+        if !self.quiet(b) || !self.quiet(c) || self.refused_for().is_some() {
+            return false;
+        }
+        self.log.push(format!(
+            "template: a rule-off past the byte bound (pending {pending})"
+        ));
+        if !self.allowed_from_page(b, MANIFEST) || !self.publish_pair(b).0 {
+            return true;
+        }
+        let grant =
+            |change: serde_json::Value| serde_json::json!({ "store": "swarm", "change": change });
+        self.loop_plain(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "connect" })),
+            &Self::page(c),
+        );
+        self.loop_plain(
+            "approval.grant",
+            &grant(serde_json::json!({ "op": "flag", "flag": "publish" })),
+            &Self::page(c),
+        );
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        if !self.publish_pair(c).0 || !self.engine.detaches.is_empty() {
+            return true;
+        }
+        // The file padded to a byte below its bound, read again.
+        let path = self.dir.path().join("swarm-permissions.json");
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return true;
+        };
+        let doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let with_pad = |pad: usize| {
+            let mut doc = doc.clone();
+            doc[BYTE_PAD] = serde_json::json!({ "pad": "x".repeat(pad) });
+            SwarmStore::load(doc.to_string().as_bytes()).unwrap()
+        };
+        let Ok(empty) = with_pad(0).text().map(|text| text.len()) else {
+            return true;
+        };
+        std::fs::write(&path, with_pad(MAX_FILE_BYTES - 1 - empty).text().unwrap()).unwrap();
+        self.reload();
+        // The loop takes the last byte: C's rule off.
+        let off = serde_json::json!({ "store": "swarm", "key": c, "what": { "flag": "publish" } });
+        let c_off = self.loop_ok("approval.revoke", &off, &Context::chrome());
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        // B's Ask each time: admitted, its off a byte past the bound as the
+        // reference writes the file, written compact (or, `pending`, its
+        // write failing, replayed by a read).
+        if pending && !self.break_file() {
+            return true;
+        }
+        let individual = format!(
+            r#"{{"op":"use-individual","origin":{{"string":"{b}"}},"capability":{{"string":"publish"}}}}"#
+        );
+        let id = self.worker_op(ops::MANIFEST, &individual, ops::Caller::Shell);
+        let answered = self.peek_answer(id).unwrap_or_default();
+        self.pending_ops.push((id, Effect::Neither));
+        self.collect_answers();
+        if pending {
+            self.mend();
+            let get = format!(r#"{{"op":"get","origin":{{"string":"{READ_SITE}"}}}}"#);
+            self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+            self.collect_answers();
+        }
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        if c_off && self.quiet_faults() && self.refused_for().is_none() {
+            if !pending {
+                assert!(
+                    !answered.contains("store_full"),
+                    "{b}'s Ask each time admitted: {answered}"
+                );
+            }
+            self.note(if pending {
+                "template 36: a pending off replayed past the byte bound"
+            } else {
+                "template 36: an off written past the byte bound"
+            });
+            for site in [b, c] {
+                let (memory, file) = self.publish_pair(site);
+                assert!(!memory, "{site}'s rule off past the byte bound, in memory");
+                assert!(
+                    !file.unwrap_or(false),
+                    "{site}'s rule off past the byte bound, in the file"
+                );
+            }
+            assert!(!self.journal_left(), "nothing pending past the byte bound");
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.len() <= MAX_FILE_BYTES, "the file within its bound");
+        }
+        // The padding taken out again.
+        self.rewrite_permissions(|sites| {
+            sites.remove(BYTE_PAD);
+        });
         true
     }
 

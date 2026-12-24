@@ -867,6 +867,14 @@ impl manifests::World for World<'_> {
         matches!(error, WorldError::GrantsFull)
     }
 
+    fn position(&self) -> Option<u64> {
+        self.grants.position()
+    }
+
+    fn replaying(&mut self, replay: Option<(JsString, Option<u64>)>) {
+        self.grants.replaying(replay);
+    }
+
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
         let Some(change) = feed_change(key, effect) else {
             return self.grants.apply(key, effect).map_err(|text| {

@@ -30,8 +30,9 @@
 
 use super::claims::Parked;
 use super::{
-    Applied, Effect, JsString, JsValue, Refused, ToPrimitiveError, Unreadable, assign, number,
-    object, parse_sites, props, records_by_last_used, remove, set_auto_approve, text_of, truthy,
+    Applied, Effect, JsString, JsValue, Refused, ToPrimitiveError, Unreadable, assign,
+    bounded_text_of, number, object, parse_sites, props, records_by_last_used, remove,
+    set_auto_approve, text_after, truthy,
 };
 use crate::js;
 
@@ -270,8 +271,37 @@ impl SwarmStore {
         self.parked.claims().map(|claims| claims.text())
     }
 
+    /// The file's text: as the reference writes it, or compact where that
+    /// passes the bound, so a change that only takes access away (a rule
+    /// turned off, a byte more) fits any file the core wrote (design 0015,
+    /// Budgets).
     pub fn text(&self) -> Result<String, Refused> {
-        text_of(&self.entries)
+        bounded_text_of(&self.entries)
+    }
+
+    /// The file's text after a change from `before` (`narrowing`, as the
+    /// change classed itself): a narrowing's as [`SwarmStore::text`]; any
+    /// other's as the reference writes it where that fits, else compact
+    /// where it doesn't grow the file compact and room stays for every rule
+    /// still on to be turned off ([`SwarmStore::rules_reserve`]).
+    pub fn text_after(&self, before: &SwarmStore, narrowing: bool) -> Result<String, Refused> {
+        if narrowing {
+            return self.text();
+        }
+        text_after(&before.entries, &self.entries, self.rules_reserve())
+    }
+
+    /// The bytes every rule still on takes to be turned off: its value
+    /// written `false` in its place (a byte for `true`; more for another
+    /// truthy value an older writer left).
+    fn rules_reserve(&self) -> usize {
+        props(&self.entries)
+            .iter()
+            .filter_map(|(_, entry)| entry.get("autoApprove"))
+            .flat_map(|rules| props(rules).iter())
+            .filter(|(_, value)| value.truthy())
+            .map(|(_, value)| "false".len().saturating_sub(value.stringify().len()))
+            .sum()
     }
 
     /// The key's entry (`getPermission`): the site is connected.
