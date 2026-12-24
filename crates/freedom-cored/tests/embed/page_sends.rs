@@ -12,7 +12,7 @@ use super::*;
 #[allow(dead_code)]
 mod logic;
 
-const SITE: &str = "https://app.example";
+pub const SITE: &str = "https://app.example";
 const OTHER: &str = "https://other.example";
 const NOW: u64 = 1_763_000_000_000;
 /// `approve(0x5555…, 1000)`.
@@ -31,11 +31,11 @@ fn unpaid(text: &str) -> String {
 }
 
 /// A payer with websites open in the app.
-struct Web {
-    payer: Payer,
+pub struct Web {
+    pub payer: Payer,
 }
 
-fn grant(site: &str, account: u32, chain: u64) -> Value {
+pub fn grant(site: &str, account: u32, chain: u64) -> Value {
     json!({
         "origin": site, "connectedAt": NOW, "lastUsed": NOW, "walletIndex": account,
         "chainId": chain, "autoApprove": { "signing": false, "transactions": [] },
@@ -43,7 +43,7 @@ fn grant(site: &str, account: u32, chain: u64) -> Value {
 }
 
 /// `grant`, with a rule of today for the shop's `approve` at no value.
-fn ruled(mut grant: Value) -> Value {
+pub fn ruled(mut grant: Value) -> Value {
     let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
     let today = u64::try_from(today.unwrap().as_millis()).unwrap();
     grant["autoApprove"]["limited"] = json!({ "signing": null, "transactions": [{
@@ -53,7 +53,7 @@ fn ruled(mut grant: Value) -> Value {
     grant
 }
 
-fn world() -> Value {
+pub fn world() -> Value {
     json!({
         "enabled": true, "chain": null, "window_chain": 100, "wallets": [],
         "networks": {
@@ -63,14 +63,14 @@ fn world() -> Value {
     })
 }
 
-fn page_of(site: &str) -> Value {
+pub fn page_of(site: &str) -> Value {
     json!({
         "origin": site, "top_origin": site, "frame": 1, "navigation": 1, "agent": false,
     })
 }
 
 /// The shop's `approve` with `value`.
-fn call(value: u64) -> Value {
+pub fn call(value: u64) -> Value {
     json!({ "to": SHOP, "value": format!("{value:#x}"), "data": APPROVE })
 }
 
@@ -93,7 +93,7 @@ fn chains(endpoints: usize) -> Value {
 
 impl Web {
     /// An open wallet of two accounts, and what the sites were granted.
-    fn new(root: &Path, grants: &Value) -> Web {
+    pub fn new(root: &Path, grants: &Value) -> Web {
         Web::over(root, grants, 2)
     }
 
@@ -124,7 +124,7 @@ impl Web {
         Web { payer }
     }
 
-    fn requests(&mut self, page: &Value, body: &Value) -> u64 {
+    pub fn requests(&mut self, page: &Value, body: &Value) -> u64 {
         let shell = &mut self.payer.shell;
         shell.id += 1;
         shell.send(&json!({
@@ -145,7 +145,7 @@ impl Web {
     }
 
     /// The next `method` of the engine's requests to the app.
-    fn asked(&mut self, method: &str) -> Value {
+    pub fn asked(&mut self, method: &str) -> Value {
         loop {
             let asks = self.payer.asks.as_mut().unwrap();
             if let Some(at) = asks.iter().position(|ask| ask["method"] == method) {
@@ -156,7 +156,7 @@ impl Web {
     }
 
     /// The engine asks the app for nothing now.
-    fn asks_nothing(&mut self) {
+    pub fn asks_nothing(&mut self) {
         self.payer.held_payments();
         let asks = self.payer.asks.as_ref().unwrap();
         assert!(asks.is_empty(), "{asks:?}");
@@ -169,7 +169,7 @@ impl Web {
     }
 
     /// The user's yes on `prompt`.
-    fn yes(&mut self, prompt: &Value, choices: &Value) {
+    pub fn yes(&mut self, prompt: &Value, choices: &Value) {
         let answer = json!({
             "prompt": prompt["params"]["prompt"], "handle": handle(prompt),
             "approve": true, "choices": choices, "world": world(),
@@ -177,7 +177,7 @@ impl Web {
         self.payer.reply(prompt, &answer);
     }
 
-    fn no(&mut self, prompt: &Value) {
+    pub fn no(&mut self, prompt: &Value) {
         let answer = json!({
             "prompt": prompt["params"]["prompt"], "handle": handle(prompt),
             "approve": false, "choices": {},
@@ -199,14 +199,14 @@ impl Web {
     }
 
     /// The page's answer to its request `id`, as text.
-    fn hears(&mut self, id: u64) -> String {
+    pub fn hears(&mut self, id: u64) -> String {
         let answer = self.payer.answer(id);
         assert!(answer["error"].is_null(), "{answer}");
         answer["result"].to_string()
     }
 
     /// The hash the page gets for request `id`.
-    fn paid(&mut self, id: u64) -> String {
+    pub fn paid(&mut self, id: u64) -> String {
         let answer = self.payer.answer(id);
         let hash = answer["result"]["result"].as_str();
         hash.unwrap_or_else(|| panic!("{answer}")).to_owned()
@@ -221,7 +221,7 @@ impl Web {
     }
 
     /// What was signed, each once: two endpoints get the same bytes.
-    fn sent(&self) -> Vec<String> {
+    pub fn sent(&self) -> Vec<String> {
         let mut sent: Vec<String> = Vec::new();
         for raw in self.payer.sent() {
             if !sent.contains(&raw) {
@@ -242,13 +242,13 @@ impl Web {
     }
 
     /// Nothing was signed, written down or sent.
-    fn sent_nothing(&mut self) {
+    pub fn sent_nothing(&mut self) {
         assert!(self.payer.journal().is_empty(), "{:?}", self.payer.kinds());
         assert!(self.payer.sent().is_empty());
         assert!(self.payer.history().is_empty());
     }
 
-    fn grants(&self) -> Value {
+    pub fn grants(&self) -> Value {
         let file = self.payer.shell.root.join("userData/dapp-permissions.json");
         std::fs::read_to_string(file)
             .map_or(Value::Null, |text| serde_json::from_str(&text).unwrap())
@@ -260,7 +260,7 @@ impl Web {
         assert!(revoked["result"].is_object(), "{revoked}");
     }
 
-    fn ends(mut self) {
+    pub fn ends(mut self) {
         self.asks_nothing();
         assert_eq!(self.payer.shell.close(), End::Closed);
     }

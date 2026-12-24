@@ -1008,6 +1008,8 @@ pub struct Vault {
     /// What an app's core knows of the held payments (design 0022), from the
     /// hello on.
     tracker: fc_sends::tracker::Tracker,
+    /// The session with a paired desktop (design 0023).
+    remote: fc_eip1193::remote::Sessions,
     /// The app is in front: `host.lifecycle`'s last word.
     front: bool,
     /// Bee's keystore password (design 0013, 5.4c): the Bee locks, the
@@ -1543,6 +1545,7 @@ impl Vault {
             intents: crate::intents::IntentStore::new(),
             payments: crate::payments_store::Store::new(),
             tracker: fc_sends::tracker::Tracker::default(),
+            remote: fc_eip1193::remote::Sessions::default(),
             front: true,
             bee: crate::bee::Bee {
                 locks: crate::bee::Locks::new(),
@@ -1878,9 +1881,18 @@ impl Vault {
     }
 
     /// The key's entry in the dApp store, for a page's `eth_accounts`
-    /// (design 0012, APR-5b).
+    /// (design 0012, APR-5b); or for a paired desktop's request the wallet
+    /// it names, whatever the store holds (design 0023).
     pub fn dapp_entry(&self, key: &str) -> Option<fc_json::JsValue> {
+        if key == fc_eip1193::remote::KEY {
+            return self.remote.entry(&self.own_wallets()?.0);
+        }
         self.approvals.dapp_entry(key, self.clocks().wall_ms)
+    }
+
+    /// The session with a paired desktop (design 0023).
+    pub fn remote(&mut self) -> &mut fc_eip1193::remote::Sessions {
+        &mut self.remote
     }
 
     /// The core's own wallet list and active index for a page request's
@@ -2094,8 +2106,14 @@ impl Vault {
     }
 
     /// A page's approved connect (design 0012, APR-5c): whether the grant
-    /// was written, and its `approval.changed`, to send after the reply.
+    /// was written, and its `approval.changed`, to send after the reply. A
+    /// paired desktop's is kept with its session alone (design 0023).
     pub fn eip1193_connect(&mut self, key: &str, account: u32, chain_id: u64) -> (bool, Vec<Out>) {
+        if key == fc_eip1193::remote::KEY {
+            let wallets = self.own_wallets().map(|(wallets, _)| wallets);
+            let connected = self.remote.connect(&wallets.unwrap_or_default(), account);
+            return (connected, Vec::new());
+        }
         let wall_ms = self.clocks().wall_ms;
         let written = self.approvals.page_connect(key, account, chain_id, wall_ms);
         let events = self

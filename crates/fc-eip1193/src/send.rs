@@ -253,7 +253,7 @@ pub struct Prepared {
 
 /// `quantityOf`: a quantity as decimal text, `None` when absent; `Err` for
 /// any other value.
-fn quantity_of(value: &JsValue) -> Result<Option<String>, ()> {
+pub(crate) fn quantity_of(value: &JsValue) -> Result<Option<String>, ()> {
     match value {
         JsValue::Undefined | JsValue::Null => return Ok(None),
         JsValue::String(text) if text.utf16_len() == 0 => return Ok(None),

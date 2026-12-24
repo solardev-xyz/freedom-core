@@ -28,6 +28,8 @@ mod old_sites;
 mod old_wallet;
 #[path = "embed/page_sends.rs"]
 mod page_sends;
+#[path = "embed/remote.rs"]
+mod remote;
 #[path = "embed/sends.rs"]
 mod sends;
 

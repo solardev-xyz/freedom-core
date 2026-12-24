@@ -579,6 +579,11 @@ pub const METHODS: &[Method] = &[
     // EIP-1193 request, run by the core's dispatcher; no other caller
     // reaches it.
     row("eip1193.request", PAGE, false, STEPS),
+    // Design 0023: a paired desktop asks this phone, over a session the app
+    // holds. The core makes the document its requests run under.
+    row("remote.open", CS, false, NOW).only(APP),
+    row("remote.request", CS, false, STEPS).only(APP),
+    row("remote.close", CS, false, NOW).only(APP),
     row("dweb.open", SHELL, false, SESSION).early(),
     // Design 0009: verified fetches, whose bodies stream; protocol 2 only.
     row_v2("dweb.verify", SHELL, false, HEAD).early(),
@@ -897,6 +902,16 @@ pub const REPLIES: &[(&str, Reply)] = {
                 failure: Some("error"),
             },
         ),
+        ("remote.open", CHANGE),
+        (
+            "remote.request",
+            Reply::Change {
+                params: &["request.method"],
+                result: &[],
+                failure: Some("error"),
+            },
+        ),
+        ("remote.close", CHANGE),
         // A request planned, its name looked up: a read.
         ("dweb.open", READ),
         ("dweb.verify", READ),
@@ -1722,6 +1737,9 @@ mod tests {
                 "send.close",
                 "send.fees",
                 "send.list",
+                "remote.open",
+                "remote.request",
+                "remote.close",
             ]
         );
         assert!(matches!(
@@ -1778,7 +1796,8 @@ mod tests {
         );
         for (here, other) in [(Host::App, Host::Process), (Host::Process, Host::App)] {
             for name in only(here) {
-                if here == Host::App && !name.starts_with("send.") {
+                let of_vault = !name.starts_with("send.") && !name.starts_with("remote.");
+                if here == Host::App && of_vault {
                     assert_eq!(method(name).map(|m| m.deadline), Some(Deadline::Vault));
                 }
                 for caller in [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell] {
