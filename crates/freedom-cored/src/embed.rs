@@ -449,7 +449,13 @@ impl Engine {
             app_nodes::NoNodes::Before => NodeStartError::NotReady,
             app_nodes::NoNodes::Ended => NodeStartError::Ended,
         })?;
-        match nodes.start(node) {
+        let start = nodes.start(node);
+        // The key store may have taken its time, and the engine ended: then
+        // the profile isn't this one's to speak for any more.
+        if self.nodes.get().is_err() {
+            return Err(NodeStartError::Ended);
+        }
+        match start {
             Ok(app_nodes::Start::Wallet(key)) => Ok(NodeStart::Wallet(NodeKey(key))),
             Ok(app_nodes::Start::Own) => Ok(NodeStart::Own),
             Ok(app_nodes::Start::AfterUnlock) => Ok(NodeStart::AfterUnlock),

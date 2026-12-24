@@ -72,6 +72,32 @@ fn misses(keys: &Memory, times: usize) {
     keys.misses.store(times, Ordering::Relaxed);
 }
 
+/// No frame and no line of the log that `app` got has either key.
+fn says_no_key(app: &Calls) {
+    let said = app.lines.lock().unwrap().join("\n").into_bytes();
+    let frames = app.frames.lock().unwrap();
+    assert!(!frames.is_empty() && !said.is_empty());
+    for key in [SWARM_KEY, RADICLE_KEY] {
+        let digits = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16);
+        let bytes: Vec<u8> = (key.as_bytes().chunks(2).map(digits))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let base64 = base64::engine::general_purpose::STANDARD_NO_PAD.encode(&bytes);
+        let list = json!(bytes).to_string();
+        for form in [
+            key.as_bytes(),
+            key.to_uppercase().as_bytes(),
+            // Its last sign may stand for something else, too.
+            &base64.as_bytes()[..42],
+            &list.as_bytes()[1..list.len() - 1],
+            &bytes,
+        ] {
+            let has = |text: &[u8]| text.windows(form.len()).any(|part| part == form);
+            assert!(!has(&said) && !frames.iter().any(|frame| has(frame)));
+        }
+    }
+}
+
 /// The shared key goes, as the phone lost it.
 fn lose_the_shared_key(keys: &Memory) {
     let mut items = keys.items.lock().unwrap();
@@ -112,7 +138,9 @@ fn nodes_start_with_the_wallets_keys() {
         "radicle": { "from": "wallet", "did": did },
     });
     assert_eq!(identities(&mut shell), wallet);
+    let app = Arc::clone(&shell.app);
     assert_eq!(shell.close(), End::Closed);
+    says_no_key(&app);
 
     let mut shell = Shell::over(root.path(), keys.stores());
     shell.hello();
@@ -127,8 +155,6 @@ fn nodes_start_with_the_wallets_keys() {
     assert_eq!(shell.file("secrets.json").unwrap(), before);
     for key in [SWARM_KEY, RADICLE_KEY] {
         assert!(!before.contains(key));
-        let lines = shell.app.lines.lock().unwrap();
-        assert!(!lines.iter().any(|line| line.contains(key)));
     }
 
     let fingerprint = shell.status()["fingerprint"].clone();
@@ -141,6 +167,30 @@ fn nodes_start_with_the_wallets_keys() {
     shell.engine.as_ref().unwrap().stop();
     assert_eq!(shell.ended(), End::Closed);
     assert_eq!(starts(&shell), both("Ended"));
+    says_no_key(&shell.app);
+}
+
+/// The key store takes its time over a start, and the engine ends before it
+/// has answered: the profile may be another engine's by then.
+#[test]
+fn a_start_that_outlasts_the_engine_hands_nothing_out() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    shell.chrome("vault.import", import());
+    let (is_up, answer) = Memory::held(&keys.slow);
+    std::thread::scope(|scope| {
+        let engine = shell.engine.as_ref().unwrap();
+        let pending = scope.spawn(|| engine.node_start(Node::Swarm).map(|_| ()));
+        is_up.recv_timeout(READ_TIMEOUT).unwrap();
+        engine.stop();
+        assert_eq!(shell.ended(), End::Closed);
+        answer.send(()).unwrap();
+        let ended = pending.join().unwrap();
+        assert_eq!(format!("{ended:?}"), "Err(Ended)");
+    });
 }
 
 /// Every way to a wallet, under both policies: its nodes' keys are there
@@ -334,6 +384,13 @@ fn a_lost_shared_key_is_replaced() {
     assert_eq!(api_keys(&mut shell), Vec::<String>::new());
     assert_eq!(keys.policies(), [Policy::Unattended, Policy::UserPresence]);
 
+    // The wallet that is open gives its nodes their keys back at once.
+    lose_the_shared_key(&keys);
+    assert_eq!(code(&set_api_key(&mut shell)), "none");
+    assert_eq!(api_keys(&mut shell), ["alchemy"]);
+    assert_eq!(starts(&shell), wallets());
+
+    shell.chrome("vault.lock", json!({}));
     lose_the_shared_key(&keys);
     assert_eq!(code(&set_api_key(&mut shell)), "none");
     assert_eq!(api_keys(&mut shell), ["alchemy"]);
@@ -503,10 +560,19 @@ fn a_crash_at_any_write_leaves_no_wrong_key() {
         let both = |step: &&str| [format!("before-{step}"), format!("after-{step}")];
         steps.iter().flat_map(both).collect()
     };
+    // What each step leaves: whether there is a vault, what the nodes start
+    // with, and whether the old app's file is there.
+    let left = |job: &str, step: &str| match (job, step) {
+        ("delete", "before-node-file" | "after-node-file") => (false, both("own"), false),
+        ("delete", step) if step.starts_with("after-delete") => (false, both("own"), false),
+        (_, "after-node-file") => (true, wallets(), false),
+        ("delete", _) | (_, "after-node-keys" | "before-node-file") => (true, wallets(), true),
+        _ => (true, both("after_unlock"), true),
+    };
     let writes = around(&["node-keys-pending", "node-keys", "node-file"]);
     let mut making = vec!["after-meta-journal".into(), "after-meta-done".into()];
     making.extend(writes.clone());
-    let mut deleting = around(&["node-file"]);
+    let mut deleting = around(&["node-note", "node-file"]);
     deleting.extend(
         [
             "before-delete-stage",
@@ -539,29 +605,22 @@ fn a_crash_at_any_write_leaves_no_wrong_key() {
                     keys.keep(&keys.items.lock().unwrap());
                 }
             }
-            let file = old_file(root, &wrote(SWARM_KEY));
+            let text = wrote(SWARM_KEY);
+            let file = old_file(root, &text);
             dies_at(&step, NAME, job, root);
 
             let (mut shell, keys) = open(root);
             let there = shell.status()["exists"] == true;
-            let now = starts(&shell);
-            let expected = if there {
-                [wallets(), both("after_unlock")]
-            } else {
-                [both("own"), both("own")]
-            };
-            assert!(expected.contains(&now), "{job}, {step}: {now:?}");
-            match (job, there) {
-                ("delete", true) => assert_eq!(now, wallets(), "{step}"),
-                ("delete", false) => assert!(!file.exists(), "{step}"),
-                (_, true) => {
+            let kept = std::fs::read_to_string(&file).ok();
+            assert!(kept.is_none() || kept == Some(text), "{job}, {step}");
+            let now = (there, starts(&shell), kept.is_some());
+            assert_eq!(now, left(job, &step), "{job}, {step}");
+            assert_eq!(shell.file("leaving-node.json"), None, "{job}, {step}");
+            if there {
+                if job != "delete" {
                     assert_eq!(code(&shell.opens()), "none", "{job}, {step}");
+                    assert!(!file.exists(), "{job}, {step}");
                 }
-                (_, false) => {
-                    assert_eq!(code(&act(&mut shell, "import")), "none", "{step}");
-                }
-            }
-            if there || job != "delete" {
                 assert_eq!(starts(&shell), wallets(), "{job}, {step}");
                 wait_for("the end of a key too many", || {
                     keys.policies() == beside_the_nodes(Policy::UserPresence)
@@ -663,17 +722,21 @@ fn the_old_apps_file_goes_with_the_first_unlock() {
         kept(root.path(), text);
     }
     // Hands off what a link points at.
-    std::fs::remove_file(&file).unwrap();
-    let elsewhere = root.path().join("elsewhere");
-    std::fs::write(&elsewhere, wrote(SWARM_KEY)).unwrap();
-    std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
-    assert_eq!(code(&shell.opens()), "none");
-    assert!(elsewhere.exists() && file.exists());
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&file).unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::write(&elsewhere, wrote(SWARM_KEY)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &file).unwrap();
+        assert_eq!(code(&shell.opens()), "none");
+        assert!(elsewhere.exists() && file.exists());
+    }
     assert_eq!(shell.close(), End::Closed);
 }
 
-/// The two that delete a wallet take the file with it, first, and delete
-/// nothing where they can't.
+/// Deleting a wallet takes the old app's file with it, and one that fails
+/// leaves both. Ant's own stays.
+#[cfg(unix)]
 #[test]
 fn a_wallet_goes_with_the_old_apps_file() {
     use std::os::unix::fs::PermissionsExt;
@@ -681,47 +744,102 @@ fn a_wallet_goes_with_the_old_apps_file() {
     let mode = |path: &Path, mode| {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     };
-    // Deleted, with the phrase at hand.
-    let (root, ..) = dirs();
-    let mut shell = Shell::open(root.path());
+    for method in ["quick_unlock.delete", "vault.discard"] {
+        let (root, data, _) = dirs();
+        let (mut shell, wallet) = with_a_wallet(root.path(), method);
+        let fingerprint = shell.status()["fingerprint"].clone();
+        let text = wrote(SWARM_KEY);
+        let file = old_file(root.path(), &text);
+        let staged = data.join("secrets.json.freedom-new");
+        // The file can't be read; then the vault can't be deleted.
+        for unread in [true, false] {
+            if unread {
+                mode(&file, 0o000);
+            } else {
+                std::fs::create_dir(&staged).unwrap();
+                std::fs::write(staged.join("in the way"), "").unwrap();
+            }
+            let refused = shell.chrome(method, discard(&fingerprint));
+            assert_eq!(code(&refused), "storage", "{method}: {refused}");
+            assert_eq!(shell.status()["fingerprint"], fingerprint);
+            assert_eq!(starts(&shell), wallet, "{method}");
+            mode(&file, 0o600);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            assert_eq!(shell.file("leaving-node.json"), None, "{method}");
+            if !unread {
+                std::fs::remove_dir_all(&staged).unwrap();
+            }
+        }
+        // The vault goes, and the file can't be removed: the node waits.
+        let folder = file.parent().unwrap();
+        mode(folder, 0o500);
+        let deleted = shell.chrome(method, discard(&fingerprint));
+        assert_eq!(deleted["result"], json!({ "durable": false }), "{method}");
+        assert_eq!(shell.status()["exists"], false);
+        let waits = ["Storage".to_owned(), "own".to_owned()];
+        assert_eq!(starts(&shell), waits, "{method}");
+        assert_eq!(code(&shell.chrome("vault.refresh", json!({}))), "none");
+        assert_eq!(starts(&shell), waits, "{method}");
+        // A new start of the app finds it too.
+        assert_eq!(shell.close(), End::Closed);
+        let mut shell = Shell::open(root.path());
+        shell.hello();
+        assert_eq!(starts(&shell), waits, "{method}");
+        assert!(file.exists());
+        mode(folder, 0o700);
+        assert_eq!(code(&shell.chrome("vault.refresh", json!({}))), "none");
+        assert_eq!(starts(&shell), both("own"), "{method}");
+        assert!(!file.exists());
+        assert_eq!(shell.file("leaving-node.json"), None, "{method}");
+        assert_eq!(shell.close(), End::Closed);
+    }
+}
+
+/// A wallet that `method` can delete, and what its nodes start with.
+#[cfg(unix)]
+fn with_a_wallet(root: &Path, method: &str) -> (Shell, [String; 2]) {
+    if method == "vault.discard" {
+        let (shell, ..) = restored(root, "user_presence");
+        return (shell, both("after_unlock"));
+    }
+    let mut shell = Shell::open(root);
     shell.hello();
     shell.chrome("vault.import", import());
-    let fingerprint = shell.status()["fingerprint"].clone();
-    let file = old_file(root.path(), &wrote(SWARM_KEY));
-    for path in [file.as_path(), file.parent().unwrap()] {
-        let before = std::fs::metadata(path).unwrap().permissions().mode();
-        // Neither read, nor removed from where it is.
-        mode(path, if path == file { 0o000 } else { 0o500 });
-        let refused = shell.chrome("quick_unlock.delete", discard(&fingerprint));
-        assert_eq!(code(&refused), "storage", "{refused}");
-        assert_eq!(shell.status()["fingerprint"], fingerprint);
-        assert_eq!(starts(&shell), wallets());
-        mode(path, before);
-        assert!(file.exists());
-    }
-    let deleted = shell.chrome("quick_unlock.delete", discard(&fingerprint));
-    assert_eq!(code(&deleted), "none", "{deleted}");
-    assert!(!file.exists());
-    assert_eq!(shell.close(), End::Closed);
+    (shell, wallets())
+}
 
-    // Discarded, by what the metadata says of the vault. Without any, the
-    // form alone tells the file from the node's own.
+/// `vault.discard` hasn't the phrase. The metadata says which file is this
+/// wallet's, or the key that is kept for its node.
+#[test]
+fn a_discard_takes_its_own_wallets_file() {
+    let _alone = alone();
     let ants = &not_ours()[0];
-    for named in [true, false] {
+    for by_the_key in [false, true] {
         for (text, stays) in [
             (ants, true),
-            (&wrote(OTHER_KEY), named),
+            (&wrote(OTHER_KEY), true),
             (&wrote(SWARM_KEY), false),
         ] {
             let (root, data, _) = dirs();
-            let (mut shell, fingerprint, _) = restored(root.path(), "user_presence");
-            let file = old_file(root.path(), text);
-            if !named {
+            let (mut shell, fingerprint) = if by_the_key {
+                let keys = Arc::new(Memory::default());
+                let mut shell = Shell::over(root.path(), keys.stores());
+                shell.hello();
+                shell.chrome("vault.import", import());
+                let mut items = keys.items.lock().unwrap();
+                items.retain(|_, (policy, _)| *policy == Policy::Unattended);
+                drop(items);
                 std::fs::remove_file(data.join("vault-meta.json")).unwrap();
-            }
+                let fingerprint = shell.status()["fingerprint"].clone();
+                (shell, fingerprint)
+            } else {
+                let (shell, fingerprint, _) = restored(root.path(), "user_presence");
+                (shell, fingerprint)
+            };
+            let file = old_file(root.path(), text);
             let discarded = shell.chrome("vault.discard", discard(&fingerprint));
             assert_eq!(code(&discarded), "none", "{discarded}");
-            assert_eq!(file.exists(), stays, "{named}: {text}");
+            assert_eq!(file.exists(), stays, "{by_the_key}: {text}");
             assert_eq!(starts(&shell), both("own"));
             assert_eq!(shell.close(), End::Closed);
         }
@@ -738,4 +856,69 @@ fn a_wallet_goes_with_the_old_apps_file() {
     assert_eq!(code(&refused), "key_present", "{refused}");
     assert!(file.exists());
     assert_eq!(shell.close(), End::Closed);
+}
+
+/// Where nothing says whose the file is, the user does: it may have the only
+/// key of another wallet's node.
+#[test]
+fn a_file_of_nobody_we_know_goes_only_if_the_user_says_so() {
+    let _alone = alone();
+    let says = |fingerprint: &Value, address: &str, delete: bool| {
+        json!({
+            "fingerprint": fingerprint,
+            "identity": { "address": address, "delete": delete },
+        })
+    };
+    const OTHER_ADDRESS: &str = "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F";
+    for meta in [None, Some(json!("")), Some(json!("0x12")), Some(json!(7))] {
+        for (key, address, delete) in [
+            (SWARM_KEY, SWARM_ADDRESS, true),
+            (OTHER_KEY, OTHER_ADDRESS, false),
+        ] {
+            let (root, data, _) = dirs();
+            let (mut shell, fingerprint, _) = restored(root.path(), "user_presence");
+            let path = data.join("vault-meta.json");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut there: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(there["addresses"]["beeWallet"], SWARM_ADDRESS, "{there}");
+            match &meta {
+                None => std::fs::remove_file(&path).unwrap(),
+                Some(address) => {
+                    there["addresses"]["beeWallet"] = address.clone();
+                    std::fs::write(&path, meta_text(&there)).unwrap();
+                }
+            }
+            let file = old_file(root.path(), &wrote(key));
+            for params in [
+                discard(&fingerprint),
+                says(&fingerprint, WALLET, true),
+                says(&fingerprint, WALLET, false),
+            ] {
+                let refused = shell.chrome("vault.discard", params);
+                assert_eq!(code(&refused), "other_wallet", "{meta:?}: {refused}");
+                assert_eq!(refused["error"]["data"], json!({ "identity": address }));
+                assert_eq!(shell.status()["fingerprint"], fingerprint);
+                assert_eq!(starts(&shell), both("after_unlock"));
+                assert!(file.exists());
+            }
+            let refused = shell.chrome("vault.discard", says(&fingerprint, "mine", true));
+            assert_eq!(code(&refused), "invalid_argument", "{refused}");
+            let discarded = shell.chrome("vault.discard", says(&fingerprint, address, delete));
+            assert_eq!(code(&discarded), "none", "{discarded}");
+            assert_eq!(file.exists(), !delete, "{meta:?}");
+            assert_eq!(starts(&shell), both("own"));
+            assert_eq!(shell.close(), End::Closed);
+        }
+    }
+    // Ant's own, or none, is no question.
+    for text in [Some(&not_ours()[0]), None] {
+        let (root, data, _) = dirs();
+        let (mut shell, fingerprint, _) = restored(root.path(), "user_presence");
+        std::fs::remove_file(data.join("vault-meta.json")).unwrap();
+        let file = text.map(|text| old_file(root.path(), text));
+        let discarded = shell.chrome("vault.discard", discard(&fingerprint));
+        assert_eq!(code(&discarded), "none", "{discarded}");
+        assert!(file.is_none_or(|file| file.exists()));
+        assert_eq!(shell.close(), End::Closed);
+    }
 }

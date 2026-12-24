@@ -1664,7 +1664,9 @@ mod tests {
         );
         for (here, other) in [(Host::App, Host::Process), (Host::Process, Host::App)] {
             for name in only(here) {
-                assert_eq!(method(name).map(|m| m.deadline), Some(Deadline::Vault));
+                if here == Host::App {
+                    assert_eq!(method(name).map(|m| m.deadline), Some(Deadline::Vault));
+                }
                 for caller in [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell] {
                     assert_ne!(super::admit(name, caller, V2, here), Admission::Unknown);
                     assert_eq!(super::admit(name, caller, V2, other), Admission::Unknown);

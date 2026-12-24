@@ -10,14 +10,16 @@
 //!   and the next one tries again.
 //! - **`identity.json` in Ant's folder** is the node's own identity, which
 //!   nothing here touches, unless it is the one that an app before this core
-//!   wrote from the phrase. That one goes ([`AppNodes::forget_file`]).
+//!   wrote from the phrase. That one goes with the first job that has the
+//!   phrase ([`AppNodes::keep`]), or once its vault has
+//!   ([`AppNodes::leaves`], [`AppNodes::settle`]).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fc_keys::freedom::FreedomKeys;
 use fc_store::fsx::{self, Done};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 use crate::secrets::nodes::{Key, Node};
@@ -28,6 +30,11 @@ use crate::vault::OpError;
 const IDENTITY_FILE: &str = "identity.json";
 /// Three hex strings.
 const MAX_IDENTITY_BYTES: u64 = 16 * 1024;
+/// In the vault's directory while a deletion isn't over: whose
+/// `identity.json` goes with which vault.
+const LEAVING_FILE: &str = "leaving-node.json";
+/// A digest and an address.
+const MAX_LEAVING_BYTES: u64 = 1024;
 /// How often a start looks again where the vault changed while it did.
 const LOOKS: usize = 5;
 
@@ -108,7 +115,11 @@ impl AppNodes {
     pub fn start(&self, node: Node) -> Result<Start, OpError> {
         for _ in 0..LOOKS {
             let Some(vault) = crate::vault::vault_digest(&self.dir)? else {
-                return Ok(Start::Own);
+                // Ant's own is the deleted wallet's until that is taken off.
+                return match node {
+                    Node::Swarm if self.leaving()?.is_some() => Err(OpError::Storage("leaving")),
+                    _ => Ok(Start::Own),
+                };
             };
             let key = self
                 .secrets
@@ -163,8 +174,11 @@ impl AppNodes {
         // It is the other place that has the key. So the entries are on the
         // disk first, whoever wrote them.
         let gone = fsx::sync_dir(&self.dir)
-            .map_err(|e| OpError::Storage(secrets::io_kind(&e)))
-            .and_then(|()| self.forget_file(Some(&keys.bee_wallet.address().to_string())));
+            .map_err(|e| storage(&e))
+            .and_then(|()| match address(&keys.bee_wallet.address().to_string()) {
+                Some(ours) => self.forget_file(&ours),
+                None => Err(OpError::Internal),
+            });
         if gone.is_err() {
             crate::log::warn(
                 "could not remove the old app's identity file; the next unlock tries again",
@@ -173,28 +187,41 @@ impl AppNodes {
         }
     }
 
-    /// Removes `identity.json` if an app before this core wrote it for the
-    /// wallet whose node has `address`, or for any where none is given.
-    /// `Ok`: it is not there, or it is somebody else's.
-    pub fn forget_file(&self, address: Option<&str>) -> Result<(), OpError> {
-        let path = self.swarm.join(IDENTITY_FILE);
-        let storage = |e: &std::io::Error| OpError::Storage(secrets::io_kind(e));
-        let file = match fsx::open_regular(&path, false) {
+    /// The address of the node of the vault with digest `vault`, by the key
+    /// kept for it. `None`: there is none, or nothing opens it any more.
+    pub fn address_kept(&self, vault: &str) -> Result<Option<Address>, OpError> {
+        let key = self
+            .secrets
+            .node_key(Node::Swarm, vault)
+            .map_err(OpError::Secrets)?;
+        Ok(key.and_then(|key| address_of(&key)))
+    }
+
+    /// Whose the `identity.json` is that an app before this core wrote, if
+    /// there is one.
+    pub fn old_identity(&self) -> Result<Option<Address>, OpError> {
+        let file = match fsx::open_regular(&self.swarm.join(IDENTITY_FILE), false) {
             Ok(fsx::Regular::File(file)) => file,
-            Ok(fsx::Regular::Missing) => return self.flush(),
-            Ok(fsx::Regular::Other) => return Ok(()),
+            Ok(fsx::Regular::Missing | fsx::Regular::Other) => return Ok(None),
             Err(e) => return Err(storage(&e)),
         };
-        let written = match fsx::read_secret_at_most(&file, MAX_IDENTITY_BYTES) {
-            Ok(Some(bytes)) => written_for(&bytes),
-            Ok(None) => None,
-            Err(e) => return Err(storage(&e)),
-        };
-        if written.is_none() || address.is_some_and(|ours| written.as_deref() != Some(ours)) {
-            return Ok(());
+        match fsx::read_secret_at_most(&file, MAX_IDENTITY_BYTES) {
+            Ok(Some(bytes)) => Ok(written_for(&bytes)),
+            Ok(None) => Ok(None),
+            Err(e) => Err(storage(&e)),
+        }
+    }
+
+    /// Removes that file if it is the one of the node with address `ours`.
+    /// `Ok`: it is gone to stay, or somebody else's.
+    fn forget_file(&self, ours: &Address) -> Result<(), OpError> {
+        match self.old_identity()? {
+            None => return self.flush(),
+            Some(there) if there != *ours => return Ok(()),
+            Some(_) => {}
         }
         crate::testhooks::secrets_step("before-node-file");
-        let removed = fsx::remove(&path, || true);
+        let removed = fsx::remove(&self.swarm.join(IDENTITY_FILE), || true);
         crate::testhooks::secrets_step("after-node-file");
         match removed {
             Ok(Some(Done::Durable)) => Ok(()),
@@ -203,15 +230,124 @@ impl AppNodes {
         }
     }
 
+    /// Before the vault with digest `vault` is deleted, whose node has the
+    /// address `ours`: notes that the old app's file for that node goes with
+    /// it. Nothing is removed yet, so a deletion that fails has cost nothing.
+    ///
+    /// The one who deletes calls [`AppNodes::settle`] afterwards, and so does
+    /// each start.
+    pub fn leaves(&self, vault: &str, ours: &Address) -> Result<(), OpError> {
+        self.settle()?;
+        match self.old_identity()? {
+            None => return self.flush(),
+            Some(there) if there != *ours => return Ok(()),
+            Some(_) => {}
+        }
+        let leaving = Leaving {
+            vault: vault.to_owned(),
+            address: fc_evm::checksum_address(ours),
+        };
+        let text = serde_json::to_vec(&leaving).map_err(|_| OpError::Internal)?;
+        crate::testhooks::secrets_step("before-node-note");
+        let written = fsx::replace(
+            &self.dir.join(LEAVING_FILE),
+            &text,
+            |staged| match fsx::read_at_most(staged, MAX_LEAVING_BYTES) {
+                Ok(Some(back)) if back == text => Ok(()),
+                _ => Err("the staged note doesn't read back".into()),
+            },
+            || true,
+            &crate::testhooks::GrantWrite("leaving_node"),
+        );
+        crate::testhooks::secrets_step("after-node-note");
+        match written {
+            Ok(Done::Durable) => Ok(()),
+            Ok(Done::NotDurable) => Err(OpError::Storage("not_durable")),
+            Err(fsx::WriteError::Io(e)) => Err(storage(&e)),
+            Err(_) => Err(OpError::Storage("other")),
+        }
+    }
+
+    /// Does what a deletion has noted, once its vault is gone, or drops the
+    /// note where the vault is there after all.
+    pub fn settle(&self) -> Result<(), OpError> {
+        let Some((vault, ours)) = self.leaving()? else {
+            return Ok(());
+        };
+        if crate::vault::vault_digest(&self.dir)? != Some(vault) {
+            self.forget_file(&ours)?;
+        }
+        // One that comes back after a power cut is settled again.
+        fsx::remove(&self.dir.join(LEAVING_FILE), || true)
+            .map(|_| ())
+            .map_err(|e| storage(&e))
+    }
+
+    /// [`AppNodes::settle`] where nobody waits for it: what fails is logged.
+    pub fn try_settle(&self) -> bool {
+        let settled = self.settle();
+        if settled.is_err() {
+            crate::log::warn(
+                "could not remove the identity file of a deleted wallet's node; the next start tries again",
+                serde_json::json!({}),
+            );
+        }
+        settled.is_ok()
+    }
+
+    /// The note: a vault's digest and its node's address.
+    fn leaving(&self) -> Result<Option<(String, Address)>, OpError> {
+        let read = match fsx::open_regular(&self.dir.join(LEAVING_FILE), false) {
+            Ok(fsx::Regular::Missing) => return Ok(None),
+            Ok(fsx::Regular::File(file)) => fsx::read_at_most(&file, MAX_LEAVING_BYTES),
+            Ok(fsx::Regular::Other) => Ok(None),
+            Err(e) => Err(e),
+        };
+        let note = read.map_err(|e| storage(&e))?.and_then(|bytes| {
+            let leaving: Leaving = serde_json::from_slice(&bytes).ok()?;
+            Some((leaving.vault, address(&leaving.address)?))
+        });
+        if note.is_none() {
+            // It is written whole, so something else has been at it.
+            crate::log::error(
+                "the note of a deletion doesn't read, and is left as it is",
+                serde_json::json!({}),
+            );
+        }
+        Ok(note)
+    }
+
     /// A removal before, whose flush failed, is on the disk.
     fn flush(&self) -> Result<(), OpError> {
         match fsx::sync_dir(&self.swarm) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                Err(OpError::Storage(secrets::io_kind(&e)))
-            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(storage(&e)),
             _ => Ok(()),
         }
     }
+}
+
+/// The address of a Swarm node.
+pub type Address = [u8; 20];
+
+/// `text` as an address, if it is one.
+pub fn address(text: &str) -> Option<Address> {
+    fc_evm::parse_address(text).ok()
+}
+
+fn address_of(key: &[u8; 32]) -> Option<Address> {
+    address(&fc_keys::address_of_secret(key).ok()?.to_string())
+}
+
+fn storage(error: &std::io::Error) -> OpError {
+    OpError::Storage(secrets::io_kind(error))
+}
+
+/// `leaving-node.json`.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Leaving {
+    vault: String,
+    address: String,
 }
 
 /// Ant's `identity.json`, as far as an old app wrote it.
@@ -227,15 +363,13 @@ struct IdentityFile<'a> {
 /// app gave it, always from a phrase: a nonce of zeros, and no key for the
 /// network. For an identity of its own Ant writes a random nonce and that
 /// key.
-fn written_for(bytes: &[u8]) -> Option<String> {
+fn written_for(bytes: &[u8]) -> Option<Address> {
     let file: IdentityFile<'_> = serde_json::from_slice(bytes).ok()?;
     let zeros = file.overlay_nonce.len() == 64 && file.overlay_nonce.bytes().all(|b| b == b'0');
     if !zeros || file.libp2p_keypair.is_some() {
         return None;
     }
-    let key = secret_of(file.signing_key)?;
-    let address = fc_keys::address_of_secret(&key).ok()?;
-    Some(address.to_string())
+    address_of(&*secret_of(file.signing_key)?)
 }
 
 fn secret_of(hex: &str) -> Option<Zeroizing<[u8; 32]>> {

@@ -2777,6 +2777,10 @@ impl Core {
     fn hello_reply(&mut self, id: u64) -> Flow {
         self.hello_done = true;
         if let (Some(slot), Some(nodes)) = (&self.app_nodes, self.vault.app_nodes()) {
+            // Recovery has finished a deletion that was cut off. What it left
+            // for Ant's folder comes before anyone asks what a node starts
+            // with.
+            nodes.try_settle();
             slot.open(nodes);
         }
         let mut payload = Zeroizing::new(Vec::with_capacity(1024));

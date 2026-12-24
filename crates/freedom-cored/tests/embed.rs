@@ -44,10 +44,13 @@ enum Call {
 struct Calls {
     calls: Mutex<Sender<Call>>,
     lines: Mutex<Vec<String>>,
+    /// Every frame there was.
+    frames: Mutex<Vec<Vec<u8>>>,
 }
 
 impl App for Calls {
     fn frame(&self, kind: u8, payload: &[u8]) {
+        self.frames.lock().unwrap().push(payload.to_vec());
         let _ = self
             .calls
             .lock()
@@ -91,6 +94,7 @@ impl Shell {
         let app = Arc::new(Calls {
             calls: Mutex::new(sender),
             lines: Mutex::default(),
+            frames: Mutex::default(),
         });
         let engine = Engine::open(profile(root), stores, Arc::clone(&app) as Arc<dyn App>).unwrap();
         Shell {
@@ -307,6 +311,8 @@ struct Memory {
     asked: Mutex<Vec<Reason>>,
     /// The next prompt: says that it is up, and waits for the user.
     prompt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// The next look for a key that asks for nobody: the same.
+    slow: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     /// How the next ones end, if not with the key.
     ends: Mutex<VecDeque<Ends>>,
     /// It says that it keeps what it is given, and doesn't.
@@ -372,9 +378,13 @@ impl Memory {
 
     /// A prompt that says when it is up and waits for the answer.
     fn holds(&self) -> (Receiver<()>, Sender<()>) {
+        Memory::held(&self.prompt)
+    }
+
+    fn held(at: &Mutex<Option<(Sender<()>, Receiver<()>)>>) -> (Receiver<()>, Sender<()>) {
         let (up, is_up) = mpsc::channel();
         let (answer, answered) = mpsc::channel();
-        *self.prompt.lock().unwrap() = Some((up, answered));
+        *at.lock().unwrap() = Some((up, answered));
         (is_up, answer)
     }
 
@@ -437,6 +447,13 @@ impl KeyStore for Memory {
         let (policy, mut key) = *items.get(&sealed.item()).ok_or(KeyStoreError::NotFound)?;
         assert_eq!(policy, sealed.policy());
         drop(items);
+        if policy == Policy::Unattended {
+            let slow = self.slow.lock().unwrap().take();
+            if let Some((up, answered)) = slow {
+                up.send(()).unwrap();
+                answered.recv().unwrap();
+            }
+        }
         if policy == Policy::UserPresence {
             self.asked.lock().unwrap().extend(reason);
             let prompt = self.prompt.lock().unwrap().take();
@@ -1506,6 +1523,7 @@ fn a_process_runs_one_engine_at_a_time() {
     let app: Arc<dyn App> = Arc::new(Calls {
         calls: Mutex::new(calls),
         lines: Mutex::default(),
+        frames: Mutex::default(),
     });
     // A refusal takes nothing from the engine that runs: the next is
     // refused too, from any thread.
@@ -1753,6 +1771,7 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
         let next = Arc::new(Calls {
             calls: Mutex::new(calls),
             lines: Mutex::default(),
+            frames: Mutex::default(),
         });
         let (opened, wait) = mpsc::channel();
         let app = Arc::new(Closes {
