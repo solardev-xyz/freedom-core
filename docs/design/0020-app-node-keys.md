@@ -9,20 +9,20 @@
 - **Both nodes start with the app,** before anyone has opened the wallet. That is so today, and stays so (the user, 2026-12-23). So their keys have to be somewhere that Face ID doesn't guard.
 - **Today that is Swift's work:** it derives both keys from the phrase, writes one to a file in plain text and the other to the Keychain, and reads them again at each start.
 - **From here on the core keeps them,** sealed in the profile's secrets file under a key that asks for nobody. It hands each to its node in Rust, inside the process. Swift sees an address and a DID.
-- **Only the wallet's keys are the core's.** Without a wallet a node has the identity in its own folder, which the node makes and keeps, as today.
-- **The node's folder says whose state it holds,** so no start puts one identity on another's.
+- **Only the wallet's keys are the core's.** Without a wallet a node has the identity in its own folder, which the node makes and keeps, as today. Neither the core nor the app ever changes or removes that one, so it is there again when the wallet goes.
+- **Ant keeps the two apart by itself.** It notes whose account the state in its folder is, and sets it aside when another key starts.
 
 ## Goals and non-goals
 
 **Goals**
-- No Swift code holds a node's key, and no file has one in plain text.
+- No Swift code holds a node's key, and no file has a wallet's in plain text.
 - A node never runs on the state of another identity, whatever was interrupted.
-- Nobody loses a node's own key, and the money and storage that hang on it, without having agreed.
-- What is lost can be made again: every key here follows from the phrase.
+- Nobody loses a node's own key, and the money and storage that hang on it.
+- What is lost of the wallet's can be made again: every key here follows from the phrase.
 
 **Non-goals**
 - Keeping a node's key from code that runs in the app. Whoever has the process has the running node too.
-- Deciding when a node runs, and what of its state goes when its identity changes. That is the app's, as it is main's on desktop.
+- Deciding when a node runs. That is the app's, as it is main's on desktop.
 
 ## Today
 
@@ -36,6 +36,8 @@
 
 Both can take a key that is on no disk: Ant as `identity_json` in `ant_init_with_config`, libradicle in `start_with_key`.
 
+**Whose state Ant's folder holds** Ant has seen to since August 2026, before the first public release of the app: `account.json` names the account. If another starts, its postage, uploads, chequebook and settlement move to `accounts/<address>/`, and come back when it does (`bind_account_state`). Peers and the chunk cache are nobody's and stay. The old app removes a part of it by hand, by names Bee used, and the whole folder when a wallet is deleted.
+
 ## What the core keeps
 
 Two entries in the [secrets file](0013-profiles.md#54a-the-key-store-and-the-quick-unlock-re-wrap-q13a-q13b), in an app only, under the profile's `unattended` key, whatever the wallet's own policy is:
@@ -45,8 +47,8 @@ Two entries in the [secrets file](0013-profiles.md#54a-the-key-store-and-the-qui
 | `node-key.swarm` | the 32-byte secp256k1 key |
 | `node-key.radicle` | the 32-byte Ed25519 secret seed |
 
-- **Bound to the vault,** by the fingerprint, as the vault's credential is. RPC API keys, under the same key, are bound to nothing and stay when a wallet goes. An entry of another vault, or of none, isn't used, and goes with the credential: at a start, in `vault.refresh`, and when the wallet is deleted.
-- **Written whenever the vault opens or is made:** `quick_unlock.unlock`, `vault.create`, `vault.import` and `vault.recover` have the phrase, so they compare what is kept with what it gives, and write both where one is missing, another's, or doesn't open. That comes after the vault's own work and before the answer. If it fails, the wallet is open all the same, the log says so, and the next unlock tries again.
+- **Bound to the vault,** by the fingerprint, as the vault's credential is, where RPC API keys, under the same key, are bound to nothing. An entry of another vault, or of none, isn't used. It goes at a start, in `vault.refresh`, and in the write that takes the credential off, also where there is no credential to take off.
+- **Written whenever a vault job has the phrase in hand:** the unlock, the exports, and the three that make a wallet. The job compares what is kept with what the phrase gives, and writes both where one is missing, another's, or doesn't open. That comes after its own work, once the vault's journal is settled, and before the answer. If it fails, the job has worked all the same, the log says so, and the next one tries again.
 - **So none is ever the only copy.** Losing one costs a node's start before the next unlock, and no more.
 
 ### A shared key that is gone
@@ -62,8 +64,8 @@ On a phone that was set up from a backup, the `unattended` key is as gone as the
 | the credential, in `vault.recover`, `vault.create` and `vault.import` | the same, and what they take down today |
 
 - **Node keys are written again at once,** if a wallet is open. RPC API keys the user has to enter again, and `secrets.rpc_api_key_status` says so. The log names what went.
-- **A credential goes only by its own paths,** as in 0013. Where one lies under the dead key, no wallet opens, so there are no node keys to write.
-- **The node keys' own write is nobody's request,** so one `not_found` isn't enough for it. It takes [0019's test](0019-phone-wallet.md#a-vault-whose-key-is-gone): the Keychain doesn't find the key, keeps an item made for the test, and still doesn't find it.
+- **A credential goes only by its own paths,** as in 0013. So as long as `quick-unlock` or `quick-unlock.next` lies under the key, the first two rows change nothing and fail, also while the wallet is open.
+- **One `not_found` isn't enough** for any of the three. It takes [0019's test](0019-phone-wallet.md#a-vault-whose-key-is-gone), asked of this key, under the lock the write holds: the Keychain doesn't find it, keeps an item made for the test, and still doesn't find it.
 
 On desktop nothing changes.
 
@@ -71,34 +73,27 @@ On desktop nothing changes.
 
 ```rust
 /// A node that runs in this process.
-pub enum Node<'a> {
-    /// Ant, with its data in `folder`.
-    Swarm { folder: &'a Path },
-    Radicle,
-}
+pub enum Node { Swarm, Radicle }
 
 /// What it starts with.
 pub enum NodeStart {
     /// The wallet's key.
     Wallet(NodeKey),
-    /// The identity in the node's own folder, which the node makes if there
-    /// is none.
+    /// There is no wallet: the identity in the node's own folder.
     Own,
-    /// Nothing yet: there is a wallet, and its keys aren't kept.
+    /// There is one, and its key isn't kept: after the next unlock.
     AfterUnlock,
-    /// Nothing yet: the folder holds another identity's state.
-    OtherIdentity,
 }
 
 impl Engine {
-    pub fn node_start(&self, node: Node<'_>) -> Result<NodeStart, NodeStartError>;
+    pub fn node_start(&self, node: Node) -> Result<NodeStart, NodeStartError>;
 }
 ```
 
 - **Rust only.** No method of the protocol answers a key, or takes one.
 - **`NodeKey` is wiped on drop,** isn't `Clone`, and prints nothing.
-- **It is read under the secrets file's lock,** once a journal that was left is settled. So a start never gets the key of a wallet that has just been deleted, or none for one that has just been made.
-- **From `core.hello` on,** and `not_ready` before.
+- **It takes no lock,** since a vault job holds the secrets file's while iOS asks for a face. It reads the vault's fingerprint, the secrets file, which is always one whole version, and the key. Then it reads the fingerprint again, and starts over if that has changed. An entry of another vault is `AfterUnlock`.
+- **From `core.hello` on,** when a journal that was left has been settled, and `not_ready` before.
 - **While the phone is locked** the Keychain gives nothing out (`unavailable`). The app tries again once it is unlocked.
 - **A key that isn't found** is `AfterUnlock`. Nothing is dropped on that account: the unlock looks closer.
 
@@ -107,42 +102,39 @@ impl Engine {
 | Function | What it does |
 |---|---|
 | `freedom_core_start_swarm(engine, folder, config_json, …)` | `ant_init_with_config`, for `Wallet` with `identity_json` put in here. A `config_json` that has one is refused. The nonce is 32 zero bytes, as desktop's antd has it for the wallet's key, so the overlay is the same |
-| `freedom_core_start_radicle(engine, home, alias)` | libradicle's `start_with_key` or `start` |
+| `freedom_core_start_radicle(engine, home, alias)` | `start_with_key` or `start` of libradicle's UniFFI crate, so that the calls the app has for the rest find the same node |
 
-Each says which of the four it was, and starts nothing for the last two.
+Each says which of the three it was, and starts nothing for the last. Neither falls back to the node's own identity.
 
-### Whose state the folder holds
+**A start is one step, and a stop waits for it.** Today a node that is stopped while it starts is marked as stopped, and ends later. Each of the two therefore has one lock in freedom-mobile-ffi, held from the key to the node that runs, and for the whole of a stop. Both are called off the main thread.
 
-Ant's folder is full of what belongs to one identity: its peers, its storage, its chequebook. With `identity.json` in it, that was plain. A wallet's key leaves no such file, so **the core writes one that names it:** `wallet-identity.json`, `{"version":1,"address":"0x…"}`, atomically and before it answers `Wallet`.
+## The identity file of the old app
 
-| In the folder | The core keeps this wallet's key | There is no wallet | The key isn't kept |
-|---|---|---|---|
-| nothing of either | `Wallet` | `Own` | `AfterUnlock` |
-| `wallet-identity.json`, this address | `Wallet` | `OtherIdentity` | `AfterUnlock` |
-| `wallet-identity.json`, another address | `OtherIdentity` | `OtherIdentity` | `AfterUnlock` |
-| `identity.json`, with the wallet's key and the zero nonce | `Wallet`, and the file goes | `Own` | `Own` |
-| `identity.json`, any other | `Own` | `Own` | `Own` |
+`identity.json` can hold the wallet's key, because the old app wrote it there. As a node's own identity it would outlive the wallet. So the app names Ant's folder in `core.hello` (`swarm_dir`), and **the core removes `identity.json` where the address of its key is this wallet's node address:**
 
-- **So whatever was interrupted, a start never puts one identity on another's state.**
-- **The fourth row is a phone that comes from the app before.** Its node runs on as it was. Once the wallet is open, the next start takes the key from the core and removes the file, in this order: `wallet-identity.json` written, `identity.json` removed, both flushed. With both there, `identity.json` counts. The app restarts the node right after that unlock, and offers to delete the wallet only then: once a wallet is gone, nothing tells its key in `identity.json` from the node's own.
-- **A file that doesn't read** is an error, and nothing starts or goes.
+- in each job that has the phrase, once both entries are on the disk and have been read back. A node that runs has read the file already, and goes on;
+- in `quick_unlock.delete` and `vault.discard`, before anything else goes. The address is the one the vault's metadata names, so this works also where the vault can't be opened.
 
-Radicle's folder needs none of this. Its state is repositories, which belong to nobody, and `start_with_key` leaves the folder's own key alone.
+A file with any other key is the node's own, and stays. So does one that doesn't read, and the log says so. Where there is no metadata, nothing says whose the file is: it stays, and the node runs on it as before.
 
 ## When the identity changes
 
-**`nodes.identities {}`** (the chrome, in an app only; a job of the vault) says what the nodes should be: `{ from: "own" }`, `{ from: "after_unlock" }`, or `{ from: "wallet", swarm: { address }, radicle: { did } }`.
+**`nodes.identities {}`** (the chrome, in an app only; a job of the vault) says what each node should be: `{ swarm: { from, address? }, radicle: { from, did? } }`, with `from` as `own`, `after_unlock` or `wallet`.
 
-The app asks after it has made, opened, recovered or deleted a wallet, and compares with what its nodes say they are, as it does today. Where one differs, it switches: it stops the node, removes the state that belongs to the old identity with the file that names it, and starts it.
+The app asks after it has made, opened, recovered or deleted a wallet, and compares with what its nodes say they are, as it does today. Where one differs, it stops the node and starts it. **It clears nothing.** Ant sets aside what is another account's, and Radicle's folder holds repositories, which belong to nobody.
 
-**A node's own identity can have money and storage,** and both are lost with its key. So before a switch away from one, the app asks the node for its balances and its storage. Where there is any, or the node can't tell, the node stays as it is until the user has agreed, having seen what stays behind. The file then isn't removed but renamed, to `identity.own.json`.
+**A node's own identity can have money and storage.** The user can't reach them while the node runs as the wallet. So before the first switch away from one, the app asks the node for its balances and its storage. Where there is any, or the node can't tell, the app asks the user, and until they agree it starts Ant on its own identity, without this core. Nothing is lost either way.
 
 **Deleting a wallet:**
 1. The app stops both nodes, and starts none.
-2. `quick_unlock.delete`, or `vault.discard`. The entries go in the write that takes the credential off.
-3. The app clears Ant's folder, and starts both. If it didn't get that far, the start answers `OtherIdentity`, and it does so then.
+2. `quick_unlock.delete`, or `vault.discard`.
+3. It starts both again. After an answer that never came, or `durable: false`, it calls `vault.refresh` first.
 
-A node the app didn't stop keeps its key until it ends. It couldn't have been given back.
+The state of the wallet's account stays in `accounts/<address>/`. It holds no key. If the wallet comes back, its batches go on where they were, which matters: a stamp that is given out twice is worthless.
+
+**A start between 1 and 2** would leave a node that runs under the wallet's key until it ends. The comparison after 3 finds it.
+
+**Not in an app:** `nodes.write_identity`, `nodes.seal_radicle_key`, and the hand-off of Bee's password. They are for nodes that run in processes of their own.
 
 ## What it costs
 
@@ -156,24 +148,25 @@ A node the app didn't stop keeps its key until it ends. It couldn't have been gi
 - **Every way a wallet comes and goes,** over the stores in memory: made, imported, opened, recovered, deleted, discarded, each with a crash at every write. A key is only ever the present wallet's.
 - **A shared key that is gone:** each row of the table above, under both policies of the wallet, with node keys and an RPC API key beside each other. For the node keys' own write, a single `not_found`, and a store that keeps nothing, drop nothing.
 - **A write that fails** leaves the wallet open, and the next unlock writes it.
-- **`node_start` against a delete** that runs at the same time: the key before it, or what the table says without a wallet.
-- **The table above,** each cell, and a crash at each step of the fourth row.
+- **`node_start` against each vault job** that runs at the same time, one that waits for a face included: it answers at once, and never with a key of a wallet that isn't there.
+- **`identity.json`:** the wallet's, the node's own, broken, and none, before each job that removes it, with a crash after every write, and for a discard after a restore.
 - **The keys are desktop's:** `vectors/` for both derivations, and the address and DID the nodes then report.
 - **No key** in an answer, an event or a log line.
-- **In freedom-mobile-ffi:** a node started from a wallet's key reports `nodes.identities`' address, writes no `identity.json` and no `keys/radicle`, and a node without a wallet starts as before. A folder from the app before keeps its overlay across the change.
+- **In freedom-mobile-ffi,** with a real Ant: own identity, wallet, own identity again. Each reports its address, the chequebook and the batches of each are back, and nobody's `identity.json` has changed. A stop during a start leaves nothing running. The same for Radicle's DID.
+- **A folder of the old app** keeps its address, overlay and batches across the change.
 
 ## Amendments
 
 - **AGENTS.md, rule 3:** one more exception: in an app, the Swarm and Radicle nodes' keys, handed in Rust to the node that runs in the same process.
 - **0008:** [Keys](0008-radicle-service.md#keys) describes the service. In an app there is none, and Radicle starts without an unlock.
 - **0013:** the names `node-key.swarm` and `node-key.radicle`. In an app, what may go with a dead key is wider, as above.
-- **0018, `embed`:** `Engine::node_start`.
+- **0018, `embed`:** `Engine::node_start`, and `swarm_dir` in an app's `core.hello`.
 - **0019, [Later](0019-phone-wallet.md#later):** "Other secrets under a dead key" is answered here.
 
 ## Steps
 
-1. **NOD-1:** the entries, the dropped key, `node_start` with its table, `nodes.identities`.
-2. **NOD-2,** in freedom-mobile-ffi: the two functions.
+1. **NOD-1:** the entries, the dropped key, `node_start`, `identity.json`, `nodes.identities`.
+2. **NOD-2,** in freedom-mobile-ffi: the two functions, and the stops.
 
 ## Options weighed
 
@@ -181,3 +174,5 @@ A node the app didn't stop keeps its key until it ends. It couldn't have been gi
 - **Each key as a Keychain item,** as Radicle's is today. Key-store items hold wrapping keys only (AGENTS.md, rule 4), and one rule for all secrets is easier to keep right than two.
 - **The core keeps every node's key,** also one the node made. Then it would have to take over `identity.json` and Radicle's key file, exactly and without a gap, for keys that guard nothing of the user's.
 - **A sealed release over the protocol,** as 0008 has it. It protects a relay through another process's memory. Here is only one process.
+- **A folder for each identity.** Ant does that inside one folder, and shares the cache, which can be a gigabyte.
+- **The core notes whose state the folder holds,** and the app clears it at a switch. That was the first draft. Ant has done the first for months, and the second could throw away a node's only key.
