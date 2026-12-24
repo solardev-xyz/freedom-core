@@ -2222,6 +2222,68 @@ fn a_feed_write_waits_for_its_topics_turn() {
     );
 }
 
+/// After a change of the wallet a feed's identity is another key: a write
+/// under it would go where none of the feed's readers look.
+#[test]
+fn a_feed_of_another_wallet_is_not_written() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let ours = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
+    for (owner, is_ours) in [
+        (ours, true),
+        (&ours.to_ascii_lowercase(), true),
+        // What says nothing about the owner is no reason to refuse.
+        ("o", true),
+        ("0x9858EfFD232B4033E47d90003D41EC34EcaEda94", false),
+    ] {
+        for (method, params) in [
+            (
+                "swarm_updateFeed",
+                Value::object([
+                    ("feedId", Value::str("blog")),
+                    ("reference", Value::str(&"ef".repeat(32))),
+                ]),
+            ),
+            (
+                "swarm_writeFeedEntry",
+                Value::object([("name", Value::str("blog")), ("data", Value::str("x"))]),
+            ),
+        ] {
+            let (key, mut store) = feed_site();
+            let record = fc_json::parse(&format!(
+                r#"{{"topic":"t","owner":"{owner}","manifestReference":"{}","identityId":"bee-wallet"}}"#,
+                "cd".repeat(32)
+            ))
+            .unwrap();
+            store
+                .set_feed(&key, &JsString::from("blog"), &record, 1)
+                .unwrap();
+            let mut thread = Thread::new(site_world(&key, store.clone()), &keys, WriteNode::new());
+            thread.node.stamps = Some(STAMPS.to_owned());
+            thread.start(&Call {
+                method: Value::str(method),
+                params,
+                key,
+                approval: Some(Approval::User),
+            });
+            let outcome = thread.run();
+            if is_ours {
+                assert!(matches!(outcome, Outcome::Result(_)), "{outcome:?}");
+                continue;
+            }
+            let refused = Failure::invalid_params(
+                "This feed belongs to another wallet: blog",
+                "feed_owner_changed",
+            );
+            assert_eq!(outcome, Outcome::Error(refused), "{method}");
+            assert_eq!(thread.calls.len(), 0, "{method}");
+            assert_eq!(thread.history().as_array().unwrap().len(), 0, "{method}");
+            assert_eq!(*thread.world.keeper.store(), store, "{method}");
+        }
+    }
+}
+
 /// A feed store at its bound (design 0015, Budgets: `store_full`): the
 /// feed's record would pass it, so the write fails -32603 `Swarm feed store
 /// is full`, its row with the same text, and the store stays as it was.
