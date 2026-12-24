@@ -123,8 +123,9 @@ For `vault.create` and `vault.import`:
 5. **The copy,** where one is wanted, is [made](#making-one).
 6. **The vault and its metadata** are written by [0013's one journal](0013-profiles.md#the-vault-and-its-metadata-one-write), whose write is the commit.
 
-- **Until 6 there is no wallet.** A failure, a cancel or a crash in 1 to 4 leaves nothing, by 0013's rules for a staged entry. After 5 it can leave a copy, of a wallet that has never been used or of one the user has just typed in. It stays, shows in the list, and the error names it (`data.copy`, with `id` and `place`), if this request made it. A cancel counts right before 5 and at 6, so one that comes between them leaves such a copy too. A cancel or a deadline is answered at once, before the core knows, so those two never name one: the app reads the list.
+- **Until 6 there is no wallet.** A failure, a cancel or a crash in 1 to 4 leaves nothing, by 0013's rules for a staged entry. After 5 it can leave a copy, of a wallet that has never been used or of one the user has just typed in. It stays, shows in the list, and the error names it (`data.copy`, with `id` and `place`), if this request made it. A cancel counts right before 5 and at 6, so one that comes between them leaves such a copy too. A cancel, a lock or a deadline is answered at once, before the core knows, so those three never name one: the app reads the list.
 - **A power cut can't keep the vault and lose the credential.** Nothing is installed before the journal's directory flush has succeeded, and the secrets file is in the same directory. That is about files: what the Keychain has kept shows when it is read.
+- **`copy` in the answer is one that is there at the end,** read once more. Another device can delete it while this one asks its user. The wallet is made all the same, since its phrase may be nowhere else by then, and the answer has no `copy`: the app says that there is no backup, and offers to [make](#making-one) one.
 - **The app sends one of these at a time.** Where it got no answer, it [looks first](#after-an-answer-that-never-came).
 
 ### After an answer that never came
@@ -214,13 +215,13 @@ pub trait CopyStore {
 }
 ```
 
-Each call names the service, the place and the id, and never less: a delete takes all that match. `remove` has one caller in the core, `wallet_copy.delete`.
+Each call names the service, the place and the id, and never less: a delete takes all that match. Two items with one id can only be one copy, kept in two access groups: a copy that doesn't name its own id is no readable one, and nothing else makes any. `remove` has one caller in the core, `wallet_copy.delete`.
 
 ### Making one
 
 1. **If the place has a readable copy with this address,** that is the wallet's, and nothing is written.
 2. The item is added under a new id.
-3. It is read back, and must be the same bytes.
+3. It is read back, and must be the same bytes. That counts, also where the add said that it failed.
 
 A failure is `copy_failed` with the key store's reason, and no wallet is made: the user asked for one with a backup. The app can offer to go on without. A `create` that is tried again makes other words.
 

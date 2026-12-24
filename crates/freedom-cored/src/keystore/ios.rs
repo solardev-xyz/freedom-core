@@ -10,7 +10,9 @@
 //! - **No access group is named,** so iOS adds to the app's own and searches
 //!   every one it may read.
 //! - **Added under a free id only:** `security-framework`'s call would
-//!   write over an item that is there already, so `create` looks first.
+//!   write over an item that is there already, so an add looks first. Its
+//!   call that only adds can't set an access control or iCloud. What is left
+//!   is an item that comes in between, under the same 128 random bits.
 //! - **Core Foundation keeps its own copies** of the key, which it frees
 //!   unwiped. No call here can change that.
 //!

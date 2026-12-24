@@ -65,7 +65,7 @@ impl CopyStore for Copies {
         self.may("add")?;
         let old = self.items(place).lock().unwrap().insert(id, copy.to_vec());
         assert_eq!(old, None);
-        Ok(())
+        self.may("added")
     }
     fn get(&self, id: ItemId, place: Place) -> Result<Zeroizing<Vec<u8>>, KeyStoreError> {
         self.may("get")?;
@@ -287,9 +287,44 @@ fn a_copy_that_can_not_be_kept_makes_no_wallet() {
     // An id that is taken is drawn again.
     let taken = KeyStoreError::Backend(BackendError::new("duplicate"));
     keys.copies.fail("add", taken);
-    let made = shell.chrome("vault.create", with(create(), "copy", json!(true)));
+    let make = with(create(), "copy", json!(true));
+    let made = shell.chrome("vault.create", make.clone());
     assert!(made["result"]["copy"].is_object(), "{made}");
     assert_eq!(keys.copies.count(), 2);
+    // An add that says it failed, and didn't.
+    let asked = json!({ "fingerprint": shell.status()["fingerprint"] });
+    shell.chrome("quick_unlock.delete", asked);
+    keys.copies.fail("added", KeyStoreError::Denied);
+    let made = shell.chrome("vault.create", make);
+    assert!(made["result"]["copy"].is_object(), "{made}");
+    assert_eq!(keys.copies.count(), 3);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Another phone deletes the copy while this one asks its user: the wallet
+/// is made, since the phrase may be nowhere else, and no copy is named.
+#[test]
+fn a_copy_that_went_meanwhile_is_not_said_to_be_there() {
+    let _alone = alone();
+    let first = Arc::new(Memory::default());
+    let (_root, mut shell) = phone(&first);
+    let made = shell.chrome("vault.import", with(import(), "copy", json!(true)));
+    let copy = made["result"]["copy"].clone();
+    assert_eq!(shell.close(), End::Closed);
+
+    let second = another(&first);
+    let (_root, mut shell) = phone(&second);
+    let (is_up, answer) = second.holds();
+    let id = shell.begin("chrome", "vault.import", from(&copy, "user_presence"));
+    is_up.recv_timeout(READ_TIMEOUT).unwrap();
+    first.copies.icloud.lock().unwrap().clear();
+    answer.send(()).unwrap();
+    let made = shell.answer(id).unwrap();
+    assert_eq!(made["result"]["addresses"]["user_wallet"], WALLET, "{made}");
+    assert_eq!(made["result"]["copy"], Value::Null, "{made}");
+    assert_eq!(list(&mut shell), json!({ "copies": [], "failed": [] }));
+    let made = shell.chrome("wallet_copy.make", json!({}));
+    assert_eq!(made["result"]["copy"]["address"], WALLET, "{made}");
     assert_eq!(shell.close(), End::Closed);
 }
 
@@ -592,5 +627,38 @@ fn what_a_copy_can_not_give_or_hold_is_refused_first() {
         code(&shell.chrome("wallet_copy.make", json!({}))),
         "copy_too_large"
     );
+    assert_eq!(shell.close(), End::Closed);
+
+    // The bound is the whole text's, its time included: one that passes the
+    // check before the user is asked is one that can be written.
+    let keys = Arc::new(Memory::default());
+    let (_root, mut shell) = phone(&keys);
+    let whole = |length: usize| {
+        let passphrase = json!(b64(&"x".repeat(length)));
+        with(
+            with(import(), "passphrase_b64", passphrase),
+            "copy",
+            json!(true),
+        )
+    };
+    shell.chrome("vault.import", whole(0));
+    let room = 4096
+        - keys
+            .copies
+            .icloud
+            .lock()
+            .unwrap()
+            .values()
+            .next()
+            .unwrap()
+            .len();
+    let asked = json!({ "fingerprint": shell.status()["fingerprint"] });
+    shell.chrome("quick_unlock.delete", asked);
+    let times = keys.times_asked();
+    let refused = shell.chrome("vault.import", whole(room + 1));
+    assert_eq!(code(&refused), "copy_too_large", "{refused}");
+    assert_eq!(keys.times_asked(), times);
+    let made = shell.chrome("vault.import", whole(room));
+    assert!(made["result"]["copy"].is_object(), "{made}");
     assert_eq!(shell.close(), End::Closed);
 }

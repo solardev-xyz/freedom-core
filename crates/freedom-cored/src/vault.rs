@@ -6114,6 +6114,8 @@ struct Making<'a> {
     dir: &'a Path,
     secrets: &'a Secrets,
     copies: &'a Copies,
+    /// When it began, which is what a copy says it was made at.
+    now_ms: u64,
     control: &'a JobControl,
 }
 
@@ -6123,6 +6125,7 @@ impl<'a> Making<'a> {
             dir,
             secrets,
             copies: &**copies,
+            now_ms: copies::now_ms(),
             control,
         }
     }
@@ -6159,7 +6162,7 @@ impl<'a> Making<'a> {
         };
         let addresses = addresses_of(&mnemonic)?;
         if matches!(backup, Backup::Wanted(_)) {
-            copies::fits(&addresses.user_wallet, &mnemonic)?;
+            copies::fits(&addresses.user_wallet, self.now_ms, &mnemonic)?;
         }
         Ok((mnemonic, addresses, backup))
     }
@@ -6242,7 +6245,8 @@ impl<'a> Making<'a> {
     ///
     /// Until the last nothing is replaced, and what was staged is taken
     /// back. A copy stays: the error names it. Where another vault than
-    /// `before` is there at the end, the error is `changed`.
+    /// `before` is there at the end, the error is `changed`. The copy
+    /// answered is one that is there after all that.
     fn make_vault(
         &self,
         op: crate::vault_meta_journal::Op,
@@ -6282,7 +6286,7 @@ impl<'a> Making<'a> {
                 Backup::Wanted(place) => copies::make(
                     self.copies,
                     place,
-                    &addresses.user_wallet,
+                    (&addresses.user_wallet, self.now_ms),
                     mnemonic,
                     &|| self.going_on(),
                 )
@@ -6307,7 +6311,10 @@ impl<'a> Making<'a> {
             self.control,
         );
         match written {
-            Ok(done) => Ok((copy, done)),
+            Ok(done) => {
+                let copy = copy.and_then(|copy| copies::still_there(self.copies, copy));
+                Ok((copy, done))
+            }
             Err(error) => {
                 let error = match error {
                     OpError::VaultChanged { .. } => changed,
@@ -6340,11 +6347,11 @@ impl<'a> Making<'a> {
         let opened = format::open(&contents, password.expose()).map_err(OpError::from_vault)?;
         let mnemonic = opened.mnemonic;
         let addresses = addresses_of(&mnemonic)?;
-        copies::fits(&addresses.user_wallet, &mnemonic)?;
+        copies::fits(&addresses.user_wallet, self.now_ms, &mnemonic)?;
         let (shown, _) = copies::make(
             self.copies,
             fc_keystore::Place::of(policy),
-            &addresses.user_wallet,
+            (&addresses.user_wallet, self.now_ms),
             &mnemonic,
             &|| committing(self.control),
         )?;

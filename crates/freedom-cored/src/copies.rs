@@ -141,9 +141,28 @@ pub fn take(copies: &Copies, at: (ItemId, Place)) -> Result<(Mnemonic, Shown), E
     Ok((copy.mnemonic, shown))
 }
 
-/// Whether a copy of `mnemonic` can be written at all, before anything is.
-pub fn fits(address: &str, mnemonic: &Mnemonic) -> Result<(), OpError> {
-    text(ItemId::from_bytes([0; 16]), address, 0, mnemonic).map(|_| ())
+/// Whether the copy of `mnemonic` that [`make`] would make fits, before
+/// anything is written.
+pub fn fits(address: &str, made_at_ms: u64, mnemonic: &Mnemonic) -> Result<(), OpError> {
+    text(ItemId::from_bytes([0; 16]), address, made_at_ms, mnemonic).map(|_| ())
+}
+
+/// The time a copy says it was made at.
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0))
+}
+
+/// `shown`, if it is still there: another device can have deleted it while
+/// this one asked its user.
+pub fn still_there(copies: &Copies, shown: Shown) -> Option<Shown> {
+    let at = (shown.id, shown.place);
+    let there = read(copies, at).is_ok_and(|copy| copy.address == shown.address);
+    if !there {
+        crate::log::warn("a wallet was made whose backup copy is gone", named(at));
+    }
+    there.then_some(shown)
 }
 
 fn text(
@@ -160,12 +179,12 @@ fn text(
 
 /// The copy in `place` of the wallet `mnemonic` gives, whose address is
 /// `address` (design 0019, "Making one"): the one that is there, or a new
-/// one, read back. The second value is whether it is new. `may` is asked
-/// once, right before one is added.
+/// one of `now`, read back. The second value is whether it is new. `may` is
+/// asked once, right before one is added.
 pub fn make(
     copies: &Copies,
     place: Place,
-    address: &str,
+    (address, now): (&str, u64),
     mnemonic: &Mnemonic,
     may: &dyn Fn() -> Result<(), OpError>,
 ) -> Result<(Shown, bool), OpError> {
@@ -179,22 +198,19 @@ pub fn make(
             return Ok((Shown::new(at, &copy), false));
         }
     }
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0));
     may()?;
     for _ in 0..DRAWS {
         let id = ItemId::random(&mut OsRng).map_err(|_| OpError::Internal)?;
         let text = text(id, address, now, mnemonic)?;
-        match copies.add(id, place, &text) {
-            Ok(()) => {}
-            Err(error) if error == backend(DUPLICATE) => continue,
-            Err(error) => return Err(failed(error)),
+        let added = copies.add(id, place, &text);
+        if added == Err(backend(DUPLICATE)) {
+            continue;
         }
-        crate::log::info("a backup copy was made", named((id, place)));
-        // It may be there however this ends.
+        // What can be read back counts, whatever the add said: it may have
+        // failed only after the item was there.
         let error = match copies.get(id, place) {
             Ok(kept) if *kept == *text => {
+                crate::log::info("a backup copy was made", named((id, place)));
                 let shown = Shown {
                     id,
                     place,
@@ -204,7 +220,8 @@ pub fn make(
                 return Ok((shown, true));
             }
             Ok(_) => backend("read_back"),
-            Err(error) => error,
+            Err(KeyStoreError::NotFound) if let Err(error) = added => return Err(failed(error)),
+            Err(error) => added.err().unwrap_or(error),
         };
         return Err(failed(error).leaving((id, place)));
     }
