@@ -8,6 +8,11 @@
 //! `keccak256(utf8(key + "/" + name))`, the index, and the identifier
 //! `keccak256(topic ‖ index as 8 bytes, big-endian)`.
 //!
+//! A feed whose record names another owner than the key's address isn't
+//! written (deviation `feed-owner`): after a change of the wallet the same
+//! identity is another key, and nobody who reads the feed would look where
+//! its update went.
+//!
 //! In today's order: the params, the feed grant, the feed's record, #89's
 //! refusal, the readiness check, the vault (the owner), the history row,
 //! one `/stamps` read, then, one write to a topic at a time
@@ -115,6 +120,8 @@ pub(crate) struct FeedWrite {
     topic: [u8; 32],
     identity: Option<JsValue>,
     key: SignKey,
+    /// Whose the feed is by its record, where that says so.
+    recorded: Option<[u8; 20]>,
     owner: [u8; 20],
     row: Option<i64>,
     /// The row's last update is asked.
@@ -312,6 +319,10 @@ impl FeedWrite {
             topic,
             identity,
             key: SignKey::BeeWallet,
+            recorded: match feed.get("owner") {
+                Some(JsValue::String(owner)) => fc_evm::parse_address(owner.as_str()).ok(),
+                _ => None,
+            },
             owner: [0; 20],
             row: None,
             closed: false,
@@ -342,6 +353,11 @@ impl FeedWrite {
                     Ok(owner) => owner,
                     Err(failure) => return fail(failure),
                 };
+                if self.recorded.is_some_and(|owner| owner != self.owner) {
+                    let message = "This feed belongs to another wallet: ";
+                    let message = crate::js::concat(&[&JsString::from(message), &self.name]);
+                    return fail(Failure::invalid_params(message, "feed_owner_changed"));
+                }
                 let entry = match &self.kind {
                     Kind::Update { .. } => row(&[
                         ("type", s("feed-update")),
