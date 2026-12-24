@@ -3897,7 +3897,14 @@ impl Vault {
                 (Outcome::NotTried, answer.map(|a| rpc_reply(request, &a)))
             }
             // What `vault.status` answers from here on.
-            (RunningKind::Refresh, JobOutput::Refreshed(_)) => {
+            (RunningKind::Refresh, JobOutput::Refreshed(file)) => {
+                // A write unlocks what it made. Where recovery had to set it
+                // aside, the secrets of a wallet that isn't there go too.
+                if matches!(file, Ok(None))
+                    && let Some(locked) = self.state.lock(LockReason::Delete)
+                {
+                    out.push(Out::Send(locked_event(locked)));
+                }
                 (Outcome::NotTried, self.status(request))
             }
             (RunningKind::OpStatus, JobOutput::OpStatus(result)) => {
