@@ -794,6 +794,10 @@ fn a_wallet_goes_with_the_old_apps_file() {
         shell.hello();
         assert_eq!(starts(&shell), waits, "{method}");
         assert!(file.exists());
+        // No wallet comes before it is gone.
+        let refused = shell.chrome("vault.import", import());
+        assert_eq!(code(&refused), "storage", "{method}: {refused}");
+        assert_eq!(shell.status()["exists"], false);
         mode(folder, 0o700);
         assert_eq!(code(&shell.chrome("vault.refresh", json!({}))), "none");
         assert_eq!(starts(&shell), both("own"), "{method}");
@@ -866,6 +870,9 @@ fn a_discard_takes_its_own_wallets_file() {
     assert_eq!(shell.close(), End::Closed);
 }
 
+/// The address of [`OTHER_KEY`].
+const OTHER_ADDRESS: &str = "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F";
+
 /// Where nothing says whose the file is, the user does: it may have the only
 /// key of another wallet's node.
 #[test]
@@ -877,7 +884,6 @@ fn a_file_of_nobody_we_know_goes_only_if_the_user_says_so() {
             "identity": { "address": address, "delete": delete },
         })
     };
-    const OTHER_ADDRESS: &str = "0x9d8A62f656a8d1615C1294fd71e9CFb3E4855A4F";
     for meta in [None, Some(json!("")), Some(json!("0x12")), Some(json!(7))] {
         for (key, address, delete) in [
             (SWARM_KEY, SWARM_ADDRESS, true),
@@ -918,6 +924,15 @@ fn a_file_of_nobody_we_know_goes_only_if_the_user_says_so() {
             assert_eq!(shell.close(), End::Closed);
         }
     }
+    // The user keeps it, and something says by now that it was this wallet's.
+    let (root, ..) = dirs();
+    let (mut shell, fingerprint, _) = restored(root.path(), "user_presence");
+    let file = old_file(root.path(), &wrote(SWARM_KEY));
+    let kept = shell.chrome("vault.discard", says(&fingerprint, SWARM_ADDRESS, false));
+    assert_eq!(code(&kept), "none", "{kept}");
+    assert!(file.exists());
+    assert_eq!(starts(&shell), both("own"));
+    assert_eq!(shell.close(), End::Closed);
     // Ant's own, or none, is no question.
     for text in [Some(&not_ours()[0]), None] {
         let (root, data, _) = dirs();
@@ -929,6 +944,56 @@ fn a_file_of_nobody_we_know_goes_only_if_the_user_says_so() {
         assert!(file.is_none_or(|file| file.exists()));
         assert_eq!(shell.close(), End::Closed);
     }
+}
+
+/// The note of a deletion that was cut off says nothing for the next one: the
+/// vault is still there, and the user may say something else now.
+#[cfg(unix)]
+#[test]
+fn a_note_that_is_left_does_not_decide_a_later_deletion() {
+    use std::os::unix::fs::PermissionsExt;
+    let _alone = alone();
+    let (root, data, _) = dirs();
+    let (mut shell, fingerprint, _) = restored(root.path(), "user_presence");
+    std::fs::remove_file(data.join("vault-meta.json")).unwrap();
+    let file = old_file(root.path(), &wrote(OTHER_KEY));
+    let note = data.join("leaving-node.json");
+    let says = |vault: &Value| json!({ "vault": vault, "address": OTHER_ADDRESS }).to_string();
+    let mode = |mode| {
+        std::fs::set_permissions(&note, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let keep = json!({
+        "fingerprint": fingerprint,
+        "identity": { "address": OTHER_ADDRESS, "delete": false },
+    });
+
+    // One that can't be read stops it.
+    std::fs::write(&note, says(&fingerprint)).unwrap();
+    mode(0o000);
+    let refused = shell.chrome("vault.discard", keep.clone());
+    assert_eq!(code(&refused), "storage", "{refused}");
+    assert_eq!(shell.status()["fingerprint"], fingerprint);
+    mode(0o600);
+    assert_eq!(shell.close(), End::Closed);
+
+    // One that names no vault, also at a start.
+    for vault in ["", "0", &"g".repeat(64)] {
+        std::fs::write(&note, says(&json!(vault))).unwrap();
+        let mut shell = Shell::open(root.path());
+        shell.hello();
+        assert!(file.exists(), "{vault:?}");
+        assert_eq!(shell.close(), End::Closed);
+    }
+
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    std::fs::write(&note, says(&fingerprint)).unwrap();
+    let kept = shell.chrome("vault.discard", keep);
+    assert_eq!(code(&kept), "none", "{kept}");
+    assert!(file.exists());
+    assert!(!note.exists());
+    assert_eq!(starts(&shell), both("own"));
+    assert_eq!(shell.close(), End::Closed);
 }
 
 const OTHER_PUBLIC: [u8; 32] = [

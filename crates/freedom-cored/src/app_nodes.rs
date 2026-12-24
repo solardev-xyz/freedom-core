@@ -343,10 +343,10 @@ impl AppNodes {
     /// address `ours`: notes that the old app's file for that node goes with
     /// it. Nothing is removed yet, so a deletion that fails has cost nothing.
     ///
-    /// The one who deletes calls [`AppNodes::settle`] afterwards, and so does
-    /// each start.
+    /// The one who deletes calls [`AppNodes::settle`] before, for a note that
+    /// is still there would go into effect with this vault's end, and
+    /// afterwards. So does each start, and whoever makes a wallet.
     pub fn leaves(&self, vault: &str, ours: &Address) -> Result<(), OpError> {
-        self.settle()?;
         match self.old_identity()? {
             None => return self.flush(),
             Some(there) if there != *ours => return Ok(()),
@@ -414,10 +414,13 @@ impl AppNodes {
         };
         let note = read.map_err(|e| storage(&e))?.and_then(|bytes| {
             let leaving: Leaving = serde_json::from_slice(&bytes).ok()?;
-            Some((leaving.vault, address(&leaving.address)?))
+            let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+            let is_digest = leaving.vault.len() == 64 && leaving.vault.bytes().all(digit);
+            is_digest.then_some((leaving.vault, address(&leaving.address)?))
         });
         if note.is_none() {
-            // It is written whole, so something else has been at it.
+            // It is written whole, so something else has been at it. Nothing
+            // says whose the file is then, and it stays.
             crate::log::error(
                 "the note of a deletion doesn't read, and is left as it is",
                 serde_json::json!({}),
