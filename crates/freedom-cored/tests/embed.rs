@@ -6,13 +6,18 @@
 
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use freedom_cored::embed::{App, End, Engine, OpenError, Profile, SendError};
+use fc_keystore::{
+    Backend, Capabilities, ItemId, KeyStore, KeyStoreError, Label, Policy, Reason, Sealed, WrapKey,
+};
+use freedom_cored::embed::{App, End, Engine, OpenError, Profile, SendError, Stores};
 use serde_json::{Value, json};
 
 use common::{ABANDON_MNEMONIC, READ_TIMEOUT, dirs, spawn};
@@ -74,12 +79,16 @@ fn profile(root: &Path) -> Profile {
 
 impl Shell {
     fn open(root: &Path) -> Shell {
+        Shell::over(root, Stores::none())
+    }
+
+    fn over(root: &Path, stores: Stores) -> Shell {
         let (sender, calls) = mpsc::channel();
         let app = Arc::new(Calls {
             calls: Mutex::new(sender),
             lines: Mutex::default(),
         });
-        let engine = Engine::open(profile(root), Arc::clone(&app) as Arc<dyn App>).unwrap();
+        let engine = Engine::open(profile(root), stores, Arc::clone(&app) as Arc<dyn App>).unwrap();
         Shell {
             engine: Some(engine),
             app,
@@ -109,6 +118,7 @@ impl Shell {
             match self.calls.recv_timeout(READ_TIMEOUT).unwrap() {
                 Call::Frame(0x01, payload) => {
                     let message: Value = serde_json::from_slice(&payload).unwrap();
+                    assert_ne!(message["method"], "shell.keystore", "{message}");
                     if message["type"] == "response" && message["id"] == id {
                         return Some(message);
                     }
@@ -245,6 +255,167 @@ fn an_app_runs_the_engine_ends_it_and_runs_it_again() {
     }
 }
 
+/// A phone's key store, in memory: what the app gives the engine.
+#[derive(Default)]
+struct Memory {
+    items: Mutex<BTreeMap<ItemId, (Policy, [u8; 32])>>,
+    /// The reasons a key that asks for the user was opened for.
+    asked: Mutex<Vec<Reason>>,
+    /// The next prompt: says that it is up, and waits for the user.
+    prompt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// How often an engine asked what it can do.
+    capabilities: AtomicUsize,
+}
+
+impl Memory {
+    fn stores(self: &Arc<Memory>) -> Stores {
+        Stores {
+            keys: Arc::clone(self) as _,
+        }
+    }
+}
+
+impl KeyStore for Memory {
+    fn capabilities(&self) -> Capabilities {
+        self.capabilities.fetch_add(1, Ordering::Relaxed);
+        Capabilities {
+            backend: Some(Backend::IosKeychain),
+            unattended: true,
+            user_presence: true,
+        }
+    }
+    fn create(&self, policy: Policy, label: &Label) -> Result<(WrapKey, Sealed), KeyStoreError> {
+        let mut items = self.items.lock().unwrap();
+        let byte = u8::try_from(items.len()).unwrap() + 1;
+        items.insert(label.item(), (policy, [byte; 32]));
+        let sealed = Sealed::new(Backend::IosKeychain, policy, label.item(), None).unwrap();
+        Ok((WrapKey::take(&mut [byte; 32]), sealed))
+    }
+    fn open(&self, sealed: &Sealed, reason: Option<Reason>) -> Result<WrapKey, KeyStoreError> {
+        let items = self.items.lock().unwrap();
+        let (policy, mut key) = *items.get(&sealed.item()).ok_or(KeyStoreError::NotFound)?;
+        assert_eq!(policy, sealed.policy());
+        drop(items);
+        if policy == Policy::UserPresence {
+            self.asked.lock().unwrap().extend(reason);
+            let prompt = self.prompt.lock().unwrap().take();
+            if let Some((up, answered)) = prompt {
+                up.send(()).unwrap();
+                answered.recv().unwrap();
+            }
+        }
+        Ok(WrapKey::take(&mut key))
+    }
+    fn forget(&self, sealed: &Sealed) -> Result<(), KeyStoreError> {
+        self.items.lock().unwrap().remove(&sealed.item());
+        Ok(())
+    }
+}
+
+/// The engine makes its calls to the key store itself: the app gets no
+/// `shell.keystore`.
+#[test]
+fn the_engine_uses_the_key_store_the_app_gave() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let mut import = import();
+    import["quick_unlock"] = json!(true);
+    let imported = shell.call("chrome", "vault.import", import);
+    assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+    {
+        let items = keys.items.lock().unwrap();
+        let policies: Vec<Policy> = items.values().map(|(policy, _)| *policy).collect();
+        assert_eq!(policies, [Policy::UserPresence]);
+    }
+    let file = std::fs::read_to_string(root.path().join("identity/secrets.json")).unwrap();
+    assert!(file.contains("ios-keychain"), "{file}");
+
+    // Another start opens it with the key alone.
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(*keys.asked.lock().unwrap(), [Reason::QuickUnlock]);
+    let status = shell.call("chrome", "quick_unlock.status", json!({}));
+    assert_eq!(status["result"]["enabled"], true, "{status}");
+    assert_eq!(shell.close(), End::Closed);
+    // Once by each engine: none of its threads waits for it later.
+    assert_eq!(keys.capabilities.load(Ordering::Relaxed), 2);
+
+    // On a phone the item didn't come along to, it is gone, and nothing is
+    // removed because of it.
+    let elsewhere = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), elsewhere.stores());
+    shell.hello();
+    let refused = shell.call("chrome", "quick_unlock.unlock", json!({}));
+    assert_eq!(
+        refused["error"]["code"], "key_store_unavailable",
+        "{refused}"
+    );
+    assert_eq!(refused["error"]["data"]["reason"], "not_found");
+    assert_eq!(shell.close(), End::Closed);
+    let after = std::fs::read_to_string(root.path().join("identity/secrets.json")).unwrap();
+    assert_eq!(after, file);
+}
+
+/// A prompt can't be taken back. It outlives its engine, whose thread keeps
+/// the profile until the user has answered: the next engine says so, and the
+/// one after that starts locked.
+#[test]
+fn a_prompt_keeps_the_profile_until_it_is_answered() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let mut import = import();
+    import["quick_unlock"] = json!(true);
+    shell.call("chrome", "vault.import", import);
+    shell.call("chrome", "vault.lock", json!({}));
+
+    let (up, is_up) = mpsc::channel();
+    let (answer, answered) = mpsc::channel();
+    *keys.prompt.lock().unwrap() = Some((up, answered));
+    shell.begin("chrome", "quick_unlock.unlock", json!({}));
+    is_up.recv_timeout(READ_TIMEOUT).unwrap();
+    assert_eq!(shell.close(), End::Closed);
+    let next = Shell::over(root.path(), keys.stores());
+    assert_eq!(next.ended(), End::LockHeld);
+
+    // One that waits when the answer comes gets the profile.
+    let mut shell = Shell::over(root.path(), keys.stores());
+    answer.send(()).unwrap();
+    shell.hello();
+    let status = shell.call("chrome", "vault.status", json!({}));
+    assert_eq!(status["result"]["unlocked"], false, "{status}");
+    let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Without one, nothing is asked of the app either.
+#[test]
+fn an_engine_without_a_key_store_says_so() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    let mut import = import();
+    import["quick_unlock"] = json!(true);
+    let refused = shell.call("chrome", "vault.import", import);
+    assert_eq!(
+        refused["error"]["data"]["reason"], "unsupported",
+        "{refused}"
+    );
+    let status = shell.call("chrome", "vault.status", json!({}));
+    assert_eq!(status["result"]["exists"], false);
+    assert_eq!(shell.close(), End::Closed);
+}
+
 #[test]
 fn a_profile_moves_between_the_app_and_the_process() {
     let _alone = alone();
@@ -345,13 +516,13 @@ fn a_process_runs_one_engine_at_a_time() {
     // A refusal takes nothing from the engine that runs: the next is
     // refused too, from any thread.
     for _ in 0..3 {
-        let refused = Engine::open(profile(other.path()), Arc::clone(&app));
+        let refused = Engine::open(profile(other.path()), Stores::none(), Arc::clone(&app));
         assert_eq!(refused.unwrap_err(), OpenError::Running);
     }
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
-                let refused = Engine::open(profile(other.path()), Arc::clone(&app));
+                let refused = Engine::open(profile(other.path()), Stores::none(), Arc::clone(&app));
                 assert_eq!(refused.unwrap_err(), OpenError::Running);
             });
         }
@@ -361,11 +532,11 @@ fn a_process_runs_one_engine_at_a_time() {
 
     let mut relative = profile(other.path());
     relative.freedom_root = "userData".into();
-    let refused = Engine::open(relative, Arc::clone(&app));
+    let refused = Engine::open(relative, Stores::none(), Arc::clone(&app));
     assert_eq!(refused.unwrap_err(), OpenError::Directory);
     let mut dotted = profile(other.path());
     dotted.bee_root = Some(other.path().join("..").join("bee"));
-    let refused = Engine::open(dotted, app);
+    let refused = Engine::open(dotted, Stores::none(), app);
     assert_eq!(refused.unwrap_err(), OpenError::Directory);
     // Neither refusal kept the place.
     let mut shell = Shell::open(other.path());
@@ -570,7 +741,7 @@ impl App for Closes {
     fn ended(&self, end: End) {
         self.close("ended");
         if let Some((profile, app)) = self.next.lock().unwrap().take() {
-            let engine = Engine::open(profile, app).unwrap();
+            let engine = Engine::open(profile, Stores::none(), app).unwrap();
             let _ = self.opened.lock().unwrap().send((end, engine));
         }
     }
@@ -597,7 +768,12 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
             next: Mutex::new(Some((profile(root.path()), next))),
             opened: Mutex::new(opened),
         });
-        let engine = Engine::open(profile(root.path()), Arc::clone(&app) as Arc<dyn App>).unwrap();
+        let engine = Engine::open(
+            profile(root.path()),
+            Stores::none(),
+            Arc::clone(&app) as Arc<dyn App>,
+        )
+        .unwrap();
         let hello = json!({
             "type": "request", "id": 1, "method": "core.hello", "context": { "caller": "shell" },
             "params": {
@@ -665,7 +841,7 @@ fn stop_lets_a_sender_go() {
         go: Mutex::new(wait),
         ended: Mutex::new(said),
     });
-    let engine = Engine::open(profile(root.path()), app).unwrap();
+    let engine = Engine::open(profile(root.path()), Stores::none(), app).unwrap();
     let hello = json!({
         "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
         "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
@@ -911,7 +1087,7 @@ fn a_panic_in_a_frame_ends_the_engine() {
             seen: Mutex::new(seen),
         });
         let held = Arc::downgrade(&app);
-        let engine = Engine::open(profile(root.path()), app).unwrap();
+        let engine = Engine::open(profile(root.path()), Stores::none(), app).unwrap();
         let hello = json!({
             "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
             "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),

@@ -347,6 +347,11 @@ security-framework = { version = "=3.7.0", default-features = false }
 core-foundation = "0.10"
 
 
+[target.'cfg(target_os = "ios")'.dependencies]
+# The key store of an app's engine (design 0019): the same calls on the iOS
+# Keychain, in the app's process. The version macOS has.
+security-framework = { version = "=3.7.0", default-features = false }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # The key-store helper's Secret Service backend (design 0013, "Backends and
 # dependencies"; PRF-7c): an item per key in the default collection, through

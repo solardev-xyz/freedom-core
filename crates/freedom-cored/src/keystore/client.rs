@@ -36,12 +36,12 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use fc_keystore::{
-    Backend, BackendError, Blob, Capabilities, ItemId, KeyStore, KeyStoreError, Label, Policy,
-    Reason, Sealed, WrapKey,
+    Backend, Blob, Capabilities, ItemId, KeyStore, KeyStoreError, Label, Policy, Reason, Sealed,
+    WrapKey,
 };
 use zeroize::Zeroizing;
 
-use super::{Answer, LABEL, MAX_ANSWER_BYTES, Op, associated_data, unavailable};
+use super::{Answer, LABEL, MAX_ANSWER_BYTES, Op, associated_data, backend, unavailable};
 use crate::requests::{self, Dispatch, Owner, Requests, Start};
 use crate::rng::OsRng;
 use crate::transport::{Allowance, Out};
@@ -248,10 +248,6 @@ impl DesktopKeyStore {
             .backend
             .filter(|_| self.capabilities.offers(policy))
     }
-}
-
-fn backend(reason: &'static str) -> KeyStoreError {
-    KeyStoreError::Backend(BackendError::new(reason))
 }
 
 fn internal() -> KeyStoreError {

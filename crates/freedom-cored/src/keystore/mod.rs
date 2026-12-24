@@ -1,5 +1,5 @@
-//! The key store on desktop (design 0013, "The helper, `freedom-cored
-//! keystore`"):
+//! The key store. On iOS it is `ios`, called in the app's own process (design
+//! 0019). On desktop (design 0013, "The helper, `freedom-cored keystore`"):
 //!
 //! - [`helper`]: the one-shot subcommand main runs for each `shell.keystore`
 //!   request. It makes one call to the OS's key store, seals any wrapping
@@ -19,6 +19,10 @@ pub mod client;
 #[cfg(any(windows, test))]
 mod dpapi;
 pub mod helper;
+#[cfg(target_os = "ios")]
+pub mod ios;
+#[cfg(any(target_os = "ios", test))]
+mod ios_status;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "linux")]
@@ -32,6 +36,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use fc_keystore::{Backend, Blob, Capabilities, ItemId, KeyStoreError, UnavailableReason};
 use sha2::{Digest, Sha256};
+
+/// A key store the engine's threads share.
+pub type Keys = dyn fc_keystore::KeyStore + Send + Sync;
 
 /// The HPKE `info` of every answer's seal, and the first part of its
 /// associated data.
@@ -51,6 +58,9 @@ pub const MAX_REASON_BYTES: usize = 32;
 /// (freedom-browser#1271).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const ERR_SEC_INVALID_RECORD: i32 = -67701;
+
+/// Why a `create` failed whose id the OS has an item under already.
+const DUPLICATE: &str = "duplicate";
 
 /// How long a raced delete waits before its one retry. In #1271's
 /// measurements a delete started 10 ms or more after the other always
@@ -327,6 +337,11 @@ impl Answer {
     }
 }
 
+/// `Backend` with a fixed-form reason.
+fn backend(reason: &'static str) -> KeyStoreError {
+    KeyStoreError::Backend(fc_keystore::BackendError::new(reason))
+}
+
 /// `Unavailable` with a fixed-form reason ([`UnavailableReason`]).
 pub fn unavailable(reason: &'static str) -> KeyStoreError {
     KeyStoreError::Unavailable(UnavailableReason::new(reason))
@@ -366,7 +381,7 @@ fn known_unavailable(reason: Option<&str>) -> UnavailableReason {
 fn known_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("bad_request") => "bad_request",
-        Some("duplicate") => "duplicate",
+        Some(DUPLICATE) => DUPLICATE,
         Some("rng") => "rng",
         Some("status") => "status",
         Some("seal") => "seal",
@@ -395,6 +410,12 @@ pub fn definitive(error: &KeyStoreError) -> Option<UnavailableReason> {
         }
         _ => None,
     }
+}
+
+/// Whether a `create` answered so has left nothing in the OS under its id:
+/// a definitive `unavailable`, or an id that was taken.
+pub fn made_nothing(error: &KeyStoreError) -> bool {
+    definitive(error).is_some() || *error == backend(DUPLICATE)
 }
 
 #[cfg(test)]

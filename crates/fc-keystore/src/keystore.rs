@@ -63,14 +63,18 @@ pub enum Backend {
     /// Windows DPAPI: it keeps nothing; its blob is the file's to keep
     /// (0013, "DPAPI's blob").
     Dpapi,
+    /// The iOS Keychain (design 0019): it keeps the item and finds it by its
+    /// id, on this device only.
+    IosKeychain,
 }
 
 impl Backend {
     /// Every backend, in a fixed order.
-    pub const ALL: [Backend; 3] = [
+    pub const ALL: [Backend; 4] = [
         Backend::MacosKeychain,
         Backend::SecretService,
         Backend::Dpapi,
+        Backend::IosKeychain,
     ];
 
     /// The backend's name in the file.
@@ -79,6 +83,7 @@ impl Backend {
             Backend::MacosKeychain => "macos-keychain",
             Backend::SecretService => "secret-service",
             Backend::Dpapi => "dpapi",
+            Backend::IosKeychain => "ios-keychain",
         }
     }
 
@@ -88,6 +93,7 @@ impl Backend {
             "macos-keychain" => Some(Backend::MacosKeychain),
             "secret-service" => Some(Backend::SecretService),
             "dpapi" => Some(Backend::Dpapi),
+            "ios-keychain" => Some(Backend::IosKeychain),
             _ => None,
         }
     }
@@ -420,8 +426,8 @@ impl fmt::Display for BackendError {
 
 /// Why no key store answered, in a fixed form: `key_store_unavailable`'s
 /// `data.reason` (0013, API). The helper's own (`unsupported`,
-/// `no_keychain`, `read_only`, `no_service`, `no_authority`), or the
-/// core's: `timeout` (main killed the helper past its deadline, or no
+/// `no_keychain`, `read_only`, `no_service`, `no_authority`), iOS's
+/// `locked` (the phone is locked, or nothing can be shown), or the core's: `timeout` (main killed the helper past its deadline, or no
 /// answer came in time), `closed` (the core is exiting, or main closed the
 /// call), `no_executor` (main has no `shell.keystore`), and `helper` for a
 /// reason the core doesn't know.
@@ -484,7 +490,8 @@ impl KeyStoreError {
 
 /// An OS key store (0013, "The trait"). On desktop the core's
 /// implementation sends each call to main as `shell.keystore`, which runs
-/// it in a one-shot helper (PRF-1b); mobile implements it in the app.
+/// it in a one-shot helper (PRF-1b); on iOS it calls the Keychain itself, in
+/// the app's process (design 0019).
 pub trait KeyStore {
     /// What this device offers, asked once per profile open.
     fn capabilities(&self) -> Capabilities;

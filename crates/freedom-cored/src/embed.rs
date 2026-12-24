@@ -32,10 +32,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use fc_keystore::{Capabilities, KeyStore, KeyStoreError, Label, Policy, Reason, Sealed, WrapKey};
 use fc_protocol::frame::MAX_PAYLOAD;
 use zeroize::Zeroizing;
 
 use crate::exit::Exit;
+use crate::keystore::{Keys, unavailable};
 use crate::{log, nodes, serve};
 
 /// How long the engine waits for `core.hello`, as `serve` does (0001).
@@ -65,6 +67,52 @@ pub struct Profile {
     pub bee_root: Option<PathBuf>,
     /// The Radicle home (`--node-root radicle=`).
     pub radicle_root: Option<PathBuf>,
+}
+
+/// What the engine keeps in the OS's key store, by calls of its own: an app
+/// has no helper process, and its own is the one the OS answers (design
+/// 0019). Its calls may wait for the user, on the engine's threads.
+#[derive(Clone)]
+pub struct Stores {
+    /// The wrapping keys of the profile's secrets file.
+    pub keys: Arc<Keys>,
+}
+
+impl Stores {
+    /// The iOS Keychain. It answers only in an app: a program without one
+    /// has no entitlement for it.
+    #[cfg(target_os = "ios")]
+    pub fn keychain() -> Stores {
+        Stores {
+            keys: Arc::new(crate::keystore::ios::Keychain),
+        }
+    }
+
+    /// None: every secret that needs one is refused, and what the profile
+    /// says is in one stays as it is.
+    pub fn none() -> Stores {
+        Stores {
+            keys: Arc::new(NoKeys),
+        }
+    }
+}
+
+/// No key store.
+struct NoKeys;
+
+impl KeyStore for NoKeys {
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::NONE
+    }
+    fn create(&self, _: Policy, _: &Label) -> Result<(WrapKey, Sealed), KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+    fn open(&self, _: &Sealed, _: Option<Reason>) -> Result<WrapKey, KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+    fn forget(&self, _: &Sealed) -> Result<(), KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
 }
 
 /// What the engine calls, each from a thread of its own.
@@ -100,7 +148,9 @@ pub enum End {
     /// help before that changes.
     Storage,
     /// Something else holds the profile: another process, or an engine that
-    /// ended and whose last job hasn't.
+    /// ended and whose last job hasn't. One that waits for the user ends with
+    /// the OS's prompt, which nothing here takes back: open again once it is
+    /// gone.
     LockHeld,
     /// The app broke the protocol, sent no `core.hello` in time, or stopped
     /// reading.
@@ -247,14 +297,14 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Starts the engine on `profile`. It then waits for `core.hello`, for
-    /// 10 s. Everything after this, a gate held elsewhere included, is told
+    /// Starts the engine on `profile`, over `stores`. It then waits for
+    /// `core.hello`, for 10 s. Everything after this, a gate held elsewhere included, is told
     /// by [`App::ended`].
     ///
     /// # Errors
     ///
     /// [`OpenError`], with nothing started and no call to `app`.
-    pub fn open(profile: Profile, app: Arc<dyn App>) -> Result<Engine, OpenError> {
+    pub fn open(profile: Profile, stores: Stores, app: Arc<dyn App>) -> Result<Engine, OpenError> {
         let started = Instant::now();
         let dirs = [
             Some(&profile.identity_dir),
@@ -289,7 +339,7 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                let end = run(&options, &given, &calls);
+                let end = run(&options, stores, &given, &calls);
                 drop(running);
                 calls.ended(end);
                 end
@@ -350,7 +400,7 @@ impl Drop for Engine {
 
 /// Runs `serve` to its end, whatever ends it, and the calls to the app to
 /// theirs.
-fn run(options: &serve::Options, inlet: &Arc<Inlet>, calls: &Arc<Calls>) -> End {
+fn run(options: &serve::Options, stores: Stores, inlet: &Arc<Inlet>, calls: &Arc<Calls>) -> End {
     let lines = Arc::clone(calls);
     let mut taken = true;
     log::init_to(move |line| {
@@ -372,6 +422,7 @@ fn run(options: &serve::Options, inlet: &Arc<Inlet>, calls: &Arc<Calls>) -> End 
             calls: Arc::clone(calls),
             frame: Zeroizing::new(Vec::new()),
         }),
+        keys: stores.keys,
     };
     // A panic on the loop's thread drops its state, the vault with it, and
     // revokes its jobs, as a return does. The other threads tell the loop of

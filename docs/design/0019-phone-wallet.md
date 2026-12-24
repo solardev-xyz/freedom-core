@@ -83,7 +83,7 @@
 
 ### Handing the stores to the engine
 
-`embed::Engine::open(Profile, Stores, App)`, with `Stores { keys: Arc<dyn KeyStore + Send + Sync>, copies: Arc<dyn CopyStore + Send + Sync> }`. `embed::keychain()` makes both on iOS. Tests give stores in memory. `Host::Process` keeps the desktop's store over `shell.keystore`, and has no copies.
+`embed::Engine::open(Profile, Stores, App)`, with `Stores { keys: Arc<dyn KeyStore + Send + Sync>, copies: Arc<dyn CopyStore + Send + Sync> }`. `Stores::keychain()` makes both on iOS. Tests give stores in memory. `Host::Process` keeps the desktop's store over `shell.keystore`, and has no copies.
 
 ## A phone's vault methods
 
