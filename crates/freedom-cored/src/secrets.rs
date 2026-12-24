@@ -1082,6 +1082,16 @@ impl Secrets {
             })
     }
 
+    /// The policy the credential of the vault with digest `fingerprint` is
+    /// under.
+    pub fn policy_of(&self, fingerprint: &str) -> Result<Policy, Error> {
+        let _held = self.lock()?;
+        let file = self.load()?;
+        credential(&file, fingerprint)
+            .and_then(|name| file.entry_key(&name))
+            .ok_or(Error::NotEnabled)
+    }
+
     /// `Ok` if the credential of the vault with digest `fingerprint` is gone
     /// (design 0019, "A vault whose key is gone"): there is none, or the key
     /// store has no item for it, before and after it kept one made here and

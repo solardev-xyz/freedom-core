@@ -32,10 +32,14 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use fc_keystore::{Capabilities, KeyStore, KeyStoreError, Label, Policy, Reason, Sealed, WrapKey};
+use fc_keystore::{
+    Capabilities, CopyStore, ItemId, KeyStore, KeyStoreError, Label, Place, Policy, Reason, Sealed,
+    WrapKey,
+};
 use fc_protocol::frame::MAX_PAYLOAD;
 use zeroize::Zeroizing;
 
+use crate::copies::Copies;
 use crate::exit::Exit;
 use crate::keystore::{Keys, unavailable};
 use crate::{log, nodes, serve};
@@ -76,6 +80,8 @@ pub struct Profile {
 pub struct Stores {
     /// The wrapping keys of the profile's secrets file.
     pub keys: Arc<Keys>,
+    /// The backup copies of the user's wallets, whichever profile made them.
+    pub copies: Arc<Copies>,
 }
 
 impl Stores {
@@ -85,14 +91,16 @@ impl Stores {
     pub fn keychain() -> Stores {
         Stores {
             keys: Arc::new(crate::keystore::ios::Keychain),
+            copies: Arc::new(crate::keystore::ios::WalletCopies),
         }
     }
 
     /// None: every secret that needs one is refused, and what the profile
-    /// says is in one stays as it is.
+    /// says is in one stays as it is. No copy can be made or read.
     pub fn none() -> Stores {
         Stores {
             keys: Arc::new(NoKeys),
+            copies: Arc::new(NoKeys),
         }
     }
 }
@@ -111,6 +119,21 @@ impl KeyStore for NoKeys {
         Err(unavailable("unsupported"))
     }
     fn forget(&self, _: &Sealed) -> Result<(), KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+}
+
+impl CopyStore for NoKeys {
+    fn add(&self, _: ItemId, _: Place, _: &[u8]) -> Result<(), KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+    fn get(&self, _: ItemId, _: Place) -> Result<Zeroizing<Vec<u8>>, KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+    fn ids(&self, _: Place) -> Result<Vec<ItemId>, KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+    fn remove(&self, _: ItemId, _: Place) -> Result<(), KeyStoreError> {
         Err(unavailable("unsupported"))
     }
 }
@@ -423,6 +446,7 @@ fn run(options: &serve::Options, stores: Stores, inlet: &Arc<Inlet>, calls: &Arc
             frame: Zeroizing::new(Vec::new()),
         }),
         keys: stores.keys,
+        copies: stores.copies,
     };
     // A panic on the loop's thread drops its state, the vault with it, and
     // revokes its jobs, as a return does. The other threads tell the loop of

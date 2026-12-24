@@ -118,6 +118,8 @@ pub enum Host {
         input: Box<dyn std::io::Read + Send>,
         output: Box<dyn std::io::Write + Send>,
         keys: Arc<crate::keystore::Keys>,
+        /// The wallets' backup copies, which no process has.
+        copies: Arc<crate::copies::Copies>,
     },
 }
 
@@ -274,6 +276,9 @@ const CAPABILITIES: &[&str] = &[
     "quick_unlock.status",
     "quick_unlock.disable",
     "quick_unlock.delete",
+    "wallet_copy.list",
+    "wallet_copy.make",
+    "wallet_copy.delete",
     // Design 0013: RPC API keys in the core's secrets file (PRF-5h).
     "secrets.rpc_api_keys",
     "secrets.rpc_api_key_status",
@@ -528,7 +533,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         Err(exit) => return exit,
     };
     let prepared = setup.prepared;
-    let (input, output, parent_pid, confinement, keys) = match host {
+    let (input, output, parent_pid, confinement, stores) = match host {
         Host::Process { parent_pid } => {
             // 6. Confined, while this is the only thread (C2).
             let mut descriptors = gate.descriptors();
@@ -546,12 +551,13 @@ pub fn run(options: &Options, host: Host) -> Exit {
             input,
             output,
             keys,
+            copies,
         } => (
             Pipe::Given(input),
             Pipe::Given(output),
             None,
             serde_json::Value::Null,
-            Some(keys),
+            Some((keys, copies)),
         ),
     };
 
@@ -614,12 +620,12 @@ pub fn run(options: &Options, host: Host) -> Exit {
     // 0013): its calls go to main as `shell.keystore` from the threads that
     // make them, never from this loop, which only routes main's answers
     // back.
-    let (keystore, keys) = match keys {
-        Some(keys) => (None, keys),
+    let (keystore, keys, copies) = match stores {
+        Some((keys, copies)) => (None, keys, Some(copies)),
         None => {
             let desktop = DesktopKeyStore::new(Arc::clone(&requests), writer.queue.clone());
             let keys: Arc<crate::keystore::Keys> = Arc::clone(&desktop) as _;
-            (Some(desktop), keys)
+            (Some(desktop), keys, None)
         }
     };
     // The profile's secrets file over that key store (design 0013): quick
@@ -713,6 +719,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
                 fc_vault::state::DEFAULT_AUTO_LOCK_MS,
             );
             vault.set_secrets(Arc::clone(&secrets));
+            vault.set_copies(copies);
             vault.set_node_roots(options.node_roots.clone());
             vault.set_radicle_gates(prepared.gates.clone());
             vault

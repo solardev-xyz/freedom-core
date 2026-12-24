@@ -19,6 +19,7 @@ const { buildStreams } = require('./streams');
 const { buildSecrets } = require('./secrets');
 const { buildKeystore } = require('./keystore');
 const { buildLayout } = require('./layout');
+const { buildWalletCopy } = require('./wallet-copy');
 const { buildRadicleReads } = require('./radicle-reads');
 const { buildRadicleBlob } = require('./radicle-blob');
 const { buildRadicleNetwork } = require('./radicle-network');
@@ -771,6 +772,9 @@ async function main() {
     // and its recovery, and the start's preconditions; the design's, with
     // no reference; its meta is the shared one.
     ['layout.json', () => buildLayout(reference.meta)],
+    // Design 0019's backup copy (PHW-4): the design's, with no reference;
+    // its addresses are the reference's ethers', its meta the shared one.
+    ['wallet-copy.json', () => buildWalletCopy(reference.meta, reference, mnemonicFor)],
     // Design 0008's composed reads, from main's radapi handlers over a
     // scripted add-on.
     ['radicle-reads.json', () => buildRadicleReads(radicle.checkout, radicle.meta)],

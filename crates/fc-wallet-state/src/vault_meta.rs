@@ -524,6 +524,12 @@ impl VaultMeta {
             && (!truthy(bee) || js::equals_str(bee, bee_wallet))
     }
 
+    /// The wallet's address, where the file has it.
+    pub fn user_wallet(&self) -> Option<&str> {
+        let addresses = self.meta.as_ref()?.get("addresses")?;
+        addresses.get("userWallet")?.as_str()
+    }
+
     /// `afterUnlock(addresses)`'s migration: a file without `addresses`
     /// gains the unlock's.
     pub fn migrate_addresses(&mut self, user_wallet: &str, bee_wallet: &str) -> Changed<()> {

@@ -60,7 +60,7 @@ pub const MAX_REASON_BYTES: usize = 32;
 const ERR_SEC_INVALID_RECORD: i32 = -67701;
 
 /// Why a `create` failed whose id the OS has an item under already.
-const DUPLICATE: &str = "duplicate";
+pub(crate) const DUPLICATE: &str = "duplicate";
 
 /// How long a raced delete waits before its one retry. In #1271's
 /// measurements a delete started 10 ms or more after the other always
@@ -338,7 +338,7 @@ impl Answer {
 }
 
 /// `Backend` with a fixed-form reason.
-fn backend(reason: &'static str) -> KeyStoreError {
+pub(crate) fn backend(reason: &'static str) -> KeyStoreError {
     KeyStoreError::Backend(fc_keystore::BackendError::new(reason))
 }
 

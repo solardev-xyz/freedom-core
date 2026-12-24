@@ -9,6 +9,8 @@
 //!   under such a key, with the items the profile still names (each key in
 //!   use, each `pending` one and the `forget` list), its text, and every
 //!   change to it as a function from one file to the next.
+//! - [`CopyStore`]: where a phone keeps a wallet's backup copies (design
+//!   0019). It isn't a key store, though the same OS keeps them.
 //!
 //! The crate does no I/O (AGENTS rule 2): randomness comes in as the
 //! caller's RNG, the file as its bytes, and the key store as the trait.
@@ -19,9 +21,11 @@
 //! its generator (`vectors/generator/secrets.js`) under fixed keys and
 //! nonces, and this crate replays it byte for byte.
 
+mod copies;
 mod file;
 mod keystore;
 
+pub use copies::{CopyStore, Place};
 pub use file::{
     AAD_LABEL, Binding, EntryName, MAX_BINDING_MEMBERS, MAX_BINDING_NAME_BYTES,
     MAX_BINDING_VALUE_BYTES, MAX_ENTRIES, MAX_FILE_BYTES, MAX_ITEMS, MAX_NAME_BYTES,
