@@ -7053,6 +7053,21 @@ fn a_rule_only_journal_after_a_revoke(
     assert!(engine.detaches.is_empty(), "the grant's report ran");
     assert_eq!(pair(&engine), (true, false), "the grant, its rule off");
     let token = consent_with(&mut engine, &mut io, SITE_BZZ, 1, manifest);
+    // `again`: B's check out before the allow, so the journal stays pending
+    // behind it (a check replays a journal before its fetch).
+    let checked = last_call(&io);
+    if again {
+        engine
+            .op(
+                &mut io,
+                0,
+                6,
+                ops::MANIFEST,
+                Some(&check_params()),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+    }
     // B's allow: its journal saved with just the rule, the rule made, the
     // commit failing.
     io.fail_saves_from = Some(io.manifest_saves.len() + 1);
@@ -7092,19 +7107,6 @@ fn a_rule_only_journal_after_a_revoke(
             .grant_changed(io, 0, SITE_BZZ, grant, 0, true)
             .unwrap();
     };
-    let checked = last_call(&io);
-    if again {
-        engine
-            .op(
-                &mut io,
-                0,
-                6,
-                ops::MANIFEST,
-                Some(&check_params()),
-                ops::Caller::Shell,
-            )
-            .unwrap();
-    }
     revoke(&mut engine, &mut io);
     if again {
         assert_eq!(engine.detaches.len(), 1, "{capability:?}: behind the check");
