@@ -264,7 +264,35 @@ impl SwarmFile {
 pub struct SwarmFile {
     pub path: PathBuf,
     behind: Arc<AtomicBool>,
+    stuck: Stuck,
     pub connects: LoopConnects,
+}
+
+/// The stores whose file could neither be read nor moved aside. It may be
+/// whole, so nothing is written over it. Shared with the swarm thread.
+#[derive(Debug, Clone, Default)]
+struct Stuck(Arc<Mutex<Vec<StoreKind>>>);
+
+impl Stuck {
+    /// Before `kind`'s file at `path` is written: moves aside what is still
+    /// there. An error: it still can't be.
+    fn make_room(&self, kind: StoreKind, path: &Path) -> std::io::Result<()> {
+        let mut stuck = self.lock();
+        if !stuck.contains(&kind) {
+            return Ok(());
+        }
+        match set_aside(path.parent().unwrap_or(path), kind.file_name()) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => stuck.retain(|stuck| *stuck != kind),
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Vec<StoreKind>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 }
 
 /// The event loop's connects in the shared Swarm store (design 0015, D17):
@@ -344,6 +372,7 @@ pub struct Grants {
     /// The Swarm store's file is behind memory, shared with the swarm
     /// thread ([`SwarmFile`]).
     swarm_behind: Arc<AtomicBool>,
+    stuck: Stuck,
     /// The number of the loop's last Swarm connect (D17).
     swarm_connected: u64,
     /// Shared with the swarm thread ([`SwarmFile`]).
@@ -384,6 +413,7 @@ impl Grants {
         Some(SwarmFile {
             path: self.path(StoreKind::Swarm)?,
             behind: Arc::clone(&self.swarm_behind),
+            stuck: self.stuck.clone(),
             connects: self.swarm_connects.clone(),
         })
     }
@@ -414,6 +444,7 @@ impl Grants {
     pub fn configure(&mut self, root: PathBuf, moved: Vec<StoreKind>, wall_s: u64) {
         self.root = Some(root);
         self.moved = moved;
+        self.stuck = Stuck::default();
         if self.moved(StoreKind::Dapp) {
             self.dapp = self.load_moved::<DappStore>(wall_s).unwrap_or_default();
         }
@@ -479,6 +510,9 @@ impl Grants {
             "a permission file can't be read: renamed aside, the store starts empty",
             serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
         );
+        if renamed.is_err() {
+            self.stuck.lock().push(S::KIND);
+        }
         None
     }
 
@@ -562,6 +596,7 @@ impl Grants {
         // read and set under the store's lock (D2).
         let shared = (S::KIND == StoreKind::Swarm).then(|| Arc::clone(&self.swarm_behind));
         let own = self.behind.contains(&S::KIND);
+        let stuck = self.stuck.clone();
         // The copy, its file and the change put in place under one lock,
         // so another writer of the shared Swarm store waits (D2).
         let (result, file) = S::locked(self, |slot| {
@@ -571,7 +606,7 @@ impl Grants {
             let behind = shared
                 .as_ref()
                 .map_or(own, |behind| behind.load(Ordering::SeqCst));
-            let (result, file) = write_slot(slot, &path, change, through && behind);
+            let (result, file) = write_slot(slot, &path, change, through && behind, &stuck);
             if let Some(behind) = &shared {
                 file.mark(behind);
             }
@@ -622,6 +657,7 @@ fn write_slot<S: StoreFile, T>(
     path: &Path,
     change: impl FnOnce(&mut S) -> Applied<T>,
     behind: bool,
+    stuck: &Stuck,
 ) -> (Result<Written<T>, WriteFailure>, File) {
     let mut next = slot.clone();
     let applied = change(&mut next);
@@ -686,6 +722,13 @@ fn write_slot<S: StoreFile, T>(
         Ok(text) => text,
         Err(refused) => return (Err(WriteFailure::Bounds(refused)), File::Unchanged),
     };
+    if let Err(error) = stuck.make_room(S::KIND, path) {
+        crate::log::error(
+            "a permission file that can't be read is still there: nothing is written over it",
+            serde_json::json!({ "store": S::KIND.name(), "kind": error.kind().to_string() }),
+        );
+        return (Err(WriteFailure::Io { applied: false }), File::Unchanged);
+    }
     match write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name())) {
         Ok(done) => {
             // A connect's parked entry goes once its entry is written; if
@@ -752,7 +795,7 @@ pub fn write_swarm<T>(
         SwarmStore::refresh_claims(&mut store, dir);
     }
     let behind = file.behind.load(Ordering::SeqCst);
-    let (result, written) = write_slot(&mut *store, &file.path, change, behind);
+    let (result, written) = write_slot(&mut *store, &file.path, change, behind, &file.stuck);
     written.mark(&file.behind);
     result
 }
@@ -773,7 +816,7 @@ pub fn settle_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> Result<(), 
         value: (),
         effect: Effect::Unchanged,
     };
-    let (result, written) = write_slot(&mut *store, &file.path, unchanged, true);
+    let (result, written) = write_slot(&mut *store, &file.path, unchanged, true, &file.stuck);
     written.mark(&file.behind);
     result.map(drop)
 }
@@ -910,6 +953,48 @@ mod tests {
         claimed(&mut grants, &batch);
         grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
         assert!(std::fs::read_to_string(&claims).unwrap().contains(&batch));
+    }
+
+    /// A permission file that can neither be read nor moved aside may be
+    /// whole. The loop's first change and the swarm thread's don't write over
+    /// it, and move it aside as soon as they can.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_can_not_be_moved_aside_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let allow = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        for is_loops in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let dir = dir.path();
+            claimed(&mut swarm_grants(dir), &"1a".repeat(32));
+            let file = dir.join("swarm-permissions.json");
+            let whole = std::fs::read(&file).unwrap();
+            allow(&file, 0o000);
+            allow(dir, 0o500);
+            let mut grants = swarm_grants(dir);
+            assert!(grants.claims_unread());
+            allow(&file, 0o600);
+            let mut connects = || {
+                let connect = |store: &mut SwarmStore| store.connect("https://b.example", 1);
+                match is_loops {
+                    true => grants.write::<SwarmStore, _>(connect).is_ok(),
+                    false => {
+                        let path = grants.swarm_file().unwrap();
+                        write_swarm(&grants.swarm_handle(), &path, connect).is_ok()
+                    }
+                }
+            };
+            assert!(!connects());
+            assert_eq!(std::fs::read(&file).unwrap(), whole);
+            allow(dir, 0o700);
+            assert!(connects());
+            let aside = dir.join("swarm-permissions.json.unreadable");
+            assert_eq!(std::fs::read(aside).unwrap(), whole);
+            let now = SwarmStore::load(&std::fs::read(&file).unwrap()).unwrap();
+            assert!(now.entry("https://b.example").is_some() && now.entry(SITE).is_none());
+        }
     }
 
     /// D2: the loop's write of the shared Swarm store and the swarm

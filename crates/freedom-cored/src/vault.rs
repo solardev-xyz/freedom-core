@@ -7757,13 +7757,21 @@ pub(crate) mod tests {
         assert!(warns());
         std::fs::remove_dir(&claims).unwrap();
         assert!(!warns());
+        // A copy that somebody else has made.
+        for note in [
+            "swarm-permissions.json.unreadable-notes",
+            "swarm-permissions.json.old",
+        ] {
+            std::fs::write(root.join(note), "{").unwrap();
+        }
+        assert!(!warns());
         for file in [&claims, &root.join("swarm-permissions.json")] {
             std::fs::write(file, "{").unwrap();
             assert!(warns() && !file.exists() && warns());
             for entry in std::fs::read_dir(root).unwrap() {
                 let path = entry.unwrap().path();
                 let name = path.file_name().unwrap().to_str().unwrap();
-                if name.contains(".corrupt-") || name.contains(".unreadable") {
+                if name.contains(".corrupt-") || name.ends_with(".unreadable") {
                     std::fs::remove_file(&path).unwrap();
                 }
             }
