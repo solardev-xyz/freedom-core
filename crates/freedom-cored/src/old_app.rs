@@ -14,6 +14,8 @@
 //!   comes to the same.
 
 mod accounts;
+mod feeds;
+mod histories;
 mod sites;
 
 use std::collections::BTreeMap;
@@ -33,6 +35,8 @@ use crate::secrets::io_kind;
 use crate::testhooks::GrantWrite;
 use crate::vault::{OpError, invalid_parameters, vault_digest};
 use accounts::Accounts;
+use feeds::Feeds;
+use histories::History;
 use sites::{Built, Dapp};
 
 const FILE_NAME: &str = "old-app.json";
@@ -42,16 +46,20 @@ const VERSION: u32 = 1;
 /// It is there, and isn't one of ours.
 const FORM: OpError = OpError::Storage("form");
 
-/// The stores that are taken, by the names the app gives them. Each of the
-/// design's steps adds its own.
-const STORES: &[&str] = &[ACCOUNTS, DAPP, SWARM, MANIFESTS, RADICLE];
+/// The stores that are taken, by the names the app gives them.
+const STORES: &[&str] = &[
+    ACCOUNTS, DAPP, SWARM, MANIFESTS, RADICLE, FEEDS, PUBLISHED, PAYMENTS,
+];
 const ACCOUNTS: &str = "accounts";
 const DAPP: &str = "dapp";
 const SWARM: &str = "swarm";
 const MANIFESTS: &str = "manifests";
 const RADICLE: &str = "radicle";
+const FEEDS: &str = "feeds";
+const PUBLISHED: &str = "published";
+const PAYMENTS: &str = "payments";
 /// Those that mean one wallet's accounts, and are nothing without it.
-const OF_THE_WALLET: &[&str] = &[ACCOUNTS, DAPP];
+const OF_THE_WALLET: &[&str] = &[ACCOUNTS, DAPP, FEEDS];
 /// Those the user can't go on without: a storage claim that isn't taken gives
 /// a batch the user has paid for to any site that asks.
 const NEEDED: &[&str] = &[SWARM];
@@ -186,6 +194,9 @@ pub enum Take {
     Swarm { built: Built, claims_lost: bool },
     Manifests(Built),
     Radicle(Built),
+    Feeds(Feeds),
+    Published(History),
+    Payments(History),
 }
 
 impl Take {
@@ -203,6 +214,9 @@ impl Take {
             }
             MANIFESTS => Built::manifests(rows).map(Take::Manifests),
             RADICLE => Built::radicle(rows).map(Take::Radicle),
+            FEEDS => Feeds::new(rows).map(Take::Feeds),
+            PUBLISHED => Ok(Take::Published(History::published(rows))),
+            PAYMENTS => Ok(Take::Payments(History::payments(rows))),
             _ => Err(invalid_parameters()),
         }
     }
@@ -214,6 +228,9 @@ impl Take {
             Take::Swarm { .. } => SWARM,
             Take::Manifests(_) => MANIFESTS,
             Take::Radicle(_) => RADICLE,
+            Take::Feeds(_) => FEEDS,
+            Take::Published(_) => PUBLISHED,
+            Take::Payments(_) => PAYMENTS,
         }
     }
 
@@ -221,6 +238,7 @@ impl Take {
     pub fn open(&mut self, state: &VaultState) -> Result<(), ErrorBody> {
         match self {
             Take::Accounts(accounts) => accounts.open(state),
+            Take::Feeds(feeds) => feeds.open(state),
             _ => Ok(()),
         }
     }
@@ -345,6 +363,9 @@ fn reads(place: &Place, store: &str, wallet: Option<&str>) -> bool {
         SWARM => sites::swarm(root).is_some(),
         MANIFESTS => sites::manifests_read(root),
         RADICLE => sites::radicle(root).is_some(),
+        FEEDS => feeds::read(root).is_some(),
+        PUBLISHED => histories::reads(root, &histories::PUBLISHED),
+        PAYMENTS => histories::reads(root, &histories::PAYMENTS),
         _ => false,
     } && (!OF_THE_WALLET.contains(&store) || has_its_wallet());
     if !reads {
@@ -412,6 +433,17 @@ pub fn take(
         }
         Take::Manifests(built) | Take::Radicle(built) => {
             (its(wallet).ok().map(|its| its.1), writes(built)?)
+        }
+        Take::Feeds(rows) => {
+            let (_, address) = its(wallet)?;
+            let (store, taken, left) = rows.build()?;
+            feeds::take(&place.root, &store, may)?;
+            (Some(address), (taken, left))
+        }
+        Take::Published(history) | Take::Payments(history) => {
+            history.take(&place.root, may)?;
+            let taken = history.len();
+            (its(wallet).ok().map(|its| its.1), (taken, history.left))
         }
     };
     let mut reasons = BTreeMap::<_, usize>::new();

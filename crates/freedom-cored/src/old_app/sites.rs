@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 
-use super::write;
+use super::{histories, write};
 use crate::accounts::account_index;
 use crate::secrets::io_kind;
 use crate::swarm::stores::MANIFESTS_HOOKS;
@@ -37,9 +37,9 @@ pub struct Left {
 }
 
 /// It isn't what the store's rows are.
-const FORM: &str = "form";
+pub(super) const FORM: &str = "form";
 /// No page has this origin.
-const ORIGIN: &str = "origin";
+pub(super) const ORIGIN: &str = "origin";
 /// It is none of the wallet's accounts.
 const ACCOUNT: &str = "account";
 /// It is a hidden account.
@@ -50,7 +50,7 @@ const MAX_MS: u64 = (1 << 53) - 1;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(try_from = "u64")]
-struct Ms(u64);
+pub(super) struct Ms(pub u64);
 
 impl TryFrom<u64> for Ms {
     type Error = &'static str;
@@ -59,7 +59,7 @@ impl TryFrom<u64> for Ms {
     }
 }
 
-trait OfASite: DeserializeOwned {
+pub(super) trait OfASite: DeserializeOwned {
     fn origin(&self) -> &str;
 }
 
@@ -127,14 +127,14 @@ macro_rules! of_a_site {
 of_a_site!(Connection, Site, SwarmSite, Manifest);
 
 /// The rows of one kind that can be taken, each with its number.
-struct Sorted<T> {
-    rows: Vec<(usize, T)>,
-    left: Vec<Left>,
+pub(super) struct Sorted<T> {
+    pub rows: Vec<(usize, T)>,
+    pub left: Vec<Left>,
 }
 
 impl<T: OfASite> Sorted<T> {
     /// Two for one site are the app's mistake.
-    fn new<'a>(rows: impl Iterator<Item = (usize, &'a RawValue)>) -> Result<Self, ErrorBody> {
+    pub fn new<'a>(rows: impl Iterator<Item = (usize, &'a RawValue)>) -> Result<Self, ErrorBody> {
         let mut sorted = Sorted {
             rows: Vec::new(),
             left: Vec::new(),
@@ -161,7 +161,7 @@ impl<T: OfASite> Sorted<T> {
     }
 }
 
-fn numbered(rows: &[Box<RawValue>]) -> impl Iterator<Item = (usize, &RawValue)> {
+pub(super) fn numbered(rows: &[Box<RawValue>]) -> impl Iterator<Item = (usize, &RawValue)> {
     rows.iter().map(|row| &**row).enumerate()
 }
 
@@ -361,7 +361,7 @@ const SWARM: StoreKind = StoreKind::Swarm;
 const RADICLE: StoreKind = StoreKind::Radicle;
 
 /// As the store has them: 64 lowercase hex characters.
-fn is_batch(text: &str) -> bool {
+pub(super) fn is_batch(text: &str) -> bool {
     let is_hex = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
     text.len() == 64 && text.bytes().all(is_hex)
 }
@@ -384,9 +384,16 @@ pub fn remove(root: &Path, store: &str) -> Result<(), OpError> {
         super::DAPP => DAPP.file_name(),
         super::MANIFESTS => manifests::FILE_NAME,
         super::RADICLE => RADICLE.file_name(),
+        super::FEEDS => fc_swarm_provider::stores::feeds::FILE_NAME,
+        super::PUBLISHED => return histories::remove(root, &histories::PUBLISHED),
+        super::PAYMENTS => return histories::remove(root, &histories::PAYMENTS),
         _ => return Ok(()),
     };
-    match fsx::remove(&root.join(name), || true) {
+    remove_file(&root.join(name))
+}
+
+pub(super) fn remove_file(path: &Path) -> Result<(), OpError> {
+    match fsx::remove(path, || true) {
         Ok(Some(Done::NotDurable)) => Err(OpError::Storage("not_durable")),
         Ok(_) => Ok(()),
         Err(error) => Err(OpError::Storage(io_kind(&error))),
