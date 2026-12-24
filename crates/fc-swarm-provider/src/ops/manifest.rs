@@ -608,7 +608,9 @@ pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Project
     for projection in projections {
         // Only where it still grants: one that finds nothing writes
         // nothing. One whose write fails stands in memory all the same,
-        // its file left behind for the caller's settlement.
+        // its file left behind for the caller's settlement; none is
+        // refused for room (a feed revoke is written compact at the feed
+        // store's bound), so none is dropped with the grant still on.
         if let Some(effect) = manifests::take_back(&world, key, projection) {
             let _ = manifests::World::apply(&mut world, key, effect);
         }

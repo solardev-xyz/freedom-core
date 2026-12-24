@@ -964,8 +964,14 @@ impl ManifestStore {
         }
         // Nor one whose operations the other stores couldn't take (an
         // identity past the feed store's bound): its journal could never be
-        // replayed, and every later change would settle it first.
-        world.preflight(origin, operations)?;
+        // replayed, and every later change would settle it first. The live
+        // document goes as for the bound above: a caller may have changed
+        // it already (a prune's owners removed), and none of that stands;
+        // the next op reads the file again.
+        if let Err(refused) = world.preflight(origin, operations) {
+            self.doc = None;
+            return Err(refused);
+        }
         let mut pending = object();
         pending.set("origin", JsValue::String(origin.clone()));
         pending.set("record", record.clone().unwrap_or(JsValue::Null));
@@ -2352,6 +2358,8 @@ mod tests {
         saves: Vec<Save>,
         fail_saves: bool,
         effects: Vec<Effect>,
+        /// The other stores couldn't take a transaction's operations.
+        refuse_preflight: bool,
     }
 
     impl Reads for TestWorld {
@@ -2376,6 +2384,16 @@ mod tests {
 
     impl World for TestWorld {
         type Error = &'static str;
+        fn preflight(
+            &self,
+            _key: &JsString,
+            _operations: &[Operation],
+        ) -> Result<(), ManifestError<&'static str>> {
+            if self.refuse_preflight {
+                return Err(ManifestError::World("full"));
+            }
+            Ok(())
+        }
         fn apply(
             &mut self,
             key: &JsString,
@@ -3002,5 +3020,70 @@ mod tests {
             Err(Unreadable::Failed)
         );
         assert!(!store.is_loaded());
+    }
+
+    /// A prune refused before its journal is saved (the other stores
+    /// couldn't take its operations) leaves nothing of its edit: the live
+    /// document, whose record's owners it had removed, goes, and the record
+    /// read again still owns its grants; once the operations fit, the prune
+    /// runs them, the grants taken back.
+    #[test]
+    fn a_refused_prune_keeps_the_records_owners() {
+        let record = r#"{"managed":{"connection":["publish"],"autoApprove.publish":["publish"]},"acknowledged":{"publish":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let mut world = TestWorld::default();
+        world.files.insert(
+            FILE_NAME,
+            format!(r#"{{"version":1,"records":{{"{}":{record}}}}}"#, site()),
+        );
+        world.connected.insert(
+            site().as_str().to_owned(),
+            (false, vec![Capability::Publish]),
+        );
+        world.refuse_preflight = true;
+        // Refused, and refused again (another absent check), while the other
+        // stores can't take it: each time nothing saved, and a get (the
+        // document read again where the refusal let it go, as the ops read
+        // it) finds the record still owning its grants.
+        let mut store = loaded(&world);
+        for _ in 0..2 {
+            assert_eq!(
+                store.prune_record(&mut world, &site()),
+                Err(ManifestError::World("full"))
+            );
+            assert!(world.saves.is_empty(), "no journal saved");
+            assert!(world.effects.is_empty(), "no grant changed");
+            // As the ops read it: again from the file only where it's gone.
+            if !store.is_loaded() {
+                store = loaded(&world);
+            }
+            let got = store.get_record(&site(), &mut world).unwrap();
+            let managed = got.get("managed").cloned().unwrap_or(JsValue::Null);
+            for projection in ["connection", "autoApprove.publish"] {
+                assert!(
+                    managed.get(projection).is_some_and(JsValue::truthy),
+                    "{projection} still owned: {}",
+                    got.stringify()
+                );
+            }
+        }
+        // Room again: the prune takes its grants back, and the record goes,
+        // in a fresh load too.
+        world.refuse_preflight = false;
+        store.prune_record(&mut world, &site()).unwrap();
+        assert!(
+            world.effects.contains(&Effect::Disconnect),
+            "{:?}",
+            world.effects
+        );
+        assert!(
+            !world.connected.contains_key(site().as_str()),
+            "the grants taken back"
+        );
+        let mut fresh = loaded(&world);
+        assert_eq!(
+            fresh.get_record(&site(), &mut world).unwrap(),
+            JsValue::Null,
+            "the record gone"
+        );
     }
 }

@@ -31,7 +31,9 @@
 //!   again. The preview, and the check of `createAppScopedIdentityAt`, use
 //!   the same next index.
 //! - The bound (design 0015, Budgets): a change whose text would pass
-//!   [`MAX_FILE_BYTES`] is refused (`store_full`). A file past it is kept
+//!   [`MAX_FILE_BYTES`] is refused (`store_full`), but a feed revoke, which
+//!   only takes access away, is then written compact instead, so it always
+//!   fits ([`FeedStore::revoke_feed_access`]). A file past it is kept
 //!   aside as one that doesn't parse (the design says nothing of reading
 //!   one; the reference reads any size).
 //! - A site whose `feeds` isn't an object of objects is rebuilt as
@@ -265,9 +267,10 @@ impl FeedStore {
         }
     }
 
-    /// The store's text, as `saveFeeds` writes it.
+    /// The store's text, as `saveFeeds` writes it; compact where a feed
+    /// revoke left a store whose text that way passes the bound.
     pub fn text(&self) -> Result<String, StoreError> {
-        file_text(&self.root, MAX_FILE_BYTES)
+        bounded_text(&self.root)
     }
 
     fn origins(&self) -> &JsValue {
@@ -716,6 +719,21 @@ impl FeedStore {
         Ok((value, text))
     }
 
+    /// [`FeedStore::change`] for a change that only takes access away (a
+    /// feed grant revoked), which must be written whatever room is left: a
+    /// text past the bound as the reference writes it is written compact
+    /// instead, the same store in fewer bytes ([`bounded_text`]).
+    fn narrowing<T>(
+        &mut self,
+        change: impl FnOnce(&mut JsValue) -> Result<T, Thrown>,
+    ) -> Result<(T, String), StoreError> {
+        let mut next = self.root.clone();
+        let value = change(&mut next)?;
+        let text = bounded_text(&next)?;
+        self.root = next;
+        Ok((value, text))
+    }
+
     /// `setOriginEntry(key, data)`: the site's active identity set to a new
     /// one of `data.identityMode` (an app-scoped one at
     /// `data.publisherKeyIndex`, or the site's next own), its feed grant to
@@ -1068,11 +1086,18 @@ impl FeedStore {
         if granted {
             self.assert_feed_grantable(key)?;
         }
-        let ((), text) = self.change(|root| {
+        let set = |root: &mut JsValue| {
             let entry = get_mut(origins_mut(root)?, key).ok_or_else(missing_entry)?;
             entry.set("feedGranted", JsValue::Bool(granted));
             Ok(())
-        })?;
+        };
+        // A revoke takes a byte more ("false"): written whatever room is
+        // left, so a store at its bound can always take access away.
+        let ((), text) = if granted {
+            self.change(set)?
+        } else {
+            self.narrowing(set)?
+        };
         Ok(Changed {
             value: (),
             write: Some(text),
@@ -1412,6 +1437,26 @@ impl FeedChange {
 
 /// Unreachable: the store has `origins`, and the entry was found before
 /// the change copied the store.
+/// The store's text as the reference writes it (`JSON.stringify(value,
+/// null, 2)`), or, where that passes the bound, the same store compact,
+/// which any reader reads alike (deviation, design 0015, Budgets): a
+/// change that only takes access away is never refused for its byte. The
+/// compact text is smaller by at least the indentation and line end of
+/// every `feedGranted` line, more than each revoke adds. [`StoreError::Full`]
+/// where even that passes it.
+fn bounded_text(value: &JsValue) -> Result<String, StoreError> {
+    match file_text(value, MAX_FILE_BYTES) {
+        Err(StoreError::Full) => {
+            let text = value.stringify();
+            if text.len() > MAX_FILE_BYTES {
+                return Err(StoreError::Full);
+            }
+            Ok(text)
+        }
+        other => other,
+    }
+}
+
 fn missing_entry() -> Thrown {
     Thrown::error("the feed store changed under a change")
 }

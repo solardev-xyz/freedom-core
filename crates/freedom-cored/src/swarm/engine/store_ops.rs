@@ -151,6 +151,36 @@ pub(super) struct Detach {
     /// until the queue moves (that narrowing's detach replays the journal)
     /// or the held sites change.
     parked: bool,
+    /// A narrowing of the messaging or storage grant the user's later grant
+    /// of the grant alone superseded: the grant's take-back is gone, but
+    /// the rule's, which that narrowing took with the grant, is still owed
+    /// ([`Detach::owed`]), until a grant of the rule supersedes it too.
+    rule_owed: bool,
+}
+
+/// The rule a narrowing of `projection` takes with it: the messaging
+/// grant's and the storage grant's auto-approve rule ([`ops::close`]).
+fn rule_of(projection: Projection) -> Option<Projection> {
+    use fc_swarm_provider::stores::manifests::Capability;
+    match projection {
+        Projection::MessagingGrant => Some(Projection::AutoApprove(Capability::Messaging)),
+        Projection::StorageGrant => Some(Projection::AutoApprove(Capability::Storage)),
+        _ => None,
+    }
+}
+
+impl Detach {
+    /// What its take-back makes again: its projection, a narrowing's; the
+    /// rule a superseded narrowing of a grant still owes; else nothing.
+    fn owed(&self) -> Option<Projection> {
+        if self.narrowed {
+            Some(self.projection)
+        } else if self.rule_owed {
+            rule_of(self.projection)
+        } else {
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1081,7 +1111,7 @@ impl Engine {
             .detaches
             .iter()
             .skip(at + 1)
-            .filter(|detach| detach.narrowed && detach.key == key)
+            .filter(|detach| detach.owed().is_some() && detach.key == key)
             .cloned()
             .collect();
         self.close_each(io, later, changed);
@@ -1110,7 +1140,7 @@ impl Engine {
         let queued: Vec<Detach> = self
             .detaches
             .iter()
-            .filter(|detach| detach.narrowed && written.contains(&detach.key))
+            .filter(|detach| detach.owed().is_some() && written.contains(&detach.key))
             .cloned()
             .collect();
         let mut closed = Vec::new();
@@ -1130,13 +1160,16 @@ impl Engine {
     /// ([`ops::close`]).
     fn close_each(&mut self, io: &mut impl Io, detaches: Vec<Detach>, changed: &mut Vec<JsString>) {
         for detach in detaches {
+            let Some(owed) = detach.owed() else {
+                continue;
+            };
             with_stores(
                 &mut self.shared,
                 io,
                 changed,
                 &mut None,
                 Some((detach.since, &detach.key)),
-                |stores| ops::close(stores, &detach.key, detach.projection),
+                |stores| ops::close(stores, &detach.key, owed),
             );
         }
     }
@@ -1150,7 +1183,7 @@ impl Engine {
         self.shared.held_replays = self
             .detaches
             .iter()
-            .filter(|detach| detach.narrowed)
+            .filter(|detach| detach.owed().is_some())
             .map(|detach| detach.key.clone())
             .collect();
     }
@@ -1264,25 +1297,32 @@ impl Engine {
                     !op.answered && op.op.ticket().0 > seq && op.op.manifest_key() == Some(&key)
                 })
             });
+            // A grant supersedes the take-backs of the projection's earlier
+            // narrowings (the user gave it again), folded or queued behind
+            // an op: each keeps its place and its record work. A grant of
+            // the messaging or storage grant alone leaves the rule's
+            // take-back owed; a grant of a rule clears what a superseded
+            // narrowing of its grant still owes.
+            if !narrowed {
+                for earlier in self.detaches.iter_mut().filter(|d| d.key == key) {
+                    if earlier.projection == projection && earlier.narrowed {
+                        earlier.narrowed = false;
+                        earlier.rule_owed = rule_of(projection).is_some();
+                    }
+                    if rule_of(earlier.projection) == Some(projection) {
+                        earlier.rule_owed = false;
+                    }
+                }
+            }
             if let Some(pending) = foldable.and_then(|at| self.detaches.get_mut(at)) {
                 pending.since = since;
                 pending.narrowed = narrowed;
+                if narrowed {
+                    pending.rule_owed = false;
+                }
                 pending.settling = false;
                 pending.unread = false;
             } else {
-                // A grant behind an op that came after the projection's
-                // earlier narrowings: their take-backs are superseded (the
-                // user gave it again), their record work still due. Each
-                // is a widening's detach from now, in its place.
-                if !narrowed {
-                    for earlier in self
-                        .detaches
-                        .iter_mut()
-                        .filter(|d| d.key == key && d.projection == projection)
-                    {
-                        earlier.narrowed = false;
-                    }
-                }
                 self.next_ticket += 1;
                 self.detaches.push_back(Detach {
                     seq: self.next_ticket,
@@ -1293,6 +1333,7 @@ impl Engine {
                     settling: false,
                     unread: false,
                     parked: false,
+                    rule_owed: false,
                 });
             }
             // A narrowing made again at once where memory grants it: a
@@ -1705,14 +1746,14 @@ fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
         // wait. It is taken back now, the feed grant through the hold as a
         // narrowing whose wait has run out is, so nothing a page does
         // meanwhile reads it; it is made again after the hold.
-        if detach.narrowed {
-            ops::close(stores, &detach.key, detach.projection);
+        if let Some(owed) = detach.owed() {
+            ops::close(stores, &detach.key, owed);
         }
         return DetachStep::Held;
     }
-    if detach.narrowed {
+    if let Some(owed) = detach.owed() {
         let replayed = ops::recover(stores);
-        ops::close(stores, &detach.key, detach.projection);
+        ops::close(stores, &detach.key, owed);
         if !replayed {
             return DetachStep::Unread;
         }
@@ -1724,8 +1765,8 @@ fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
     if detached == ops::Detached::Held {
         return DetachStep::Held;
     }
-    if detach.narrowed {
-        ops::close(stores, &detach.key, detach.projection);
+    if let Some(owed) = detach.owed() {
+        ops::close(stores, &detach.key, owed);
     }
     DetachStep::Ran(detached)
 }
