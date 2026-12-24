@@ -1181,6 +1181,54 @@ fn a_page_waits_two_minutes_from_the_yes() {
     web.ends();
 }
 
+/// Also while the fee is read again after the yes, before any turn.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_yes_ages_while_the_fee_is_read_again() {
+    const CLOCK: &str = "FREEDOM_CORED_TEST_APPROVAL_CLOCK";
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let clock = root.path().join("clock");
+    std::fs::write(&clock, "1000000").unwrap();
+    let env = [(CLOCK, clock.as_os_str())];
+    if !in_child("page_sends::a_yes_ages_while_the_fee_is_read_again", &env) {
+        return;
+    }
+    let clock = std::env::var(CLOCK).unwrap();
+    let grants = json!({ SITE: grant(SITE, 0, 100) });
+    let mut web = Web::new(root.path(), &grants);
+    let mut at = 1_000_000;
+    for (slept, pays) in [(600_000, false), (120_000, false), (119_999, true)] {
+        let id = web.asks(SITE, &call(1));
+        let prompt = web.prompted();
+        // The user reads for so long that the fee has to be read again.
+        at += 150_000;
+        std::fs::write(&clock, at.to_string()).unwrap();
+        web.payer.held_payments();
+        for read in [
+            "eth_gasPrice",
+            "eth_maxPriorityFeePerGas",
+            "eth_getBlockByNumber",
+        ] {
+            web.payer.holds(read);
+        }
+        web.yes(&prompt, &json!({}));
+        web.payer.holding(1);
+        at += slept;
+        std::fs::write(&clock, at.to_string()).unwrap();
+        web.payer.lets_go();
+        if pays {
+            web.looks();
+            web.paid(id);
+        } else {
+            let expired = unpaid("Signing was not confirmed: confirmation expired");
+            assert_eq!(web.hears(id), expired, "{slept}");
+            web.sent_nothing();
+        }
+    }
+    web.ends();
+}
+
 /// The page's own time is for what comes before the turns.
 #[cfg(feature = "testhooks")]
 #[test]

@@ -589,13 +589,14 @@ fn approval_of(step: V<'_, '_>) -> Option<Approval> {
 /// `swarm.describe` of a share and of a shared-secrets request (design
 /// 0015's amendment "a share's description"), against every prompt the
 /// reference showed for one: what it showed that wasn't its own. One it
-/// refused before any prompt is refused with the same words.
+/// refused before any prompt is refused with the same words, and a site that
+/// isn't connected as design 0015 says.
 #[test]
 fn describes_what_a_prompt_shows() {
     let text = text_of("swarm.json");
     let index = Index::new(&text).unwrap();
     let json = |value: V<'_, '_>| value.stringify(KeyOrder::Property);
-    let (mut shown, mut refused) = (0, 0);
+    let (mut shown, mut refused, mut unconnected) = (0, 0, 0);
     for case in get(index.root(), "methods").children() {
         let id = string(get(case, "id"));
         let mut world = TestWorld::of(case);
@@ -645,10 +646,17 @@ fn describes_what_a_prompt_shows() {
             {
                 check_answer(&id, step, &outcome);
                 refused += 1;
+            } else if id.starts_with("not-connected-") {
+                let (is_shown, got) = outcome_value(&outcome);
+                assert!(!is_shown, "{id}: {got:?}");
+                let got = got.stringify().unwrap();
+                assert!(got.starts_with(r#"{"code":4100,"#), "{id}: {got}");
+                assert!(got.contains(r#""reason":"not_connected""#), "{id}: {got}");
+                unconnected += 1;
             }
         }
     }
-    assert_eq!((shown, refused), (27, 36));
+    assert_eq!((shown, refused, unconnected), (27, 36, 2));
 }
 
 /// The feed index lookup (`feeds`' `index_run` cases, from the feed

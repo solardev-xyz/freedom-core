@@ -13,9 +13,6 @@ use serde_json::{Value, json};
 use super::held::{Look, Payment, Record};
 use super::{Hold, Sent};
 
-/// How far back a payment's row is looked for (`ROW_LOOKBACK`).
-const LOOK_BACK: u32 = 500;
-
 /// How the app shows what is paid.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asset {
@@ -34,37 +31,41 @@ pub struct Row {
 
 impl Hold<'_> {
     /// Writes `sent`'s row, or the hash and the outcome to the one it has.
-    /// The row's id.
+    /// The row's id. It can have one from an earlier broadcast, and from the
+    /// tracker, which may have read the payment's end during this one.
     pub fn write_history(&mut self, sent: &Sent, outcome: &str) -> Option<i64> {
         let record = &sent.record;
-        let row = if sent.earlier {
-            self.row_of(record, Some(&record.kind))
-        } else {
-            None
+        let row = self.row_of(&record.intent);
+        // What the chain has said of it stays.
+        let waits = row.as_ref().is_none_or(|row| row["status"] == "pending");
+        let mut metadata = match &row {
+            Some(row) => row["metadata"].clone(),
+            None => json!({ "intentId": record.intent }),
         };
+        if waits {
+            metadata["outcome"] = json!(outcome);
+        }
+        if let Some(Asset { symbol, decimals }) = &sent.asset {
+            metadata["symbol"] = json!(symbol);
+            metadata["decimals"] = json!(decimals);
+        }
         let row = match row {
             Some(row) => {
-                let mut metadata = row["metadata"].clone();
-                metadata["outcome"] = json!(outcome);
-                let patch = json!({ "txHash": sent.hash, "metadata": metadata });
+                let hash = waits.then_some(&sent.hash);
+                let patch = json!({ "txHash": hash, "metadata": metadata });
                 self.update_history(&row["id"], &patch)
             }
-            None => {
-                let mut metadata = json!({ "intentId": record.intent, "outcome": outcome });
-                if let Some(Asset { symbol, decimals }) = &sent.asset {
-                    metadata["symbol"] = json!(symbol);
-                    metadata["decimals"] = json!(decimals);
-                }
-                self.append_history(entry(record, &sent.hash, &metadata))
-            }
+            None => self.append_history(entry(record, &sent.hash, &metadata)),
         }?;
         let id = row["id"].as_i64()?;
-        self.notes.out.push(Row {
-            id,
-            chain_id: record.chain_id,
-            hash: sent.hash.clone(),
-            created_at: row["createdAt"].as_u64().unwrap_or_default(),
-        });
+        if waits {
+            self.notes.out.push(Row {
+                id,
+                chain_id: record.chain_id,
+                hash: sent.hash.clone(),
+                created_at: row["createdAt"].as_u64().unwrap_or_default(),
+            });
+        }
         Some(id)
     }
 
@@ -72,7 +73,7 @@ impl Hold<'_> {
     /// gets it now, so that none that happened is missing: once it has ended
     /// the journal doesn't say any more what it paid.
     pub fn row_to_end(&mut self, record: &Record) -> Option<Value> {
-        self.row_of(record, None)
+        self.row_of(&record.intent)
             .or_else(|| self.add_row(record, &json!({ "intentId": record.intent })))
     }
 
@@ -95,20 +96,20 @@ impl Hold<'_> {
     /// Brings the history in line with the journal: iOS can end the app
     /// between the two. `broadcasting` get their rows as that ends.
     pub fn check_rows(&mut self, broadcasting: &[String]) {
-        let Some(recent) = self.recent(&json!({ "limit": LOOK_BACK })) else {
+        let Some(rows) = self.rows_of_payments(None) else {
             return;
         };
-        for row in &recent {
+        for row in &rows {
             self.check_row(row);
         }
-        self.add_missing_rows(&recent, broadcasting);
+        self.add_missing_rows(&rows, broadcasting);
     }
 
     /// Writes how the payment of `row` ended, if the journal knows and the row
     /// doesn't. A receipt that no verified look has found on the final chain
     /// for a day is taken back: its block is gone, and the payment waits again.
     fn check_row(&mut self, row: &Value) {
-        let Some(intent) = intent_of(row).filter(|_| row["metadata"]["finality"].is_null()) else {
+        let Some(intent) = intent_of(row) else {
             return;
         };
         let Ok((intents, _)) = self.intents.own_state(self.clocks.wall_ms) else {
@@ -146,9 +147,9 @@ impl Hold<'_> {
         }
     }
 
-    /// Gives every held payment that may be out a row, if none of `recent` is
+    /// Gives every held payment that may be out a row, if none of `rows` is
     /// its: a payment that isn't in the history is paid again.
-    fn add_missing_rows(&mut self, recent: &[Value], broadcasting: &[String]) {
+    fn add_missing_rows(&mut self, rows: &[Value], broadcasting: &[String]) {
         let held = match self.intents.own_state(self.clocks.wall_ms) {
             Ok((intents, _)) => intents.held(),
             Err(_) => return,
@@ -156,7 +157,7 @@ impl Hold<'_> {
         if held.is_empty() {
             return;
         }
-        let known: BTreeSet<&str> = recent.iter().filter_map(intent_of).collect();
+        let known: BTreeSet<&str> = rows.iter().filter_map(intent_of).collect();
         let look = Look {
             broadcasting,
             receipts: BTreeSet::new(),
@@ -178,11 +179,11 @@ impl Hold<'_> {
         }
     }
 
-    /// The payments whose receipt the history has.
+    /// The payments whose receipt the history has, and that aren't final.
     pub fn receipts(&mut self) -> BTreeSet<String> {
-        let recent = self.recent(&json!({ "limit": LOOK_BACK }));
+        let rows = self.rows_of_payments(None);
         // As the reference shows them (`receiptsByIntent`).
-        let mined = recent.iter().flatten().filter(|row| has_receipt(row));
+        let mined = rows.iter().flatten().filter(|row| has_receipt(row));
         mined.filter_map(intent_of).map(str::to_owned).collect()
     }
 
@@ -204,15 +205,21 @@ impl Hold<'_> {
         rows.filter(|row| row.created_at >= since).collect()
     }
 
-    /// The row that names `record`'s payment, of `kind` where that is known.
-    fn row_of(&mut self, record: &Record, kind: Option<&str>) -> Option<Value> {
-        let mut filters = json!({ "chainId": record.chain_id, "limit": LOOK_BACK });
-        if let Some(kind) = kind {
-            filters["kind"] = json!(kind);
+    /// The row of the payment `intent`, however old it is.
+    fn row_of(&mut self, intent: &str) -> Option<Value> {
+        self.rows_of_payments(Some(intent))?.into_iter().next()
+    }
+
+    /// The rows that name the payment `intent`, or without one those that name
+    /// any and don't say how it ended. The newest first.
+    fn rows_of_payments(&mut self, intent: Option<&str>) -> Option<Vec<Value>> {
+        match self.payments.of_intents(intent, self.clocks.wall_ms) {
+            Ok(rows) => Some(rows),
+            Err(error) => {
+                unread("payments.of_intents", &error);
+                None
+            }
         }
-        self.recent(&filters)?
-            .into_iter()
-            .find(|row| intent_of(row) == Some(&record.intent))
     }
 
     /// A row for `record`'s payment as it was made, whose end isn't known.
@@ -220,15 +227,6 @@ impl Hold<'_> {
         let mut entry = entry(record, &record.hash, metadata);
         entry["createdAt"] = json!(record.created_at);
         self.append_history(entry)
-    }
-
-    fn recent(&mut self, filters: &Value) -> Option<Vec<Value>> {
-        let mut recent =
-            self.read_history("payments.get_recent", &json!({ "filters": filters }))?;
-        match recent["payments"].take() {
-            Value::Array(rows) => Some(rows),
-            _ => None,
-        }
     }
 
     fn append_history(&mut self, entry: Value) -> Option<Value> {
@@ -255,14 +253,18 @@ impl Hold<'_> {
         {
             Ok(answer) => serde_json::from_str(answer.get()).ok(),
             Err(error) => {
-                crate::log::error(
-                    "the payment history couldn't be read or written",
-                    json!({ "method": method, "code": error.code }),
-                );
+                unread(method, &error);
                 None
             }
         }
     }
+}
+
+fn unread(method: &str, error: &super::ErrorBody) {
+    crate::log::error(
+        "the payment history couldn't be read or written",
+        json!({ "method": method, "code": error.code }),
+    );
 }
 
 fn has_receipt(row: &Value) -> bool {
