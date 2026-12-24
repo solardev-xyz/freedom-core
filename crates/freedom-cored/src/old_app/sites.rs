@@ -14,7 +14,7 @@ use fc_approval::stores::{
 };
 use fc_json::{JsString, JsValue};
 use fc_protocol::error::ErrorBody;
-use fc_store::file::{Read, read_file};
+use fc_store::file::{Read, read_file, set_aside_names};
 use fc_store::fsx::{self, Done};
 use fc_swarm_provider::stores::manifests;
 use fc_swarm_provider::stores::origin::permission_key;
@@ -410,13 +410,12 @@ pub(super) fn lost_claims(root: &Path) -> bool {
     let is_aside = |entry: std::fs::DirEntry| {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-        let after = |file: &str, word: &str| {
-            let rest = name.strip_prefix(file)?.strip_prefix(word)?;
-            Some(rest.strip_prefix('-').map_or(rest.is_empty(), is_number))
-        };
-        after(SWARM.file_name(), ".unreadable") == Some(true)
-            || after(STORAGE_CLAIMS_FILE, ".corrupt") == Some(true)
+        let is_time = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        set_aside_names(SWARM.file_name()).any(|aside| aside == name)
+            || name
+                .strip_prefix(STORAGE_CLAIMS_FILE)
+                .and_then(|rest| rest.strip_prefix(".corrupt-"))
+                .is_some_and(is_time)
     };
     match std::fs::read_dir(root) {
         Ok(mut entries) => entries.any(|entry| entry.map_or(true, is_aside)),

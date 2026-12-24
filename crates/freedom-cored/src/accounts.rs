@@ -73,7 +73,7 @@ use fc_keys::{Secp256k1Key, WalletPath, WalletPathError};
 use fc_ledger::LedgerPath;
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_safe::{Setup, parse_salt};
-use fc_store::file::{Read, read_file, set_aside, write_file};
+use fc_store::file::{Read, read_file, set_aside, set_aside_names, write_file};
 use fc_store::fsx::{self, Done};
 use fc_vault::state::VaultState;
 use fc_wallet_state::account_list::{self, PathError};
@@ -402,7 +402,9 @@ pub(crate) fn own_meta(
 /// more. That is no part of the delete, so a failure is only logged, and
 /// `vault.refresh` tries again.
 pub(crate) fn forget_meta(dir: &std::path::Path) {
-    for name in std::iter::once(vault_meta::FILE_NAME.to_owned()).chain(names_aside()) {
+    for name in std::iter::once(vault_meta::FILE_NAME.to_owned())
+        .chain(set_aside_names(vault_meta::FILE_NAME))
+    {
         if let Err(e) = fsx::remove(&dir.join(name), || true) {
             crate::log::warn(
                 "could not remove a deleted vault's metadata",
@@ -410,16 +412,6 @@ pub(crate) fn forget_meta(dir: &std::path::Path) {
             );
         }
     }
-}
-
-/// The names [`set_aside`] gives the metadata.
-fn names_aside() -> impl Iterator<Item = String> {
-    let first = format!("{}.unreadable", vault_meta::FILE_NAME);
-    let more = (2..=9).map({
-        let first = first.clone();
-        move |n| format!("{first}-{n}")
-    });
-    std::iter::once(first).chain(more)
 }
 
 /// The metadata, if it names the vault with this fingerprint as its own.
@@ -796,7 +788,8 @@ impl Store {
         if meta.exists() {
             return "ok";
         }
-        let kept = names_aside().any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
+        let kept = set_aside_names(vault_meta::FILE_NAME)
+            .any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
         if now || kept { "set_aside" } else { "none" }
     }
 

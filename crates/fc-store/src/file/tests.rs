@@ -324,6 +324,17 @@ fn an_unreadable_file_is_renamed_aside() {
     );
 }
 
+/// Whatever has one of the names keeps it.
+#[test]
+fn a_name_that_is_taken_is_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let name = "safe-pending.json";
+    std::fs::write(dir.path().join(name), "{").unwrap();
+    std::fs::create_dir(dir.path().join(format!("{name}.unreadable"))).unwrap();
+    let to = format!("{name}.unreadable-2");
+    assert_eq!(set_aside_as(dir.path(), name).unwrap(), (Done::Durable, to));
+}
+
 /// A second damaged file leaves the first one's copy: each gets the next
 /// name, up to nine, and only the ninth is replaced.
 #[test]
