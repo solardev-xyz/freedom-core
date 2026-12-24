@@ -135,6 +135,8 @@ pub enum Error {
     ForgetBacklog,
     /// No `quick-unlock` entry for this vault.
     NotEnabled,
+    /// The vault's key is there, where it had to be gone (design 0019).
+    KeyPresent,
     /// A password quick unlock can't hold: over fc-keystore's 1 KiB.
     TooLong,
     /// The entry doesn't open under its key (changed, or another key's).
@@ -210,13 +212,14 @@ fn credential(file: &SecretsFile, fingerprint: &str) -> Option<EntryName> {
 
 /// How a quick-unlock entry is written ([`Secrets::write_entry`]): its
 /// name, binding and secret, the entries the write that puts it also takes
-/// off, and the step names of its `pending` write and of the write that
-/// puts it.
+/// off, the policy whose key has to be gone, if one has, and the step names
+/// of its `pending` write and of the write that puts it.
 struct Writing<'a> {
     name: EntryName,
     binding: Binding,
     secret: &'a [u8],
     drop: Vec<EntryName>,
+    lost: Option<Policy>,
     steps: [&'static str; 2],
 }
 
@@ -461,7 +464,7 @@ impl Secrets {
                 crate::vault_meta_journal::Settled::Finished {
                     quick_unlock: true,
                     vault,
-                } => self.keep_only(file, &vault),
+                } => self.keep_only(file, Some(&vault)),
                 _ => file,
             })
         });
@@ -477,10 +480,21 @@ impl Secrets {
         loaded
     }
 
+    /// The start rule for one vault, or none, while the engine runs: a
+    /// phone's `vault.refresh`, once it knows what is on the disk (design
+    /// 0019). A file that doesn't read stays as it is.
+    pub fn refresh(&self, vault: Option<&str>) {
+        if let Ok(_held) = self.lock()
+            && let Ok(file) = self.load()
+        {
+            self.keep_only(file, vault);
+        }
+    }
+
     /// The start rule for one vault: each quick-unlock entry bound to
     /// another digest leaves, in one write. A failed write is logged, and
     /// the file as it was is kept: the next start removes them.
-    fn keep_only(&self, file: SecretsFile, vault: &str) -> SecretsFile {
+    fn keep_only(&self, file: SecretsFile, vault: Option<&str>) -> SecretsFile {
         let Ok(names) = names() else {
             return file;
         };
@@ -488,7 +502,7 @@ impl Secrets {
         for name in names {
             if next
                 .binding(&name)
-                .is_some_and(|binding| binding.get(FINGERPRINT) != Some(vault))
+                .is_some_and(|binding| binding.get(FINGERPRINT) != vault)
                 && let Ok(without) = next.remove(&name)
             {
                 next = without;
@@ -858,6 +872,7 @@ impl Secrets {
         let mut start = base(&file, dead)?;
         if let Some(sealed) = start.key(policy) {
             match self.open_key(&sealed, Some(Reason::QuickUnlock)) {
+                Ok(_) if writing.lost == Some(policy) => return Err(Error::KeyPresent),
                 Ok(key) => {
                     let next = finish(
                         start
@@ -943,6 +958,7 @@ impl Secrets {
                 binding,
                 secret: password,
                 drop: vec![next],
+                lost: None,
                 steps: ["pending", "commit"],
             },
             policy,
@@ -970,7 +986,9 @@ impl Secrets {
     ///   credential for `before`: `Ok(None)` then means the vault is written
     ///   alone, and the file is unchanged.
     /// - **Under** the policy `asked` for (a phone's app names it, design
-    ///   0019), or else the one enroll takes.
+    ///   0019), or else the one enroll takes. A phone writes a vault again
+    ///   only when its key is gone, so one that opens after all is
+    ///   [`Error::KeyPresent`].
     ///
     /// The result holds the file's lock until [`Staged::committed`] or
     /// [`Staged::rolled_back`]. A file that doesn't read, a key-store
@@ -1012,6 +1030,9 @@ impl Secrets {
             .filter(|other| *other != name && Some(other) != current.as_ref())
             .collect();
         let binding = Binding::new([(FINGERPRINT, after)]).ok_or(Error::Internal)?;
+        let lost = asked
+            .and(current.as_ref())
+            .and_then(|name| file.entry_key(name));
         let not_abandoned = || !abandoned();
         let (file, key) = self.write_entry(
             file,
@@ -1020,6 +1041,7 @@ impl Secrets {
                 binding: binding.clone(),
                 secret: password,
                 drop,
+                lost,
                 steps: ["stage-pending", "stage"],
             },
             policy,
@@ -1060,17 +1082,26 @@ impl Secrets {
             })
     }
 
-    /// Whether the credential of the vault with digest `fingerprint` is gone
+    /// `Ok` if the credential of the vault with digest `fingerprint` is gone
     /// (design 0019, "A vault whose key is gone"): there is none, or the key
-    /// store has no item for it, although it keeps one made here and gives
-    /// it back. Where the key is there, the system may ask the user for it.
-    /// Nothing that was there changes, whatever the answer.
-    pub fn is_gone(&self, fingerprint: &str, abandoned: &dyn Fn() -> bool) -> Result<bool, Error> {
-        match self.password(fingerprint, Reason::QuickUnlock) {
-            Ok(_) => return Ok(false),
-            Err(Error::NotEnabled | Error::KeyStore(KeyStoreError::NotFound)) => {}
-            Err(error) => return Err(error),
-        }
+    /// store has no item for it, before and after it kept one made here and
+    /// gave it back. Where the key is there ([`Error::KeyPresent`]), the
+    /// system may ask the user for it. Nothing that was there changes,
+    /// whatever the answer.
+    pub fn is_gone(&self, fingerprint: &str, abandoned: &dyn Fn() -> bool) -> Result<(), Error> {
+        let missing = || match self.password(fingerprint, Reason::QuickUnlock) {
+            Ok(_) => Err(Error::KeyPresent),
+            Err(Error::NotEnabled | Error::KeyStore(KeyStoreError::NotFound)) => Ok(()),
+            Err(error) => Err(error),
+        };
+        missing()?;
+        self.keeps_keys(abandoned)?;
+        missing()
+    }
+
+    /// `Ok` if the key store gives back what it is given: an item of our
+    /// own, made, read and removed.
+    fn keeps_keys(&self, abandoned: &dyn Fn() -> bool) -> Result<(), Error> {
         let (policy, backend) = self.policy(Some(Policy::Unattended))?;
         let _held = self.lock()?;
         let file = self.load()?;
@@ -1092,7 +1123,7 @@ impl Secrets {
         self.call(policy, |store| store.forget(&sealed))?;
         self.write(&pending.drop_pending(policy, item), "probe", &|| true)?;
         match read {
-            Ok(read) if read.expose() == key.expose() => Ok(true),
+            Ok(read) if read.expose() == key.expose() => Ok(()),
             // What it says is gone may be there.
             Ok(_) | Err(Error::KeyStore(KeyStoreError::NotFound)) => {
                 Err(Error::KeyStore(crate::keystore::unavailable("unreliable")))

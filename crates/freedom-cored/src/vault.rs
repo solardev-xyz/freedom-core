@@ -230,6 +230,7 @@ impl OpError {
         match error {
             secrets::Error::Abandoned => OpError::Abandoned,
             secrets::Error::VaultStorage(kind) => OpError::Storage(kind),
+            secrets::Error::KeyPresent => OpError::KeyPresent,
             error => OpError::Secrets(error),
         }
     }
@@ -348,7 +349,8 @@ pub struct Commit {
 /// What a worker job produced.
 pub enum JobOutput {
     /// unlock: the prepared secrets and public addresses.
-    Unlocked(Result<(Prepared, Addresses), OpError>),
+    /// With the fingerprint of the vault it read, on a phone.
+    Unlocked(Result<(Prepared, Addresses, Option<String>), OpError>),
     /// verify, the export password checks, delete (`commit` = file
     /// removed).
     Checked {
@@ -418,6 +420,7 @@ impl JobOutput {
             | JobOutput::Written { commit, .. }
             | JobOutput::Changed { commit, .. } => commit.as_ref().map(|c| Ok(c.file.clone())),
             JobOutput::Refreshed(file) => Some(file.clone()),
+            JobOutput::Unlocked(Ok((.., Some(file)))) => Some(Ok(Some(file.clone()))),
             // Unlock and reconcile are read-only; node writes don't touch the
             // vault file.
             JobOutput::Unlocked(_)
@@ -829,6 +832,9 @@ pub struct Vault {
     /// home.
     radicle_gates: journal::RadicleGates,
     file: FileSnapshot,
+    /// The fingerprint of the vault whose secrets `state` holds, or last
+    /// held: a phone's only.
+    opened: Option<String>,
     state: VaultState,
     throttle: Throttle,
     auto_lock_ms: u64,
@@ -1288,6 +1294,7 @@ impl Vault {
             // Replaced by the startup snapshot before core.hello is answered,
             // and no vault request is accepted before that.
             file: Err(OpError::Storage("not_ready")),
+            opened: None,
             accounts: crate::accounts::Store::new(dir.clone()),
             dir,
             lock_dir,
@@ -3533,14 +3540,22 @@ impl Vault {
     fn job_for(&self, kind: Kind, control: Arc<JobControl>) -> (RunningKind, Job) {
         type Run = Box<dyn FnOnce(&Path, &JobControl) -> JobOutput + Send>;
         let (kind, run): (RunningKind, Run) = match kind {
-            Kind::Refresh => (
-                RunningKind::Refresh,
-                Box::new(|dir, _control| JobOutput::Refreshed(job_refresh(dir))),
-            ),
+            Kind::Refresh => {
+                let secrets = self.secrets.clone();
+                (
+                    RunningKind::Refresh,
+                    Box::new(move |dir, _control| {
+                        JobOutput::Refreshed(job_refresh(dir, secrets.as_deref()))
+                    }),
+                )
+            }
             Kind::Unlock { password } => (
                 RunningKind::Unlock,
                 Box::new(move |dir, control| {
-                    JobOutput::Unlocked(job_unlock(dir, &password, control))
+                    JobOutput::Unlocked(
+                        job_unlock(dir, &password, control)
+                            .map(|(prepared, addresses)| (prepared, addresses, None)),
+                    )
                 }),
             ),
             Kind::Verify { password } => (
@@ -3747,7 +3762,8 @@ impl Vault {
                                         crate::accounts::own_meta(dir, &fingerprint, &addresses)
                                             .map_err(|e| OpError::Records(secrets::io_kind(&e)))?;
                                     }
-                                    Ok((prepared, addresses))
+                                    let file = owns_meta.then_some(fingerprint);
+                                    Ok((prepared, addresses, file))
                                 },
                             ),
                         )
@@ -3943,7 +3959,7 @@ impl Vault {
                 };
                 let reply = match result {
                     Err(error) => Err(error.body(false)),
-                    Ok((prepared, addresses)) => {
+                    Ok((prepared, addresses, _)) => {
                         match self
                             .state
                             .install(running.ticket, prepared, self.auto_lock_ms, now)
@@ -3992,12 +4008,13 @@ impl Vault {
                 }
                 let reply = match result {
                     Err(error) => Err(error.body(false)),
-                    Ok((prepared, addresses)) => {
+                    Ok((prepared, addresses, file)) => {
                         match self
                             .state
                             .install(running.ticket, prepared, self.auto_lock_ms, now)
                         {
                             Ok(epoch) => {
+                                self.opened = file;
                                 out.push(Out::Send(event_payload(
                                     "vault.unlocked",
                                     &serde_json::json!({ "epoch": epoch.get() }),
@@ -4071,6 +4088,7 @@ impl Vault {
                             self.state
                                 .install(running.ticket, prepared, self.auto_lock_ms, now)
                         {
+                            self.opened = commit.as_ref().and_then(|c| c.file.clone());
                             out.push(Out::Send(event_payload(
                                 "vault.unlocked",
                                 &serde_json::json!({ "epoch": epoch.get() }),
@@ -4118,9 +4136,18 @@ impl Vault {
             // What `vault.status` answers from here on.
             (RunningKind::Refresh, JobOutput::Refreshed(file)) => {
                 // A write unlocks what it made. Where recovery had to set it
-                // aside, the secrets of a wallet that isn't there go too.
-                if matches!(file, Ok(None))
-                    && let Some(locked) = self.state.lock(LockReason::Delete)
+                // aside, the secrets of a vault that isn't there go too, and
+                // one without its records waits for the unlock that gives it
+                // some.
+                let lost = match file {
+                    Ok(found) if found != self.opened => Some(LockReason::Delete),
+                    Ok(Some(_)) if self.state.is_unlocked() && !self.accounts.is_the_vaults() => {
+                        Some(LockReason::Auto)
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = lost
+                    && let Some(locked) = self.state.lock(reason)
                 {
                     out.push(Out::Send(locked_event(locked)));
                 }
@@ -4458,6 +4485,7 @@ pub(crate) fn secrets_body(error: secrets::Error) -> ErrorBody {
                 .with_data(serde_json::json!({ "kind": kind, "file": "secrets" }))
         }
         secrets::Error::VaultStorage(kind) => OpError::Storage(kind).body(false),
+        secrets::Error::KeyPresent => OpError::KeyPresent.body(false),
         secrets::Error::Abandoned | secrets::Error::Internal => internal(),
     }
 }
@@ -4951,8 +4979,9 @@ fn addresses_of(prepared_from: &Mnemonic) -> Result<Addresses, OpError> {
 /// recovery has settled the journals: what is on the disk now. The
 /// directory is flushed first: a removal without a journal
 /// ([`Secrets::delete_vault`]) whose flush failed leaves nothing else to
-/// try again, and a power cut could still undo it.
-fn job_refresh(dir: &Path) -> FileSnapshot {
+/// try again, and a power cut could still undo it. What was kept for a
+/// vault that isn't there goes too.
+fn job_refresh(dir: &Path, secrets: Option<&Secrets>) -> FileSnapshot {
     if crate::testhooks::grant_write_fails("vault", "refresh-flush") {
         return Err(OpError::Storage("other"));
     }
@@ -4961,6 +4990,9 @@ fn job_refresh(dir: &Path) -> FileSnapshot {
     if file.is_none() {
         // A delete's that couldn't be finished then.
         crate::accounts::forget_meta(dir);
+    }
+    if let Some(secrets) = secrets {
+        secrets.refresh(file.as_deref());
     }
     Ok(file)
 }
@@ -5416,11 +5448,10 @@ fn job_discard(
 }
 
 fn key_is_gone(secrets: &Secrets, vault: &str, control: &JobControl) -> Result<(), OpError> {
-    match secrets.is_gone(vault, &|| control.abandoned()) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(OpError::KeyPresent),
-        Err(error) => Err(OpError::from_secrets(error)),
-    }
+    let abandoned = || control.abandoned();
+    secrets
+        .is_gone(vault, &abandoned)
+        .map_err(OpError::from_secrets)
 }
 
 /// The vault a phone's request names, where it is still the one on the

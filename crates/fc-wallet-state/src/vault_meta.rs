@@ -508,12 +508,6 @@ impl VaultMeta {
         }
     }
 
-    /// Whether the file names a vault at all.
-    pub fn names_a_vault(&self) -> bool {
-        let meta = self.meta.as_ref();
-        truthy(meta.and_then(|meta| meta.get("vaultFile")))
-    }
-
     /// Whether the file names the vault with this fingerprint as its own.
     pub fn is_of_vault(&self, fingerprint: &str) -> bool {
         let meta = self.meta.as_ref();

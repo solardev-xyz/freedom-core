@@ -6,7 +6,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -301,8 +301,8 @@ struct Memory {
     asked: Mutex<Vec<Reason>>,
     /// The next prompt: says that it is up, and waits for the user.
     prompt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
-    /// How the next one ends, if not with the key.
-    ends: Mutex<Option<Ends>>,
+    /// How the next ones end, if not with the key.
+    ends: Mutex<VecDeque<Ends>>,
     /// It says that it keeps what it is given, and doesn't.
     loses: AtomicBool,
     /// How often an engine asked what it can do.
@@ -324,7 +324,7 @@ impl Memory {
     }
 
     fn ends(&self, ends: Ends) {
-        *self.ends.lock().unwrap() = Some(ends);
+        self.ends.lock().unwrap().push_back(ends);
     }
 
     fn policies(&self) -> Vec<Policy> {
@@ -373,7 +373,7 @@ impl KeyStore for Memory {
                 up.send(()).unwrap();
                 answered.recv().unwrap();
             }
-            match self.ends.lock().unwrap().take() {
+            match self.ends.lock().unwrap().pop_front() {
                 Some(Ends::With(error)) => return Err(error),
                 Some(Ends::WithAnotherKey) => key = [0; 32],
                 None => {}
@@ -722,20 +722,24 @@ fn a_vault_that_opens_has_metadata_of_its_own() {
         meta[name] = value;
         Some(meta_text(&meta))
     };
+    let theirs = mine
+        .replace(meta["vaultFile"].as_str().unwrap(), &"00".repeat(32))
+        .replace(WALLET, "0x0000000000000000000000000000000000000001");
     let mut aside = 0;
     for (what, file, stays) in [
         ("its own", Some(mine.clone()), true),
-        ("none", None, false),
         (
-            "another's",
+            "this wallet's, of another file",
             changed("vaultFile", json!("00".repeat(32))),
-            false,
+            true,
         ),
         (
-            "one that names none",
+            "this wallet's, of none",
             changed("vaultFile", Value::Null),
-            false,
+            true,
         ),
+        ("none", None, false),
+        ("another's", Some(theirs), false),
         ("damaged", Some("{".to_owned()), false),
     ] {
         for method in ["quick_unlock.unlock", "quick_unlock.export_mnemonic"] {
@@ -807,6 +811,7 @@ fn a_vault_without_its_metadata_stays_locked() {
     let path = root.path().join("identity/vault-meta.json");
     let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     meta["vaultFile"] = json!("00".repeat(32));
+    meta["addresses"]["userWallet"] = json!("0x0000000000000000000000000000000000000001");
     meta["derivedWallets"][0]["name"] = json!("Theirs");
     std::fs::write(&path, meta_text(&meta)).unwrap();
     let theirs = shell.file("vault-meta.json");
@@ -1145,6 +1150,55 @@ fn a_phone_that_lost_the_key_gets_its_wallet_back() {
     }
 }
 
+/// A recovery that committed and is lost before it is finished: the old
+/// vault is there again, locked, and can be recovered. One that lost only the
+/// metadata has the wallet, and its accounts from the file it had.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_recovery_that_is_lost_leaves_nothing_unlocked() {
+    const FAIL: &str = "FREEDOM_CORED_TEST_GRANT_WRITE_FAIL";
+    let files = tempfile::tempdir().unwrap();
+    let fails = files.path().join("fails");
+    if !in_child(
+        "a_recovery_that_is_lost_leaves_nothing_unlocked",
+        &[(FAIL, fails.as_os_str())],
+    ) {
+        return;
+    }
+    let fails = std::path::PathBuf::from(std::env::var_os(FAIL).unwrap());
+    for (step, staged) in [
+        ("vault-rename", "identity-vault.json.freedom-new"),
+        ("meta-rename", "vault-meta.json.freedom-new"),
+    ] {
+        let (root, ..) = dirs();
+        let (mut shell, first, keys) = restored(root.path(), "user_presence");
+        std::fs::write(&fails, format!("vault_meta_journal:{step}")).unwrap();
+        let back = shell.chrome("vault.recover", recover(&first));
+        assert_eq!(back["result"]["durable"], false, "{back}");
+        let refused = shell.chrome("vault.refresh", json!({}));
+        assert_eq!(code(&refused), "storage", "{refused}");
+        std::fs::remove_file(root.path().join("identity").join(staged)).unwrap();
+        std::fs::write(&fails, "").unwrap();
+        let now = shell.chrome("vault.refresh", json!({}))["result"].clone();
+        assert_eq!(now["exists"], true, "{now}");
+        assert_eq!(now["unlocked"], false, "{now}");
+        if step == "vault-rename" {
+            assert_eq!(now["fingerprint"], first);
+            // Of the vault that was lost.
+            shell.keeps_no_key(&keys);
+            let back = shell.chrome("vault.recover", recover(&first));
+            assert_eq!(back["result"]["addresses"]["user_wallet"], WALLET, "{back}");
+        } else {
+            assert_ne!(now["fingerprint"], first);
+            assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+        }
+        let list = shell.chrome("accounts.list", json!({}));
+        assert_eq!(list["result"]["wallets"][0]["name"], "Mine", "{list}");
+        assert_eq!(keys.policies(), [Policy::UserPresence]);
+        assert_eq!(shell.close(), End::Closed);
+    }
+}
+
 /// Neither method takes a wallet whose key is there, or where the key store
 /// can't be believed.
 #[test]
@@ -1166,14 +1220,23 @@ fn a_wallet_with_its_key_is_not_taken_for_a_lost_one() {
             (None, "key_present"),
             (Some(KeyStoreError::Cancelled), "key_store_cancelled"),
             (Some(KeyStoreError::Denied), "key_store_unavailable"),
+            // Missed once, and there when it is looked for again.
+            (Some(KeyStoreError::NotFound), "key_present"),
         ] {
-            *keys.ends.lock().unwrap() = ends.map(Ends::With);
+            keys.ends.lock().unwrap().extend(ends.map(Ends::With));
             let refused = shell.chrome(method, params.clone());
             assert_eq!(code(&refused), expected, "{method}: {refused}");
         }
     }
-    assert_eq!(shell.file("secrets.json"), secrets);
+    // Missed twice, and there for the new wallet: the old one stays.
+    for _ in 0..2 {
+        keys.ends(Ends::With(KeyStoreError::NotFound));
+    }
+    let refused = shell.chrome("vault.recover", recover(&first));
+    assert_eq!(code(&refused), "key_present", "{refused}");
     assert_eq!(shell.status()["fingerprint"], first);
+    assert_eq!(keys.policies(), [Policy::UserPresence]);
+    assert_eq!(shell.file("secrets.json"), secrets);
     assert_eq!(shell.close(), End::Closed);
 
     // It finds nothing, not even what it was given a moment ago.
@@ -1225,6 +1288,15 @@ fn a_lost_vault_nobody_can_name_is_only_discarded() {
             // Not even a credential.
             std::fs::remove_file(dir.join("secrets.json")).unwrap();
         }
+        // What nothing can be made of goes with the vault.
+        let beside = if lost {
+            "{".to_owned()
+        } else {
+            text.replace("vaultFile", "ofVault")
+        };
+        for name in ["vault-meta.json", "vault-meta.json.unreadable-2"] {
+            std::fs::write(dir.join(name), &beside).unwrap();
+        }
         let other = discard(&json!("ab".repeat(32)));
         assert_eq!(code(&shell.chrome("vault.discard", other)), "vault_changed");
         assert_eq!(shell.status()["exists"], true);
@@ -1233,8 +1305,9 @@ fn a_lost_vault_nobody_can_name_is_only_discarded() {
         assert_eq!(keys.times_asked(), 0);
         assert_eq!(shell.status()["exists"], false);
         shell.keeps_no_key(&keys);
-        for name in ["identity-vault.json", "vault-meta.json"] {
-            assert_eq!(shell.file(name), None, "{name}");
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            assert!(!name.contains("vault"), "{name}");
         }
         let again = shell.chrome("vault.discard", discard(&first));
         assert_eq!(code(&again), "vault_changed", "{again}");
