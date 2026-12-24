@@ -48,7 +48,7 @@ impl OldApp {
     }
 
     /// The items of the fixture named `name`, in `place`.
-    fn put(&self, place: Place, name: &str) {
+    pub fn put(&self, place: Place, name: &str) {
         let cases = include_str!("../../../fc-vault/tests/fixtures/old-wallet.json");
         let cases: Value = serde_json::from_str(cases).unwrap();
         let mut cases = cases.as_array().unwrap().iter();
@@ -65,7 +65,7 @@ impl OldApp {
         }
     }
 
-    fn lose(&self, place: Place, item: OldItem) {
+    pub fn lose(&self, place: Place, item: OldItem) {
         self.items.lock().unwrap().remove(&(place, item));
     }
 
@@ -90,8 +90,8 @@ impl OldAppStore for OldApp {
     }
 }
 
-const TWELVE: &str = "synchronized, 12 words";
-const MORE: &str = "on this device, 24 words";
+pub const TWELVE: &str = "synchronized, 12 words";
+pub const MORE: &str = "on this device, 24 words";
 
 fn phone(keys: &Arc<Memory>) -> (tempfile::TempDir, Shell) {
     let (root, ..) = dirs();

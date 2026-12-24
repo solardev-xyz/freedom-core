@@ -64,11 +64,11 @@ An app's `core.hello` says in `old_app` whether there is anything of the old app
 |---|---|
 | `open` | The old rows aren't all taken. The hello loads none of [the stores](#the-stores), and starts nothing that works on them. The methods for the vault, the old wallet, the copies, names and chain data work. Each other method answers `old_app_pending`. The table of methods says which is which, and a test lists them |
 | `taken` | All are. Written by `old_app.finish`. The engine stays as it is, and the app closes it and opens the next. A hello answers it only where the disk was in the way, as when `done` couldn't be written: then too the stores wait, and the app opens the next engine |
-| `done` | The next hello has read each store that was taken, with the reader `take` used, which moves nothing aside. Only then does it write `done`, and load them all as at any start. If one can't be read, the state is `open` again, with its name |
+| `done` | The next hello has read each store that was taken, with the reader `take` used, which moves nothing aside. Only then does it write `done`, and load them all as at any start. If one can't be read, the state is `open` again, and that one is no longer in `taken` |
 
 - **So the memory never has to follow a file that is written under it,** and the start that ends the import is the proof that the files are there and can be read.
 - **Without the file** the state is `open` if the app said `old_app: true`, or if there is a vault. Otherwise it is a new install, and the hello writes `done`.
-- **`wallet`** is the address of the wallet whose data is taken, or `null` where the user goes on without one. The first `old_app.take` writes it down, by the vault that is there. A vault made just before a crash needs no record: the old wallet is still there to compare it with.
+- **`wallet`** is the address of the wallet whose data is taken, or `null` as long as none was there. The first `old_app.take` that finds a vault writes it down. A vault made just before a crash needs no record: the old wallet is still there to compare it with.
 - **One wallet all the way.** From when `wallet` is there until `done`, `quick_unlock.delete` and `vault.discard` answer `old_app_pending`, or the rows of one wallet could end up beside another. If the vault is another's all the same, as after files were moved, each store that depends on it answers `other_wallet`. A vault whose key is lost meanwhile can be recovered, from the old wallet too. And `old_app.finish` needs no vault, so the user can always go on.
 - **`taken`** has the answer each store gave. The same request again gets that answer, and writes nothing.
 - **`done` is for good,** over a restored backup too. An old wallet that is still in the Keychain is then one the user may restore, like a copy, and no longer one the app is waiting for.
@@ -78,13 +78,15 @@ An app's `core.hello` says in `old_app` whether there is anything of the old app
 
 ## The stores
 
-**`old_app.take { store, rows, last }`** (the chrome) takes one store. A request can't be longer than 1 MiB, so its rows come in as many as it needs, in order. The core keeps them in memory until `last`, up to 32 MiB, and then writes the store whole, over whatever is there. It reads it back, compares, and adds its answer to `taken`. A crash before that means that it is asked for again from its first row, and comes to the same.
+**`old_app.take { store, from, rows, last }`** (the chrome) takes one store. A request can't be longer than 1 MiB, so its rows come in as many as it needs, in order, and `from` is the number of its first row. The core keeps them in memory until `last`, up to 32 MiB, one store at a time, and answers `{}` until then. `from: 0` begins anew. What doesn't follow on what is there is `invalid_argument`, and drops it.
 
-It answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, counted over all the requests. The core logs the counts and the reasons, and no row.
+With `last` the core writes the store whole, over whatever is there. It reads it back, compares, and adds its answer to `taken`. A crash before that means that it is asked for again from its first row, and comes to the same.
+
+It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, counted over all the requests. The core logs the counts and the reasons, and no row.
 
 | Store | Rows | Written to |
 |---|---|---|
-| `accounts` | `index`, `name`, `hidden`, in the user's order, and the active one's index | `vault-meta.json` |
+| `accounts` | `index`, `name`, `hidden` and `active`, in the user's order | `vault-meta.json` |
 | `dapp` | `origin`, `account`, `chain_id`, `granted_at_ms`, `last_used_at_ms` | `dapp-permissions.json` |
 | `swarm` | the sites: `origin`, `connected_at_ms`, `last_used_at_ms`, and when messaging, feeds and storage were granted. The claims: `batch`, `origin`, `relay`, `added_at_ms` | `swarm-permissions.json`, and `swarm-storage-claims.json` for the claims of a site that isn't connected |
 | `manifests` | the records, as the old file has them | `swarm-manifest-grants.json` |
@@ -101,8 +103,10 @@ It answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, count
 - **The old files stay where a row was left,** or the whole store was. No code reads them again.
 
 **Accounts.** All indices are kept, hidden ones too, or a new account would get the address of an old one. The core derives each address, which needs the wallet open.
+- **So none is left out here.** A row without its form, a number that is there twice, or a list without its main account first and one account active refuses the request.
 - The old list doesn't say which phrase it goes with. An old wallet with this vault's address does. If there is none that reads, the app has asked the user whether it is the same phrase, and says `same_phrase: true`. Otherwise `other_wallet`, and the app goes on without the list.
-- A name is cut to 32 characters. `hidden` and the order are new in the file. `accounts.set_hidden { index, hidden }` and `accounts.reorder { indices }` write them. The first account can't be hidden, nor the active one.
+- A name is cut to 32 characters. `hidden` and the order are new in the file. `accounts.set_hidden { index, hidden }` and `accounts.reorder { indices }` write them. The first account can't be hidden, nor the active one, and a hidden one can't be made active. The order has each account once, the hidden ones too, with the first in its place.
+- **A page sees no hidden account:** it isn't among those a site can be connected to.
 - **Hiding an account disconnects its sites,** as removing one does.
 - **An index is never used again.** Desktop gives the highest one out again once its account is removed. On a phone accounts are hidden and not removed, so `accounts.remove` isn't there.
 

@@ -231,6 +231,8 @@ pub enum OpError {
     Abandoned,
     /// A request the core can't act on (`invalid_argument`).
     Invalid(&'static str),
+    /// The old app's rows are being taken for this wallet (design 0021).
+    OldAppPending,
     /// A Radicle home's gate is held (design 0008, "Identity changes").
     LockHeld,
     /// The Bee lock, or a live hand-off's lease, held past 5 s (design
@@ -338,6 +340,7 @@ impl OpError {
             }
             OpError::Records(kind) => crate::accounts::storage(kind),
             OpError::Invalid(message) => ErrorBody::new(ErrorCode::InvalidArgument, *message),
+            OpError::OldAppPending => old_app::pending(),
             OpError::Secrets(error) => secrets_body(*error),
             OpError::LockHeld => ErrorBody::new(ErrorCode::LockHeld, "The Radicle home is in use"),
             OpError::BeeLockHeld => {
@@ -599,6 +602,7 @@ enum Kind {
     },
     /// The `old_app.*` methods (design 0021, "What has been taken").
     OldAppStatus,
+    OldAppTake(old_app::Take),
     OldAppFinish {
         without: Vec<String>,
     },
@@ -680,6 +684,7 @@ impl Kind {
             | Kind::OldWalletList
             | Kind::OldWalletDelete { .. }
             | Kind::OldAppStatus
+            | Kind::OldAppTake(_)
             | Kind::OldAppFinish { .. }
             | Kind::NodeIdentities
             | Kind::NodesUseWallet => false,
@@ -744,6 +749,7 @@ impl Kind {
             | Kind::OldWalletList
             | Kind::OldWalletDelete { .. }
             | Kind::OldAppStatus
+            | Kind::OldAppTake(_)
             | Kind::OldAppFinish { .. }
             | Kind::NodeIdentities
             | Kind::NodesUseWallet => false,
@@ -984,6 +990,8 @@ pub struct Vault {
     /// configured at the hello; its writes `not_moved` until `store_moved`
     /// names `intents`.
     intents: crate::intents::IntentStore,
+    /// What the app has sent of the old app's rows.
+    old_rows: old_app::Rows,
     /// `vault-meta.json` (design 0013): read until `core.hello` names
     /// `vault_meta` in `store_moved`, written once it does.
     accounts: crate::accounts::Store,
@@ -1472,7 +1480,7 @@ fn params<'a, T: Deserialize<'a>>(raw: Option<&'a str>) -> Result<T, ErrorBody> 
     serde_json::from_str(raw.unwrap_or("{}")).map_err(|_| invalid_parameters())
 }
 
-fn invalid_parameters() -> ErrorBody {
+pub(crate) fn invalid_parameters() -> ErrorBody {
     ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters")
 }
 
@@ -1495,6 +1503,7 @@ impl Vault {
             // and no vault request is accepted before that.
             file: Err(OpError::Storage("not_ready")),
             opened: None,
+            old_rows: old_app::Rows::default(),
             accounts: crate::accounts::Store::new(dir.clone()),
             dir,
             lock_dir,
@@ -2574,6 +2583,7 @@ impl Vault {
                 | "old_wallet.list"
                 | "old_wallet.delete"
                 | "old_app.status"
+                | "old_app.take"
                 | "old_app.finish"
                 | "nodes.write_identity"
                 | "nodes.op_status"
@@ -2784,10 +2794,11 @@ impl Vault {
                 return out;
             }
             _ => match self.enqueue(id, method, raw) {
-                Ok(()) => {
+                Ok(true) => {
                     self.start_next(&mut out);
                     return out;
                 }
+                Ok(false) => Ok(json_result(id, &serde_json::json!({}))),
                 Err(error) => Err(error),
             },
         };
@@ -3383,7 +3394,8 @@ impl Vault {
     }
 
     /// Validates a KDF request's parameters and pre-checks, then queues it.
-    fn enqueue(&mut self, id: u64, method: &str, raw: Option<&str>) -> Result<(), ErrorBody> {
+    /// False: there is nothing to do yet, for the request is only a part.
+    fn enqueue(&mut self, id: u64, method: &str, raw: Option<&str>) -> Result<bool, ErrorBody> {
         let kind = match method {
             "vault.refresh" => Kind::Refresh,
             "vault.recover" => {
@@ -3408,6 +3420,10 @@ impl Vault {
                 at: params::<OldName>(raw)?.at()?,
             },
             "old_app.status" => Kind::OldAppStatus,
+            "old_app.take" => match self.old_rows.add(raw)? {
+                Some(store) => Kind::OldAppTake(store),
+                None => return Ok(false),
+            },
             "old_app.finish" => Kind::OldAppFinish {
                 without: params::<FinishParams>(raw)?.without,
             },
@@ -3619,7 +3635,7 @@ impl Vault {
             kind,
             deadline: Instant::now() + self.kdf_deadline,
         });
-        Ok(())
+        Ok(true)
     }
 
     /// A phone's `vault.create` or `vault.import`, at admission (design
@@ -3738,6 +3754,12 @@ impl Vault {
                         continue;
                     }
                 }
+            }
+            if let Kind::OldAppTake(store) = &mut pending.kind
+                && let Err(error) = store.open(&self.state)
+            {
+                self.reply_error(out, pending.id, error);
+                continue;
             }
             let now = self.now_ms();
             let mut precheck = None;
@@ -4103,6 +4125,18 @@ impl Vault {
                     })
                 }),
             ),
+            Kind::OldAppTake(store) => {
+                let stores = self.stores();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |dir, control| {
+                        JobOutput::Answer(stores.and_then(|stores| {
+                            recover_first(dir, Some(&stores.secrets))?;
+                            old_app::take(dir, &*stores.old_app, &store, &|| committing(control))
+                        }))
+                    }),
+                )
+            }
             Kind::OldAppFinish { without } => (
                 RunningKind::Answer,
                 Box::new(move |dir, control| {
@@ -5990,7 +6024,9 @@ fn remove_named(
             return Err(OpError::Abandoned);
         }
         let secrets = secrets.ok_or(OpError::Internal)?;
-        may(secrets, &named(dir, asked)?)?;
+        let contents = named(dir, asked)?;
+        old_app::vault_may_go(dir)?;
+        may(secrets, &contents)?;
         let gate = VaultClaim::deleting_named(dir, asked, control);
         let commit = remove_vault(dir, asked, Some(secrets), &gate);
         if commit.is_ok() && snapshot(dir) == Ok(None) {

@@ -105,6 +105,24 @@ pub fn take(store: &OldApp, at: &At) -> Result<fc_keys::Mnemonic, Error> {
     Ok(wallet.mnemonic)
 }
 
+/// Whether the old app's data is of the wallet with `address`: one of its
+/// wallets has it. Where it has none that reads, the user has been asked, and
+/// `they_say_so`.
+pub fn is_it(store: &OldApp, address: &str, they_say_so: bool) -> Result<(), OpError> {
+    let mut reads_one = false;
+    for place in Place::ALL {
+        match read(store, place) {
+            Ok(wallet) if wallet.address == address => return Ok(()),
+            Ok(_) => reads_one = true,
+            Err(_) => {}
+        }
+    }
+    match they_say_so && !reads_one {
+        true => Ok(()),
+        false => Err(OpError::OtherWallet),
+    }
+}
+
 /// `old_wallet.delete`: the three items of the wallet `at`, the key last, so
 /// that what is left says whose it is until nothing can be read any more.
 /// `may` is asked once, right before the first. None is success.
