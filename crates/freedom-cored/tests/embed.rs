@@ -912,6 +912,22 @@ fn a_refresh_says_what_became_of_a_write() {
         said["result"]["fingerprint"]
     );
     assert_eq!(shell.close(), End::Closed);
+
+    // One that is lost before it is finished leaves no wallet, on the disk
+    // or in the engine.
+    let (root, data, _) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    std::fs::write(&fails, "vault_meta_journal:vault-rename").unwrap();
+    let imported = shell.call("chrome", "vault.import", import());
+    assert_eq!(imported["result"]["durable"], false, "{imported}");
+    std::fs::remove_file(data.join("identity-vault.json.freedom-new")).unwrap();
+    std::fs::write(&fails, "").unwrap();
+    let gone = refresh(&mut shell);
+    assert_eq!(gone["result"]["exists"], false, "{gone}");
+    assert_eq!(gone["result"]["unlocked"], false, "{gone}");
+    assert_eq!(status(&mut shell)["result"], gone["result"]);
+    assert_eq!(shell.close(), End::Closed);
 }
 
 #[test]
