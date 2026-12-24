@@ -304,8 +304,14 @@ fn no_claim_is_lost_on_the_way() {
     assert_eq!(code(&none), "no_vault", "{none}");
     assert_eq!(root_file(root.path(), "swarm-permissions.json"), None);
 
+    // One of several requests says so for all of them.
     let rows = [json!({ "site": site("a.eth", 5) })];
-    let taken = shell.chrome("old_app.take", unknown("swarm", &rows, "unknown"));
+    let mut first = unknown("swarm", &rows, "unknown");
+    first["last"] = json!(false);
+    assert_eq!(code(&shell.chrome("old_app.take", first)), "none");
+    let mut last = takes("swarm", &[]);
+    last["from"] = json!(1);
+    let taken = shell.chrome("old_app.take", last);
     // So that the app keeps its file.
     let left = json!([{ "row": null, "reason": "claims" }]);
     assert_eq!(
@@ -319,6 +325,28 @@ fn no_claim_is_lost_on_the_way() {
     let mut shell = over(root.path(), &keys, true);
     assert_eq!(state(&shell.hello()), "done");
     assert_eq!(origins(&mut shell, "swarm"), ["a.eth"]);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Nor is one a reason to be stuck, whenever the old app says it was made.
+#[test]
+fn a_claim_has_any_time() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = over(root.path(), &keys, true);
+    shell.hello();
+    let rows = [
+        json!({ "claim": { "batch": BATCH, "origin": "a.eth", "relay": null, "added_at_ms": 0 } }),
+    ];
+    let taken = shell.chrome("old_app.take", takes("swarm", &rows));
+    assert_eq!(
+        taken["result"],
+        json!({ "taken": 1, "left": [] }),
+        "{taken}"
+    );
+    let claims = root_file(root.path(), "swarm-storage-claims.json").unwrap();
+    assert!(claims.to_string().contains(BATCH), "{claims}");
     assert_eq!(shell.close(), End::Closed);
 }
 

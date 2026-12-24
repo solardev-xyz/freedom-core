@@ -134,6 +134,9 @@ pub struct Rows {
     store: String,
     rows: Vec<Box<RawValue>>,
     bytes: usize,
+    /// Said by any of the requests, and so of the whole.
+    same_phrase: bool,
+    claims_lost: bool,
 }
 
 /// The most they may have together.
@@ -180,9 +183,10 @@ impl Rows {
             return Err(ErrorBody::new(ErrorCode::TooLarge, "Too many rows"));
         }
         so_far.rows.extend(params.rows);
+        so_far.same_phrase |= params.same_phrase;
+        so_far.claims_lost |= params.claims.is_some();
         if params.last {
-            let claims_lost = params.claims.is_some();
-            return Take::new(&so_far, params.same_phrase, claims_lost).map(Some);
+            return Take::new(&so_far).map(Some);
         }
         *self = so_far;
         Ok(None)
@@ -202,8 +206,9 @@ pub enum Take {
 }
 
 impl Take {
-    fn new(sent: &Rows, same_phrase: bool, claims_lost: bool) -> Result<Take, ErrorBody> {
+    fn new(sent: &Rows) -> Result<Take, ErrorBody> {
         let (rows, store) = (&sent.rows, sent.store.as_str());
+        let (same_phrase, claims_lost) = (sent.same_phrase, sent.claims_lost);
         if (same_phrase && store != ACCOUNTS) || (claims_lost && store != SWARM) {
             return Err(invalid_parameters());
         }

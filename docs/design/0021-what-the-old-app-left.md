@@ -105,7 +105,7 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 
 **Accounts.** All indices are kept, hidden ones too, or a new account would get the address of an old one. The core derives each address, which needs the wallet open.
 - **So none is left out here.** A row without its form, a number that is there twice, or a list without its main account first and one account active refuses the request.
-- The old list doesn't say which phrase it goes with. An old wallet with this vault's address does. If there is none that reads, the app has asked the user whether it is the same phrase, and says `same_phrase: true`. Otherwise `other_wallet`, and the app goes on without the list.
+- The old list doesn't say which phrase it goes with. An old wallet with this vault's address does. If there is none that reads, the app has asked the user whether it is the same phrase, and says `same_phrase: true`, in any of the requests. Otherwise `other_wallet`, and the app goes on without the list.
 - A name is cut to 32 characters. `hidden` and the order are new in the file. `accounts.set_hidden { index, hidden }` and `accounts.reorder { indices }` write them. The first account can't be hidden, nor the active one, and a hidden one can't be made active. The order has each account once, the hidden ones too, with the first in its place.
 - **A page sees no hidden account:** it isn't among those a site can be connected to.
 - **Hiding an account disconnects its sites,** as removing one does.
