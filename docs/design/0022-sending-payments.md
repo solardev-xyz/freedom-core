@@ -77,7 +77,7 @@ Discarding needs 0005's conditions, and one of them is that every handoff happen
 
 | Method (the chrome) | |
 |---|---|
-| `send.list { limit?, cursor? }` | `intents.held_page`'s pages, each payment with where it stands (`attention`), whether a receipt shows it mined, `may` (any of `again`, `replace`, `discard` and `close`), and `couldnt_confirm: { since }` where it is |
+| `send.list { limit?, cursor? }` | `intents.held_page`'s pages, each payment with where it stands (`attention`), whether a receipt shows it mined, `may` (any of `again`, `replace`, `discard` and `close`), `couldnt_confirm: { since }` where it is, and `gap: true` where a later payment from the account would wait behind it |
 | `send.again { intent_id, hash? }` | hands the same bytes over once more, under the account's turn. Answers as a send |
 | `send.fees { intent_id }` | what a replacement has to pay: each fee 10% higher, and at least today's |
 | `send.replace { intent_id, fees, token }` | the same payment at the same nonce with higher fees |
