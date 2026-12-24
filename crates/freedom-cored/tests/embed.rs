@@ -9,6 +9,8 @@ mod common;
 mod copies;
 #[path = "embed/nodes.rs"]
 mod nodes;
+#[path = "embed/old_app.rs"]
+mod old_app;
 #[path = "embed/old_wallet.rs"]
 mod old_wallet;
 
@@ -74,6 +76,12 @@ struct Shell {
     calls: Receiver<Call>,
     root: std::path::PathBuf,
     id: u64,
+    /// What its hello says about the app before this core.
+    old_app: bool,
+    /// The stores its hello hands over, beside the two every app does, and
+    /// the permission files.
+    moved: Vec<&'static str>,
+    grants: Vec<&'static str>,
 }
 
 fn profile(root: &Path) -> Profile {
@@ -105,6 +113,9 @@ impl Shell {
             calls,
             root: root.to_owned(),
             id: 0,
+            old_app: false,
+            moved: Vec::new(),
+            grants: Vec::new(),
         }
     }
 
@@ -147,14 +158,17 @@ impl Shell {
 
     fn begin_hello(&mut self) -> u64 {
         let root = self.root.join("userData");
+        let mut stores = vec!["vault_meta", "rpc_api_keys"];
+        stores.extend(&self.moved);
         self.begin(
             "shell",
             "core.hello",
             json!({
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"],
-                "grant_root": root, "grant_moved": [], "swarm_dir": self.root.join("swarm"),
-                "store_moved": ["vault_meta", "rpc_api_keys"],
+                "grant_root": root, "grant_moved": self.grants,
+                "swarm_dir": self.root.join("swarm"),
+                "store_moved": stores, "old_app": self.old_app,
             }),
         )
     }
@@ -1002,13 +1016,15 @@ fn a_delete_that_is_set_aside_leaves_the_accounts() {
 /// where its Swarm node keeps its files: a hello that doesn't say so ends the
 /// engine.
 #[test]
-fn an_app_names_its_stores_and_its_node_in_its_hello() {
+fn an_app_says_in_its_hello_what_only_it_knows() {
     let _alone = alone();
-    for (stores, swarm) in [
-        (json!([]), json!("/swarm")),
-        (json!(["vault_meta"]), json!(null)),
-        (json!(["vault_meta"]), json!("swarm")),
-        (json!(["vault_meta"]), json!("/a/../swarm")),
+    let meta = || json!(["vault_meta"]);
+    for (stores, swarm, old_app) in [
+        (json!([]), json!("/swarm"), json!(false)),
+        (meta(), json!(null), json!(false)),
+        (meta(), json!("swarm"), json!(false)),
+        (meta(), json!("/a/../swarm"), json!(false)),
+        (meta(), json!("/swarm"), json!(null)),
     ] {
         let (root, ..) = dirs();
         let mut shell = Shell::open(root.path());
@@ -1020,6 +1036,7 @@ fn an_app_names_its_stores_and_its_node_in_its_hello() {
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"], "grant_root": userdata,
                 "grant_moved": [], "store_moved": stores, "swarm_dir": swarm,
+                "old_app": old_app,
             }),
         );
         assert_eq!(code(&shell.answer(id).unwrap()), "invalid_argument");
@@ -1797,7 +1814,7 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"],
                 "grant_root": root.path().join("userData"), "grant_moved": [], "store_moved": ["vault_meta"],
-                "swarm_dir": root.path().join("swarm"),
+                "swarm_dir": root.path().join("swarm"), "old_app": false,
             },
         });
         {
@@ -1864,7 +1881,7 @@ fn stop_lets_a_sender_go() {
         "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
         "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
         "grant_moved": [], "store_moved": ["vault_meta"],
-        "swarm_dir": root.path().join("swarm"),
+        "swarm_dir": root.path().join("swarm"), "old_app": false,
     });
     let hello = common::shell_request(1, "core.hello", hello);
     engine
@@ -2111,7 +2128,7 @@ fn a_panic_in_a_frame_ends_the_engine() {
             "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
             "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
             "grant_moved": [], "store_moved": ["vault_meta"],
-            "swarm_dir": root.path().join("swarm"),
+            "swarm_dir": root.path().join("swarm"), "old_app": false,
         });
         let hello = common::shell_request(1, "core.hello", hello);
         engine
