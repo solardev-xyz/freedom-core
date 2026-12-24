@@ -2134,6 +2134,7 @@ fn a_create_with_quick_unlock_killed_or_failed_at_each_step() {
     }
     for (steps, code) in [
         ("stage-pending", "storage"),
+        ("stage-pending-flush", "storage"),
         ("stage", "storage"),
         ("vault-claim", "deadline"),
         ("vault-rename", "storage"),

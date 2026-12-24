@@ -546,6 +546,16 @@ impl Secrets {
         self.write_done(next, step, commit).map(|_| ())
     }
 
+    /// The write that names a `pending` item, before its `create`. Unless it
+    /// is durable, no item is made: after a power cut nothing would name it.
+    /// The record itself stays, for the next `create` or start to settle.
+    fn write_pending(&self, pending: &SecretsFile, step: &str) -> Result<(), Error> {
+        match self.write_done(pending, step, &|| true)? {
+            Done::Durable => Ok(()),
+            Done::NotDurable => Err(Error::Write("other")),
+        }
+    }
+
     /// [`Secrets::write`], saying whether the change is durable: `NotDurable`
     /// when the directory flush after its rename failed (in place, logged).
     fn write_done(
@@ -713,11 +723,11 @@ impl Secrets {
 
     /// One pass over the `forget` list: each record forgotten through the
     /// key store, without the file's lock, and dropped under it once done.
-    /// None once the start remembers no key store, and a pass under way
-    /// stops at its next record ([`Secrets::call`]): the records stay for
-    /// the next start.
+    /// None where there is no key store, or once the start remembers none,
+    /// and a pass under way stops at its next record ([`Secrets::call`]):
+    /// the records stay for a start that has one.
     pub fn drain(&self) {
-        if self.gone.get().is_some() {
+        if self.offered.backend.is_none() || self.gone.get().is_some() {
             return;
         }
         let records = match self.lock().and_then(|_held| self.load()) {
@@ -895,7 +905,7 @@ impl Secrets {
         if (gate.abandoned)() {
             return Err(Error::Abandoned);
         }
-        self.write(&pending, writing.steps[0], &|| true)?;
+        self.write_pending(&pending, writing.steps[0])?;
         if !pending.forget_list().is_empty() {
             self.poke();
         }
@@ -1419,7 +1429,7 @@ impl Secrets {
                     return Err(Error::Abandoned);
                 }
                 let pending_step = format!("{step}-pending");
-                self.write(&pending, &pending_step, &|| true)?;
+                self.write_pending(&pending, &pending_step)?;
                 if !pending.forget_list().is_empty() {
                     self.poke();
                 }
@@ -1720,6 +1730,7 @@ mod tests {
         Arc::get_mut(&mut none).unwrap().caps = Capabilities::NONE;
         let secrets = Secrets::new(dir.path().to_owned(), none);
         secrets.startup(Ok(None));
+        secrets.drain();
         assert_eq!(on_disk(dir.path()), file.settle());
         assert_eq!(on_disk(dir.path()).forget_list().len(), 2);
 
