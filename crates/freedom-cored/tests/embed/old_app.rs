@@ -235,6 +235,10 @@ fn nothing_is_taken_without_the_file() {
         let refused = shell.chrome(method, params);
         assert_eq!(code(&refused), "storage", "{method} {refused}");
     }
+    // Nobody can say either whether what is taken still waits for the vault.
+    let whose = fingerprint(&mut shell);
+    let refused = shell.chrome("quick_unlock.delete", whose);
+    assert_eq!(code(&refused), "storage", "{refused}");
     assert!(!file.exists());
     assert_eq!(in_the_root(root.path()), before);
     assert_eq!(shell.close(), End::Closed);
