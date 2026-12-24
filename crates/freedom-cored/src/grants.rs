@@ -274,6 +274,12 @@ pub struct SwarmFile {
 struct Stuck(Arc<Mutex<Vec<StoreKind>>>);
 
 impl Stuck {
+    /// Whether `kind`'s file has what the store in memory doesn't: it is as
+    /// one that is behind it.
+    fn has(&self, kind: StoreKind) -> bool {
+        self.lock().contains(&kind)
+    }
+
     /// Before `kind`'s file at `path` is written: moves aside what is still
     /// there. An error: it still can't be.
     fn make_room(&self, kind: StoreKind, path: &Path) -> std::io::Result<()> {
@@ -605,7 +611,8 @@ impl Grants {
             }
             let behind = shared
                 .as_ref()
-                .map_or(own, |behind| behind.load(Ordering::SeqCst));
+                .map_or(own, |behind| behind.load(Ordering::SeqCst))
+                || stuck.has(S::KIND);
             let (result, file) = write_slot(slot, &path, change, through && behind, &stuck);
             if let Some(behind) = &shared {
                 file.mark(behind);
@@ -794,7 +801,7 @@ pub fn write_swarm<T>(
     if let Some(dir) = file.path.parent() {
         SwarmStore::refresh_claims(&mut store, dir);
     }
-    let behind = file.behind.load(Ordering::SeqCst);
+    let behind = file.behind.load(Ordering::SeqCst) || file.stuck.has(StoreKind::Swarm);
     let (result, written) = write_slot(&mut *store, &file.path, change, behind, &file.stuck);
     written.mark(&file.behind);
     result
@@ -809,7 +816,7 @@ pub fn settle_swarm(handle: &Mutex<SwarmStore>, file: &SwarmFile) -> Result<(), 
     let mut store = handle
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !file.behind.load(Ordering::SeqCst) {
+    if !file.behind.load(Ordering::SeqCst) && !file.stuck.has(StoreKind::Swarm) {
         return Ok(());
     }
     let unchanged = |_: &mut SwarmStore| Applied {
@@ -965,7 +972,7 @@ mod tests {
         let allow = |path: &Path, mode| {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         };
-        for is_loops in [true, false] {
+        for how in ["the loop", "the thread", "a cleanup", "settling"] {
             let dir = tempfile::tempdir().unwrap();
             let dir = dir.path();
             claimed(&mut swarm_grants(dir), &"1a".repeat(32));
@@ -976,24 +983,26 @@ mod tests {
             let mut grants = swarm_grants(dir);
             assert!(grants.claims_unread());
             allow(&file, 0o600);
-            let mut connects = || {
+            let mut writes = || {
                 let connect = |store: &mut SwarmStore| store.connect("https://b.example", 1);
-                match is_loops {
-                    true => grants.write::<SwarmStore, _>(connect).is_ok(),
-                    false => {
-                        let path = grants.swarm_file().unwrap();
-                        write_swarm(&grants.swarm_handle(), &path, connect).is_ok()
-                    }
+                // Of none that memory has.
+                let revoke = |store: &mut SwarmStore| store.revoke(SITE);
+                let (handle, path) = (grants.swarm_handle(), grants.swarm_file().unwrap());
+                match how {
+                    "the loop" => grants.write::<SwarmStore, _>(connect).is_ok(),
+                    "the thread" => write_swarm(&handle, &path, connect).is_ok(),
+                    "a cleanup" => grants.write_through::<SwarmStore, _>(revoke).is_ok(),
+                    _ => settle_swarm(&handle, &path).is_ok(),
                 }
             };
-            assert!(!connects());
+            assert!(!writes(), "{how}");
             assert_eq!(std::fs::read(&file).unwrap(), whole);
             allow(dir, 0o700);
-            assert!(connects());
+            assert!(writes(), "{how}");
             let aside = dir.join("swarm-permissions.json.unreadable");
             assert_eq!(std::fs::read(aside).unwrap(), whole);
             let now = SwarmStore::load(&std::fs::read(&file).unwrap()).unwrap();
-            assert!(now.entry("https://b.example").is_some() && now.entry(SITE).is_none());
+            assert!(now.entry(SITE).is_none(), "{how}");
         }
     }
 
