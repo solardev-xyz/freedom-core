@@ -71,19 +71,19 @@ impl CopyStore for Copies {
         self.may("get")?;
         let items = self.items(place).lock().unwrap();
         let text = items.get(&id).ok_or(KeyStoreError::NotFound)?;
+        // "then get": the call after this one fails.
+        if let Some((call, _)) = &mut *self.fails.lock().unwrap()
+            && *call == "then get"
+        {
+            *call = "get";
+        }
         Ok(Zeroizing::new(text.clone()))
     }
     fn ids(&self, place: Place) -> Result<Vec<ItemId>, KeyStoreError> {
         self.may(place.name())?;
-        // In an order of its own.
-        Ok(self
-            .items(place)
-            .lock()
-            .unwrap()
-            .keys()
-            .rev()
-            .copied()
-            .collect())
+        // In an order of its own, and each twice, as from two access groups.
+        let items = self.items(place).lock().unwrap();
+        Ok(items.keys().rev().flat_map(|id| [*id, *id]).collect())
     }
     fn remove(&self, id: ItemId, place: Place) -> Result<(), KeyStoreError> {
         self.may("remove")?;
@@ -273,11 +273,12 @@ fn a_copy_that_can_not_be_kept_makes_no_wallet() {
         shell.keeps_no_key(&keys);
         let there = ids(&list(&mut shell), "copies");
         assert_eq!(there.len(), left, "{call}");
-        assert_eq!(
-            data["copy"]["id"].as_str(),
-            there.first().map(String::as_str)
-        );
-        assert_eq!(data["copy"].is_null(), left == 0);
+        // Named once the store was asked to keep it, there or not.
+        let named = data["copy"]["id"].as_str();
+        assert_eq!(named.is_none(), call == "icloud", "{refused}");
+        if let Some(id) = there.first() {
+            assert_eq!(named, Some(id.as_str()));
+        }
     }
     // Cancelled at the key: it doesn't come to the copy.
     keys.ends(Ends::With(KeyStoreError::Cancelled));
@@ -325,6 +326,22 @@ fn a_copy_that_went_meanwhile_is_not_said_to_be_there() {
     assert_eq!(list(&mut shell), json!({ "copies": [], "failed": [] }));
     let made = shell.chrome("wallet_copy.make", json!({}));
     assert_eq!(made["result"]["copy"]["address"], WALLET, "{made}");
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// The last look at the copy fails. That says nothing about the copy.
+#[test]
+fn a_copy_that_could_not_be_looked_at_again_is_named() {
+    let _alone = alone();
+    let keys = Arc::new(Memory::default());
+    let (_root, mut shell) = phone(&keys);
+    let locked = KeyStoreError::Unavailable(UnavailableReason::new("locked"));
+    keys.copies.fail("then get", locked);
+    let made = shell.chrome("vault.import", with(import(), "copy", json!(true)));
+    assert_eq!(*keys.copies.fails.lock().unwrap(), None);
+    let there = ids(&list(&mut shell), "copies");
+    assert_eq!(made["result"]["copy"]["id"], there[0], "{made}");
+    assert_eq!(there.len(), 1);
     assert_eq!(shell.close(), End::Closed);
 }
 

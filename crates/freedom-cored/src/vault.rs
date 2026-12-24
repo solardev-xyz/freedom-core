@@ -6312,7 +6312,7 @@ impl<'a> Making<'a> {
         );
         match written {
             Ok(done) => {
-                let copy = copy.and_then(|copy| copies::still_there(self.copies, copy));
+                let copy = copy.and_then(|copy| copies::unless_gone(self.copies, copy));
                 Ok((copy, done))
             }
             Err(error) => {

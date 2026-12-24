@@ -154,15 +154,22 @@ pub fn now_ms() -> u64 {
         .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(0))
 }
 
-/// `shown`, if it is still there: another device can have deleted it while
-/// this one asked its user.
-pub fn still_there(copies: &Copies, shown: Shown) -> Option<Shown> {
+/// `shown`, unless it is gone: another device can have deleted it while
+/// this one asked its user. Where the store doesn't say, it stays named,
+/// for it was read once.
+pub fn unless_gone(copies: &Copies, shown: Shown) -> Option<Shown> {
     let at = (shown.id, shown.place);
-    let there = read(copies, at).is_ok_and(|copy| copy.address == shown.address);
-    if !there {
-        crate::log::warn("a wallet was made whose backup copy is gone", named(at));
+    match read(copies, at) {
+        Ok(copy) if copy.address == shown.address => Some(shown),
+        Ok(_) | Err(Error::Missing) => {
+            crate::log::warn("a wallet was made whose backup copy is gone", named(at));
+            None
+        }
+        Err(_) => {
+            crate::log::warn("a backup copy couldn't be looked at again", named(at));
+            Some(shown)
+        }
     }
-    there.then_some(shown)
 }
 
 fn text(
@@ -220,9 +227,9 @@ pub fn make(
                 return Ok((shown, true));
             }
             Ok(_) => backend("read_back"),
-            Err(KeyStoreError::NotFound) if let Err(error) = added => return Err(failed(error)),
             Err(error) => added.err().unwrap_or(error),
         };
+        // Named even where it wasn't found: one look can miss it.
         return Err(failed(error).leaving((id, place)));
     }
     Err(failed(backend(DUPLICATE)))
@@ -246,6 +253,8 @@ pub fn list(
         all.extend(ids.into_iter().map(|id| (place, id)));
     }
     all.sort_unstable();
+    // An item in two access groups is found in each.
+    all.dedup();
     let after = after.map(|(id, place)| (place, id));
     all.retain(|at| after.is_none_or(|after| *at > after));
     let next = match all.get(MAX_LISTED) {
