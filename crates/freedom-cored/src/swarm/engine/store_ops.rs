@@ -146,6 +146,11 @@ pub(super) struct Detach {
     /// The manifest store couldn't be read, or its journal replayed, for
     /// it: it waits for the thread's next try ([`Engine::reread`]).
     unread: bool,
+    /// The journal it would replay first is held for another site's
+    /// narrowing: it isn't tried again, and takes none of a turn's share,
+    /// until the queue moves (that narrowing's detach replays the journal)
+    /// or the held sites change.
+    parked: bool,
 }
 
 #[cfg(test)]
@@ -1243,7 +1248,7 @@ impl Engine {
         if self.shared.stores_moved {
             let key = JsString::from(key);
             // One pending detach per site and projection: a later change of
-            // the same projection is folded into it, the latest change's
+            // the same projection is folded into its latest, the latest change's
             // number and direction kept, so repeated changes while it waits
             // can't grow the queue. Not past an op of the site that came
             // after that detach (a decide waiting behind it): folded, the
@@ -1252,7 +1257,7 @@ impl Engine {
             let after = self
                 .detaches
                 .iter()
-                .position(|d| d.key == key && d.projection == projection);
+                .rposition(|d| d.key == key && d.projection == projection);
             let foldable = after.filter(|at| {
                 let seq = self.detaches[*at].seq;
                 !self.ops.values().any(|op| {
@@ -1265,6 +1270,19 @@ impl Engine {
                 pending.settling = false;
                 pending.unread = false;
             } else {
+                // A grant behind an op that came after the projection's
+                // earlier narrowings: their take-backs are superseded (the
+                // user gave it again), their record work still due. Each
+                // is a widening's detach from now, in its place.
+                if !narrowed {
+                    for earlier in self
+                        .detaches
+                        .iter_mut()
+                        .filter(|d| d.key == key && d.projection == projection)
+                    {
+                        earlier.narrowed = false;
+                    }
+                }
                 self.next_ticket += 1;
                 self.detaches.push_back(Detach {
                     seq: self.next_ticket,
@@ -1274,6 +1292,7 @@ impl Engine {
                     narrowed,
                     settling: false,
                     unread: false,
+                    parked: false,
                 });
             }
             // A narrowing made again at once where memory grants it: a
@@ -1331,19 +1350,33 @@ impl Engine {
         // replays the journal), the queue is gone through again in this
         // turn, each site's detaches still in their order.
         loop {
-            // The held sites as the queue stands at this pass.
+            // The held sites as the queue stands at this pass. What waits
+            // for a journal waits only while its site still holds it.
             self.hold_replays();
+            let still_held = self
+                .shared
+                .manifests
+                .pending_origin()
+                .is_some_and(|origin| self.shared.held_replays.contains(origin));
+            if !still_held {
+                for detach in &mut self.detaches {
+                    detach.parked = false;
+                }
+            }
             let journal = self.shared.manifests.pending_journal();
+            let held = self.shared.held_replays.clone();
             let mut waiting: Vec<JsString> = Vec::new();
             let mut at = 0;
             let mut held_journal = false;
             let mut progressed = false;
             while let Some(detach) = self.detaches.get(at).cloned() {
                 if waiting.contains(&detach.key)
+                    || detach.parked
                     || self.manifest_op_before(&detach.key, detach.seq)
                     || (detach.settling && self.settle_due.is_some())
                     || (detach.unread && self.reread.is_some())
                 {
+                    held_journal |= detach.parked;
                     waiting.push(detach.key);
                     at += 1;
                     continue;
@@ -1405,6 +1438,7 @@ impl Engine {
                         steps += 1;
                         if let Some(entry) = self.detaches.get_mut(at) {
                             entry.unread = false;
+                            entry.parked = true;
                         }
                         held_journal = true;
                         waiting.push(detach.key);
@@ -1479,8 +1513,17 @@ impl Engine {
             }
             moved |= progressed;
             let cleared = journal && !self.shared.manifests.pending_journal();
-            if held_journal && (progressed || cleared) && !self.detach_backlog {
-                continue;
+            self.hold_replays();
+            let moved_on = progressed || cleared || self.shared.held_replays != held;
+            if held_journal && moved_on {
+                // What waited for the journal is tried again: in this
+                // turn, where its share isn't done; else the next.
+                for detach in &mut self.detaches {
+                    detach.parked = false;
+                }
+                if !self.detach_backlog {
+                    continue;
+                }
             }
             break;
         }

@@ -731,8 +731,68 @@ impl manifests::Reads for World<'_> {
     }
 }
 
+/// The world's reads, the feed store's from a copy a preflight changes.
+struct OnCopy<'a, 's> {
+    world: &'a World<'s>,
+    feeds: &'a FeedStore,
+}
+
+impl manifests::Reads for OnCopy<'_, '_> {
+    fn connected(&self, key: &JsString) -> bool {
+        manifests::Reads::connected(self.world, key)
+    }
+
+    fn messaging(&self, key: &JsString) -> bool {
+        manifests::Reads::messaging(self.world, key)
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        manifests::Reads::storage(self.world, key)
+    }
+
+    fn auto_approve(&self, key: &JsString, capability: manifests::Capability) -> bool {
+        manifests::Reads::auto_approve(self.world, key, capability)
+    }
+
+    fn feeds(&self) -> &FeedStore {
+        self.feeds
+    }
+}
+
 impl manifests::World for World<'_> {
     type Error = WorldError;
+
+    /// The feed-store changes `operations` make, in order, on a copy of the
+    /// store: one that would pass its bound (each intermediate text checked)
+    /// refuses the transaction, `store_full`, before its journal is saved.
+    fn preflight(
+        &self,
+        key: &JsString,
+        operations: &[manifests::Operation],
+    ) -> Result<(), ManifestError<WorldError>> {
+        let mut feeds = self.keeper.store().clone();
+        for operation in operations {
+            let effect = manifests::effect_of(
+                &OnCopy {
+                    world: self,
+                    feeds: &feeds,
+                },
+                key,
+                *operation,
+            );
+            let Some(change) = effect.and_then(|effect| feed_change(key, effect)) else {
+                continue;
+            };
+            if let Err(StoreError::Full) = change.apply(&mut feeds, self.now_ms) {
+                return Err(ManifestError::World(WorldError::FeedsFull));
+            }
+        }
+        Ok(())
+    }
+
+    fn is_feeds_full(error: &WorldError) -> bool {
+        matches!(error, WorldError::FeedsFull)
+    }
 
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
         let Some(change) = feed_change(key, effect) else {

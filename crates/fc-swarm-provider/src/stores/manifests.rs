@@ -374,6 +374,26 @@ pub trait World: Reads {
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<Self::Error>>;
     /// Writes the store's file (`saveStore`).
     fn save(&mut self, save: &Save) -> Result<(), Self::Error>;
+    /// Whether the other stores could take what `operations` make for site
+    /// `key`, in order, each change within its store's bound on the way:
+    /// tried on a copy, nothing made. A transaction asks before it saves its
+    /// journal, so no journal is saved that could never be replayed. Yes by
+    /// default.
+    fn preflight(
+        &self,
+        key: &JsString,
+        operations: &[Operation],
+    ) -> Result<(), ManifestError<Self::Error>> {
+        let _ = (key, operations);
+        Ok(())
+    }
+    /// Whether `error` is the feed store's bound: at a replay, an identity
+    /// that can't fit is one the site can't have, as an unavailable one.
+    /// No by default.
+    fn is_feeds_full(error: &Self::Error) -> bool {
+        let _ = error;
+        false
+    }
 }
 
 /// One write of the store's file.
@@ -811,6 +831,14 @@ impl ManifestStore {
             .is_some_and(JsValue::truthy)
     }
 
+    /// The site whose change the pending journal is, in a loaded store.
+    pub fn pending_origin(&self) -> Option<&JsString> {
+        match self.doc.as_ref()?.get("pending")?.get("origin")? {
+            JsValue::String(origin) => Some(origin),
+            _ => None,
+        }
+    }
+
     /// `loadStore()`: the file (missing: an empty store, its backup unread),
     /// or where it doesn't read as a store its backup, which `backup` reads.
     /// A read the OS failed loads nothing and reads no backup: the file may
@@ -934,6 +962,10 @@ impl ManifestStore {
             self.doc = None;
             return Err(ManifestError::Full);
         }
+        // Nor one whose operations the other stores couldn't take (an
+        // identity past the feed store's bound): its journal could never be
+        // replayed, and every later change would settle it first.
+        world.preflight(origin, operations)?;
         let mut pending = object();
         pending.set("origin", JsValue::String(origin.clone()));
         pending.set("record", record.clone().unwrap_or(JsValue::Null));
@@ -1007,9 +1039,28 @@ impl ManifestStore {
             }
             operations.retain(|op| !(op.enabled && op.projection.needs_identity()));
         }
-        operations
-            .into_iter()
-            .try_for_each(|operation| apply_operation(world, &origin, operation))?;
+        // An identity the feed store can't take (its bound) is one the site
+        // can't have: as for an unavailable identity, the record lets go of
+        // what needs one and the rest is replayed, so the journal commits and
+        // nothing replays it later over a user's change.
+        let mut without_identity = false;
+        for operation in operations {
+            let needs_identity = operation.enabled && operation.projection.needs_identity();
+            if without_identity && needs_identity {
+                continue;
+            }
+            match apply_operation(world, &origin, operation) {
+                Err(ManifestError::World(error)) if needs_identity && W::is_feeds_full(&error) => {
+                    without_identity = true;
+                    if let Some(managed) = record.as_mut().and_then(|r| r.get_mut("managed")) {
+                        for projection in all_projections().filter(|p| p.needs_identity()) {
+                            remove(managed, &JsString::from(projection.key()));
+                        }
+                    }
+                }
+                other => other?,
+            }
+        }
         self.commit(&origin, record)?;
         self.save(world)
     }

@@ -60,7 +60,9 @@
 //! what it took, until its detach takes it again); a damaged manifest file rolls the
 //! store back to its backup, the previous primary, whose journal may make
 //! again what was committed since (nothing can tell it was), so nothing
-//! the users gave or took is held across that, nor what they give while
+//! the users gave or took is held across that; a grant whose detach failed
+//! and was dropped (best effort, as on main) isn't held while the record
+//! still manages it, nor what they give while
 //! that journal waits to replay, nor while a journal a failed Disconnect left
 //! waits (it completes at its replay, as the reference's does), nor while
 //! any journal pending in the file turns a grant off (a detach that failed
@@ -243,6 +245,10 @@ enum Mail {
 struct FeedsBefore {
     written: usize,
     record: Option<serde_json::Value>,
+    /// The site's record as memory holds it, which a settlement writes
+    /// where a failed write left the file behind; `None` inside where the
+    /// feed file is unread (an empty store stands in until it reads).
+    in_memory: Option<Option<serde_json::Value>>,
     journal: bool,
     journal_names_site: bool,
 }
@@ -275,6 +281,8 @@ struct World {
     taking_journal: bool,
     /// Whether the last loop change changed its site's entry.
     changed_entry: bool,
+    /// Whether the seed ran its turn's-share template.
+    starved: bool,
     /// What the users took away, held off until they give it back.
     off: BTreeSet<(&'static str, Access)>,
     /// What the users gave, held on until they take it away.
@@ -339,6 +347,7 @@ impl World {
             unpublished: false,
             taking_journal: false,
             changed_entry: false,
+            starved: false,
             off: BTreeSet::new(),
             on: BTreeSet::new(),
             awaiting: BTreeSet::new(),
@@ -678,7 +687,7 @@ impl World {
         let snapshot_before = snapshot(&self.engine.shared().grants);
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
-        const WEIGHTS: [(u64, u64); 19] = [
+        const WEIGHTS: [(u64, u64); 21] = [
             (0, 3),  // the loop takes access away
             (3, 3),  // a page gives it back
             (6, 1),  // a feed revoke
@@ -698,6 +707,8 @@ impl World {
             (23, 2), // two sites' rule-offs around a journal left
             (24, 2), // a site's rule off and on while another's journal is held
             (25, 2), // a site connected from the page, then its allow
+            (26, 1), // a turn's share of other sites waiting for a journal
+            (27, 2), // a read between a rule-off and the rule given back
         ];
         let total: u64 = WEIGHTS.iter().map(|(_, w)| w).sum();
         let mut pick = rng.below(total);
@@ -1054,6 +1065,143 @@ impl World {
                     self.pending_ops.push((id, Effect::Neither));
                 }
             }
+            // A turn's share of other sites, and one more, connected from
+            // the page with their rule on; this site's allow journaled, its
+            // commit and every save after it failing; their rule-offs, then
+            // this site's, each with the worker at once; then the saves
+            // work. The recovery must drain them in a bounded number of
+            // turns, none owed at once while nothing can move.
+            26 => {
+                // Once a seed, for the time it takes.
+                if !std::mem::replace(&mut self.starved, true)
+                    && let Some(token) = self.consent(site)
+                {
+                    use super::super::store_ops::DETACH_STEPS;
+                    self.log.push(format!(
+                        "template: a turn's share waiting for {site}'s journal"
+                    ));
+                    self.note("template: a turn's share waiting for a journal");
+                    let others: Vec<String> = (0..=DETACH_STEPS)
+                        .map(|i| format!("bzz://{:064x}", 0x100 + i))
+                        .collect();
+                    for other in &others {
+                        for change in [
+                            serde_json::json!({ "op": "connect" }),
+                            serde_json::json!({ "op": "flag", "flag": "publish" }),
+                        ] {
+                            let params = serde_json::json!({ "store": "swarm", "change": change });
+                            self.loop_plain("approval.grant", &params, &Self::page(other));
+                        }
+                    }
+                    self.deliver(usize::MAX);
+                    self.allowed(site);
+                    self.publish();
+                    self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+                    let id = self.worker_op(
+                        ops::MANIFEST,
+                        &Self::decide_params(site, &token),
+                        ops::Caller::Shell,
+                    );
+                    self.pending_ops.push((id, Effect::Neither));
+                    self.io.fail_saves_from = Some(self.io.manifest_saves.len());
+                    for other in &others {
+                        let params = serde_json::json!({ "store": "swarm", "key": other, "what": { "flag": "publish" } });
+                        self.loop_plain("approval.revoke", &params, &Context::chrome());
+                        self.deliver(usize::MAX);
+                    }
+                    let params = serde_json::json!({ "store": "swarm", "key": site, "what": { "flag": "publish" } });
+                    let reply =
+                        self.loop_change(rng, site, "approval.revoke", &params, &Context::chrome());
+                    self.revoked(site, Access::Publish, &reply);
+                    self.deliver(usize::MAX);
+                    self.io.fail_saves_from = None;
+                }
+            }
+            // A read between two reports, with no fault pending: the site
+            // connected with its rule on and a check of it out; the user's
+            // rule-off reaches the worker, its detach waiting behind the
+            // check; then the site's read; then the page gives the rule
+            // back, its report behind the read. Once the check answers,
+            // the earlier off hasn't taken the later grant back.
+            27 => {
+                if self.quiet(site) {
+                    self.log.push(format!(
+                        "template: a read between {site}'s rule-off and its grant"
+                    ));
+                    for change in [
+                        serde_json::json!({ "op": "connect" }),
+                        serde_json::json!({ "op": "flag", "flag": "publish" }),
+                    ] {
+                        let params = serde_json::json!({ "store": "swarm", "change": change });
+                        let access = if change["op"] == "connect" {
+                            Access::Connection
+                        } else {
+                            Access::Publish
+                        };
+                        let had = self.holds_now(site, access);
+                        if self
+                            .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
+                            .is_ok()
+                        {
+                            self.off.remove(&(site, access));
+                            if !had && self.changed_entry && self.holds_now(site, access) {
+                                self.given(site, access);
+                            }
+                        }
+                    }
+                    self.deliver(usize::MAX);
+                    if self.holds_now(site, Access::Publish) && self.quiet(site) {
+                        self.note("template: a read between a rule-off and its grant");
+                        let params = format!(
+                            r#"{{"op":"check","key":{{"string":"{site}"}},"url":{{"string":"{site}/index.html"}},"eager":{{"boolean":true}}}}"#
+                        );
+                        let check = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
+                        self.checks.push((check, site));
+                        let fetch = self.fetches_out().last().copied();
+                        let params = serde_json::json!({ "store": "swarm", "key": site, "what": { "flag": "publish" } });
+                        let reply = self.loop_change(
+                            rng,
+                            site,
+                            "approval.revoke",
+                            &params,
+                            &Context::chrome(),
+                        );
+                        self.revoked(site, Access::Publish, &reply);
+                        self.deliver(usize::MAX);
+                        let get = format!(r#"{{"op":"get","origin":{{"string":"{site}"}}}}"#);
+                        self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
+                        let params = serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": "publish" } });
+                        let granted = self
+                            .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
+                            .is_ok()
+                            && self.holds_now(site, Access::Publish);
+                        if granted {
+                            self.off.remove(&(site, Access::Publish));
+                            self.given(site, Access::Publish);
+                        }
+                        self.deliver(usize::MAX);
+                        if let Some(call) = fetch {
+                            let manifest = serde_json::json!({
+                                "status": 200,
+                                "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+                            });
+                            self.answer_fetch(call, &manifest);
+                        }
+                        self.engine.tick(&mut self.io, self.now).unwrap();
+                        let site_waits = self
+                            .engine
+                            .detaches
+                            .iter()
+                            .any(|detach| detach.site().as_str() == site);
+                        if granted && !site_waits {
+                            assert!(
+                                self.holds_now(site, Access::Publish),
+                                "{site}'s rule, given after its off, taken back"
+                            );
+                        }
+                    }
+                }
+            }
             // A restart from the files.
             _ => {
                 if self.holds.is_empty() && self.held.is_none() && self.broken.is_none() {
@@ -1232,9 +1380,21 @@ impl World {
         FeedsBefore {
             written: self.io.feed_texts.len(),
             record: self.feed_record(site),
+            in_memory: self
+                .io
+                .reread
+                .is_none()
+                .then(|| self.memory_feed_record(site)),
             journal,
             journal_names_site,
         }
+    }
+
+    /// The site's record in the feed store memory holds.
+    fn memory_feed_record(&self, site: &str) -> Option<serde_json::Value> {
+        let text = self.engine.shared().keeper.store().text().ok()?;
+        let doc: serde_json::Value = serde_json::from_str(&text).ok()?;
+        doc.get("origins")?.get(site).cloned()
     }
 
     /// The site's record in the last feed text written.
@@ -1261,10 +1421,20 @@ impl World {
         if before.journal {
             self.note("worker refused after settling");
             if !before.journal_names_site {
-                assert_eq!(
-                    self.feed_record(site),
-                    before.record,
-                    "a refused feed change wrote its site"
+                // Its record unchanged in memory; in the file, as it was or
+                // as memory held it (the settlement a journal's commit
+                // makes first writes a narrowing a failed write left behind).
+                if let Some(in_memory) = &before.in_memory {
+                    assert_eq!(
+                        &self.memory_feed_record(site),
+                        in_memory,
+                        "a refused feed change changed its site"
+                    );
+                }
+                let record = self.feed_record(site);
+                assert!(
+                    record == before.record || before.in_memory.as_ref() == Some(&record),
+                    "a refused feed change wrote its site: {record:?}"
                 );
             }
         } else {
@@ -1320,12 +1490,24 @@ impl World {
 
     /// Whether the site's record, as last saved, manages its connection.
     fn record_manages_connection(&self, site: &str) -> bool {
+        self.record_manages(site, Access::Connection)
+    }
+
+    /// Whether the site's record, as last saved, manages `access`.
+    fn record_manages(&self, site: &str, access: Access) -> bool {
+        let key = match access {
+            Access::Connection => "connection",
+            Access::Publish => "autoApprove.publish",
+            Access::Messaging => "messagingGrant",
+            Access::Storage => "storageGrant",
+            Access::FeedGrant => "feedGrant",
+        };
         self.io
             .manifest_saves
             .last()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
             .is_some_and(|doc| {
-                doc["records"][site]["managed"]["connection"]
+                doc["records"][site]["managed"][key]
                     .as_array()
                     .is_some_and(|owners| !owners.is_empty())
             })
@@ -1365,9 +1547,13 @@ impl World {
                 && !self.narrowing_queued(site, access)
                 && !self.taking_journal
                 && !self.journal_takes()
-                && !(access == Access::Connection && self.record_manages_connection(site))
+                && !self.record_manages(site, access)
             {
                 self.on.insert((site, access));
+            } else if self.holds_now(site, access) && self.record_manages(site, access) {
+                // Its detach failed and was dropped, best effort, as on main:
+                // the record still manages it, and a prune takes it.
+                self.note("a grant the record still manages");
             } else {
                 self.note("a grant gone before its detach");
             }
@@ -1504,6 +1690,43 @@ impl World {
                     || (*a == Access::Connection && access == Access::FeedGrant)
             }))
         })
+    }
+
+    /// A loop request of a site the oracle doesn't follow (a template's
+    /// other sites): its reports and reread request mailed to the worker.
+    fn loop_plain(&mut self, method: &str, params: &serde_json::Value, context: &Context) {
+        let _ = self
+            .approvals
+            .request(1, method, params, context, self.clocks());
+        let _ = self.loop_events();
+        let changes = self.approvals.take_swarm_changes();
+        self.mailbox.extend(changes.into_iter().map(Mail::Change));
+        if self.approvals.take_swarm_reread() {
+            self.mailbox.push_back(Mail::Reread);
+        }
+    }
+
+    /// Whether no fault is pending, the stores read, and nothing of `site`
+    /// is in flight: a template's own outcome can be required.
+    fn quiet(&self, site: &str) -> bool {
+        let io = &self.io;
+        io.os_fails_next_reads == 0
+            && io.fail_reads == 0
+            && io.os_fails_next_backups == 0
+            && io.os_fails_next_copies == 0
+            && io.fail_next_saves == 0
+            && io.fail_next_feeds == 0
+            && !io.damaged
+            && io.reread.is_none()
+            && self.held.is_none()
+            && self.broken.is_none()
+            && !self.unpublished
+            && self.holds.iter().all(|(_, held)| *held != site)
+            && self.mailbox.is_empty()
+            && self.engine.detaches.is_empty()
+            && self.engine.ops.is_empty()
+            && !self.journal_left()
+            && self.engine.shared().stores_unread.ready().is_ok()
     }
 
     /// Whether the journal pending in the file turns any grant off: its
@@ -1773,7 +1996,6 @@ impl World {
             );
         }
         if self.engine.ops.is_empty() {
-            let mut all_told = 0;
             for site in SITES {
                 let wrote = self.wrote.get(site).copied().unwrap_or(0);
                 assert!(
@@ -1781,8 +2003,11 @@ impl World {
                     "{site} written {wrote} times, told {} with no op out",
                     told(site)
                 );
-                all_told += told(site);
             }
+            // Every site's notices, a template's other sites' included
+            // (their writes counted with those that change no tracked entry).
+            let all_told: usize =
+                self.told.values().sum::<usize>() + self.collapsed.values().sum::<usize>();
             let all_wrote: usize = self.wrote.values().sum::<usize>() + self.unattributed;
             assert_eq!(all_told, all_wrote, "notices against writes, no op out");
         }
@@ -1829,12 +2054,29 @@ impl World {
             self.deliver(usize::MAX);
             // What the loop's refusal would ask: the unread stores read.
             self.engine.reread_stores(&mut self.io, self.now).unwrap();
-            for call in self.fetches_out() {
-                self.answer_fetch(call, &absent);
+            // Every fetch answered, the next files' too, before time moves
+            // on (a fetch past its bound is unresolved, not absent).
+            for _ in 0..8 {
+                let out = self.fetches_out();
+                if out.is_empty() {
+                    break;
+                }
+                for call in out {
+                    self.answer_fetch(call, &absent);
+                }
+                self.collect_answers();
             }
             self.now = self.now.saturating_add(61_000);
             self.io.wall_later = self.io.wall_later.saturating_add(61_000);
             self.engine.tick(&mut self.io, self.now).unwrap();
+            // A turn owed at once is taken at once, as the thread takes
+            // it; one owed again and again never lets the thread wait.
+            let mut owed = 0;
+            while self.engine.next_due() == Some(0) {
+                owed += 1;
+                assert!(owed < 64, "a turn owed at once, again and again");
+                self.engine.tick(&mut self.io, self.now).unwrap();
+            }
             self.collect_answers();
             // A journal left with nothing queued replays at the store's
             // next use, as the reference's does: a read of a record.
@@ -1862,6 +2104,8 @@ impl World {
             "a journal left"
         );
         assert!(self.engine.ops.is_empty(), "ops left");
+        assert_ne!(self.engine.next_due(), Some(0), "a turn owed at once");
+        assert!(!self.journal_left(), "a journal left in the file");
         self.settle_given();
         assert!(self.awaiting.is_empty(), "grants awaiting their detach");
         let before = snapshot(&self.engine.shared().grants);
