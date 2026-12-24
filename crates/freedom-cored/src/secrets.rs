@@ -170,6 +170,9 @@ pub struct Gate<'a> {
 pub struct Secrets {
     dir: PathBuf,
     store: Arc<dyn KeyStore + Send + Sync>,
+    /// What the store said it can do, asked once, so that no later thread,
+    /// the event loop's least of all, waits for it.
+    offered: Capabilities,
     /// Held across each read-change-write, never across a `forget`.
     file: Mutex<()>,
     view: Mutex<View>,
@@ -264,6 +267,7 @@ impl Secrets {
     pub fn new(dir: PathBuf, store: Arc<dyn KeyStore + Send + Sync>) -> Arc<Secrets> {
         Arc::new(Secrets {
             dir,
+            offered: store.capabilities(),
             store,
             file: Mutex::new(()),
             view: Mutex::new(View::default()),
@@ -280,7 +284,7 @@ impl Secrets {
         if self.gone.get().is_some() {
             return Capabilities::NONE;
         }
-        self.store.capabilities()
+        self.offered
     }
 
     /// The definitive `unavailable` a `create` was answered this start, if
@@ -327,7 +331,7 @@ impl Secrets {
     /// only the first reason is kept. With `calls` held.
     fn remember(&self, policy: Policy, error: &KeyStoreError) {
         if let Some(why) = crate::keystore::definitive(error)
-            && self.store.capabilities().offers(policy)
+            && self.offered.offers(policy)
             && self.gone.set(why).is_ok()
         {
             crate::log::warn(
@@ -347,7 +351,9 @@ impl Secrets {
     /// `policy` (written already), checked to be the key asked for. A
     /// definitive `unavailable` (design 0013, T2) drops that `pending` item
     /// at once, with no `forget` record, and is remembered for the rest of
-    /// the start; the caller then takes the secret's no-key-store path. Any
+    /// the start; the caller then takes the secret's no-key-store path. So
+    /// does an id the OS has an item under already (`duplicate`): that item
+    /// isn't this `create`'s, and a `forget` would remove it. Any
     /// other failure leaves the `pending` item for the next start's settle.
     /// With the file's lock held. The call and the recording of its answer
     /// are one step under `calls` ([`Secrets::call`]).
@@ -378,7 +384,7 @@ impl Secrets {
             self.remember(policy, &error);
             error
         };
-        if crate::keystore::definitive(&error).is_some() {
+        if crate::keystore::made_nothing(&error) {
             let next = pending.drop_pending(policy, item);
             if next != *pending
                 && let Err(dropped) = self.write(&next, &format!("{step}-dropped"), &|| true)
@@ -627,9 +633,12 @@ impl Secrets {
                 return;
             }
         };
-        let mut next = file
-            .settle()
-            .drop_foreign(self.store.capabilities().backend);
+        let mut next = file.settle();
+        // With no key store at all, nothing says which records are foreign:
+        // each stays for a start that has one.
+        if let Some(native) = self.offered.backend {
+            next = next.drop_foreign(Some(native));
+        }
         // Either name: a re-wrap killed before its vault's rename leaves the
         // new vault's entry naming no vault, and one killed after it the old
         // vault's (design 0013, "The re-wrap").
@@ -770,7 +779,7 @@ impl Secrets {
         if let Some(gone) = self.gone_error() {
             return Err(gone);
         }
-        let caps = self.store.capabilities();
+        let caps = self.offered;
         let policy = if caps.offers(Policy::UserPresence) {
             Policy::UserPresence
         } else if caps.offers(Policy::Unattended) {
@@ -1694,6 +1703,50 @@ mod tests {
             assert_eq!(store.calls(), ["create", "create"]);
             assert!(next.capabilities().offers(Policy::Unattended));
         }
+    }
+
+    /// Design 0018: an app may open its profile without a key store. That
+    /// says nothing of what is in the OS, so a `create` that was cut off
+    /// and every record stay for a start that has one.
+    #[test]
+    fn a_start_with_no_key_store_drops_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let cut_off = ItemId::from_bytes([8; 16]);
+        let file = with_a_record(dir.path())
+            .begin_create(Policy::Unattended, Backend::SecretService, cut_off)
+            .unwrap();
+        std::fs::write(dir.path().join(SECRETS_FILE), file.text()).unwrap();
+        let mut none = Fake::new(None);
+        Arc::get_mut(&mut none).unwrap().caps = Capabilities::NONE;
+        let secrets = Secrets::new(dir.path().to_owned(), none);
+        secrets.startup(Ok(None));
+        assert_eq!(on_disk(dir.path()), file.settle());
+        assert_eq!(on_disk(dir.path()).forget_list().len(), 2);
+
+        let store = Fake::new(None);
+        let secrets = Secrets::new(dir.path().to_owned(), store.clone());
+        secrets.startup(Ok(None));
+        secrets.drain();
+        assert_eq!(store.calls(), ["forget", "forget"]);
+        assert!(on_disk(dir.path()).forget_list().is_empty());
+    }
+
+    /// The item under an id that is taken isn't the `create`'s: no record
+    /// has a drain remove it.
+    #[test]
+    fn an_id_that_is_taken_leaves_its_item_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = with_a_record(dir.path());
+        let taken = KeyStoreError::Backend(fc_keystore::BackendError::new("duplicate"));
+        let store = Fake::new(Some(taken));
+        let secrets = Secrets::new(dir.path().to_owned(), store.clone());
+        assert_eq!(set(&secrets, 0), Err(Error::KeyStore(taken)));
+        assert_eq!(on_disk(dir.path()), before);
+        // It says nothing of the key store, which the next one asks again,
+        // under another id.
+        *store.fails.lock().unwrap() = None;
+        assert_eq!(set(&secrets, 0), Ok(()));
+        assert_eq!(store.calls(), ["create", "create"]);
     }
 
     /// A drain pass under way when a `create` records a definitive

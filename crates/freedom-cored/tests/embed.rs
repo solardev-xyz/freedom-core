@@ -8,6 +8,7 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -260,6 +261,10 @@ struct Memory {
     items: Mutex<BTreeMap<ItemId, (Policy, [u8; 32])>>,
     /// The reasons a key that asks for the user was opened for.
     asked: Mutex<Vec<Reason>>,
+    /// The next prompt: says that it is up, and waits for the user.
+    prompt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// How often an engine asked what it can do.
+    capabilities: AtomicUsize,
 }
 
 impl Memory {
@@ -272,6 +277,7 @@ impl Memory {
 
 impl KeyStore for Memory {
     fn capabilities(&self) -> Capabilities {
+        self.capabilities.fetch_add(1, Ordering::Relaxed);
         Capabilities {
             backend: Some(Backend::IosKeychain),
             unattended: true,
@@ -289,8 +295,14 @@ impl KeyStore for Memory {
         let items = self.items.lock().unwrap();
         let (policy, mut key) = *items.get(&sealed.item()).ok_or(KeyStoreError::NotFound)?;
         assert_eq!(policy, sealed.policy());
+        drop(items);
         if policy == Policy::UserPresence {
             self.asked.lock().unwrap().extend(reason);
+            let prompt = self.prompt.lock().unwrap().take();
+            if let Some((up, answered)) = prompt {
+                up.send(()).unwrap();
+                answered.recv().unwrap();
+            }
         }
         Ok(WrapKey::take(&mut key))
     }
@@ -328,7 +340,11 @@ fn the_engine_uses_the_key_store_the_app_gave() {
     let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
     assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
     assert_eq!(*keys.asked.lock().unwrap(), [Reason::QuickUnlock]);
+    let status = shell.call("chrome", "quick_unlock.status", json!({}));
+    assert_eq!(status["result"]["enabled"], true, "{status}");
     assert_eq!(shell.close(), End::Closed);
+    // Once by each engine: none of its threads waits for it later.
+    assert_eq!(keys.capabilities.load(Ordering::Relaxed), 2);
 
     // On a phone the item didn't come along to, it is gone, and nothing is
     // removed because of it.
@@ -344,6 +360,41 @@ fn the_engine_uses_the_key_store_the_app_gave() {
     assert_eq!(shell.close(), End::Closed);
     let after = std::fs::read_to_string(root.path().join("identity/secrets.json")).unwrap();
     assert_eq!(after, file);
+}
+
+/// A prompt can't be taken back. It outlives its engine, whose thread keeps
+/// the profile until the user has answered: the next engine says so, and the
+/// one after that starts locked.
+#[test]
+fn a_prompt_keeps_the_profile_until_it_is_answered() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let mut import = import();
+    import["quick_unlock"] = json!(true);
+    shell.call("chrome", "vault.import", import);
+    shell.call("chrome", "vault.lock", json!({}));
+
+    let (up, is_up) = mpsc::channel();
+    let (answer, answered) = mpsc::channel();
+    *keys.prompt.lock().unwrap() = Some((up, answered));
+    shell.begin("chrome", "quick_unlock.unlock", json!({}));
+    is_up.recv_timeout(READ_TIMEOUT).unwrap();
+    assert_eq!(shell.close(), End::Closed);
+    let next = Shell::over(root.path(), keys.stores());
+    assert_eq!(next.ended(), End::LockHeld);
+
+    // One that waits when the answer comes gets the profile.
+    let mut shell = Shell::over(root.path(), keys.stores());
+    answer.send(()).unwrap();
+    shell.hello();
+    let status = shell.call("chrome", "vault.status", json!({}));
+    assert_eq!(status["result"]["unlocked"], false, "{status}");
+    let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
 }
 
 /// Without one, nothing is asked of the app either.

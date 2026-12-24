@@ -59,6 +59,9 @@ pub const MAX_REASON_BYTES: usize = 32;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const ERR_SEC_INVALID_RECORD: i32 = -67701;
 
+/// Why a `create` failed whose id the OS has an item under already.
+const DUPLICATE: &str = "duplicate";
+
 /// How long a raced delete waits before its one retry. In #1271's
 /// measurements a delete started 10 ms or more after the other always
 /// found the item gone.
@@ -378,7 +381,7 @@ fn known_unavailable(reason: Option<&str>) -> UnavailableReason {
 fn known_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("bad_request") => "bad_request",
-        Some("duplicate") => "duplicate",
+        Some(DUPLICATE) => DUPLICATE,
         Some("rng") => "rng",
         Some("status") => "status",
         Some("seal") => "seal",
@@ -407,6 +410,12 @@ pub fn definitive(error: &KeyStoreError) -> Option<UnavailableReason> {
         }
         _ => None,
     }
+}
+
+/// Whether a `create` answered so has left nothing in the OS under its id:
+/// a definitive `unavailable`, or an id that was taken.
+pub fn made_nothing(error: &KeyStoreError) -> bool {
+    definitive(error).is_some() || *error == backend(DUPLICATE)
 }
 
 #[cfg(test)]

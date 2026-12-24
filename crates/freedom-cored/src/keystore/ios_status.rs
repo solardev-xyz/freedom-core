@@ -3,7 +3,7 @@
 
 use fc_keystore::KeyStoreError;
 
-use super::{backend, unavailable};
+use super::{DUPLICATE, backend, unavailable};
 
 // Security/SecBase.h.
 const ERR_SEC_USER_CANCELED: i32 = -128;
@@ -24,7 +24,7 @@ pub fn error(status: i32) -> KeyStoreError {
         // The phone is locked, or nothing can be shown.
         ERR_SEC_INTERACTION_NOT_ALLOWED => unavailable("locked"),
         ERR_SEC_NOT_AVAILABLE => unavailable("no_keychain"),
-        ERR_SEC_DUPLICATE_ITEM => backend("duplicate"),
+        ERR_SEC_DUPLICATE_ITEM => backend(DUPLICATE),
         _ => backend("status"),
     }
 }
@@ -41,7 +41,7 @@ mod tests {
             (-25293, KeyStoreError::Denied),
             (-25308, unavailable("locked")),
             (-25291, unavailable("no_keychain")),
-            (-25299, backend("duplicate")),
+            (-25299, backend(DUPLICATE)),
             // errSecMissingEntitlement: a program without an app.
             (-34018, backend("status")),
             // errSecParam, errSecDecode.

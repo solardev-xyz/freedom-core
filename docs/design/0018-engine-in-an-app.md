@@ -33,7 +33,7 @@
 
 ## Threat model
 
-0001's holds, with the app's Swift code in main's place: the core trusts it to fill in the caller context, to show the approval UI and to run the key store. The core still doesn't defend against that code being compromised.
+0001's holds, with the app's Swift code in main's place: the core trusts it to fill in the caller context, to show the approval UI and to say which key store the engine calls. The core still doesn't defend against that code being compromised.
 
 **What gets weaker than on desktop.** There, the vault's process parses only main's frames and is confined (0017), and the nodes run as processes of their own (0007, 0008). On a phone everything native is one process: the app, the engine, Ant, freedom-ipfs, libradicle, Myotis and Colibri. A memory-safety bug in any of them can read the unlocked seed, and no confinement separates them.
 
@@ -78,7 +78,8 @@ pub trait App: Send + Sync + 'static {
     fn log(&self, line: &str);                 // one JSON log line
     fn ended(&self, end: End);                 // the last call
 }
-Engine::open(Profile, Arc<dyn App>) -> Result<Engine, OpenError>
+pub struct Stores { pub keys: Arc<Keys> }      // 0019's; Stores::keychain() on iOS
+Engine::open(Profile, Stores, Arc<dyn App>) -> Result<Engine, OpenError>
 Engine::send(&self, kind: u8, payload: &[u8]) -> Result<(), SendError>
 Engine::stop(&self)
 Engine::close(self) -> Option<End>
@@ -86,13 +87,14 @@ Engine::close(self) -> Option<End>
 
 - **`Profile`** carries `serve`'s arguments: the identity directory, the lock directory, the Freedom root, and the Bee and Radicle directories, each absolute and normalized (0017, C1). `--user-data-dir` isn't there: it is for the desktop's old receipts and publish history.
   - **The gate is a file in the lock directory, named after the identity directory.** Two that work on the same stores (the Freedom root, a node's directory) with another identity directory or another lock directory are not kept apart. So an app has one place that makes its `Profile`, always the same.
+- **`Stores`** is the OS's key store, which the engine calls itself, from its own threads ([0019](0019-phone-wallet.md)). `Stores::none()` is for a program that has none. It refuses every secret that needs one and leaves what the profile says of such items as it is.
 - **`open` returns at once.** What `serve` finds out at its start (a gate held elsewhere, unusable storage) comes through `ended`.
 - **Frames keep 0001's rules:** the kinds, the 1 MiB limit, fragments, streams and credit. The engine's own reader decodes what `send` queued, so a frame main may not send ends the engine in an app too.
 - **`send` waits** once a mebibyte is queued and unread, as a write to a full pipe does. So it is never called on the thread that draws the screen, nor in one of the engine's calls.
 - **A call to the app copies and returns.** It never waits for another thread that may be using the engine. While `frame` runs, the engine writes nothing. Where the engine's replies have waited for room for 30 s and the app took none in that time, the engine takes it for a main that stopped reading, and ends once the call returns. A call with nothing waiting behind it isn't timed.
 
   *Not promised:* an end while a call never returns. A thread can't be killed, and an `ended` beside a running call would free what that call uses.
-- **`ended` is the last call.** It comes once every other call has returned, and none begins after it. So the app frees what its calls use in it, or after it. The profile is another matter: a job past its commit point may still hold the gate ([One writer](#one-writer)).
+- **`ended` is the last call to `App`.** It comes once every other one has returned, and none begins after it. A call to the key store can outlast it ([One writer](#one-writer)). So the app frees what its calls use in it, or after it. The profile is another matter: a job past its commit point may still hold the gate ([One writer](#one-writer)).
 - **`stop`** is main closing stdin: it returns at once, lets a waiting `send` go, and can be asked for from any thread, in a call too. What was sent before is still read. Dropping the handle does the same.
 - **`close`** is `stop` and a wait for `ended`. The engine takes at most 2 s for committed work and 2 s for frames already made. Before that it finishes its start, which waits up to 5 s for a gate held elsewhere, and what was sent. In one of the engine's calls `close` doesn't wait, since the engine waits for that call.
 - **The log** goes to the app line by line. A process has one log, so a new engine's replaces the last one's, and a job that outlives its engine logs to the next one's.
@@ -106,7 +108,7 @@ Engine::close(self) -> Option<End>
 | `Protocol` | 76 | a bug in the app: report it, open again |
 | `Internal` | 70, or a panic | open again, with 0001's back-off and its limit of three in 60 s |
 | `Storage` | 74 | show the error; opening again won't help by itself |
-| `LockHeld` | 75 | show the error; the 5 s wait has passed already |
+| `LockHeld` | 75 | the 5 s wait has passed already. If the last engine ended while iOS was asking the user, open again once that prompt is gone; otherwise show the error |
 
 The vault, the page grants held in memory and every borrowed key end with the engine, as they end with the process on desktop. A new engine starts locked, and main's [reconciliation rules](0001-freedom-cored.md#reconciliation) apply to requests that got no answer.
 
@@ -117,6 +119,7 @@ On desktop the gate lives as long as the process, and the process's end stops ev
 - **The gate is shared** (`gate::Held`, an `Arc<Gate>`). Every thread that writes the profile's files holds a share until it has returned and everything it captured is dropped: the vault worker, the Bee worker, the secrets drain, the start-up recovery, the permission fix and the swarm thread. The event loop holds one too.
 - **The threads that hold none write no file:** the reader, the writer, the log, `naming`, `chain`, `dweb` and the hashing and mining pools.
 - **`flock` belongs to the open file,** not to the process. So a new engine in the same process is kept out as another process is. It waits its 5 s, then ends with `LockHeld`.
+- **A prompt of the key store keeps the gate too.** The vault worker waits in iOS's call until the user has answered, and nothing takes the prompt back. The gate stays with it, since that thread may write the secrets file. The engine that ends meanwhile doesn't wait for it, and its late answer opens nothing. The app has no reason to end an engine that runs, so this is for one that failed.
 - **A job that hadn't committed is revoked** at the end, however the engine ends, so it writes nothing: the vault worker's, and the Bee worker's, which no lock revokes. On desktop the process's end stopped the latter; here its thread runs on.
 - **A Bee hand-off that had claimed its answer** leaves its file when nothing takes the answer. The [sweep](0013-profiles.md#at-each-ant-start) removes it as it removes another run's.
 

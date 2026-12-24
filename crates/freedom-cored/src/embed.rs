@@ -88,7 +88,8 @@ impl Stores {
         }
     }
 
-    /// None: every secret that needs one is refused.
+    /// None: every secret that needs one is refused, and what the profile
+    /// says is in one stays as it is.
     pub fn none() -> Stores {
         Stores {
             keys: Arc::new(NoKeys),
@@ -147,7 +148,9 @@ pub enum End {
     /// help before that changes.
     Storage,
     /// Something else holds the profile: another process, or an engine that
-    /// ended and whose last job hasn't.
+    /// ended and whose last job hasn't. One that waits for the user ends with
+    /// the OS's prompt, which nothing here takes back: open again once it is
+    /// gone.
     LockHeld,
     /// The app broke the protocol, sent no `core.hello` in time, or stopped
     /// reading.
