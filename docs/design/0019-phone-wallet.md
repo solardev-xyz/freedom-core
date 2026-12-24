@@ -8,7 +8,7 @@
 
 - **An iPhone's wallet has no password.** Face ID or the passcode opens it, as today. For the core that is Quick Setup: a password only the key store knows. The core makes it, so no Swift code ever holds it, and nobody can type it.
 - **So the phone has its own, shorter list of vault methods,** without those that take a password or write over a wallet.
-- **The engine calls the Keychain itself.** The wrapping key is one item of this device only. iOS asks for Face ID or the passcode before it gives it out, where the app today asks by itself and then reads items nothing protects.
+- **The engine calls the Keychain itself.** The wrapping key is one item of this device only. iOS asks for Face ID or the passcode before it gives it out, where the app today asks by itself.
 - **The backup copy** is the recovery phrase in one item of iCloud Keychain. The user decided to keep it for now (2026-12-22): most people never write down a phrase, and a lost phone would take their money with it.
 - **A copy stands on its own.** It is written before the wallet exists, and the core never removes one by itself. Whether it is this wallet's is told by its address, so there is no record of it that could be wrong.
 - **A phone set up from a backup** has the vault's file but not its key, which never leaves a device. `vault.recover` makes it whole from the copy or the phrase.
