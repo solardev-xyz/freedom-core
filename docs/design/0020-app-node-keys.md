@@ -1,6 +1,6 @@
 # 0020: The nodes of an app: who holds their keys
 
-**Status:** proposed. The third step of moving the iOS app onto this core, after [0018](0018-engine-in-an-app.md) and [0019](0019-phone-wallet.md); the app's side and the user's decisions are in freedom-browser-ios's `docs/freedom-core-migration.md`. **Scope:** the keys of the Swarm node and the Radicle node where both run in the app's own process, beside the engine. **Not here:** the desktop's nodes, which keep [0001](0001-freedom-cored.md)'s keystore and [0008](0008-radicle-service.md)'s sealed release, and an app's old stores, which come in a design of their own. [Amends](#amendments) 0008, 0013, 0018 and 0019, and AGENTS.md's rule 3.
+**Status:** proposed. The third step of moving the iOS app onto this core, after [0018](0018-engine-in-an-app.md) and [0019](0019-phone-wallet.md); the app's side and the user's decisions are in freedom-browser-ios's `docs/freedom-core-migration.md`. **Scope:** the keys of the Swarm node and the Radicle node where both run in the app's own process, beside the engine. **Not here:** the desktop's nodes, which keep [0001](0001-freedom-cored.md)'s keystore and [0008](0008-radicle-service.md)'s sealed release; and how an app's old wallet gets here, and what its nodes do until then, which come in a design of their own. [Amends](#amendments) 0008, 0013, 0018 and 0019, and AGENTS.md's rule 3.
 
 **The references:** freedom-core at `720809c` (`main`) with 0018 and 0019; freedom-browser-ios at `22f7ab3` (`main`); Ant v0.5.81; libradicle v0.8.0.
 
@@ -10,12 +10,14 @@
 - **Today that is Swift's work:** it derives both keys from the phrase, writes one to a file in plain text and the other to the Keychain, and reads them again at each start.
 - **From here on the core keeps them,** sealed in the profile's secrets file under a key that asks for nobody. It hands each to its node in Rust, inside the process. Swift sees an address and a DID.
 - **Only the wallet's keys are the core's.** Without a wallet a node has the identity in its own folder, which the node makes and keeps, as today.
+- **The node's folder says whose state it holds,** so no start puts one identity on another's.
 
 ## Goals and non-goals
 
 **Goals**
 - No Swift code holds a node's key, and no file has one in plain text.
-- A phone with a wallet never starts a node under another identity than the wallet's. It would mix two nodes' state in one folder.
+- A node never runs on the state of another identity, whatever was interrupted.
+- Nobody loses a node's own key, and the money and storage that hang on it, without having agreed.
 - What is lost can be made again: every key here follows from the phrase.
 
 **Non-goals**
@@ -68,18 +70,28 @@ On desktop nothing changes.
 ## Handing a key to its node
 
 ```rust
-/// What a node of this process starts with.
+/// A node that runs in this process.
+pub enum Node<'a> {
+    /// Ant, with its data in `folder`.
+    Swarm { folder: &'a Path },
+    Radicle,
+}
+
+/// What it starts with.
 pub enum NodeStart {
     /// The wallet's key.
     Wallet(NodeKey),
-    /// There is no wallet: the identity in the node's own folder.
+    /// The identity in the node's own folder, which the node makes if there
+    /// is none.
     Own,
-    /// There is one, and its keys aren't kept: after the next unlock.
+    /// Nothing yet: there is a wallet, and its keys aren't kept.
     AfterUnlock,
+    /// Nothing yet: the folder holds another identity's state.
+    OtherIdentity,
 }
 
 impl Engine {
-    pub fn node_start(&self, node: Node) -> Result<NodeStart, NodeStartError>;
+    pub fn node_start(&self, node: Node<'_>) -> Result<NodeStart, NodeStartError>;
 }
 ```
 
@@ -90,25 +102,45 @@ impl Engine {
 - **While the phone is locked** the Keychain gives nothing out (`unavailable`). The app tries again once it is unlocked.
 - **A key that isn't found** is `AfterUnlock`. Nothing is dropped on that account: the unlock looks closer.
 
-**freedom-mobile-ffi** has the two callers, as functions of its C interface:
+**freedom-mobile-ffi** has the two callers, as functions of its C interface. They pass the answer on and add nothing to it:
 
 | Function | What it does |
 |---|---|
-| `freedom_core_start_swarm(engine, data_dir, config_json, …)` | `ant_init_with_config`, with `identity_json` put in here. A `config_json` that has one is refused. The nonce is 32 zero bytes, as desktop's antd has it for the wallet's key, so the overlay is the same |
+| `freedom_core_start_swarm(engine, folder, config_json, …)` | `ant_init_with_config`, for `Wallet` with `identity_json` put in here. A `config_json` that has one is refused. The nonce is 32 zero bytes, as desktop's antd has it for the wallet's key, so the overlay is the same |
 | `freedom_core_start_radicle(engine, home, alias)` | libradicle's `start_with_key` or `start` |
 
-Each answers `after_unlock` as a result of its own, and starts nothing then. Neither falls back to the node's own identity.
+Each says which of the four it was, and starts nothing for the last two.
+
+### Whose state the folder holds
+
+Ant's folder is full of what belongs to one identity: its peers, its storage, its chequebook. With `identity.json` in it, that was plain. A wallet's key leaves no such file, so **the core writes one that names it:** `wallet-identity.json`, `{"version":1,"address":"0x…"}`, atomically and before it answers `Wallet`.
+
+| In the folder | The core keeps this wallet's key | There is no wallet | The key isn't kept |
+|---|---|---|---|
+| nothing of either | `Wallet` | `Own` | `AfterUnlock` |
+| `wallet-identity.json`, this address | `Wallet` | `OtherIdentity` | `AfterUnlock` |
+| `wallet-identity.json`, another address | `OtherIdentity` | `OtherIdentity` | `AfterUnlock` |
+| `identity.json`, with the wallet's key and the zero nonce | `Wallet`, and the file goes | `Own` | `Own` |
+| `identity.json`, any other | `Own` | `Own` | `Own` |
+
+- **So whatever was interrupted, a start never puts one identity on another's state.**
+- **The fourth row is a phone that comes from the app before.** Its node runs on as it was. Once the wallet is open, the next start takes the key from the core and removes the file, in this order: `wallet-identity.json` written, `identity.json` removed, both flushed. With both there, `identity.json` counts. The app restarts the node right after that unlock, and offers to delete the wallet only then: once a wallet is gone, nothing tells its key in `identity.json` from the node's own.
+- **A file that doesn't read** is an error, and nothing starts or goes.
+
+Radicle's folder needs none of this. Its state is repositories, which belong to nobody, and `start_with_key` leaves the folder's own key alone.
 
 ## When the identity changes
 
 **`nodes.identities {}`** (the chrome, in an app only; a job of the vault) says what the nodes should be: `{ from: "own" }`, `{ from: "after_unlock" }`, or `{ from: "wallet", swarm: { address }, radicle: { did } }`.
 
-The app asks after it has made, opened, recovered or deleted a wallet, and compares with what its nodes say they are, as it does today. Where one differs, it stops the node, removes the state that belongs to the old identity, and starts it.
+The app asks after it has made, opened, recovered or deleted a wallet, and compares with what its nodes say they are, as it does today. Where one differs, it switches: it stops the node, removes the state that belongs to the old identity with the file that names it, and starts it.
+
+**A node's own identity can have money and storage,** and both are lost with its key. So before a switch away from one, the app asks the node for its balances and its storage. Where there is any, or the node can't tell, the node stays as it is until the user has agreed, having seen what stays behind. The file then isn't removed but renamed, to `identity.own.json`.
 
 **Deleting a wallet:**
 1. The app stops both nodes, and starts none.
 2. `quick_unlock.delete`, or `vault.discard`. The entries go in the write that takes the credential off.
-3. The nodes start with `Own`.
+3. The app clears Ant's folder, and starts both. If it didn't get that far, the start answers `OtherIdentity`, and it does so then.
 
 A node the app didn't stop keeps its key until it ends. It couldn't have been given back.
 
@@ -117,17 +149,18 @@ A node the app didn't stop keeps its key until it ends. It couldn't have been gi
 - **Code in the app reads both keys without Face ID** while the phone is unlocked, as today. The Swarm node's wallet holds what the user has paid in for storage.
 - **They no longer lie in backups.** A phone set up from one starts its nodes after `vault.recover`, or the first unlock.
 - **A node with an identity of its own keeps its key in its folder,** in plain text, as Ant and libradicle write it. It is no key of the wallet's.
-- **That key ends when a wallet is made,** and with it access to whatever was sent to its address. So the app shows a node's address, for a payment or to copy, only where `nodes.identities` says `wallet` and the running node has that address. Before removing an identity of the node's own it asks the node for its balance, and where there is one, or the node can't tell, it asks the user first.
+- **The app offers no address of such a node,** for a payment or to copy. It shows one only where `nodes.identities` says `wallet` and the running node has it.
 
 ## Tests
 
 - **Every way a wallet comes and goes,** over the stores in memory: made, imported, opened, recovered, deleted, discarded, each with a crash at every write. A key is only ever the present wallet's.
 - **A shared key that is gone:** each row of the table above, under both policies of the wallet, with node keys and an RPC API key beside each other. For the node keys' own write, a single `not_found`, and a store that keeps nothing, drop nothing.
 - **A write that fails** leaves the wallet open, and the next unlock writes it.
-- **`node_start` against a delete** that runs at the same time: the key before it, or `Own`.
+- **`node_start` against a delete** that runs at the same time: the key before it, or what the table says without a wallet.
+- **The table above,** each cell, and a crash at each step of the fourth row.
 - **The keys are desktop's:** `vectors/` for both derivations, and the address and DID the nodes then report.
 - **No key** in an answer, an event or a log line.
-- **In freedom-mobile-ffi:** a node started from a wallet's key reports `nodes.identities`' address, writes no `identity.json` and no `keys/radicle`, and a node without a wallet starts as before.
+- **In freedom-mobile-ffi:** a node started from a wallet's key reports `nodes.identities`' address, writes no `identity.json` and no `keys/radicle`, and a node without a wallet starts as before. A folder from the app before keeps its overlay across the change.
 
 ## Amendments
 
@@ -139,7 +172,7 @@ A node the app didn't stop keeps its key until it ends. It couldn't have been gi
 
 ## Steps
 
-1. **NOD-1:** the entries, the dropped key, `node_start`, `nodes.identities`.
+1. **NOD-1:** the entries, the dropped key, `node_start` with its table, `nodes.identities`.
 2. **NOD-2,** in freedom-mobile-ffi: the two functions.
 
 ## Options weighed
