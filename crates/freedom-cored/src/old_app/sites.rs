@@ -9,7 +9,8 @@
 use std::path::Path;
 
 use fc_approval::stores::{
-    DappStore, MAX_FILE_BYTES, Parked, RadicleStore, STORAGE_CLAIMS_FILE, StoreKind, SwarmStore,
+    DappStore, MAX_FILE_BYTES, MAX_KEYS, Parked, RadicleStore, STORAGE_CLAIMS_FILE, StoreKind,
+    SwarmStore,
 };
 use fc_json::{JsString, JsValue};
 use fc_protocol::error::ErrorBody;
@@ -44,6 +45,8 @@ pub(super) const ORIGIN: &str = "origin";
 const ACCOUNT: &str = "account";
 /// It is a hidden account.
 const HIDDEN: &str = "hidden";
+/// There are more sites than a file holds, and this one was used before them.
+const LIMIT: &str = "limit";
 
 /// The latest time a file can hold.
 const MAX_MS: u64 = (1 << 53) - 1;
@@ -250,7 +253,18 @@ impl Built {
             }
         }
         let sites = sites.iter().map(|(at, site)| (*at, &**site));
-        let Sorted { rows: sites, left } = Sorted::<SwarmSite>::new(sites)?;
+        let mut sites = Sorted::<SwarmSite>::new(sites)?;
+        // Nobody can go on without this store, so its size can't be a reason
+        // to refuse it.
+        if sites.rows.len() > MAX_KEYS {
+            let last_used = |site: &SwarmSite| std::cmp::Reverse(site.last_used_at_ms.0);
+            sites.rows.sort_by_key(|(_, site)| last_used(site));
+            for (at, _) in sites.rows.split_off(MAX_KEYS) {
+                sites.leave(at, LIMIT);
+            }
+            sites.rows.sort_by_key(|(at, _)| *at);
+        }
+        let Sorted { rows: sites, left } = sites;
         let mut store = SwarmStore::new();
         for (_, site) in &sites {
             store.connect(&site.origin, site.connected_at_ms.0);
@@ -359,6 +373,17 @@ impl Built {
 const DAPP: StoreKind = StoreKind::Dapp;
 const SWARM: StoreKind = StoreKind::Swarm;
 const RADICLE: StoreKind = StoreKind::Radicle;
+
+/// All that is written here.
+pub fn files() -> [&'static str; 5] {
+    [
+        DAPP.file_name(),
+        SWARM.file_name(),
+        STORAGE_CLAIMS_FILE,
+        manifests::FILE_NAME,
+        RADICLE.file_name(),
+    ]
+}
 
 /// As the store has them: 64 lowercase hex characters.
 pub(super) fn is_batch(text: &str) -> bool {

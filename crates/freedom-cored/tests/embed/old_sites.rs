@@ -306,9 +306,11 @@ fn no_claim_is_lost_on_the_way() {
 
     let rows = [json!({ "site": site("a.eth", 5) })];
     let taken = shell.chrome("old_app.take", unknown("swarm", &rows, "unknown"));
+    // So that the app keeps its file.
+    let left = json!([{ "row": null, "reason": "claims" }]);
     assert_eq!(
         taken["result"],
-        json!({ "taken": 1, "left": [] }),
+        json!({ "taken": 1, "left": left }),
         "{taken}"
     );
     let finished = finishes(&mut shell, &["accounts", "dapp", "feeds"]);
@@ -317,6 +319,39 @@ fn no_claim_is_lost_on_the_way() {
     let mut shell = over(root.path(), &keys, true);
     assert_eq!(state(&shell.hello()), "done");
     assert_eq!(origins(&mut shell, "swarm"), ["a.eth"]);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// More sites than the file holds: those used last come over, and every claim.
+/// The user couldn't go on without this store.
+#[test]
+fn more_sites_than_fit_are_no_reason_to_be_stuck() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = over(root.path(), &keys, true);
+    shell.hello();
+    let row = |at: u32| match at {
+        4097 => {
+            let claim =
+                json!({ "batch": BATCH, "origin": "site-0.eth", "relay": null, "added_at_ms": 1 });
+            json!({ "claim": claim })
+        }
+        at => json!({ "site": site(&format!("site-{at}.eth"), u64::from(at) + 1) }),
+    };
+    let rows: Vec<Value> = (0..4098).map(row).collect();
+    let taken = shell.chrome("old_app.take", takes("swarm", &rows));
+    let expected = json!({ "taken": 4097, "left": [{ "row": 0, "reason": "limit" }] });
+    assert_eq!(taken["result"], expected, "{taken}");
+    finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+    assert_eq!(shell.close(), End::Closed);
+    let claims = root_file(root.path(), "swarm-storage-claims.json").unwrap();
+    assert!(claims.to_string().contains(BATCH), "{claims}");
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    let sites = origins(&mut shell, "swarm");
+    assert_eq!(sites.len(), 4096);
+    assert!(!sites.contains(&"site-0.eth".to_owned()));
     assert_eq!(shell.close(), End::Closed);
 }
 

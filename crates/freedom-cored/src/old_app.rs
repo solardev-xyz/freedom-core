@@ -9,6 +9,8 @@
 //!   taken, or found that there is nothing to take.
 //! - **It is for good.** What a write left behind is on the disk before
 //!   anything goes by it.
+//! - **The first hello writes the file.** So one that is missing beside a
+//!   vault or a store was lost, and says nothing against them.
 //! - **Each store is written whole** ([`take`]), read back, and only then said
 //!   to be taken. So a crash in between means that it is asked for again, and
 //!   comes to the same.
@@ -286,6 +288,33 @@ impl Progress {
     }
 }
 
+/// What a hello goes by where there is no file, or none of ours. A vault or a
+/// store is this core's then, and it goes on with them: taken over once more,
+/// they would be written over by what the old app still has, which is nothing.
+fn anew(place: &Place, old_app: bool) -> Progress {
+    let is_there = |path: PathBuf| match path.symlink_metadata() {
+        Ok(_) => true,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let has_its_own = !matches!(vault_digest(&place.vault), Ok(None))
+        || sites::files()
+            .into_iter()
+            .chain([
+                feeds::FILE_NAME,
+                histories::PUBLISHED.file,
+                histories::PAYMENTS.file,
+            ])
+            .any(|name| is_there(place.root.join(name)));
+    let state = match old_app && !has_its_own {
+        true => State::Open,
+        false => State::Taken,
+    };
+    Progress {
+        state,
+        ..Progress::default()
+    }
+}
+
 /// What a hello goes by: the stores are loaded only at [`State::Done`].
 /// `old_app`: the app says that there is something of the one before.
 pub fn starts(place: &Place, old_app: bool) -> State {
@@ -296,25 +325,24 @@ pub fn starts(place: &Place, old_app: bool) -> State {
             serde_json::json!({ "kind": io_kind(&error) }),
         );
     }
+    let mut is_there = true;
     let mut progress = match Progress::read(dir) {
         Ok(Some(progress)) => progress,
-        // A vault without the file isn't a new install's.
-        Ok(None) if old_app || !matches!(vault_digest(dir), Ok(None)) => {
-            return State::Open;
+        Ok(None) => {
+            is_there = false;
+            anew(place, old_app)
         }
-        Ok(None) => Progress {
-            state: State::Taken,
-            ..Progress::default()
-        },
+        Err(FORM) => {
+            crate::log::error("old-app.json isn't one: made anew", serde_json::json!({}));
+            is_there = false;
+            anew(place, old_app)
+        }
         Err(error) => {
             crate::log::error(
-                "old-app.json doesn't read, and is left as it is",
+                "cannot read old-app.json",
                 serde_json::json!({ "error": format!("{error:?}") }),
             );
-            return match error {
-                FORM => State::Open,
-                _ => State::Taken,
-            };
+            return State::Taken;
         }
     };
     let next = match progress.state {
@@ -324,14 +352,14 @@ pub fn starts(place: &Place, old_app: bool) -> State {
             let wallet = progress.wallet.as_deref();
             progress
                 .taken
-                .retain(|store, _| reads(place, store, wallet));
+                .retain(|store, answer| reads(place, store, answer, wallet));
             match progress.taken.len() == there {
                 true => State::Done,
                 false => State::Open,
             }
         }
     };
-    let on_the_disk = match progress.state == next {
+    let on_the_disk = match is_there && progress.state == next {
         true if next == State::Open => return State::Open,
         true => fsx::sync_dir(dir).map_err(|error| OpError::Storage(io_kind(&error))),
         false => {
@@ -351,14 +379,19 @@ pub fn starts(place: &Place, old_app: bool) -> State {
 
 /// Whether what was written for `store` reads, by the reader [`take`] used,
 /// and is still beside the vault of `wallet` if it is nothing without it.
-fn reads(place: &Place, store: &str, wallet: Option<&str>) -> bool {
+/// `answer` is what was said then.
+fn reads(place: &Place, store: &str, answer: &Value, wallet: Option<&str>) -> bool {
     let has_its_wallet = || {
         let meta = accounts::read(&place.vault);
         meta.is_some_and(|meta| wallet.is_some() && meta.user_wallet() == wallet)
     };
     let root = &*place.root;
     let reads = match store {
-        ACCOUNTS => true,
+        // An unlock makes the records anew where they are gone, with the main
+        // account only.
+        ACCOUNTS => {
+            accounts::read(&place.vault).is_some_and(|meta| answer["taken"] == meta.records().len())
+        }
         DAPP => sites::dapp(root).is_some(),
         SWARM => sites::swarm(root).is_some(),
         MANIFESTS => sites::manifests_read(root),
@@ -454,10 +487,14 @@ pub fn take(
         "a store of the old app was taken",
         serde_json::json!({ "store": name, "taken": taken, "left": reasons }),
     );
-    let left: Vec<Value> = left
+    let mut left: Vec<Value> = left
         .iter()
         .map(|left| serde_json::json!({ "row": left.row, "reason": left.reason }))
         .collect();
+    if name == SWARM && claims_lost {
+        // The app keeps the old files of a store that has something left.
+        left.push(serde_json::json!({ "row": null, "reason": "claims" }));
+    }
     let answer = serde_json::json!({ "taken": taken, "left": left });
     progress.wallet = progress.wallet.or(wallet);
     progress.claims_lost = claims_lost;
@@ -606,16 +643,20 @@ mod tests {
         }
     }
 
-    /// What the file says decides, and where there is none, the app and the
-    /// vault do. It says `done` for good.
+    /// What the file says decides. The first start writes it, by what the app
+    /// says. It says `done` for good.
     #[test]
     fn a_start_goes_by_the_file() {
         let new = || tempfile::tempdir().unwrap();
         let file = |dir: &Path| std::fs::read(dir.join(FILE_NAME)).ok();
 
         let dir = new();
-        assert_eq!(starts(&place(dir.path()), true), State::Open);
-        assert_eq!(file(dir.path()), None);
+        for says in [true, false] {
+            assert_eq!(starts(&place(dir.path()), says), State::Open);
+            assert_eq!(status(dir.path()).unwrap()["state"], "open");
+        }
+
+        let dir = new();
         assert_eq!(starts(&place(dir.path()), false), State::Done);
         let done = file(dir.path());
         assert!(done.is_some());
@@ -623,22 +664,54 @@ mod tests {
         assert_eq!(file(dir.path()), done);
 
         let dir = new();
+        assert_eq!(starts(&place(dir.path()), true), State::Open);
         std::fs::write(dir.path().join("identity-vault.json"), "{}").unwrap();
         assert_eq!(starts(&place(dir.path()), false), State::Open);
-        assert_eq!(status(dir.path()).unwrap()["state"], "open");
         finish_of(&[ACCOUNTS], &place(dir.path()), names(&[ACCOUNTS])).unwrap();
         assert_eq!(status(dir.path()).unwrap()["state"], "taken");
         assert_eq!(starts(&place(dir.path()), true), State::Done);
+    }
 
-        for text in ["", "{}", r#"{"version":2,"state":"done"}"#, "[1]"] {
-            let dir = new();
-            std::fs::write(dir.path().join(FILE_NAME), text).unwrap();
-            assert_eq!(starts(&place(dir.path()), false), State::Open, "{text}");
-            let finished = finish(&place(dir.path()), Vec::new());
-            for refused in [status(dir.path()), finished] {
-                assert!(matches!(refused, Err(OpError::Storage("form"))), "{text}");
+    /// Whoever has a vault or a store without the file, or with one that isn't
+    /// ours, goes on with them. Otherwise it is as at the first start.
+    #[test]
+    fn a_file_that_is_lost_costs_nothing() {
+        let texts = [
+            None,
+            Some(""),
+            Some("{}"),
+            Some(r#"{"version":2,"state":"open"}"#),
+            Some("[1]"),
+        ];
+        let stores = sites::files().into_iter().chain([
+            feeds::FILE_NAME,
+            histories::PUBLISHED.file,
+            histories::PAYMENTS.file,
+            "identity-vault.json",
+        ]);
+        for text in texts {
+            let of = |store: Option<&str>, says: bool| {
+                let dir = tempfile::tempdir().unwrap();
+                if let Some(text) = text {
+                    std::fs::write(dir.path().join(FILE_NAME), text).unwrap();
+                }
+                if let Some(store) = store {
+                    std::fs::write(dir.path().join(store), "kept").unwrap();
+                }
+                let state = starts(&place(dir.path()), says);
+                let said = serde_json::to_value(state).unwrap();
+                assert_eq!(status(dir.path()).unwrap()["state"], said, "{text:?}");
+                if let Some(store) = store {
+                    let there = std::fs::read(dir.path().join(store)).unwrap();
+                    assert_eq!(there, b"kept", "{store}");
+                }
+                state
+            };
+            assert_eq!(of(None, true), State::Open, "{text:?}");
+            assert_eq!(of(None, false), State::Done, "{text:?}");
+            for store in stores.clone() {
+                assert_eq!(of(Some(store), true), State::Done, "{text:?} {store}");
             }
-            assert_eq!(file(dir.path()).as_deref(), Some(text.as_bytes()));
         }
     }
 
