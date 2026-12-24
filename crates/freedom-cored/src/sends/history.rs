@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 
 use fc_evm::{checksum_address, parse_address};
-use fc_sends::waiting::Attention;
+use fc_json::JsValue;
+use fc_sends::tracker::UNCONFIRMED_AFTER_MS;
+use fc_sends::waiting::{Attention, Seen};
 use serde_json::{Value, json};
 
 use super::held::{Look, Payment, Record};
@@ -66,40 +68,87 @@ impl Hold<'_> {
         Some(id)
     }
 
-    /// How `record`'s payment ended, in its row (`recordSettlement`): `label`
-    /// at the finalized block `block`, by the transaction `hash` where one of
-    /// its own was mined. A payment without a row gets one now, so that none
-    /// that happened is missing.
-    pub fn write_settlement(
-        &mut self,
-        record: &Record,
-        label: &str,
-        hash: Option<&str>,
-        block: u64,
-    ) {
+    /// The row of `record`'s payment, which is about to end. One without a row
+    /// gets it now, so that none that happened is missing: once it has ended
+    /// the journal doesn't say any more what it paid.
+    pub fn row_to_end(&mut self, record: &Record) -> Option<Value> {
+        self.row_of(record, None)
+            .or_else(|| self.add_row(record, &json!({ "intentId": record.intent })))
+    }
+
+    /// How the payment of `row` ended (`recordSettlement`): `label` at the
+    /// finalized block `block`, by the transaction `hash` where one of its own
+    /// was mined.
+    pub fn end_row(&mut self, row: &Value, label: &str, hash: Option<&str>, block: Option<u64>) {
         let status = match label {
             "paid" => "confirmed",
             "closed" => "unconfirmed",
             // `failed` and `taken`.
             label => label,
         };
-        let row = self
-            .row_of(record, None)
-            .or_else(|| self.add_row(record, &json!({ "intentId": record.intent })));
-        let Some(row) = row else {
-            return;
-        };
         let mut metadata = row["metadata"].clone();
-        metadata["intentId"] = json!(record.intent);
         metadata["finality"] = json!({ "label": label, "block": block });
         let patch = json!({ "status": status, "txHash": hash, "metadata": metadata });
         self.update_history(&row["id"], &patch);
     }
 
-    /// Gives every held payment that may be out a row, if it has none: iOS can
-    /// end the app before one is written, and a payment that isn't in the
-    /// history is paid again. `broadcasting` get theirs as that ends.
-    pub fn add_missing_rows(&mut self, broadcasting: &[String]) {
+    /// Brings the history in line with the journal: iOS can end the app
+    /// between the two. `broadcasting` get their rows as that ends.
+    pub fn check_rows(&mut self, broadcasting: &[String]) {
+        let Some(recent) = self.recent(&json!({ "limit": LOOK_BACK })) else {
+            return;
+        };
+        for row in &recent {
+            self.check_row(row);
+        }
+        self.add_missing_rows(&recent, broadcasting);
+    }
+
+    /// Writes how the payment of `row` ended, if the journal knows and the row
+    /// doesn't. A receipt that no verified look has found on the final chain
+    /// for a day is taken back: its block is gone, and the payment waits again.
+    fn check_row(&mut self, row: &Value) {
+        let Some(intent) = intent_of(row).filter(|_| row["metadata"]["finality"].is_null()) else {
+            return;
+        };
+        let Ok((intents, _)) = self.intents.own_state(self.clocks.wall_ms) else {
+            return;
+        };
+        let Some(view) = intents.summary(intent) else {
+            return;
+        };
+        let block = |of: &JsValue| match of.get("block") {
+            Some(JsValue::Number(block)) => Some(*block as u64),
+            _ => None,
+        };
+        let text = |of: &JsValue, name| of.get(name).and_then(JsValue::as_str).map(str::to_owned);
+        match view.get("state").and_then(JsValue::as_str) {
+            Some("settled") => {
+                let Some(end) = view.get("settlement") else {
+                    return;
+                };
+                if let Some(label) = text(end, "label") {
+                    self.end_row(row, &label, text(end, "hash").as_deref(), block(end));
+                }
+            }
+            Some("retired") => {
+                let block = view.get("retirement").and_then(block);
+                self.end_row(row, "closed", None, block);
+            }
+            Some("held") if has_receipt(row) => {
+                let gone = self.tracker.seen(intent) == Some(Seen::Absent);
+                let since = row["confirmedAt"].as_u64().unwrap_or_default();
+                if gone && self.clocks.wall_ms.saturating_sub(since) >= UNCONFIRMED_AFTER_MS {
+                    self.update_history(&row["id"], &json!({ "status": "pending" }));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Gives every held payment that may be out a row, if none of `recent` is
+    /// its: a payment that isn't in the history is paid again.
+    fn add_missing_rows(&mut self, recent: &[Value], broadcasting: &[String]) {
         let held = match self.intents.own_state(self.clocks.wall_ms) {
             Ok((intents, _)) => intents.held(),
             Err(_) => return,
@@ -107,9 +156,6 @@ impl Hold<'_> {
         if held.is_empty() {
             return;
         }
-        let Some(recent) = self.recent(&json!({ "limit": LOOK_BACK })) else {
-            return;
-        };
         let known: BTreeSet<&str> = recent.iter().filter_map(intent_of).collect();
         let look = Look {
             broadcasting,
@@ -136,8 +182,7 @@ impl Hold<'_> {
     pub fn receipts(&mut self) -> BTreeSet<String> {
         let recent = self.recent(&json!({ "limit": LOOK_BACK }));
         // As the reference shows them (`receiptsByIntent`).
-        let mined = |row: &&Value| row["status"] == "confirmed" || row["status"] == "failed";
-        let mined = recent.iter().flatten().filter(mined);
+        let mined = recent.iter().flatten().filter(|row| has_receipt(row));
         mined.filter_map(intent_of).map(str::to_owned).collect()
     }
 
@@ -218,6 +263,10 @@ impl Hold<'_> {
             }
         }
     }
+}
+
+fn has_receipt(row: &Value) -> bool {
+    row["status"] == "confirmed" || row["status"] == "failed"
 }
 
 fn intent_of(row: &Value) -> Option<&str> {

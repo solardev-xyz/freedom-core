@@ -102,7 +102,9 @@ The tracker is the reference's, with its evidence, its bounds and its bracket. T
 
 **What the reads ask.** The tracker's carry trust, and only a verified answer ends a payment. A receipt for the history needs none, as in the reference. Colibri may prove the receipt of what just went out. A sweep does without it, as it can't say that a transaction has no receipt.
 
-**At a start,** the first pass and the first sweep come after 15 seconds. Each sweep gives every held intent that may be out a row, if it has none.
+**At a start,** the first pass and the first sweep come after 15 seconds. Each sweep gives every held intent that may be out a row, if it has none, and writes to a row how its payment ended, if the app ended before that was written. A payment without a row gets it before its end goes into the journal, which keeps no amount and no recipient after that.
+
+**A receipt whose block is gone** is taken back: if the verified nonce at a finalized block is still unused a day after a row was marked, the row is `pending` again, and the payment waits for the user as before.
 
 **`send.changed {}`** is the event for all of it: a payment was added, or left the list, or looks different, or the history does. It comes once for each step that changed something, and says no more than that. The app reads what it shows.
 
@@ -154,6 +156,9 @@ The core's own cases, beside them: two at once from one account and from two; tu
 | Waiting for a turn | 3 minutes, though the token is dead after 2 | 2 minutes | a send that can't be signed any more needn't wait |
 | `INTENT_COMMIT_UNKNOWN`, `INTENT_REPLACEMENT_UNKNOWN` | a lost answer of the core | can't happen | one process, one step |
 | A payment tried twice, whose last try was refused or never left | shown by its last try | shown as *may have been sent* if an earlier try may be out | a user who reads "not sent" pays again |
+| A payment a node refused, whose next try never left | *not sent* | *refused* | "not sent" says that nothing left the phone, and what it was refused for still says what helps |
+| A receipt that the final chain doesn't have a day later | the payment stays shown as mined, with nothing to do | it waits for the user again | its block was replaced, and nobody else would send it again |
+| A block that names two transactions for one nonce, or one without a hash | the first of them counts | it says nothing, and the payment stays held | an answer that contradicts itself ends no payment |
 | A handoff whose end couldn't be written down | shown as being sent | shown as *may have been sent*, and can be sent again | nothing is under way any more |
 | The `pending` count | an empty text counts as zero | only a quantity counts | a payment signed at a nonce long used |
 | The tracker's passes | by the wall clock | by a steady one | a phone's clock can be set back |

@@ -194,6 +194,14 @@ fn intent_of(sent: &Value) -> Value {
 
 const RECEIPT: &str = "eth_getTransactionReceipt";
 
+/// The only row is as it was before its payment's end was written to it.
+fn forgets_the_end(root: &Path) {
+    let history = rusqlite::Connection::open(root.join("userData/payment-history.sqlite"));
+    let sql = "UPDATE payments SET status = 'pending', \
+               metadata = json_remove(metadata, '$.finality')";
+    assert_eq!(history.unwrap().execute(sql, []).unwrap(), 1);
+}
+
 #[test]
 fn a_payment_is_followed_until_it_is_final() {
     let Some((_alone, _root, mut days)) = begin("a_payment_is_followed_until_it_is_final") else {
@@ -359,7 +367,7 @@ fn the_references_ends_are_the_same() {
 /// user was shown.
 #[test]
 fn what_cant_be_confirmed_is_closed_by_hand() {
-    let Some((_alone, _root, mut days)) = begin("what_cant_be_confirmed_is_closed_by_hand") else {
+    let Some((_alone, root, mut days)) = begin("what_cant_be_confirmed_is_closed_by_hand") else {
         return;
     };
     days.payer.broadcasts = VecDeque::from([refuses(-32603, "busy")]);
@@ -434,8 +442,18 @@ fn what_cant_be_confirmed_is_closed_by_hand() {
     assert_eq!(days.status(), "unconfirmed");
     let twice = close(&mut days, json!(100));
     assert_eq!(twice["error"]["data"]["code"], "INTENT_NOT_HELD", "{twice}");
+    // As if the app had ended before that was in the history.
+    let row = days.row();
+    let finality = json!({ "label": "closed", "block": 100 });
+    assert_eq!(row["metadata"]["finality"], finality, "{row}");
+    forgets_the_end(root.path());
     // Its label is of no interest any more.
     let asked = days.asked_in(HOUR);
+    let row = days.row();
+    assert_eq!(
+        (&row["status"], &row["metadata"]["finality"]),
+        (&json!("unconfirmed"), &finality)
+    );
     assert!(asked.iter().all(|method| method == RECEIPT), "{asked:?}");
     // Its nonce is used, says the chain, and the next payment goes on.
     days.payer.count = json!("0x8");
@@ -907,6 +925,87 @@ fn a_held_payment_comes_back_into_the_history() {
         json!([row["status"], row["txHash"], row["metadata"]["outcome"]]),
         json!(["confirmed", hash, "sent"])
     );
+    days.ends();
+}
+
+/// A receipt is one node's word about a block that isn't final. If a day later
+/// the final chain has no such transaction, the payment waits for the user
+/// again.
+#[test]
+fn a_receipt_whose_block_is_gone_is_taken_back() {
+    let Some((_alone, _root, mut days)) = begin("a_receipt_whose_block_is_gone_is_taken_back")
+    else {
+        return;
+    };
+    days.chain(120, 100, json!([]));
+    let sent = days.payer.sends(&coins(5));
+    let hash = sent["result"]["hash"].clone();
+    days.chain(122, 100, json!([mined(&hash, 121)]));
+    days.pass(2 * SECOND);
+    days.until("the receipt", |payer| {
+        payer.history()[0]["status"] == "confirmed"
+    });
+    // The final chain has another block there, and the nonce is unused.
+    days.chain(150, 130, json!([]));
+    for _ in 0..3 {
+        days.pass(7 * HOUR);
+        days.quiet();
+    }
+    assert_eq!(days.status(), "confirmed");
+    let held = days.held();
+    assert_eq!((&held["mined"], &held["may"]), (&json!(true), &json!([])));
+    days.told();
+    days.pass(3 * HOUR);
+    days.quiet();
+    assert_eq!(days.status(), "pending");
+    assert_eq!(days.told(), 1);
+    let held = days.held();
+    assert_eq!(
+        (&held["mined"], &held["may"]),
+        (&json!(false), &json!(["again"]))
+    );
+    // Mined after all, in another block.
+    days.chain(170, 150, json!([mined(&hash, 145)]));
+    days.pass(10 * MINUTE);
+    days.until("the end", |payer| payer.held_payments().is_empty());
+    let row = days.row();
+    assert_eq!(
+        json!([row["status"], row["metadata"]["finality"]]),
+        json!(["confirmed", { "label": "paid", "block": 150 }])
+    );
+    days.ends();
+}
+
+/// iOS can end the app between the journal's line and the history's. The next
+/// start writes the row's end, and which one it was.
+#[test]
+fn a_row_the_app_ended_in_gets_its_end() {
+    let Some((_alone, root, mut days)) = begin("a_row_the_app_ended_in_gets_its_end") else {
+        return;
+    };
+    days.chain(150, 130, json!([mined(&json!(word("dd", 1)), 121)]));
+    days.payer.sends(&coins(5));
+    days.pass(MINUTE);
+    days.until("the end", |payer| payer.held_payments().is_empty());
+    let ended = days.row();
+    assert_eq!(ended["status"], "taken");
+    let at = days.at;
+    days.ends();
+    forgets_the_end(root.path());
+    let mut days = Days::on(Payer::over(root.path()), at);
+    assert_eq!(days.status(), "pending");
+    days.pass(15 * SECOND);
+    days.quiet();
+    let row = days.row();
+    assert_eq!(
+        (&row["status"], &row["metadata"], &row["txHash"]),
+        (&ended["status"], &ended["metadata"], &ended["txHash"])
+    );
+    // Once.
+    days.told();
+    days.pass(10 * MINUTE);
+    days.quiet();
+    assert_eq!(days.told(), 0);
     days.ends();
 }
 

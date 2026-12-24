@@ -719,6 +719,22 @@ fn every_ending_is_told_as_what_it_is() {
     let refused = payer.call("send.discard", json!({ "intent_id": held[2]["intent_id"] }));
     assert_eq!(code(&refused), "invalid_argument", "{refused}");
     assert_eq!(held[4]["may"], json!(["again", "replace"]));
+    // Without a network now, the two that a node refused have left the phone
+    // before, and what each was refused for still says what helps.
+    for (place, may) in [(0, json!(["again"])), (1, json!(["again", "replace"]))] {
+        payer.broadcasts = VecDeque::from([unsent()]);
+        let rows = payer.history().len();
+        let again = json!({ "intent_id": held[place]["intent_id"] });
+        let again = payer.call("send.again", again);
+        assert_eq!(reason(&again), json!(["not_sent", "provider"]));
+        let now = &payer.held_payments()[place];
+        assert_eq!(
+            (&now["attention"], &now["may"]),
+            (&json!("refused"), &may),
+            "{now}"
+        );
+        assert_eq!(payer.history().len(), rows);
+    }
     assert_eq!(payer.shell.close(), End::Closed);
 }
 

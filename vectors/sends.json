@@ -2189,6 +2189,7 @@
       "gap": false
     },
     {
+      "deviation": "earlier-refusal",
       "held": {
         "before": [
           {
@@ -2592,6 +2593,32 @@
         "resend"
       ],
       "gap": false
+    },
+    {
+      "deviation": "earlier-refusal",
+      "held": {
+        "before": [
+          {
+            "outcome": "rejected",
+            "class": "transaction underpriced"
+          }
+        ],
+        "last": {
+          "outcome": "not_sent"
+        },
+        "handoffs": 2,
+        "possibly_sent": true,
+        "seen": null,
+        "receipt": false,
+        "unconfirmed": null,
+        "signable": true
+      },
+      "attention": "not-sent",
+      "mined": false,
+      "actions": [
+        "resend"
+      ],
+      "gap": true
     },
     {
       "deviation": "earlier-handoff",
