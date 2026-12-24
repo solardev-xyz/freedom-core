@@ -342,6 +342,7 @@ pub const METHODS: &[Method] = &[
     row("old_app.status", CHROME, false, VAULT)
         .only(APP)
         .early(),
+    row("old_app.take", CHROME, true, VAULT).only(APP).early(),
     row("old_app.finish", CHROME, false, VAULT)
         .only(APP)
         .early(),
@@ -372,7 +373,11 @@ pub const METHODS: &[Method] = &[
     row("accounts.mark_safe_deployed", SHELL, true, VAULT),
     row("accounts.set_active", CS, true, VAULT),
     row("accounts.rename", CS, true, VAULT),
-    row("accounts.remove", CS, true, VAULT),
+    // Design 0021: a phone hides an account, whose index is then never
+    // another's, and has its list in the user's order.
+    row("accounts.set_hidden", CS, true, VAULT).only(APP),
+    row("accounts.reorder", CS, true, VAULT).only(APP),
+    row("accounts.remove", CS, true, VAULT).only(PROCESS),
     // freedom-browser #1566: which account the core signs as, read only,
     // so main asks rather than reads vault-meta.json itself.
     row("accounts.resolve", CS, false, VAULT),
@@ -714,6 +719,7 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("old_wallet.list", READ),
         ("old_wallet.delete", CHANGE),
         ("old_app.status", READ),
+        ("old_app.take", CHANGE),
         ("old_app.finish", CHANGE),
         // Reads keep the store in order as they go (a legacy key moved
         // to the secrets store, the first list's default, a prepared
@@ -738,6 +744,8 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("accounts.mark_safe_deployed", named(&["index", "chain_id"])),
         ("accounts.set_active", named(&["index"])),
         ("accounts.rename", named(&["index"])),
+        ("accounts.set_hidden", named(&["index"])),
+        ("accounts.reorder", CHANGE),
         ("accounts.remove", named(&["index"])),
         ("accounts.resolve", READ),
         ("nodes.write_identity", CHANGE),
@@ -1670,7 +1678,10 @@ mod tests {
                 "old_wallet.list",
                 "old_wallet.delete",
                 "old_app.status",
+                "old_app.take",
                 "old_app.finish",
+                "accounts.set_hidden",
+                "accounts.reorder",
                 "nodes.identities",
                 "nodes.use_wallet",
             ]
@@ -1691,6 +1702,7 @@ mod tests {
                 "vault.reconcile",
                 "quick_unlock.enroll",
                 "quick_unlock.disable",
+                "accounts.remove",
                 "nodes.write_identity",
                 "nodes.op_status",
                 "nodes.seal_radicle_key",
@@ -1757,6 +1769,7 @@ mod tests {
                 "old_wallet.list",
                 "old_wallet.delete",
                 "old_app.status",
+                "old_app.take",
                 "old_app.finish",
                 "secrets.rpc_api_keys",
                 "secrets.rpc_api_key_status",

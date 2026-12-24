@@ -4,6 +4,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+#[path = "embed/accounts.rs"]
+mod accounts;
 mod common;
 #[path = "embed/copies.rs"]
 mod copies;

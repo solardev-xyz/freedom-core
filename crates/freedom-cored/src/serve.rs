@@ -287,6 +287,7 @@ const CAPABILITIES: &[&str] = &[
     "old_wallet.list",
     "old_wallet.delete",
     "old_app.status",
+    "old_app.take",
     "old_app.finish",
     // Design 0013: RPC API keys in the core's secrets file (PRF-5h).
     "secrets.rpc_api_keys",
@@ -310,6 +311,8 @@ const CAPABILITIES: &[&str] = &[
     "accounts.mark_safe_deployed",
     "accounts.set_active",
     "accounts.rename",
+    "accounts.set_hidden",
+    "accounts.reorder",
     "accounts.remove",
     "accounts.resolve",
     "nodes.write_identity",
@@ -2252,8 +2255,7 @@ impl Core {
             return self.error(id, refusal);
         }
         if self.awaits_old_app() && methods::method(method).is_some_and(|row| !row.early) {
-            let message = "What the old app kept isn't all taken over yet";
-            return self.error(id, ErrorBody::new(ErrorCode::OldAppPending, message));
+            return self.error(id, old_app::pending());
         }
         // The loop's own answers, all through `send`: a change's success
         // past one frame goes bounded, naming what changed (#697). The

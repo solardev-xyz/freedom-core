@@ -721,3 +721,141 @@ fn ledger_records_to_check() {
             .is_empty()
     );
 }
+
+/// Three accounts, the last of them hidden.
+const ONE_HIDDEN: &str = r#"{"derivedWallets":[{"index":0,"name":"Main Wallet"},{"index":2,"name":"b","address":"0xBB"},{"index":1,"name":"a","address":"0xAA","hidden":true}],"activeWalletIndex":2}"#;
+
+#[test]
+fn a_hidden_account_stays_in_the_list() {
+    let mut m = meta(ONE_HIDDEN);
+    let hidden = |m: &VaultMeta| -> Vec<bool> { m.records().iter().map(is_hidden).collect() };
+    let listed = m.listed(|_| Ok::<_, ()>(None)).unwrap();
+    assert_eq!(listed.iter().map(is_hidden).collect::<Vec<_>>(), hidden(&m));
+    assert_eq!(hidden(&m), [false, false, true]);
+    assert!(is_hidden(&m.record(1.0).unwrap()));
+    assert_eq!(listed[1].get("hidden"), None);
+
+    for (index, hides, why) in [
+        (0.0, true, "Cannot hide the main wallet (index 0)"),
+        (2.0, true, "Cannot hide the active wallet"),
+        (7.0, true, "Wallet with index 7 does not exist"),
+        (7.0, false, "Wallet with index 7 does not exist"),
+    ] {
+        assert_eq!(m.set_hidden(index, hides), Err(Refusal::new(why)));
+    }
+    assert_eq!(
+        m.set_active(1.0),
+        Err(Refusal::new("This account is hidden"))
+    );
+    assert_eq!(m, meta(ONE_HIDDEN));
+
+    assert!(!m.set_hidden(1.0, true).unwrap().wrote);
+    assert!(m.set_hidden(1.0, false).unwrap().wrote);
+    let shown = ONE_HIDDEN.replace(r#","hidden":true"#, "");
+    assert_eq!(m.value().unwrap().stringify(), shown);
+    m.set_active(1.0).unwrap();
+    m.set_hidden(2.0, true).unwrap();
+    assert_eq!(hidden(&m), [false, true, false]);
+    // Its index isn't free.
+    let next = m.add_mnemonic(true, &s(""), |_| Ok::<_, ()>(Some(A.to_owned())));
+    assert_eq!(
+        next.unwrap().value.get("index"),
+        Some(&JsValue::Number(3.0))
+    );
+
+    let shared = r#"{"derivedWallets":[{"index":0},{"index":1},{"index":1}]}"#;
+    let refused = meta(shared).set_hidden(1.0, true).unwrap_err();
+    assert_eq!(refused.code, Some(codes::ACCOUNT_INDEX_SHARED));
+    let no_file = Err(Refusal::new(NO_VAULT));
+    assert_eq!(VaultMeta::none().set_hidden(1.0, true), no_file);
+}
+
+#[test]
+fn an_order_has_each_account_once() {
+    let mut m = meta(ONE_HIDDEN);
+    let order = |m: &VaultMeta| -> Vec<JsValue> {
+        let records = m.records();
+        let index = |record: &JsValue| record.get("index").cloned().unwrap();
+        records.iter().map(index).collect()
+    };
+    let numbers = |indices: &[f64]| {
+        indices
+            .iter()
+            .map(|n| JsValue::Number(*n))
+            .collect::<Vec<_>>()
+    };
+    for wrong in [
+        &[][..],
+        &[0.0, 1.0],
+        &[1.0, 0.0, 2.0],
+        &[0.0, 1.0, 1.0],
+        &[0.0, 1.0, 2.0, 2.0],
+        &[0.0, 1.0, 3.0],
+        &[0.0, 1.0, 2.0, 3.0],
+    ] {
+        assert!(m.reorder(wrong).is_err(), "{wrong:?}");
+    }
+    assert_eq!(m, meta(ONE_HIDDEN));
+    assert!(!m.reorder(&[0.0, 2.0, 1.0]).unwrap().wrote);
+    assert!(m.reorder(&[0.0, 1.0, 2.0]).unwrap().wrote);
+    assert_eq!(order(&m), numbers(&[0.0, 1.0, 2.0]));
+    assert!(is_hidden(&m.records()[1]));
+    assert_eq!(m.active_index(), 2.0);
+    let twice = r#"{"derivedWallets":[{"index":0},{"index":1},{"index":1}]}"#;
+    assert!(meta(twice).reorder(&[0.0, 1.0]).is_err());
+    assert_eq!(
+        VaultMeta::none().reorder(&[0.0]),
+        Err(Refusal::new(NO_VAULT))
+    );
+}
+
+#[test]
+fn the_old_app_s_accounts_are_taken_whole() {
+    let old = |index, name: &str, hidden, active| OldAccount {
+        index,
+        name: name.to_owned(),
+        hidden,
+        active,
+        address: format!("0x{index}"),
+    };
+    let there = r#"{"createdAt":1,"derivedWallets":[{"index":0,"name":"x"},{"index":9,"name":"y"}],"activeWalletIndex":9,"vaultFile":"f"}"#;
+    let long = "\u{1f980}".repeat(40);
+    let accounts = [
+        old(0, "  ", false, false),
+        old(3, " My \u{e4}ccount ", false, true),
+        old(1, "", true, false),
+        old(2, &long, false, false),
+    ];
+    let mut m = meta(there);
+    m.take_old(&accounts).unwrap();
+    let cut = "\u{1f980}".repeat(32);
+    assert_eq!(
+        m.value().unwrap().stringify(),
+        format!(
+            r#"{{"createdAt":1,"derivedWallets":[{{"index":0,"name":"Main Wallet","address":"0x0"}},{{"index":3,"name":"My äccount","address":"0x3"}},{{"index":1,"name":"Wallet 2","address":"0x1","hidden":true}},{{"index":2,"name":"{cut}","address":"0x2"}}],"activeWalletIndex":3,"vaultFile":"f"}}"#
+        )
+    );
+    // Again, it comes to the same.
+    let taken = m.clone();
+    m.take_old(&accounts).unwrap();
+    assert_eq!(m, taken);
+
+    let main = || old(0, "", false, true);
+    for wrong in [
+        &[][..],
+        &[old(1, "", false, true)],
+        &[old(1, "", false, true), old(0, "", false, false)],
+        &[old(0, "", false, false)],
+        &[old(0, "", true, true)],
+        &[old(0, "", true, false), old(1, "", false, true)],
+        &[old(0, "", false, false), old(1, "", true, true)],
+        &[main(), old(1, "", false, true)],
+        &[main(), old(1, "", false, false), old(1, "", false, false)],
+        &[main(), old(1_000_000, "", false, false)],
+    ] {
+        assert!(m.take_old(wrong).is_err(), "{wrong:?}");
+    }
+    assert_eq!(m, taken);
+    let refused = VaultMeta::none().take_old(&accounts);
+    assert_eq!(refused, Err(Refusal::new(NO_VAULT)));
+}
