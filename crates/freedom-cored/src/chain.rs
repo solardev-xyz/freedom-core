@@ -92,13 +92,16 @@ pub enum In {
     /// estimate, and with [`INTERNAL_FEE_QUOTE`] or
     /// [`INTERNAL_FEE_REFERENCE`] as its method its fee quote or fee
     /// evidence; design 0015: a storage method's `eth_call`, the swarm
-    /// thread's): `tag` is the asker's, and the reply goes back to the event
-    /// loop as [`Event::ChainRead`], never to main. Main can't cancel it.
+    /// thread's; design 0022: a payment's count, and with
+    /// [`INTERNAL_BROADCAST`] its broadcast): `tag` is the asker's, and the
+    /// reply goes back to the event loop as [`Event::ChainRead`], never to
+    /// main. Main can't cancel it.
     Internal {
         tag: u64,
         chain_id: u64,
         method: &'static str,
-        /// The JSON-RPC params, as text.
+        /// The JSON-RPC params, as text; the signed bytes for
+        /// [`INTERNAL_BROADCAST`].
         params: String,
         deadline_ms: u64,
     },
@@ -120,6 +123,10 @@ pub const INTERNAL_FEE_QUOTE: &str = "chain.fee_quote";
 /// [`In::Internal`]'s method for fee evidence, `chain.fee_reference`'s
 /// call.
 pub const INTERNAL_FEE_REFERENCE: &str = "chain.fee_reference";
+
+/// [`In::Internal`]'s method for a payment's broadcast, `chain.broadcast`'s
+/// call.
+pub const INTERNAL_BROADCAST: &str = "chain.broadcast";
 
 /// Main's terminal reply to one of the chain thread's requests, as the
 /// event loop hands it over.
@@ -357,6 +364,11 @@ impl Queued {
             None => Start::Anytime,
         }
     }
+}
+
+/// When a broadcast's attempts stop (design 0005, Deadlines).
+fn cutoff(call: &Call, deadline: Ms, bounds: &Bounds) -> Option<Ms> {
+    matches!(call, Call::Broadcast { .. }).then(|| deadline.saturating_sub(bounds.reconcile_ms))
 }
 
 /// The earlier of two times, either of which may not be set.
@@ -650,9 +662,13 @@ impl Chain {
                 let deadline_ms = deadline_ms.min(bounds.deadline_ms);
                 let deadline = self.machine.now().saturating_add(deadline_ms);
                 // A send's quote and its fee evidence (design 0012,
-                // APR-5e-1) are the machine's own calls; anything else is a
-                // read.
+                // APR-5e-1) and a payment's broadcast are the machine's own
+                // calls; anything else is a read.
                 let call = match method {
+                    INTERNAL_BROADCAST => Call::Broadcast {
+                        chain_id,
+                        raw: params,
+                    },
                     INTERNAL_FEE_QUOTE => Call::FeeQuote { chain_id },
                     INTERNAL_FEE_REFERENCE => Call::FeeReference { chain_id },
                     _ => Call::Read {
@@ -668,7 +684,7 @@ impl Chain {
                     chain_id,
                     method: label(&call),
                     deadline,
-                    cutoff: None,
+                    cutoff: cutoff(&call, deadline, &bounds),
                     eip1193: None,
                 };
                 let call = self.machine.submit(call, Some(deadline_ms));
@@ -777,22 +793,18 @@ impl Chain {
                     return self.error(id, invalid());
                 };
                 let bounds = self.machine.bounds();
-                // Its deadline, from its arrival, as the machine counts it,
-                // and when a broadcast's attempts stop (design 0005,
-                // Deadlines).
+                // Its deadline, from its arrival, as the machine counts it.
                 let deadline = self
                     .machine
                     .now()
                     .saturating_add(deadline_ms.min(bounds.deadline_ms));
-                let cutoff = matches!(call, Call::Broadcast { .. })
-                    .then(|| deadline.saturating_sub(bounds.reconcile_ms));
                 let caller = Caller {
                     id,
                     internal: None,
                     chain_id: call_chain(&call),
                     method: label(&call),
                     deadline,
-                    cutoff,
+                    cutoff: cutoff(&call, deadline, &bounds),
                     eip1193: None,
                 };
                 let call = self.machine.submit(call, Some(deadline_ms));

@@ -1619,7 +1619,7 @@ impl Vault {
 
     /// The vault's clock as the approvals read it: the clock's own, or with
     /// the `testhooks` feature a test's (`FREEDOM_CORED_TEST_APPROVAL_CLOCK`).
-    fn approval_ms(&self) -> u64 {
+    pub(crate) fn approval_ms(&self) -> u64 {
         crate::testhooks::approval_clock(self.now_ms())
     }
 
@@ -1635,6 +1635,23 @@ impl Vault {
             vault_ms: self.approval_ms(),
             wall_ms,
         }
+    }
+
+    /// What a payment's one step needs of the vault, now (design 0022).
+    pub fn sends(&mut self) -> crate::sends::Hold<'_> {
+        let clocks = self.clocks();
+        crate::sends::Hold {
+            state: &self.state,
+            approvals: &mut self.approvals,
+            intents: &mut self.intents,
+            payments: &mut self.payments,
+            clocks,
+        }
+    }
+
+    /// What follows a step of [`Vault::sends`]: the events of what it changed.
+    pub fn after_send(&mut self, out: &mut Vec<Out>) {
+        self.after_request(out);
     }
 
     /// How much of what the old app kept is taken over, at an app's hello,
@@ -2820,8 +2837,15 @@ impl Vault {
             }
             _ if Approvals::handles(method) => {
                 let clocks = self.clocks();
+                // In an app the core has the payment a replacement is of
+                // (design 0022).
+                let own_record = self.host == Host::App && method == "approval.issue";
                 fc_evm::parse_json(raw.unwrap_or("{}"))
                     .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
+                    .and_then(|params| match own_record {
+                        true => crate::sends::replacement(&mut self.sends(), params),
+                        false => Ok(params),
+                    })
                     .and_then(|params| self.approvals.request(id, method, &params, context, clocks))
                     .map(Some)
             }
@@ -5159,7 +5183,7 @@ fn answered(id: u64, answer: &fc_json::JsValue) -> Option<Zeroizing<Vec<u8>>> {
     json_result(id, &raw)
 }
 
-fn json_result<R: Serialize>(id: u64, result: &R) -> Option<Zeroizing<Vec<u8>>> {
+pub(crate) fn json_result<R: Serialize>(id: u64, result: &R) -> Option<Zeroizing<Vec<u8>>> {
     let mut payload = Zeroizing::new(Vec::with_capacity(512));
     message::write_result(&mut *payload, id, result).ok()?;
     // One past a frame is the final writer's: a read's refused
