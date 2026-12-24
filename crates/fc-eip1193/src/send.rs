@@ -10,6 +10,9 @@
 //!   once gone, and as gone for one the core doesn't pay as by index once
 //!   it owns the records: G20b, design 0013's "The expected signer"), and
 //!   a Safe off Gnosis refused.
+//! - **A transaction for another network** (0012's `send-network`): one
+//!   whose own `chainId` isn't the page's chain is refused with its form
+//!   (`-32602`). The reference sends it on the page's chain all the same.
 //! - **The site's standing rule** (APR-5e-2) is chosen, before the quote,
 //!   only outside custody, for a vault account's contract call (*inferred*:
 //!   no rule answers a device's), with D12's pause read as `false`
@@ -70,6 +73,8 @@
 //!   `execTransactionFromModule`, which no standing rule answers
 //!   (`fc_approval::safe::is_safe_call`), is offered it unticked only, as
 //!   in custody; the core's rule choice doesn't choose a rule for one.
+
+use std::borrow::Cow;
 
 use fc_json::{JsString, JsValue};
 
@@ -285,30 +290,40 @@ fn selector_of(data: &str) -> Option<String> {
         .then(|| head.to_ascii_lowercase())
 }
 
-/// `txOf(params)`, or its refusal's message.
-fn tx_of(params: Option<&JsValue>) -> Result<PageTx, &'static str> {
+/// `txOf(params)`, or its refusal's message; and a transaction whose own
+/// `chainId` isn't `chain_id`, the one it would be sent on, is refused.
+fn tx_of(params: Option<&JsValue>, chain_id: u64) -> Result<PageTx, Cow<'static, str>> {
     let raw = match params {
         Some(JsValue::Array(_)) => element(params, 0),
         _ => JsValue::Undefined,
     };
     if !matches!(raw, JsValue::Object(_)) {
-        return Err("Transaction parameters are required");
+        return Err("Transaction parameters are required".into());
     }
     let to = match raw.get("to") {
         Some(JsValue::String(to)) if is_address(to) => to.as_str().to_owned(),
-        _ => return Err("The transaction needs a recipient address (to)"),
+        _ => return Err("The transaction needs a recipient address (to)".into()),
     };
     let data = match raw.get("data") {
         None | Some(JsValue::Undefined | JsValue::Null) => String::from("0x"),
         Some(JsValue::String(data)) if data.utf16_len() == 0 => String::from("0x"),
         Some(JsValue::String(data)) if is_hex_data(data) => data.as_str().to_owned(),
-        Some(_) => return Err("Invalid transaction data"),
+        Some(_) => return Err("Invalid transaction data".into()),
     };
     let value = quantity_of(raw.get("value").unwrap_or(&UNDEFINED))
         .map_err(|()| "Invalid transaction value")?
         .unwrap_or_else(|| String::from("0"));
     // The page's own gas is checked for form; the estimate gives the limit.
     quantity_of(raw.get("gas").unwrap_or(&UNDEFINED)).map_err(|()| "Invalid transaction gas")?;
+    let named = quantity_of(raw.get("chainId").unwrap_or(&UNDEFINED))
+        .map_err(|()| "Invalid transaction chainId")?;
+    if named.is_some_and(|named| named != chain_id.to_string()) {
+        return Err(format!(
+            "The transaction is for another network than chain {chain_id}, the one in use. \
+             Switch networks first."
+        )
+        .into());
+    }
     Ok(PageTx { to, value, data })
 }
 
@@ -358,9 +373,9 @@ impl Send {
     /// The transaction's form alone (`txOf`): the reference checks it
     /// before anything else, before its first name check (APR-5f-2).
     pub fn form(&self) -> Result<(), Answer> {
-        tx_of(self.params.as_ref())
+        tx_of(self.params.as_ref(), self.world.chain_id())
             .map(|_| ())
-            .map_err(|message| Answer::error(INVALID_PARAMS, message))
+            .map_err(|message| Answer::error(INVALID_PARAMS, &message))
     }
 
     /// Runs the request up to its quote: the form, the grant `grant`
@@ -379,8 +394,8 @@ impl Send {
         grant: impl FnOnce(&str) -> Option<JsValue>,
         signs: impl FnOnce(Option<u32>) -> bool,
     ) -> Result<Prepare, Answer> {
-        let tx = tx_of(self.params.as_ref())
-            .map_err(|message| Answer::error(INVALID_PARAMS, message))?;
+        let tx = tx_of(self.params.as_ref(), self.world.chain_id())
+            .map_err(|message| Answer::error(INVALID_PARAMS, &message))?;
         let Some(permission) = grant(&self.key).filter(JsValue::truthy) else {
             return Err(Answer::error(NOT_CONNECTED.0, NOT_CONNECTED.1));
         };
@@ -1458,6 +1473,66 @@ mod tests {
         assert_eq!(q(r#""0x""#), Err(()));
         assert_eq!(q("true"), Err(()));
         assert_eq!(q("9007199254740992"), Err(()));
+    }
+
+    /// A transaction that names its network goes out on that one or not at
+    /// all: an onchain app's own chain before its window's, and Gnosis where
+    /// there is neither.
+    #[test]
+    fn a_transaction_for_another_network_is_refused() {
+        let form = |named: &str, chains: &str| {
+            let named = match named {
+                "" => String::new(),
+                named => format!(r#","chainId":{named}"#),
+            };
+            let text = format!(
+                r#"{{"method":"eth_sendTransaction","params":[{{"to":"0x5555555555555555555555555555555555555555"{named}}}],"world":{{"enabled":true,{chains}"wallets":[{{"index":0,"address":"0x4444444444444444444444444444444444444444"}}],"networks":{{}}}}}}"#
+            );
+            let request = Request::parse(&text).unwrap();
+            let crate::Step::Send(send) = crate::start(&request, Some("k"), |_| None) else {
+                panic!("{named}")
+            };
+            let grant = |_: &str| fc_json::parse(r#"{"walletIndex":0}"#).ok();
+            let form = send.form();
+            let prepared = send.prepare(Some(false), grant, |_| true).map(|_| ());
+            assert_eq!(form, prepared, "{named}");
+            form.map_err(|answer| answer.as_str().to_owned())
+        };
+        let refused = |message: &str| {
+            Err(format!(
+                r#"{{"error":{{"code":-32602,"message":"{message}"}}}}"#
+            ))
+        };
+        let other = |chain: u64| {
+            refused(&format!(
+                "The transaction is for another network than chain {chain}, the one in use. \
+                 Switch networks first."
+            ))
+        };
+        let window = r#""window_chain":10,"#;
+        for named in [
+            "",
+            "null",
+            r#""""#,
+            r#""0xa""#,
+            r#""0x0A""#,
+            r#""10""#,
+            "10",
+        ] {
+            assert_eq!(form(named, window), Ok(()), "{named}");
+        }
+        for named in [r#""0x1""#, r#""0x10""#, "0", "100"] {
+            assert_eq!(form(named, window), other(10), "{named}");
+        }
+        let onchain = r#""chain":8453,"window_chain":10,"#;
+        assert_eq!(form(r#""0x2105""#, onchain), Ok(()));
+        assert_eq!(form(r#""0xa""#, onchain), other(8453));
+        assert_eq!(form(r#""0x64""#, ""), Ok(()));
+        assert_eq!(form(r#""0xa""#, ""), other(100));
+        for named in [r#""mainnet""#, "-1", "true", "[10]", "{}"] {
+            let invalid = refused("Invalid transaction chainId");
+            assert_eq!(form(named, window), invalid, "{named}");
+        }
     }
 
     fn device_send(index: u32, kind: &str, data: &str) -> Prepare {
