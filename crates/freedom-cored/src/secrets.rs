@@ -783,20 +783,18 @@ impl Secrets {
     }
 
     /// The policy quick unlock's entries go under, and the backend its keys
-    /// are made in: `UserPresence` where the device offers it, `Unattended`
-    /// otherwise.
-    fn policy(&self) -> Result<(Policy, Backend), Error> {
+    /// are made in: the one `asked` for, or `UserPresence` where the device
+    /// offers it, `Unattended` otherwise.
+    fn policy(&self, asked: Option<Policy>) -> Result<(Policy, Backend), Error> {
         if let Some(gone) = self.gone_error() {
             return Err(gone);
         }
         let caps = self.offered;
-        let policy = if caps.offers(Policy::UserPresence) {
-            Policy::UserPresence
-        } else if caps.offers(Policy::Unattended) {
-            Policy::Unattended
-        } else {
-            return Err(Error::KeyStore(crate::keystore::unavailable("unsupported")));
-        };
+        let policy = asked
+            .into_iter()
+            .chain([Policy::UserPresence, Policy::Unattended])
+            .find(|policy| caps.offers(*policy) && asked.is_none_or(|asked| asked == *policy))
+            .ok_or_else(|| Error::KeyStore(crate::keystore::unavailable("unsupported")))?;
         Ok((policy, caps.backend.ok_or(Error::Internal)?))
     }
 
@@ -933,7 +931,7 @@ impl Secrets {
         if !(1..=MAX_SECRET_BYTES).contains(&password.len()) {
             return Err(Error::TooLong);
         }
-        let policy = self.policy()?;
+        let policy = self.policy(None)?;
         let [main, next] = names()?;
         let binding = Binding::new([(FINGERPRINT, fingerprint)]).ok_or(Error::Internal)?;
         let _held = self.lock()?;
@@ -971,6 +969,8 @@ impl Secrets {
     ///   always; otherwise (a password change) only when there is a
     ///   credential for `before`: `Ok(None)` then means the vault is written
     ///   alone, and the file is unchanged.
+    /// - **Under** the policy `asked` for (a phone's app names it, design
+    ///   0019), or else the one enroll takes.
     ///
     /// The result holds the file's lock until [`Staged::committed`] or
     /// [`Staged::rolled_back`]. A file that doesn't read, a key-store
@@ -983,6 +983,7 @@ impl Secrets {
         before: Option<&str>,
         after: &str,
         required: bool,
+        asked: Option<Policy>,
         abandoned: &dyn Fn() -> bool,
     ) -> Result<Option<Staged<'a>>, Error> {
         let [main, next] = names()?;
@@ -995,7 +996,7 @@ impl Secrets {
         if !(1..=MAX_SECRET_BYTES).contains(&password.len()) {
             return Err(Error::TooLong);
         }
-        let policy = self.policy()?;
+        let policy = self.policy(asked)?;
         if before == Some(after) {
             // A vault written again has a fresh salt and nonce: never the
             // digest it replaces.
@@ -1142,6 +1143,19 @@ pub struct Staged<'a> {
 }
 
 impl Staged<'_> {
+    /// Whether the credential gives `password` back, its key fetched from
+    /// the key store as an unlock will fetch it: under `UserPresence` the
+    /// system asks the user (design 0019, "Making a wallet"). Nothing
+    /// changes either way.
+    pub fn opens(&self, password: &[u8]) -> Result<(), Error> {
+        let sealed = self.file.key(self.policy).ok_or(Error::Internal)?;
+        let key = self.secrets.open_key(&sealed, Some(Reason::QuickUnlock))?;
+        match self.file.open(&self.name, &self.binding, &key) {
+            Ok(held) if held.expose() == password => Ok(()),
+            _ => Err(Error::EntryRefused),
+        }
+    }
+
     /// The vault committed: one write leaves only `quick-unlock`, the new
     /// vault's credential. Staged as `quick-unlock.next`, the entry is
     /// sealed again under `quick-unlock` with the key this holds, so no
@@ -1964,7 +1978,7 @@ mod tests {
         assert_eq!(secrets.capabilities(), Capabilities::NONE);
         assert_eq!(
             secrets
-                .stage(b"password", None, "bb", true, &|| false)
+                .stage(b"password", None, "bb", true, None, &|| false)
                 .err(),
             Some(Error::KeyStore(no_service))
         );

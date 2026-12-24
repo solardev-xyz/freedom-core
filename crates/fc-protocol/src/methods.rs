@@ -312,6 +312,8 @@ pub const METHODS: &[Method] = &[
     row("quick_unlock.export_private_key", CHROME, false, VAULT),
     row("quick_unlock.status", CHROME, false, NOW),
     row("quick_unlock.disable", CHROME, false, VAULT).only(PROCESS),
+    // Design 0019, "Deleting a wallet": the system asks the user.
+    row("quick_unlock.delete", CHROME, true, VAULT).only(APP),
     // Design 0013, "RPC API keys" (PRF-5h): the keys reach only main; the
     // chrome sees presence, and sets or removes a key.
     row("secrets.rpc_api_keys", SHELL, false, VAULT),
@@ -666,6 +668,7 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("quick_unlock.export_private_key", READ),
         ("quick_unlock.status", READ),
         ("quick_unlock.disable", CHANGE),
+        ("quick_unlock.delete", CHANGE),
         // Reads keep the store in order as they go (a legacy key moved
         // to the secrets store, the first list's default, a prepared
         // transaction cached): maintenance, not the effect asked for, so
@@ -1386,9 +1389,10 @@ mod tests {
         }
         // Design 0013, API: who reaches each quick-unlock method. Enroll is
         // main's own; the rest are the chrome's, behind main's Touch ID
-        // prompt; a page reaches none.
+        // prompt; a page reaches none. An app's own is `chrome`'s too.
         let quick: Vec<&str> = METHODS
             .iter()
+            .filter(|m| m.served != Served::Only(Host::App))
             .map(|m| m.name)
             .filter(|name| name.starts_with("quick_unlock."))
             .collect();
@@ -1605,7 +1609,11 @@ mod tests {
                 .map(|m| m.name)
                 .collect()
         };
-        assert_eq!(only(Host::App), ["vault.refresh"]);
+        assert_eq!(only(Host::App), ["vault.refresh", "quick_unlock.delete"]);
+        assert!(matches!(
+            super::admit("quick_unlock.delete", CallerKind::Chrome, V2, Host::App),
+            Admission::Allowed(_)
+        ));
         assert_eq!(
             only(Host::Process),
             [

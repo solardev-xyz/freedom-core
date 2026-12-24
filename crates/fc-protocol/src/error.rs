@@ -13,6 +13,9 @@ pub enum ErrorCode {
     Throttled,
     NoVault,
     VaultExists,
+    /// The vault isn't the one the request names by its fingerprint (design
+    /// 0019).
+    VaultChanged,
     UnsupportedVaultVersion,
     CorruptVault,
     InvalidMnemonic,
@@ -275,6 +278,15 @@ mod tests {
                 Some(code)
             );
         }
+    }
+
+    /// Design 0019, "Errors".
+    #[test]
+    fn a_phone_s_vault_codes_on_the_wire() {
+        assert_eq!(
+            serde_json::to_value(ErrorCode::VaultChanged).ok(),
+            Some("vault_changed".into())
+        );
     }
 
     /// Design 0013, API: the key store's two codes.
