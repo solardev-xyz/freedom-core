@@ -90,10 +90,10 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 | `dapp` | `origin`, `account`, `chain_id`, `granted_at_ms`, `last_used_at_ms` | `dapp-permissions.json` |
 | `swarm` | `{ site: { origin, connected_at_ms, last_used_at_ms, messaging_at_ms?, storage_at_ms? } }`, the last two where that is granted, and `{ claim: { batch, origin, relay, added_at_ms } }` | `swarm-permissions.json`, and `swarm-storage-claims.json` for the claims of a site that isn't connected |
 | `manifests` | `origin`, and `record` as the old file has it | `swarm-manifest-grants.json` |
-| `feeds` | per site: which of its keys it uses, whether it may write feeds now, and each feed | `swarm-feeds.json` |
+| `feeds` | `{ site: { origin, key, granted_at_ms, may_write } }`, with `key` the id the core has for it, and `{ feed: { origin, name, topic, owner, manifest, created_at_ms, updated_at_ms, reference } }`, the last two `null` where it was never updated | `swarm-feeds.json` |
 | `radicle` | `origin`, `connected_at_ms`, `last_used_at_ms` | `radicle-permissions.json` |
-| `published` | the old history's rows | `publish-history.sqlite`, in one transaction |
-| `payments` | the old history's rows | `payment-history.sqlite`, in one transaction |
+| `published` | `kind`, `name`, `status`, `reference`, `tag`, `batch`, `origin`, `bytes`, `started_at_ms`, `completed_at_ms`, `error` | `publish-history.sqlite`, made anew, in one transaction |
+| `payments` | `kind`, `chain_id`, `tx_hash`, `from`, `to`, `asset`, `symbol`, `decimals`, `amount`, `origin`, `status`, `created_at_ms`, `confirmed_at_ms`, `gas_used`, `gas_price`, `failure_reason` | `payment-history.sqlite`, made anew, in one transaction |
 
 **For all of them:**
 - **An origin** must be what [`permission_key`](0012-connections-and-approvals.md) gives for it, or the row is left (`origin`). So no grant ends up under a key no page has, or another page has.
@@ -122,13 +122,13 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 **`manifests`.** What a manifest manages for a site, what the user has changed by hand, and the receipts. Without them the core couldn't take a grant back when the site's manifest no longer asks for it. What a manifest has set to "Always allow" isn't taken here either. The old file has the reason a manifest gives for a capability as a string, where desktop has `{ why }`: the core writes desktop's.
 
 **`feeds`.** This one can go wrong without anyone noticing: a feed under another key has another owner, and the site's readers never see an update again.
-- A site's key is one of three: the node's (`bee-wallet`), the site's own number (`app-scoped:site:<n>`), or the old counter's (`app-scoped:<n>`). Where the old row has two, the app sends the one the old app signs with, which is the site's own number. The core derives each one's address, and compares it with the owner that is written beside each feed. A feed with another owner is left (`owner`): it is from an earlier wallet, and this one can't sign for it.
+- A site's key is one of three: the node's (`bee-wallet`), the site's own number (`app-scoped:site:<n>`), or the old counter's (`app-scoped:<n>`). Where the old row has two, the app sends the one the old app signs with, which is the site's own number. The core derives each one's address, and compares it with the owner that is written beside each feed. A feed with another owner is left (`owner`): it is from an earlier wallet, and this one can't sign for it. So is one whose site isn't there or was left (`site`). The topic has to be the one that its site and its name give (`form`), since no other is ever written to.
 - **Whether a site may write feeds** is what its permission in the old app says now. That a site has a key isn't a grant: it outlives one that was taken back.
 - The counter goes past every number that is in the request, also one that was left.
 
-**`published`.** The core keeps the newest 10,000 rows. Older ones are left (`limit`).
+**`published`.** The core keeps the newest 10,000 rows. Older ones are left (`limit`). A row that was still uploading is `failed` from the next start on, as after any end of the app. What the user published on the browser's own page has the same origin in both, `freedom://publish`. Only what opens as a page has a `bzz://` link, as on desktop: `data`, `files` and `feed-create`.
 
-**`payments`.** Kinds and states have the same names in both. The token goes to `asset` by its contract, its symbol and decimals to the row's metadata, with the reason of a failure. A payment that is `pending` is looked for on its chain like any other. One the old app wasn't sure about is `pending` too, and never `failed`. Payments of an earlier wallet are taken: they are history.
+**`payments`.** Kinds and states have the same names in both. The token goes to `asset` by its contract, its symbol and decimals to the row's metadata, with the reason of a failure (`failureReason`). Gas and its price are decimal there, and hex in the old rows. A payment that is `pending` is looked for on its chain like any other. One the old app wasn't sure about is `pending` too, and never `failed`. Payments of an earlier wallet are taken: they are history.
 
 ## The nodes until then
 
@@ -158,7 +158,7 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 
 - **Old items as the old app writes them,** made by CryptoKit and recorded, with every way to be broken: each one missing, in different places, another key, a bad tag, no phrase, `protected`. Two different wallets in the two places.
 - **Two phones and an old one** on one iCloud Keychain in memory: the old one writes another wallet between the list and the import, before the delete, and after everything.
-- **A crash after every write** of steps 2 to 5, and the whole run once more. The files then equal those of a run without one, byte for byte, and every answer comes a second time.
+- **A crash after every write** of steps 2 to 5, and the whole run once more. The files then equal those of a run without one, byte for byte, the histories row for row, and every answer comes a second time.
 - **Each store:** every reason a row is left, rows in one request and in many, and a request of another store in between. While `open`, each method that isn't on the list answers `old_app_pending`, and no file of a store is read or written. After `done` each method sees what was taken.
 - **A store that can't be read** when the import is to end: for a moment, and for good. The state is `open` again, and nothing was moved or removed.
 - **A wallet deleted and another one made:** no site sees its address unasked, also with a crash in between, and with a disk that doesn't let go of the connections.

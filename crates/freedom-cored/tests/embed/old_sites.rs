@@ -2,6 +2,8 @@
 //! "The stores"), and the connections that end with their wallet.
 
 use super::old_app::{accounts, finishes, imported, over, state, takes};
+#[cfg(feature = "testhooks")]
+use super::old_histories::{db, payment, published};
 use super::*;
 
 const BATCH: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f809";
@@ -309,7 +311,7 @@ fn no_claim_is_lost_on_the_way() {
         json!({ "taken": 1, "left": [] }),
         "{taken}"
     );
-    let finished = finishes(&mut shell, &["accounts", "dapp"]);
+    let finished = finishes(&mut shell, &["accounts", "dapp", "feeds"]);
     assert_eq!(finished["result"]["wallet"], Value::Null, "{finished}");
     assert_eq!(shell.close(), End::Closed);
     let mut shell = over(root.path(), &keys, true);
@@ -392,7 +394,7 @@ fn no_connection_is_left_beside_another_wallet() {
     let gone = shell.chrome("quick_unlock.delete", named);
     assert_eq!(gone["result"], json!({}), "{gone}");
     shell.chrome("vault.create", create());
-    let finished = finishes(&mut shell, &["accounts", "dapp"]);
+    let finished = finishes(&mut shell, &["accounts", "dapp", "feeds"]);
     assert_eq!(finished["result"]["state"], "taken", "{finished}");
     assert_eq!(file(root.path()), None);
     assert_eq!(shell.close(), End::Closed);
@@ -414,7 +416,10 @@ fn no_connection_is_left_beside_another_wallet() {
     assert_eq!(state(&shell.hello()), "open");
     let status = shell.chrome("old_app.status", json!({}))["result"].clone();
     let still = status["taken"].as_object().unwrap().keys();
-    assert_eq!(still.collect::<Vec<_>>(), ["manifests", "radicle", "swarm"]);
+    assert_eq!(
+        still.collect::<Vec<_>>(),
+        ["manifests", "payments", "published", "radicle", "swarm"]
+    );
     let refused = shell.chrome("old_app.take", takes("dapp", &rows));
     assert_eq!(code(&refused), "other_wallet", "{refused}");
     assert_eq!(shell.close(), End::Closed);
@@ -463,12 +468,15 @@ fn no_wallet_is_made_beside_old_connections() {
 
 /// The files of a store, with the names its writes have for the test hook.
 #[cfg(feature = "testhooks")]
-const FILES: [(&str, &str, &str); 5] = [
+const FILES: [(&str, &str, &str); 8] = [
     ("dapp", "dapp", "dapp-permissions.json"),
     ("swarm", "swarm_claims", "swarm-storage-claims.json"),
     ("swarm", "swarm", "swarm-permissions.json"),
     ("manifests", "swarm_manifests", "swarm-manifest-grants.json"),
     ("radicle", "radicle", "radicle-permissions.json"),
+    ("feeds", "swarm_feeds", "swarm-feeds.json"),
+    ("published", "swarm_history", "publish-history.sqlite"),
+    ("payments", "payments", "payment-history.sqlite"),
 ];
 
 #[cfg(feature = "testhooks")]
@@ -482,6 +490,11 @@ fn a_row_of(store: &str) -> Vec<Value> {
             } }),
         ],
         "manifests" => vec![json!({ "origin": "a.eth", "record": { "acknowledged": {} } })],
+        "feeds" => vec![json!({ "site": {
+            "origin": "a.eth", "key": "app-scoped:site:0", "granted_at_ms": 1, "may_write": true,
+        } })],
+        "published" => vec![published("data", "a.eth", 1), published("soc", "a.eth", 2)],
+        "payments" => vec![payment("pending", 1), payment("failed", 2)],
         _ => vec![site("a.eth", 5)],
     }
 }
@@ -506,7 +519,11 @@ fn a_store_that_is_not_there_is_not_taken() {
     let mut shell = imported(root.path(), &keys);
     shell.chrome("old_app.take", takes("accounts", &accounts()));
     for (store, hook, _) in FILES {
-        for step in ["write", "fsync", "rename", "flush"] {
+        let steps: &[&str] = match store {
+            "published" | "payments" => &["write", "commit"],
+            _ => &["write", "fsync", "rename", "flush"],
+        };
+        for step in steps {
             std::fs::write(&fails, format!("{hook}:{step}")).unwrap();
             let failed = shell.chrome("old_app.take", takes(store, &a_row_of(store)));
             assert_eq!(code(&failed), "storage", "{hook} {step} {failed}");
@@ -515,7 +532,15 @@ fn a_store_that_is_not_there_is_not_taken() {
         }
     }
     std::fs::write(&fails, "").unwrap();
-    for store in ["radicle", "manifests", "swarm", "dapp"] {
+    for store in [
+        "payments",
+        "published",
+        "feeds",
+        "radicle",
+        "manifests",
+        "swarm",
+        "dapp",
+    ] {
         let rows = a_row_of(store);
         for _ in 0..2 {
             let taken = shell.chrome("old_app.take", takes(store, &rows));
@@ -527,7 +552,19 @@ fn a_store_that_is_not_there_is_not_taken() {
         }
     }
     let text = |name: &str| std::fs::read_to_string(root.path().join("userData").join(name));
-    let written = FILES.map(|(.., name)| text(name).unwrap());
+    // SQLite lays out a file as it likes.
+    let content = || {
+        FILES.map(|(.., name)| match name {
+            "publish-history.sqlite" => {
+                format!("{:?}", db(root.path(), name, "SELECT * FROM publishes"))
+            }
+            "payment-history.sqlite" => {
+                format!("{:?}", db(root.path(), name, "SELECT * FROM payments"))
+            }
+            _ => text(name).unwrap(),
+        })
+    };
+    let written = content();
     finishes(&mut shell, &[]);
     assert_eq!(shell.close(), End::Closed);
 
@@ -545,19 +582,19 @@ fn a_store_that_is_not_there_is_not_taken() {
             let still = status["taken"].as_object().unwrap();
             assert_eq!(
                 (still.len(), still.get(store)),
-                (4, None),
+                (7, None),
                 "{name} {broken:?}"
             );
             shell.opens();
             let taken = shell.chrome("old_app.take", takes(store, &a_row_of(store)));
             assert!(taken["result"].is_object(), "{taken}");
-            assert_eq!(FILES.map(|(.., name)| text(name).unwrap()), written);
+            assert_eq!(content(), written);
             finishes(&mut shell, &[]);
             assert_eq!(shell.close(), End::Closed);
         }
     }
     let mut shell = over(root.path(), &keys, true);
     assert_eq!(state(&shell.hello()), "done");
-    assert_eq!(FILES.map(|(.., name)| text(name).unwrap()), written);
+    assert_eq!(content(), written);
     assert_eq!(shell.close(), End::Closed);
 }

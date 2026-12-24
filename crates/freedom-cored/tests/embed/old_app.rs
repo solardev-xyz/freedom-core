@@ -25,7 +25,16 @@ const FILES: [&str; 8] = [
 const MOVED: [&str; 4] = ["intents", "payments", "safe_pending", "swarm_stores"];
 const GRANTS: [&str; 4] = ["dapp", "swarm", "radicle", "x402"];
 /// Those that are taken.
-const STORES: [&str; 5] = ["accounts", "dapp", "swarm", "manifests", "radicle"];
+const STORES: [&str; 8] = [
+    "accounts",
+    "dapp",
+    "swarm",
+    "manifests",
+    "radicle",
+    "feeds",
+    "published",
+    "payments",
+];
 
 pub fn over(root: &Path, keys: &Arc<Memory>, old_app: bool) -> Shell {
     let mut shell = Shell::over(root, keys.stores());
@@ -117,7 +126,8 @@ fn the_stores_wait_for_what_the_old_app_kept() {
     let refused = shell.chrome("old_app.finish", json!({ "without": ["swarm"] }));
     assert_eq!(code(&refused), "invalid_argument", "{refused}");
     // But for the claims, the user may go on without any.
-    let without = ["accounts", "dapp", "manifests", "radicle"];
+    let without = STORES.into_iter().filter(|store| *store != "swarm");
+    let without: Vec<&str> = without.collect();
     let taken = json!({
         "state": "taken", "wallet": WALLET, "taken": { "swarm": none() }, "without": without,
     });
@@ -127,7 +137,13 @@ fn the_stores_wait_for_what_the_old_app_kept() {
     }
     // What nothing was taken for starts empty.
     let mut left = planted.clone();
-    left.retain(|file| !["dapp-permissions.json", "radicle-permissions.json"].contains(&&**file));
+    let emptied = [
+        "dapp-permissions.json",
+        "radicle-permissions.json",
+        "swarm-feeds.json",
+        "payment-history.sqlite",
+    ];
+    left.retain(|file| !emptied.contains(&&**file));
     left.insert("swarm-storage-claims.json".to_owned());
     // Not in this one.
     assert_eq!(
@@ -213,7 +229,8 @@ fn a_disk_that_does_not_take_it_is_asked_again() {
         let accounts = shell.chrome("accounts.list", json!({}));
         assert_eq!(code(&accounts) == "old_app_pending", answer != "done");
         if finishes {
-            let without = ["accounts", "dapp", "manifests", "radicle"];
+            let without = STORES.into_iter().filter(|store| *store != "swarm");
+            let without: Vec<&str> = without.collect();
             let finished = shell.chrome("old_app.finish", json!({ "without": without }));
             assert_eq!(code(&finished), "storage", "{finished}");
         }
@@ -464,7 +481,10 @@ fn what_does_not_read_is_taken_again() {
     assert_eq!(shell.file("vault-meta.json").unwrap(), "{");
     let status = shell.chrome("old_app.status", json!({}))["result"].clone();
     // The sites' connections are nothing without the wallet's records.
-    let rest = json!({ "swarm": none(), "manifests": none(), "radicle": none() });
+    let mut rest = json!({});
+    for store in ["swarm", "manifests", "radicle", "published", "payments"] {
+        rest[store] = none();
+    }
     let open = json!({ "state": "open", "wallet": WALLET, "taken": rest, "without": [] });
     assert_eq!(status, open);
     // The unlock gives the wallet its records, and the list comes again.
