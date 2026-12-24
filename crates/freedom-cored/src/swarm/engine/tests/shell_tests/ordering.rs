@@ -5499,6 +5499,7 @@ fn previous_owner(from: &str, add: &str, unlisted: bool, surroundings: &mut dyn 
     );
     world.approve("approval.grant", &connect, &page(SITE_BZZ));
     assert_eq!(owed_on_disk(&world), [SITE_BZZ], "{case}");
+    #[cfg(unix)]
     let debts = world.dir.path().join(crate::grants::OWED_REVOKES_DIR);
     #[cfg(unix)]
     if unlisted {
