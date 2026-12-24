@@ -10,9 +10,8 @@ use std::path::Path;
 use fc_protocol::error::ErrorBody;
 use fc_store::file::{Read, read_file};
 use fc_swarm_provider::site_keys::SiteKey;
-use fc_swarm_provider::stores::feeds::{
-    FILE_NAME, FeedStore, MAX_FILE_BYTES, OldFeed, OldIdentity, OldSite,
-};
+pub use fc_swarm_provider::stores::feeds::FILE_NAME;
+use fc_swarm_provider::stores::feeds::{FeedStore, MAX_FILE_BYTES, OldFeed, OldIdentity, OldSite};
 use fc_vault::state::VaultState;
 use serde::Deserialize;
 use serde_json::value::RawValue;

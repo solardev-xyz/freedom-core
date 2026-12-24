@@ -34,7 +34,7 @@ const OWN_PAGE: &str = "freedom://publish";
 
 /// One of the two databases.
 pub struct Db {
-    file: &'static str,
+    pub file: &'static str,
     schema: &'static Schema,
     insert: &'static str,
     /// Of its one table.

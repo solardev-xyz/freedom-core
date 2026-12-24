@@ -89,6 +89,10 @@ fn the_stores_wait_for_what_the_old_app_kept() {
     let _alone = alone();
     let (root, ..) = dirs();
     let keys = Arc::new(Memory::default());
+    // The first start, which says so for good.
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "open");
+    assert_eq!(shell.close(), End::Closed);
     std::fs::create_dir_all(root.path().join("userData")).unwrap();
     for file in FILES {
         std::fs::write(root.path().join("userData").join(file), "not one").unwrap();
@@ -171,8 +175,9 @@ fn the_stores_wait_for_what_the_old_app_kept() {
     }
 }
 
-/// Where the app before this core never was, there is nothing to wait for.
-/// But a vault without the file isn't a new phone's.
+/// Where the app before this core never was, there is nothing to wait for. A
+/// wallet without the file, or with one that isn't ours, has lost it, and goes
+/// on with what it has.
 #[test]
 fn a_new_phone_has_nothing_to_wait_for() {
     let _alone = alone();
@@ -186,27 +191,18 @@ fn a_new_phone_has_nothing_to_wait_for() {
 
     let file = root.path().join("identity/old-app.json");
     let kept = std::fs::read(&file).unwrap();
-    std::fs::remove_file(&file).unwrap();
-    let mut shell = over(root.path(), &keys, false);
-    assert_eq!(state(&shell.hello()), "open");
-    assert_eq!(shell.close(), End::Closed);
-
-    // One that isn't ours isn't written over.
-    std::fs::write(&file, "{}").unwrap();
-    let mut shell = over(root.path(), &keys, false);
-    assert_eq!(state(&shell.hello()), "open");
-    for (method, params) in [
-        ("old_app.status", json!({})),
-        ("old_app.finish", json!({ "without": [] })),
-    ] {
-        assert_eq!(code(&shell.chrome(method, params)), "storage", "{method}");
+    for lost in [None, Some("{}")] {
+        match lost {
+            None => std::fs::remove_file(&file).unwrap(),
+            Some(text) => std::fs::write(&file, text).unwrap(),
+        }
+        let mut shell = over(root.path(), &keys, true);
+        assert_eq!(state(&shell.hello()), "done", "{lost:?}");
+        let list = shell.chrome("accounts.list", json!({}));
+        assert_eq!(list["result"]["wallets"][0]["address"], WALLET, "{list}");
+        assert_eq!(shell.close(), End::Closed);
+        assert_eq!(std::fs::read(&file).unwrap(), kept);
     }
-    assert_eq!(shell.close(), End::Closed);
-    assert_eq!(std::fs::read(&file).unwrap(), b"{}");
-    std::fs::write(&file, kept).unwrap();
-    let mut shell = over(root.path(), &keys, false);
-    assert_eq!(state(&shell.hello()), "done");
-    assert_eq!(shell.close(), End::Closed);
 }
 
 /// A disk that doesn't take the file: the engine goes on without the stores,
@@ -506,6 +502,39 @@ fn what_does_not_read_is_taken_again() {
     assert_eq!(shell.close(), End::Closed);
     let mut shell = over(root.path(), &keys, true);
     assert_eq!(state(&shell.hello()), "done");
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Records that were made anew after the list was taken have the main account
+/// only. A hidden one's number would be given out again.
+#[test]
+fn a_list_that_was_lost_is_taken_again() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = imported(root.path(), &keys);
+    shell.chrome("old_app.take", takes("accounts", &accounts()));
+    let file = root.path().join("identity/vault-meta.json");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "open");
+    shell.opens();
+    assert!(file.exists());
+    finishes(&mut shell, &[]);
+    assert_eq!(shell.close(), End::Closed);
+
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "open");
+    shell.opens();
+    let taken = shell.chrome("old_app.take", takes("accounts", &accounts()));
+    assert_eq!(taken["result"]["taken"], 4, "{taken}");
+    finishes(&mut shell, &[]);
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    let list = shell.chrome("accounts.list", json!({}));
+    assert_eq!(list["result"]["wallets"].as_array().unwrap().len(), 4);
     assert_eq!(shell.close(), End::Closed);
 }
 
