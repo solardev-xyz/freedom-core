@@ -622,12 +622,17 @@ pub(crate) struct Description {
     relay: Option<String>,
     verified: bool,
     added_before: bool,
+    /// The question says that another site may be using it.
+    may_be_claimed: bool,
 }
 
 impl Description {
     fn value(&self) -> Value {
         let relay_host = self.relay.as_deref().and_then(relay_host);
-        Value::object([
+        let claimed = self
+            .may_be_claimed
+            .then_some(("mayBeClaimed", Value::Bool(true)));
+        let shown = [
             ("batchId", Value::str(&crate::chunks::hex(&self.batch))),
             ("owner", Value::str(&fc_evm::checksum_address(&self.owner))),
             ("depth", Value::int(u64::from(self.on_chain.depth))),
@@ -656,7 +661,8 @@ impl Description {
             ),
             ("verified", Value::Bool(self.verified)),
             ("addedBefore", Value::Bool(self.added_before)),
-        ])
+        ];
+        Value::object(shown.into_iter().chain(claimed))
     }
 }
 
@@ -808,6 +814,7 @@ impl Describing {
                     relay: read.params.relay,
                     verified,
                     added_before: false,
+                    may_be_claimed: false,
                 };
                 // `checkBatchClaim`: the site's own claim, another's.
                 let key = crate::chunks::hex(&description.batch);
@@ -818,6 +825,7 @@ impl Describing {
                     description.added_before = true;
                     return Described::Done(description);
                 }
+                description.may_be_claimed = cx.world.may_be_claimed(&key);
                 self.stage = Stage::Health(cx.whole(NodeCall::health()), description);
                 Described::Wait
             }

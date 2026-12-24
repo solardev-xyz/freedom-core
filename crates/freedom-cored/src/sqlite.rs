@@ -95,8 +95,19 @@ impl From<rusqlite::Error> for Error {
 /// Opens the database at `path` for `schema`, creating it if missing
 /// ([module docs](self)).
 pub fn open(path: &Path, schema: &Schema) -> Result<Connection, Error> {
+    opened(path, schema, false)
+}
+
+/// Opens one that [`open`] has made before. A missing file, or one without
+/// the schema, is refused: to SQLite an empty file, and one of a single byte
+/// as well, is a new database.
+pub fn open_made(path: &Path, schema: &Schema) -> Result<Connection, Error> {
+    opened(path, schema, true)
+}
+
+fn opened(path: &Path, schema: &Schema, made: bool) -> Result<Connection, Error> {
     let path = &resolved(path)?;
-    let judged = judge(path)?;
+    let judged = judge(path, made)?;
     let mut conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
@@ -112,7 +123,7 @@ pub fn open(path: &Path, schema: &Schema) -> Result<Connection, Error> {
     // this core refuses (another schema's) is refused before anything about
     // it changes.
     let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version != 0 && version != schema.version {
+    if version != schema.version && (made || version != 0) {
         return Err(Error::Version(version));
     }
     let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
@@ -131,7 +142,7 @@ pub fn open(path: &Path, schema: &Schema) -> Result<Connection, Error> {
     // between the first read and here.
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i32 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-    if version == 0 {
+    if version == 0 && !made {
         tx.execute_batch(schema.ddl)?;
         tx.pragma_update(None, "user_version", schema.version)?;
         tx.commit()?;
@@ -161,10 +172,11 @@ fn resolved(path: &Path) -> Result<PathBuf, Error> {
 }
 
 /// The file at `path`, judged on a handle: a regular file the user owns,
-/// never through a link, or a new one of mode `0600`.
-fn judge(path: &Path) -> Result<File, Error> {
+/// never through a link, or a new one of mode `0600` unless it is `made`.
+fn judge(path: &Path, made: bool) -> Result<File, Error> {
     let file = match fsx::open_regular(path, false)? {
         fsx::Regular::File(file) => file,
+        fsx::Regular::Missing if made => return Err(Error::Refused),
         fsx::Regular::Missing => return create(path),
         fsx::Regular::Other => return Err(Error::Refused),
     };

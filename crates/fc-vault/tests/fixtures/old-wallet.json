@@ -1,0 +1,100 @@
+[
+  {
+    "blob" : "60aba3c38224e1452b2993953096f81dc9d81fa1bd00dacd719914e298bf92e3ed50f85741f18e1e796a648a3a0781b6319feb0c6aaf2cabdc49f0f4f0b6ca132b929a7e40b5290fc634af9d971cff79abe2bf8ea7fa7482df6dccc80fafc576c196c7e228fcf6b98ff400ec19bfa843487f476b5fe9dcbfcf68ffb2dbac754cde03fc296efc2ecf45dcb2f173c26440ba196b9e",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud-synced",
+    "mnemonic" : "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    "name" : "synchronized, 12 words"
+  },
+  {
+    "blob" : "f7d7ef2d0d3ade09093bfbe7ea7003ed892c489a6128e118f84b0cb86477346c5efa6507855cfeefb4953da4a8e2007c64dfa0c955174c82e904f4fd454221ca62f2b335937b344e8bb0fda858e92a90fbf989938ce5dbe59e060813a3d66cce18d35f2f090b909eb2fc489c7717b071e2fa5ba7402bed03400288c02b58c1b53a08480f3a5e882e3405a94698733e47227eac2d66bf02e455a4b438e85e0d4302cbfdab78484c70e4a38f1225bb2c987f134fe06528cbbee77250f5b7b4f4caac79d892a6bea948e6e818db99c1fe601d7448d96117bbf80edc57f40afcc77330539d6db066f02b5ca2df9dfaf0e18ba86d",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "device-bound",
+    "mnemonic" : "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+    "name" : "on this device, 24 words"
+  },
+  {
+    "blob" : "60aba3c38224e1452b2993953096f81dc9d81fa1bd00dacd719914e298bf92e3ed50f85741f18e1e796a648a3a0781b6319feb0c6aaf2cabdc49f0f4f0b6ca132b929a7e40b5290fc634af9d971cff79abe2bf8ea7fa7482df6dccc80fafc576c196c7e228fcf6b98ff400ec19bfa843487f476b5fe9dcbfcf68ffb2dbac754cde03fc296efc2ecf45dcb2f173c26440ba196b9e",
+    "dek" : "0707070707070707070707070707070707070707070707070707070707070707",
+    "level" : "cloud-synced",
+    "name" : "another key",
+    "reason" : "form"
+  },
+  {
+    "blob" : "60aba3c38224e1452b2993953096f81dc9d81fa1bd00dacd719914e298bf92e3ed50f85741f18e1e796a648a3a0781b6319feb0c6aaf2cabdc49f0f4f0b6ca132b929a7e40b5290fc634af9d971cff79abe2bf8ea7fa7482df6dccc80fafc576c196c7e228fcf6b98ff400ec19bfa843487f476b5fe9dcbfcf68ffb2dbac754cde03fc296efc2ecf45dcb2f173c26440ba196b9e",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e",
+    "level" : "cloud-synced",
+    "name" : "a key that is too short",
+    "reason" : "form"
+  },
+  {
+    "blob" : "60aba3c38224e1452b2993953096f81dc9d81fa1bd00dacd719914e298bf92e3ed50f85741f18e1e796a648a3a0781b6319feb0c6aaf2cabdc49f0f4f0b6ca132b929a7e40b5290fc634af9d971cff79abe2bf8ea7fa7482df6dccc80fafc576c196c7e228fcf6b98ff400ec19bfa843487f476b5fe9dcbfcf68ffb2dbac754cde03fc296efc2ecf45dcb2f173c26440ba196b9e",
+    "dek" : "",
+    "level" : "cloud-synced",
+    "name" : "no key",
+    "reason" : "form"
+  },
+  {
+    "blob" : "60aba3c38224e1452b2993953096f81dc9d81fa1bd00dacd719914e298bf92e3ed50f85741f18e1e796a648a3a0781b6319feb0c6aaf2cabdc49f0f4f0b6ca132b929a7e40b5290fc634af9d971cff79abe2bf8ea7fa7482df6dccc80fafc576c196c7e228fcf6b98ff400ec19bfa843487f476b5fe9dcbfcf68ffb2dbac754cde03fc296efc2ecf45dcb2f173c26440ba196b9f",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud-synced",
+    "name" : "a changed tag",
+    "reason" : "form"
+  },
+  {
+    "blob" : "60aba3c38224e1452b2993953096f81dc9d81fa1bd00dacd719914",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud-synced",
+    "name" : "a blob that ends early",
+    "reason" : "form"
+  },
+  {
+    "blob" : "",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud-synced",
+    "name" : "no blob",
+    "reason" : "form"
+  },
+  {
+    "blob" : "10a75ce51687c958c854cc10a44b920a633a1e10922d34a6ee1de1bb86ed4025fb124196478e9ea88a95102409831f2869aad947bb09826c4173f677efebb75de852670dd8a0fc81c06dbd3aea5af4de382e19a28227675f00cc0db1c0e4830bef1c78be0ca81a55fb832688e2ef883321b6c5b7777ffc7d08356f6f26ac2bdd7c21d2271b84ea43fb922b483d5074ca43314cb8",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud-synced",
+    "name" : "a newer version",
+    "reason" : "form"
+  },
+  {
+    "blob" : "5ffcb9b5d1bb0af46ca38a2a9018d8f39b1f0a401a0aecf412aec158d9e199d27fccc1f283e33f54655921778e623c367279c0732b16055124b273f53ea80da971fa583b2b600fb7769a8d38be897050eec760f734ad7d01494ba928645706365af40dedf685d7698798b8b27e6ad3826046993c67b4cd0f053b5ed539bc02bf02787577c5397f2f1363ece3c0cea69bc0726d94cc9d",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud-synced",
+    "name" : "a phrase with a wrong checksum",
+    "reason" : "form"
+  },
+  {
+    "blob" : "8d10f1640291d5d528dbbea91f99ad97cc3aa8de49055dd61abfd4fbb6bc31bfd439aeea08311c298707794247738df93d930e402154d9",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud-synced",
+    "name" : "no phrase",
+    "reason" : "form"
+  },
+  {
+    "blob" : "c22dd64b2e46e3f844c36b503fb6aaafcf021cf359ea60d3f4877c799b8d426c0dc8bb",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud-synced",
+    "name" : "no JSON",
+    "reason" : "form"
+  },
+  {
+    "blob" : "60aba3c38224e1452b2993953096f81dc9d81fa1bd00dacd719914e298bf92e3ed50f85741f18e1e796a648a3a0781b6319feb0c6aaf2cabdc49f0f4f0b6ca132b929a7e40b5290fc634af9d971cff79abe2bf8ea7fa7482df6dccc80fafc576c196c7e228fcf6b98ff400ec19bfa843487f476b5fe9dcbfcf68ffb2dbac754cde03fc296efc2ecf45dcb2f173c26440ba196b9e",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "protected",
+    "name" : "the Secure Enclave's level",
+    "reason" : "level"
+  },
+  {
+    "blob" : "60aba3c38224e1452b2993953096f81dc9d81fa1bd00dacd719914e298bf92e3ed50f85741f18e1e796a648a3a0781b6319feb0c6aaf2cabdc49f0f4f0b6ca132b929a7e40b5290fc634af9d971cff79abe2bf8ea7fa7482df6dccc80fafc576c196c7e228fcf6b98ff400ec19bfa843487f476b5fe9dcbfcf68ffb2dbac754cde03fc296efc2ecf45dcb2f173c26440ba196b9e",
+    "dek" : "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "level" : "cloud",
+    "name" : "a level nobody wrote",
+    "reason" : "level"
+  }
+]

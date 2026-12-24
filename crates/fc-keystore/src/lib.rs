@@ -11,6 +11,8 @@
 //!   change to it as a function from one file to the next.
 //! - [`CopyStore`]: where a phone keeps a wallet's backup copies (design
 //!   0019). It isn't a key store, though the same OS keeps them.
+//! - [`OldAppStore`]: what the iOS app before this core left there (design
+//!   0021), to be read and removed.
 //!
 //! The crate does no I/O (AGENTS rule 2): randomness comes in as the
 //! caller's RNG, the file as its bytes, and the key store as the trait.
@@ -24,6 +26,7 @@
 mod copies;
 mod file;
 mod keystore;
+mod old_app;
 
 pub use copies::{CopyStore, Place};
 pub use file::{
@@ -36,6 +39,7 @@ pub use keystore::{
     Backend, BackendError, Blob, Capabilities, ItemId, KeyStore, KeyStoreError, Label,
     MAX_BLOB_BYTES, Policy, Randomness, Reason, Sealed, SealedForm, UnavailableReason, WrapKey,
 };
+pub use old_app::{OldAppStore, OldItem};
 
 #[cfg(test)]
 mod tests;

@@ -78,7 +78,7 @@ use crate::swarm::thread as swarm;
 use crate::transport::{self, Allowance, Credits, Link, Pending, Pipe, Route, StreamKey, Watchdog};
 use crate::vault::{FileSnapshot, Finished, NodeRecovery, Out, Vault};
 use crate::worker::Worker;
-use crate::{chain, gate, hardening, journal, log, naming};
+use crate::{chain, gate, hardening, journal, log, naming, old_app};
 #[cfg(feature = "testhooks")]
 use crate::{testhooks, testmethods};
 
@@ -120,6 +120,8 @@ pub enum Host {
         keys: Arc<crate::keystore::Keys>,
         /// The wallets' backup copies, which no process has.
         copies: Arc<crate::copies::Copies>,
+        /// What the app before this core left (design 0021).
+        old_app: Arc<crate::old_wallet::OldApp>,
         /// Where the app finds what its nodes start with, once the hello is
         /// answered (design 0020).
         nodes: Arc<crate::app_nodes::Slot>,
@@ -282,6 +284,11 @@ const CAPABILITIES: &[&str] = &[
     "wallet_copy.list",
     "wallet_copy.make",
     "wallet_copy.delete",
+    "old_wallet.list",
+    "old_wallet.delete",
+    "old_app.status",
+    "old_app.take",
+    "old_app.finish",
     // Design 0013: RPC API keys in the core's secrets file (PRF-5h).
     "secrets.rpc_api_keys",
     "secrets.rpc_api_key_status",
@@ -304,6 +311,8 @@ const CAPABILITIES: &[&str] = &[
     "accounts.mark_safe_deployed",
     "accounts.set_active",
     "accounts.rename",
+    "accounts.set_hidden",
+    "accounts.reorder",
     "accounts.remove",
     "accounts.resolve",
     "nodes.write_identity",
@@ -315,6 +324,7 @@ const CAPABILITIES: &[&str] = &[
     "nodes.bee_handoff_done",
     "nodes.adopt_bee_password",
     "nodes.identities",
+    "nodes.use_wallet",
     "keys.generate_mnemonic",
     "keys.validate_mnemonic",
     "keys.preview_import",
@@ -556,13 +566,14 @@ pub fn run(options: &Options, host: Host) -> Exit {
             output,
             keys,
             copies,
+            old_app,
             nodes,
         } => (
             Pipe::Given(input),
             Pipe::Given(output),
             None,
             serde_json::Value::Null,
-            Some((keys, copies, nodes)),
+            Some((keys, (copies, old_app), nodes)),
         ),
     };
 
@@ -717,6 +728,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         link: Arc::clone(&link),
         credit: None,
         hello_done: false,
+        old_app: None,
         last_request_id: 0,
         changes: transport::Changes::default(),
         vault: {
@@ -727,7 +739,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
                 fc_vault::state::DEFAULT_AUTO_LOCK_MS,
             );
             vault.set_secrets(Arc::clone(&secrets));
-            vault.set_copies(copies);
+            vault.set_app_stores(copies);
             vault.set_node_roots(options.node_roots.clone());
             vault.set_radicle_gates(prepared.gates.clone());
             vault
@@ -1316,6 +1328,9 @@ struct Core {
     /// The credit of the frame being handled.
     credit: Option<transport::Credit>,
     hello_done: bool,
+    /// How much of the old app's data was taken over at the hello; `None`
+    /// before it, and in a process.
+    old_app: Option<old_app::State>,
     last_request_id: u64,
     /// The changes the loop answers and hasn't yet: what a success past
     /// one frame names back (#697).
@@ -1429,6 +1444,10 @@ struct HelloParams {
     /// Required in an app, which has one, and nobody else's to give.
     #[serde(default)]
     swarm_dir: Option<String>,
+    /// Whether there is anything on the phone of the app before this core
+    /// (design 0021). Required in an app, and nobody else's to say.
+    #[serde(default)]
+    old_app: Option<bool>,
     /// The permission files main has handed to the core (`dapp`, `swarm`,
     /// `radicle`, `x402`): the core writes these, and only reads the
     /// others.
@@ -1472,18 +1491,26 @@ const STORES_SERVED: &[&str] = &[
     crate::swarm::stores::STORE,
 ];
 
-/// An app's `swarm_dir`.
-fn swarm_dir(params: &HelloParams, host: methods::Host) -> Result<Option<PathBuf>, &'static str> {
+/// What only an app's hello says.
+struct AppHello {
+    swarm_dir: PathBuf,
+    old_app: bool,
+}
+
+fn app_hello(params: &HelloParams, host: methods::Host) -> Result<Option<AppHello>, &'static str> {
     if host != methods::Host::App {
         return Ok(None);
     }
-    params
+    let swarm_dir = params
         .swarm_dir
         .as_ref()
         .map(PathBuf::from)
         .filter(|dir| journal::normalized_absolute(dir))
-        .map(Some)
-        .ok_or("an app's core.hello names its swarm_dir, an absolute path")
+        .ok_or("an app's core.hello names its swarm_dir, an absolute path")?;
+    let old_app = params
+        .old_app
+        .ok_or("an app's core.hello says whether there is an old_app")?;
+    Ok(Some(AppHello { swarm_dir, old_app }))
 }
 
 /// The hello's `store_moved`, each name once, in the hello's order. A name
@@ -1639,6 +1666,10 @@ struct HelloResult<'a> {
     /// The hello's `safe3`, taken (design 0016, C1); left out without it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     safe3: bool,
+    /// How much of the old app's data is taken over (design 0021); an app's
+    /// alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    old_app: Option<old_app::State>,
 }
 
 /// Where `text`, borrowed from `payload`, lies in it.
@@ -2223,6 +2254,9 @@ impl Core {
         if let Err(refusal) = admitted(method, context.caller, self.host, test_methods) {
             return self.error(id, refusal);
         }
+        if self.awaits_old_app() && methods::method(method).is_some_and(|row| !row.early) {
+            return self.error(id, old_app::pending());
+        }
         // The loop's own answers, all through `send`: a change's success
         // past one frame goes bounded, naming what changed (#697). The
         // threads note the requests they answer themselves, and a page's
@@ -2584,6 +2618,13 @@ impl Core {
         Some(self.dispatch(vec![crate::eip1193::not_moved(id)]))
     }
 
+    /// Whether the stores aren't loaded, since the old app's rows aren't in
+    /// them yet (design 0021). The same from the hello to the end.
+    fn awaits_old_app(&self) -> bool {
+        self.old_app
+            .is_some_and(|state| state != old_app::State::Done)
+    }
+
     fn hello(&mut self, id: u64, params: Option<&str>) -> Flow {
         let params: Option<HelloParams> = params.and_then(|p| serde_json::from_str(p).ok());
         let Some(params) = params else {
@@ -2636,8 +2677,8 @@ impl Core {
             let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
             return Flow::Exit(Exit::Protocol);
         }
-        let swarm_dir = match swarm_dir(&params, self.host) {
-            Ok(dir) => dir,
+        let app = match app_hello(&params, self.host) {
+            Ok(app) => app,
             Err(message) => {
                 let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
                 return Flow::Exit(Exit::Protocol);
@@ -2667,16 +2708,24 @@ impl Core {
                 ErrorBody::new(ErrorCode::InvalidArgument, "core.hello was already sent"),
             );
         }
+        self.old_app = app
+            .as_ref()
+            .map(|app| self.vault.old_app_starts(&grants.0, app.old_app));
+        let loads = !self.awaits_old_app();
         let root = grants.0.clone();
-        self.vault.configure_grants(grants.0, grants.1);
+        if loads {
+            self.vault.configure_grants(grants.0, grants.1);
+            self.vault
+                .configure_safe_pending(root.clone(), stores.contains(&"safe_pending"));
+            self.vault
+                .configure_intents(root.clone(), stores.contains(&"intents"));
+        }
         self.vault.configure_safe3(params.safe3);
-        self.vault
-            .configure_safe_pending(root.clone(), stores.contains(&"safe_pending"));
-        self.vault
-            .configure_intents(root.clone(), stores.contains(&"intents"));
         self.stores_echo = stores
             .into_iter()
             .filter(|name| STORES_SERVED.contains(name))
+            // The vault writes the one, and chain data needs the other.
+            .filter(|name| loads || matches!(*name, "vault_meta" | "rpc_api_keys"))
             .filter(|name| match *name {
                 "vault_meta" => self.vault.configure_vault_meta(),
                 "rpc_api_keys" => self.vault.configure_rpc_keys(root.clone()),
@@ -2755,8 +2804,8 @@ impl Core {
         }
         self.link.enable_streams();
         self.vault.set_auto_lock_ms(params.auto_lock_ms);
-        if let Some(dir) = swarm_dir {
-            self.vault.set_app_nodes(dir);
+        if let Some(app) = app {
+            self.vault.set_app_nodes(app.swarm_dir);
         }
         spawn_adoption(
             params.node_roots.map(NodeRoots::valid).unwrap_or_default(),
@@ -2795,6 +2844,7 @@ impl Core {
                 store_moved: &self.stores_echo,
                 confinement: &self.confinement,
                 safe3: self.vault.safe3(),
+                old_app: self.old_app,
             },
         );
         let flow = match written {

@@ -1,7 +1,8 @@
 //! The nodes in an app's own process, and the keys they start with (design
 //! 0020).
 
-use freedom_cored::embed::{Node, NodeStart};
+use fc_keystore::OldItem;
+use freedom_cored::embed::{Node, NodeKey, NodeStart};
 
 use super::*;
 
@@ -16,14 +17,24 @@ const RADICLE_PUBLIC: [u8; 32] = [
 /// A key of nobody's here.
 const OTHER_KEY: &str = "4646464646464646464646464646464646464646464646464646464646464646";
 
-/// `own`, `after_unlock`, the key in hex, or the error's name.
+/// `own`, `after_unlock`, the key in hex, one that was kept as `kept` and the
+/// key, or the error's name.
 fn start(shell: &Shell, node: Node) -> String {
+    let hex =
+        |key: NodeKey| -> String { key.expose().iter().map(|b| format!("{b:02x}")).collect() };
     match shell.engine.as_ref().unwrap().node_start(node) {
         Ok(NodeStart::Own) => "own".into(),
         Ok(NodeStart::AfterUnlock) => "after_unlock".into(),
-        Ok(NodeStart::Wallet(key)) => key.expose().iter().map(|b| format!("{b:02x}")).collect(),
+        Ok(NodeStart::Wallet(key)) => hex(key),
+        Ok(NodeStart::Kept(key)) => format!("kept {}", hex(key)),
         Err(error) => format!("{error:?}"),
     }
+}
+
+fn bytes(hex: &str) -> Vec<u8> {
+    let digits = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16);
+    let bytes = hex.as_bytes().chunks(2).map(digits);
+    bytes.collect::<Result<_, _>>().unwrap()
 }
 
 /// What both start with, Swarm's first.
@@ -78,10 +89,7 @@ fn says_no_key(app: &Calls) {
     let frames = app.frames.lock().unwrap();
     assert!(!frames.is_empty() && !said.is_empty());
     for key in [SWARM_KEY, RADICLE_KEY] {
-        let digits = |pair: &[u8]| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16);
-        let bytes: Vec<u8> = (key.as_bytes().chunks(2).map(digits))
-            .collect::<Result<_, _>>()
-            .unwrap();
+        let bytes = bytes(key);
         let base64 = base64::engine::general_purpose::STANDARD_NO_PAD.encode(&bytes);
         let list = json!(bytes).to_string();
         for form in [
@@ -920,5 +928,179 @@ fn a_file_of_nobody_we_know_goes_only_if_the_user_says_so() {
         assert_eq!(code(&discarded), "none", "{discarded}");
         assert!(file.is_none_or(|file| file.exists()));
         assert_eq!(shell.close(), End::Closed);
+    }
+}
+
+const OTHER_PUBLIC: [u8; 32] = [
+    0xee, 0x93, 0xa4, 0xf6, 0x6f, 0x8d, 0x16, 0xb8, 0x19, 0xbb, 0x9b, 0xeb, 0x9f, 0xfc, 0xcd, 0xfc,
+    0xdc, 0x14, 0x12, 0xe8, 0x7f, 0xee, 0x6a, 0x32, 0x4c, 0x2a, 0x99, 0xa1, 0xe0, 0xe6, 0x71, 0x48,
+];
+
+fn radicle(shell: &mut Shell) -> Value {
+    identities(shell)["radicle"].clone()
+}
+
+/// Design 0021, "The nodes until then": the node goes on with the identity
+/// the old app gave it. The wallet's own is the core's from the first unlock.
+#[test]
+fn radicle_goes_on_with_the_old_apps_key() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let old = &keys.old_app;
+    old.put_radicle_key(&bytes(RADICLE_KEY));
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let kept = format!("kept {RADICLE_KEY}");
+    assert_eq!(starts(&shell), ["own".to_owned(), kept.clone()]);
+    let did = fc_keys::multiformats::did_key(&RADICLE_PUBLIC);
+    assert_eq!(
+        radicle(&mut shell),
+        json!({ "from": "old_app", "did": did })
+    );
+    let none = shell.chrome("nodes.use_wallet", json!({}));
+    assert_eq!(code(&none), "no_vault", "{none}");
+
+    // The Keychain won't let go of it: the node has it either way, and the
+    // next unlock tries again.
+    old.fail(OldItem::RadicleKey, Some(KeyStoreError::Denied));
+    let imported = shell.chrome("vault.import", import());
+    assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(start(&shell, Node::Radicle), "Unavailable");
+    old.fail(OldItem::RadicleKey, None);
+    assert_eq!(starts(&shell), wallets());
+    assert_eq!(old.radicle_key(), Some(bytes(RADICLE_KEY)));
+    shell.opens();
+    assert_eq!(old.radicle_key(), None);
+    assert_eq!(starts(&shell), wallets());
+    let wallet = json!({ "from": "wallet", "did": did });
+    assert_eq!(radicle(&mut shell), wallet);
+    // There is nothing to leave.
+    let same = shell.chrome("nodes.use_wallet", json!({}));
+    assert_eq!(same["result"]["radicle"], wallet, "{same}");
+    let app = Arc::clone(&shell.app);
+    assert_eq!(shell.close(), End::Closed);
+    says_no_key(&app);
+}
+
+/// One of another wallet stays until the user leaves it, and is there
+/// afterwards all the same.
+#[test]
+fn radicle_leaves_another_wallets_key_only_when_the_user_says_so() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let old = &keys.old_app;
+    old.put_radicle_key(&bytes(OTHER_KEY));
+    let open = || {
+        let mut shell = Shell::over(root.path(), keys.stores());
+        shell.hello();
+        shell
+    };
+    let mut shell = open();
+    shell.chrome("vault.import", import());
+    let other = fc_keys::multiformats::did_key(&OTHER_PUBLIC);
+    let ours = fc_keys::multiformats::did_key(&RADICLE_PUBLIC);
+    let both_known = json!({ "from": "old_app", "did": other, "wallet": ours });
+    let kept = [SWARM_KEY.to_owned(), format!("kept {OTHER_KEY}")];
+    for _ in 0..2 {
+        assert_eq!(starts(&shell), kept);
+        assert_eq!(radicle(&mut shell), both_known);
+        shell.opens();
+        assert_eq!(shell.close(), End::Closed);
+        shell = open();
+    }
+    // The core lost its own: the node has one to go on with.
+    lose_the_shared_key(&keys);
+    assert_eq!(starts(&shell), ["after_unlock".to_owned(), kept[1].clone()]);
+    assert_eq!(
+        radicle(&mut shell),
+        json!({ "from": "old_app", "did": other })
+    );
+    shell.opens();
+    assert_eq!(radicle(&mut shell), both_known);
+
+    let shells = shell.call("shell", "nodes.use_wallet", json!({}));
+    assert_eq!(code(&shells), "forbidden", "{shells}");
+    let left = shell.chrome("nodes.use_wallet", json!({}));
+    let wallet = json!({ "from": "wallet", "did": ours });
+    assert_eq!(left["result"]["radicle"], wallet, "{left}");
+    for _ in 0..2 {
+        assert_eq!(starts(&shell), wallets());
+        assert_eq!(old.radicle_key(), Some(bytes(OTHER_KEY)));
+        assert_eq!(shell.close(), End::Closed);
+        shell = open();
+    }
+    // Not after the wallet, either.
+    let asked = json!({ "fingerprint": shell.status()["fingerprint"] });
+    let deleted = shell.chrome("quick_unlock.delete", asked);
+    assert_eq!(deleted["result"], json!({}), "{deleted}");
+    assert_eq!(starts(&shell), both("own"));
+    assert_eq!(old.radicle_key(), Some(bytes(OTHER_KEY)));
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// What isn't a key is none, as it was for the old app. A Keychain that
+/// doesn't answer isn't an empty one.
+#[test]
+fn radicle_starts_on_nothing_it_can_not_read() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    for bad in [&[][..], &[7; 31], &[7; 33]] {
+        keys.old_app.put_radicle_key(bad);
+        assert_eq!(starts(&shell), both("own"));
+    }
+    keys.old_app.put_radicle_key(&bytes(OTHER_KEY));
+    let locked = KeyStoreError::Unavailable(UnavailableReason::new("locked"));
+    keys.old_app.fail(OldItem::RadicleKey, Some(locked));
+    assert_eq!(starts(&shell), ["own", "Unavailable"]);
+    let refused = shell.chrome("nodes.identities", json!({}));
+    assert_eq!(code(&refused), "key_store_unavailable", "{refused}");
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Nor does the node go on as a wallet that is deleted, or discarded, before
+/// an unlock could take the old app's item off.
+#[test]
+fn radicle_does_not_outlive_its_wallet() {
+    let _alone = alone();
+    for method in ["quick_unlock.delete", "vault.discard"] {
+        for (key, stays) in [(RADICLE_KEY, false), (OTHER_KEY, true)] {
+            let (root, ..) = dirs();
+            let keys = Arc::new(Memory::default());
+            let mut shell = Shell::over(root.path(), keys.stores());
+            shell.hello();
+            shell.chrome("vault.import", import());
+            keys.old_app.put_radicle_key(&bytes(key));
+            if method == "vault.discard" {
+                let mut items = keys.items.lock().unwrap();
+                items.retain(|_, (policy, _)| *policy == Policy::Unattended);
+            } else {
+                // The core lost its own, too.
+                lose_the_shared_key(&keys);
+            }
+            let before = starts(&shell);
+            let asked = json!({ "fingerprint": shell.status()["fingerprint"] });
+
+            // It can't be taken off: the wallet stays, too.
+            keys.old_app
+                .fail(OldItem::RadicleKey, Some(KeyStoreError::Denied));
+            let refused = shell.chrome(method, asked.clone());
+            assert_eq!(code(&refused), "key_store_unavailable", "{refused}");
+            assert_eq!(shell.status()["exists"], true);
+            keys.old_app.fail(OldItem::RadicleKey, None);
+            assert_eq!(starts(&shell), before);
+
+            let deleted = shell.chrome(method, asked);
+            assert_eq!(code(&deleted), "none", "{deleted}");
+            let kept = format!("kept {OTHER_KEY}");
+            let radicle = if stays { kept } else { "own".into() };
+            assert_eq!(starts(&shell), ["own".to_owned(), radicle], "{method}");
+            assert_eq!(keys.old_app.radicle_key().is_some(), stays);
+            assert_eq!(shell.close(), End::Closed);
+        }
     }
 }

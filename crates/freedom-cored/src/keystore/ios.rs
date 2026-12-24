@@ -17,11 +17,12 @@
 //!   unwiped. No call here can change that.
 //!
 //! [`WalletCopies`] keeps the backup copies of a wallet's phrase, as items of
-//! a service of their own.
+//! a service of their own. [`OldItems`] reads and removes those of the app
+//! before this core.
 
 use fc_keystore::{
-    Backend, Capabilities, CopyStore, ItemId, KeyStore, KeyStoreError, Label, Place, Policy,
-    Reason, Sealed, WrapKey,
+    Backend, Capabilities, CopyStore, ItemId, KeyStore, KeyStoreError, Label, OldAppStore, OldItem,
+    Place, Policy, Reason, Sealed, WrapKey,
 };
 use security_framework::access_control::{ProtectionMode, SecAccessControl};
 use security_framework::item::{CloudSync, ItemClass, ItemSearchOptions, Limit};
@@ -43,6 +44,10 @@ const LABEL: &str = "Freedom key store";
 /// The same for the backup copies (design 0019, "The backup copy").
 const COPY_SERVICE: &str = "baby.freedom.wallet-copy";
 const COPY_LABEL: &str = "Freedom wallet backup";
+
+/// The old app's wallet, and its Radicle node (design 0021).
+const OLD_WALLET_SERVICE: &str = "com.freedom.wallet";
+const OLD_RADICLE_SERVICE: &str = "freedom.radicle";
 
 /// The app's Keychain.
 pub struct Keychain;
@@ -174,9 +179,39 @@ impl CopyStore for WalletCopies {
     }
 }
 
+/// The items of the app before this core (design 0021). It gave none an
+/// access control: iOS asks the user for none of them.
+pub struct OldItems;
+
+/// An old item's service and account.
+fn old_name(item: OldItem) -> (&'static str, &'static str) {
+    match item {
+        OldItem::WalletLevel => (OLD_WALLET_SERVICE, "level"),
+        OldItem::WalletBlob => (OLD_WALLET_SERVICE, "blob"),
+        OldItem::WalletKey => (OLD_WALLET_SERVICE, "dek"),
+        OldItem::RadicleKey => (OLD_RADICLE_SERVICE, "radicle.node-key"),
+    }
+}
+
+impl OldAppStore for OldItems {
+    fn get(&self, item: OldItem, place: Place) -> Result<Zeroizing<Vec<u8>>, KeyStoreError> {
+        generic_password(options(old_name(item), is_synced(place)))
+            .map(Zeroizing::new)
+            .map_err(|e| error(e.code()))
+    }
+
+    fn remove(&self, item: OldItem, place: Place) -> Result<(), KeyStoreError> {
+        remove_options(options(old_name(item), is_synced(place)))
+    }
+}
+
 /// Removes item `id`. A missing one is success.
 fn remove(service: &str, id: ItemId, synced: bool) -> Result<(), KeyStoreError> {
-    match delete_generic_password_options(item(service, id, synced)).map_err(|e| error(e.code())) {
+    remove_options(item(service, id, synced))
+}
+
+fn remove_options(options: PasswordOptions) -> Result<(), KeyStoreError> {
+    match delete_generic_password_options(options).map_err(|e| error(e.code())) {
         Err(KeyStoreError::NotFound) => Ok(()),
         other => other,
     }
@@ -202,7 +237,12 @@ fn exists(service: &str, id: ItemId, synced: bool) -> Result<bool, KeyStoreError
 /// The query that finds item `id`, and only that one: iCloud's or this
 /// device's, never whichever there is.
 fn item(service: &str, id: ItemId, synced: bool) -> PasswordOptions {
-    let mut options = PasswordOptions::new_generic_password(service, &id.hex());
+    options((service, &id.hex()), synced)
+}
+
+/// The same for an account by its name.
+fn options((service, account): (&str, &str), synced: bool) -> PasswordOptions {
+    let mut options = PasswordOptions::new_generic_password(service, account);
     options.set_access_synchronized(Some(synced));
     options
 }
