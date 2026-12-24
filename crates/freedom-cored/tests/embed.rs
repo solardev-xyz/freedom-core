@@ -13,6 +13,8 @@ mod copies;
 mod nodes;
 #[path = "embed/old_app.rs"]
 mod old_app;
+#[path = "embed/old_sites.rs"]
+mod old_sites;
 #[path = "embed/old_wallet.rs"]
 mod old_wallet;
 

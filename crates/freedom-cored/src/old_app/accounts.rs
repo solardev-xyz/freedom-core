@@ -5,17 +5,15 @@
 
 use std::path::Path;
 
-use fc_store::file::{Read, read_file, write_file};
-use fc_store::fsx::Done;
+use fc_store::file::{Read, read_file};
 use fc_vault::state::VaultState;
 use fc_wallet_state::vault_meta::{self, OldAccount, VaultMeta};
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
+use super::write;
 use crate::accounts::{self, STORE};
 use crate::old_wallet::{self, OldApp};
-use crate::secrets::io_kind;
-use crate::testhooks::GrantWrite;
 use crate::vault::{OpError, invalid_parameters, locked};
 use fc_protocol::error::ErrorBody;
 
@@ -99,12 +97,7 @@ impl Accounts {
             return Err(OpError::Invalid("More than the file holds"));
         }
         may()?;
-        let path = dir.join(vault_meta::FILE_NAME);
-        match write_file(&path, text.as_bytes(), &GrantWrite(STORE)) {
-            Ok(Done::Durable) => {}
-            Ok(Done::NotDurable) => return Err(OpError::Storage("not_durable")),
-            Err(error) => return Err(OpError::Storage(io_kind(&error))),
-        }
+        write(&dir.join(vault_meta::FILE_NAME), &text, STORE)?;
         match read(dir) {
             Some(there) if there == meta => Ok(()),
             _ => Err(OpError::Storage("changed")),

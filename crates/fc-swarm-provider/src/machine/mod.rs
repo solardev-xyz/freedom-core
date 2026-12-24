@@ -185,6 +185,11 @@ pub trait World: Reads {
     /// batch (64 lowercase hex), live or parked, a revoked grant's
     /// included.
     fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString>;
+    /// Whether another site may have added the batch all the same: a phone's
+    /// old app kept the claims, and they were lost (design 0021).
+    fn may_be_claimed(&self, _batch_id: &str) -> bool {
+        false
+    }
 }
 
 pub use methods::storage::ClaimedBatch;

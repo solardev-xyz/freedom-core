@@ -33,6 +33,7 @@ use fc_json::index::{Index, Kind};
 use fc_swarm_provider::machine::{
     Approval, Call, ClaimChange, ClaimedBatch, Form, Outcome, Request,
 };
+use fc_swarm_provider::value::Value;
 
 const METHODS: [&str; 2] = ["swarm_getStorageOwner", "swarm_getStorageStatus"];
 
@@ -501,6 +502,7 @@ fn describes() {
     let bee = fc_evm::address_of(keys.of("bee"));
     let scenarios = scenarios(grammar);
     let (mut described, mut chain_reads, mut deviated) = (0usize, 0usize, 0usize);
+    let mut doubted = 0usize;
     for case in get(index.root(), "methods").children() {
         let id = string(get(case, "id"));
         if !id.starts_with("add-batch-") {
@@ -543,6 +545,21 @@ fn describes() {
             );
             chain_reads += played.reads;
             described += 1;
+            // Where a phone's old claims are lost, the question says so for
+            // each batch no site is known to have added.
+            world.claims_lost = true;
+            let request = Request::describe(&call, &mut world);
+            let lost = play(&mut world, &node, request, &call.key, &chain);
+            world.claims_lost = false;
+            let (is_shown, mut expected) = outcome_value(&played.outcome);
+            let is_new = ("addedBefore".into(), Value::Bool(false));
+            if let Value::Object(shown) = &mut expected
+                && shown.contains(&is_new)
+            {
+                shown.push(("mayBeClaimed".into(), Value::Bool(true)));
+                doubted += 1;
+            }
+            assert_eq!(outcome_value(&lost.outcome), (is_shown, expected), "{id}");
             match case.get("deviation") {
                 Some(deviation) => {
                     assert!(deviation.is_str("chain-reply-text"), "{id}");
@@ -570,6 +587,7 @@ fn describes() {
         }
     }
     assert_eq!((described, chain_reads, deviated), (DESCRIBED, 311, 5));
+    assert!(doubted > 0);
 }
 
 /// Descriptions the reference made: C7a's 98, and the 36 adds'.

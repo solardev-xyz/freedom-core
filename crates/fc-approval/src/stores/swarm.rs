@@ -209,6 +209,9 @@ pub struct SwarmStore {
     /// What the last change did to the parked claims, until the writer
     /// takes it.
     claims_write: Option<ClaimsWrite>,
+    /// There may be claims nobody knows of: a phone's old app had them, and
+    /// they didn't read (design 0021, "`swarm`"). In neither file.
+    claims_lost: bool,
 }
 
 impl Default for SwarmStore {
@@ -217,6 +220,7 @@ impl Default for SwarmStore {
             entries: object(),
             parked: Parked::default(),
             claims_write: None,
+            claims_lost: false,
         }
     }
 }
@@ -251,6 +255,16 @@ impl SwarmStore {
     /// The parked claims.
     pub fn parked(&self) -> &Parked {
         &self.parked
+    }
+
+    /// There may be claims nobody knows of.
+    pub fn lose_claims(&mut self) {
+        self.claims_lost = true;
+    }
+
+    /// Whether a site may have added `batch_id`, and no claim says so.
+    pub fn may_be_claimed(&self, batch_id: &str) -> bool {
+        self.claims_lost && self.storage_batch_origin(batch_id).is_none()
     }
 
     /// The parked claims of `from`, put back: a claims write that failed

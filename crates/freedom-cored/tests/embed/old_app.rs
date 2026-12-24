@@ -25,9 +25,9 @@ const FILES: [&str; 8] = [
 const MOVED: [&str; 4] = ["intents", "payments", "safe_pending", "swarm_stores"];
 const GRANTS: [&str; 4] = ["dapp", "swarm", "radicle", "x402"];
 /// Those that are taken.
-const STORES: [&str; 1] = ["accounts"];
+const STORES: [&str; 5] = ["accounts", "dapp", "swarm", "manifests", "radicle"];
 
-fn over(root: &Path, keys: &Arc<Memory>, old_app: bool) -> Shell {
+pub fn over(root: &Path, keys: &Arc<Memory>, old_app: bool) -> Shell {
     let mut shell = Shell::over(root, keys.stores());
     shell.old_app = old_app;
     shell.moved = MOVED.into();
@@ -36,8 +36,25 @@ fn over(root: &Path, keys: &Arc<Memory>, old_app: bool) -> Shell {
 }
 
 /// The hello's word on it.
-fn state(hello: &Value) -> &str {
+pub fn state(hello: &Value) -> &str {
     hello["result"]["old_app"].as_str().unwrap()
+}
+
+/// Ends the import without some of the stores. Each other that isn't taken yet
+/// has no rows.
+pub fn finishes(shell: &mut Shell, without: &[&str]) -> Value {
+    let status = shell.chrome("old_app.status", json!({}));
+    for store in STORES {
+        if !without.contains(&store) && status["result"]["taken"].get(store).is_none() {
+            shell.chrome("old_app.take", takes(store, &[]));
+        }
+    }
+    shell.chrome("old_app.finish", json!({ "without": without }))
+}
+
+/// What [`finishes`] was answered for a store without rows.
+fn none() -> Value {
+    json!({ "taken": 0, "left": [] })
 }
 
 fn is_pending(shell: &mut Shell, method: &Method) -> bool {
@@ -99,20 +116,27 @@ fn the_stores_wait_for_what_the_old_app_kept() {
     assert_eq!(shell.chrome("old_app.status", json!({}))["result"], open);
     let refused = shell.chrome("old_app.finish", json!({ "without": ["swarm"] }));
     assert_eq!(code(&refused), "invalid_argument", "{refused}");
-    let without = json!({ "without": STORES });
-    let taken = json!({ "state": "taken", "wallet": null, "taken": {}, "without": STORES });
+    // But for the claims, the user may go on without any.
+    let without = ["accounts", "dapp", "manifests", "radicle"];
+    let taken = json!({
+        "state": "taken", "wallet": WALLET, "taken": { "swarm": none() }, "without": without,
+    });
     for _ in 0..2 {
-        let finished = shell.chrome("old_app.finish", without.clone());
+        let finished = finishes(&mut shell, &without);
         assert_eq!(finished["result"], taken, "{finished}");
     }
+    // What nothing was taken for starts empty.
+    let mut left = planted.clone();
+    left.retain(|file| !["dapp-permissions.json", "radicle-permissions.json"].contains(&&**file));
+    left.insert("swarm-storage-claims.json".to_owned());
     // Not in this one.
     assert_eq!(
         code(&shell.chrome("accounts.list", json!({}))),
         "old_app_pending"
     );
-    assert_eq!(in_the_root(root.path()), planted);
+    assert_eq!(in_the_root(root.path()), left);
     assert_eq!(shell.close(), End::Closed);
-    assert_eq!(in_the_root(root.path()), planted);
+    assert_eq!(in_the_root(root.path()), left);
 
     // Whatever the app says from here on.
     for old_app in [true, false] {
@@ -121,7 +145,7 @@ fn the_stores_wait_for_what_the_old_app_kept() {
         assert_eq!(state(&hello), "done");
         let served = hello["result"]["store_moved"].as_array().unwrap();
         assert_eq!(served.len(), 2 + MOVED.len());
-        assert_ne!(in_the_root(root.path()), planted);
+        assert_ne!(in_the_root(root.path()), left);
         for method in METHODS.iter().filter(app).filter(goes_on) {
             assert!(!is_pending(&mut shell, method), "{}", method.name);
         }
@@ -189,7 +213,8 @@ fn a_disk_that_does_not_take_it_is_asked_again() {
         let accounts = shell.chrome("accounts.list", json!({}));
         assert_eq!(code(&accounts) == "old_app_pending", answer != "done");
         if finishes {
-            let finished = shell.chrome("old_app.finish", json!({ "without": STORES }));
+            let without = ["accounts", "dapp", "manifests", "radicle"];
+            let finished = shell.chrome("old_app.finish", json!({ "without": without }));
             assert_eq!(code(&finished), "storage", "{finished}");
         }
         assert_eq!(shell.close(), End::Closed);
@@ -204,6 +229,11 @@ fn a_disk_that_does_not_take_it_is_asked_again() {
         assert_eq!(starts(new.path(), false, false), "done", "{step}");
 
         let (old, ..) = dirs();
+        let mut shell = over(old.path(), &keys, true);
+        shell.hello();
+        let taken = shell.chrome("old_app.take", takes("swarm", &[]));
+        assert_eq!(taken["result"], none(), "{taken}");
+        assert_eq!(shell.close(), End::Closed);
         fail();
         assert_eq!(starts(old.path(), true, true), "open", "{step}");
         // It is there, if only the flush failed. The hello writes it again.
@@ -221,7 +251,7 @@ fn account(index: u32, name: &str, hidden: bool, active: bool) -> Value {
 }
 
 /// The main account, a second and a hidden one, in the user's order.
-fn accounts() -> Vec<Value> {
+pub fn accounts() -> Vec<Value> {
     vec![
         account(0, "Main Wallet", false, false),
         account(3, "Savings", false, true),
@@ -230,12 +260,12 @@ fn accounts() -> Vec<Value> {
     ]
 }
 
-fn takes(rows: &[Value]) -> Value {
-    json!({ "store": "accounts", "from": 0, "rows": rows, "last": true })
+pub fn takes(store: &str, rows: &[Value]) -> Value {
+    json!({ "store": store, "from": 0, "rows": rows, "last": true })
 }
 
 /// A phone that comes from the old app, with its wallet in iCloud taken over.
-fn imported(root: &Path, keys: &Arc<Memory>) -> Shell {
+pub fn imported(root: &Path, keys: &Arc<Memory>) -> Shell {
     keys.old_app.put(Place::ICloud, TWELVE);
     let mut shell = over(root, keys, true);
     assert_eq!(state(&shell.hello()), "open");
@@ -246,7 +276,7 @@ fn imported(root: &Path, keys: &Arc<Memory>) -> Shell {
     shell
 }
 
-fn fingerprint(shell: &mut Shell) -> Value {
+pub fn fingerprint(shell: &mut Shell) -> Value {
     json!({ "fingerprint": shell.status()["fingerprint"] })
 }
 
@@ -274,7 +304,7 @@ fn the_accounts_are_taken_over() {
     assert_eq!(taken["result"], answer, "{taken}");
     let there = shell.file("vault-meta.json").unwrap();
     // Asked again, whatever the rows are, it writes nothing.
-    let again = shell.chrome("old_app.take", takes(&rows[..1]));
+    let again = shell.chrome("old_app.take", takes("accounts", &rows[..1]));
     assert_eq!(again["result"], answer, "{again}");
     assert_eq!(shell.file("vault-meta.json").unwrap(), there);
 
@@ -285,19 +315,18 @@ fn the_accounts_are_taken_over() {
     };
     let asked = keys.times_asked();
     assert_eq!(goes(&mut shell), ["old_app_pending"; 2]);
-    let status = |state: &str| {
-        json!({
-            "state": state, "wallet": WALLET, "taken": { "accounts": answer }, "without": [],
-        })
-    };
-    assert_eq!(
-        shell.chrome("old_app.status", json!({}))["result"],
-        status("open")
-    );
+    let mut status = json!({
+        "state": "open", "wallet": WALLET, "taken": { "accounts": answer }, "without": [],
+    });
+    assert_eq!(shell.chrome("old_app.status", json!({}))["result"], status);
     let refused = shell.chrome("old_app.finish", json!({ "without": ["accounts"] }));
     assert_eq!(code(&refused), "invalid_argument", "{refused}");
-    let finished = shell.chrome("old_app.finish", json!({ "without": [] }));
-    assert_eq!(finished["result"], status("taken"), "{finished}");
+    let finished = finishes(&mut shell, &[]);
+    status["state"] = json!("taken");
+    for store in &STORES[1..] {
+        status["taken"][store] = none();
+    }
+    assert_eq!(finished["result"], status, "{finished}");
     assert_eq!(goes(&mut shell), ["old_app_pending"; 2]);
     assert_eq!(keys.times_asked(), asked);
     assert_eq!(shell.close(), End::Closed);
@@ -330,7 +359,7 @@ fn the_accounts_are_taken_over() {
     // The hidden one's number isn't given out again, and what is over stays so.
     let made = shell.chrome("accounts.add_mnemonic", json!({}));
     assert_eq!(made["result"]["wallet"]["index"], 4, "{made}");
-    let again = shell.chrome("old_app.take", takes(&rows[..1]));
+    let again = shell.chrome("old_app.take", takes("accounts", &rows[..1]));
     assert_eq!(again["result"], answer);
     let gone = shell.chrome("quick_unlock.delete", named.clone());
     assert_eq!(gone["result"], json!({}), "{gone}");
@@ -344,7 +373,7 @@ fn accounts_go_with_their_wallet() {
     let _alone = alone();
     let rows = accounts();
     let said = |same_phrase: bool| {
-        let mut params = takes(&rows);
+        let mut params = takes("accounts", &rows);
         params["same_phrase"] = json!(same_phrase);
         params
     };
@@ -372,12 +401,12 @@ fn accounts_go_with_their_wallet() {
         puts(&keys);
         let mut shell = over(root.path(), &keys, true);
         shell.hello();
-        let none = shell.chrome("old_app.take", takes(&rows));
+        let none = shell.chrome("old_app.take", takes("accounts", &rows));
         assert_eq!(code(&none), "vault_locked", "{none}");
         shell.chrome("vault.import", import());
         let before = shell.file("vault-meta.json");
         shell.chrome("vault.lock", json!({}));
-        let locked = shell.chrome("old_app.take", takes(&rows));
+        let locked = shell.chrome("old_app.take", takes("accounts", &rows));
         assert_eq!(code(&locked), "vault_locked", "{locked}");
         shell.opens();
         for (same_phrase, expected) in [false, true].into_iter().zip(answers) {
@@ -402,14 +431,14 @@ fn accounts_go_with_their_wallet() {
     let mut half = rows.clone();
     half[2] = json!({ "index": 1, "name": "Old one", "hidden": true });
     for wrong in [&rows[1..], &rows[..1], &[], &twice, &half] {
-        let refused = shell.chrome("old_app.take", takes(wrong));
+        let refused = shell.chrome("old_app.take", takes("accounts", wrong));
         assert_eq!(code(&refused), "invalid_argument", "{refused}");
     }
     assert_eq!(shell.file("vault-meta.json"), before);
     // The user goes on without it, and that is that.
-    let finished = shell.chrome("old_app.finish", json!({ "without": ["accounts"] }));
+    let finished = finishes(&mut shell, &["accounts"]);
     assert_eq!(finished["result"]["state"], "taken", "{finished}");
-    let over = shell.chrome("old_app.take", takes(&rows));
+    let over = shell.chrome("old_app.take", takes("accounts", &rows));
     assert_eq!(code(&over), "invalid_argument", "{over}");
     assert_eq!(shell.file("vault-meta.json"), before);
     assert_eq!(shell.close(), End::Closed);
@@ -423,9 +452,9 @@ fn what_does_not_read_is_taken_again() {
     let (root, ..) = dirs();
     let keys = Arc::new(Memory::default());
     let mut shell = imported(root.path(), &keys);
-    shell.chrome("old_app.take", takes(&accounts()));
+    shell.chrome("old_app.take", takes("accounts", &accounts()));
     let there = shell.file("vault-meta.json").unwrap();
-    shell.chrome("old_app.finish", json!({ "without": [] }));
+    finishes(&mut shell, &[]);
     assert_eq!(shell.close(), End::Closed);
 
     let file = root.path().join("identity/vault-meta.json");
@@ -434,7 +463,9 @@ fn what_does_not_read_is_taken_again() {
     assert_eq!(state(&shell.hello()), "open");
     assert_eq!(shell.file("vault-meta.json").unwrap(), "{");
     let status = shell.chrome("old_app.status", json!({}))["result"].clone();
-    let open = json!({ "state": "open", "wallet": WALLET, "taken": {}, "without": [] });
+    // The sites' connections are nothing without the wallet's records.
+    let rest = json!({ "swarm": none(), "manifests": none(), "radicle": none() });
+    let open = json!({ "state": "open", "wallet": WALLET, "taken": rest, "without": [] });
     assert_eq!(status, open);
     // The unlock gives the wallet its records, and the list comes again.
     let opened = shell.opens();
@@ -442,7 +473,7 @@ fn what_does_not_read_is_taken_again() {
         opened["result"]["addresses"]["user_wallet"], WALLET,
         "{opened}"
     );
-    let taken = shell.chrome("old_app.take", takes(&accounts()));
+    let taken = shell.chrome("old_app.take", takes("accounts", &accounts()));
     assert_eq!(taken["result"]["taken"], 4, "{taken}");
     let of_the_list = |text: &str| -> Value {
         let mut meta: Value = serde_json::from_str(text).unwrap();
@@ -451,7 +482,7 @@ fn what_does_not_read_is_taken_again() {
     };
     let again = shell.file("vault-meta.json").unwrap();
     assert_eq!(of_the_list(&again), of_the_list(&there));
-    shell.chrome("old_app.finish", json!({ "without": [] }));
+    finishes(&mut shell, &[]);
     assert_eq!(shell.close(), End::Closed);
     let mut shell = over(root.path(), &keys, true);
     assert_eq!(state(&shell.hello()), "done");
@@ -479,17 +510,16 @@ fn a_write_that_fails_is_asked_for_again() {
             let mut shell = imported(root.path(), &keys);
             let before = shell.file("vault-meta.json");
             std::fs::write(&fails, format!("{store}:{step}")).unwrap();
-            let failed = shell.chrome("old_app.take", takes(&accounts()));
+            let failed = shell.chrome("old_app.take", takes("accounts", &accounts()));
             assert_eq!(code(&failed), "storage", "{store}:{step} {failed}");
             let written = store == "old_app" || step == "flush";
             assert_eq!(shell.file("vault-meta.json") != before, written);
             let refused = shell.chrome("old_app.finish", json!({ "without": [] }));
-            let said = (store, step) == ("old_app", "flush");
-            assert_eq!(code(&refused) == "invalid_argument", !said, "{refused}");
+            assert_eq!(code(&refused), "invalid_argument", "{refused}");
             std::fs::write(&fails, "").unwrap();
-            let taken = shell.chrome("old_app.take", takes(&accounts()));
+            let taken = shell.chrome("old_app.take", takes("accounts", &accounts()));
             assert_eq!(taken["result"]["taken"], 4, "{store}:{step} {taken}");
-            let finished = shell.chrome("old_app.finish", json!({ "without": [] }));
+            let finished = finishes(&mut shell, &[]);
             assert_eq!(finished["result"]["state"], "taken", "{finished}");
             assert_eq!(shell.close(), End::Closed);
             let mut shell = over(root.path(), &keys, true);
