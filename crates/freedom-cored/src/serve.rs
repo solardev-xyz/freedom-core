@@ -100,7 +100,9 @@ const COMMIT_DRAIN: Duration = Duration::from_secs(2);
 ///   deadline the core gives a request (the KDF methods'), whose reply main
 ///   waits 45 s for. The core never gives up sooner than main does on a
 ///   short request (20 s), and a main that can no longer run its timers
-///   keeps it waiting no longer than main would wait for a KDF reply.
+///   keeps it waiting no longer than main would wait for a KDF reply. In an
+///   app a KDF method may take longer (`methods::vault_ms`), for the user to
+///   answer iOS; the app takes frames meanwhile like any other.
 const STALL: Duration = Duration::from_secs(30);
 
 /// Who runs the engine.
@@ -238,7 +240,8 @@ fn chain_read_is_swarms(tag: u64) -> bool {
 }
 
 /// The methods `core.hello`'s capabilities name: every method this build
-/// implements but the `chain.*` methods (design 0006's `chain.html`
+/// implements for its host ([`capabilities`]) but the `chain.*` methods
+/// (design 0006's `chain.html`
 /// included), which design 0005 doesn't add to them (it adds features
 /// only). Every method, these and the chain methods, is a row of
 /// fc-protocol's method table, which says who may call it (#101); a test
@@ -251,6 +254,7 @@ const CAPABILITIES: &[&str] = &[
     "vault.status",
     "vault.lock",
     "vault.touch",
+    "vault.refresh",
     "vault.unlock",
     "vault.verify_password",
     "vault.change_password",
@@ -425,6 +429,14 @@ const CAPABILITIES: &[&str] = &[
     "swarm.manifest",
 ];
 
+/// [`CAPABILITIES`], less the methods only the other host's core serves
+/// (design 0019).
+fn capabilities(host: methods::Host) -> impl Iterator<Item = &'static &'static str> {
+    CAPABILITIES
+        .iter()
+        .filter(move |name| methods::method(name).is_some_and(|row| row.served.on(host)))
+}
+
 /// The features in `core.hello`'s capabilities, after the methods (design
 /// 0005):
 /// - `fragments`: fragmented responses with bulk credit (Frames). The core
@@ -455,6 +467,10 @@ const FEATURES: &[&str] = &[
 /// In an app ([`Host::App`], design 0018) steps 3 and 6 are left out: they
 /// change the whole process, which is the app's.
 pub fn run(options: &Options, host: Host) -> Exit {
+    let served = match &host {
+        Host::Process { .. } => methods::Host::Process,
+        Host::App { .. } => methods::Host::App,
+    };
     // 3. Hardening (0001), then the parent's death signal and its check.
     if let Host::Process { parent_pid } = &host {
         hardening::harden();
@@ -668,6 +684,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         })
     };
     let mut core = Core {
+        host: served,
         snapshot_ready: false,
         node_recovery: None,
         pending_hello: None,
@@ -687,6 +704,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         changes: transport::Changes::default(),
         vault: {
             let mut vault = Vault::new(
+                served,
                 gate.identity_dir.clone(),
                 options.lock_dir.clone(),
                 fc_vault::state::DEFAULT_AUTO_LOCK_MS,
@@ -1257,6 +1275,9 @@ enum Flow {
 }
 
 struct Core {
+    /// Who runs this core: which of the method table's rows it serves
+    /// (design 0019).
+    host: methods::Host,
     /// Whether the startup snapshot has arrived.
     snapshot_ready: bool,
     /// Startup's node identity recovery outcome, for core.hello.
@@ -1609,8 +1630,14 @@ fn loggable(method: &str) -> &'static str {
 /// `Err` is the refusal: a method the table doesn't list is unknown; one it
 /// lists, but not for this caller, is forbidden. The core speaks only
 /// protocol 2, at which the table serves every row.
-fn admitted(method: &str, caller: CallerKind, test_methods: bool) -> Result<(), ErrorBody> {
-    match methods::admit(method, caller, fc_protocol::PROTOCOL_VERSION_STREAMS) {
+/// A core that `host` runs serves only that host's rows (design 0019).
+fn admitted(
+    method: &str,
+    caller: CallerKind,
+    host: methods::Host,
+    test_methods: bool,
+) -> Result<(), ErrorBody> {
+    match methods::admit(method, caller, fc_protocol::PROTOCOL_VERSION_STREAMS, host) {
         Admission::Allowed(_) => Ok(()),
         Admission::Forbidden => {
             if method == "approval.issue"
@@ -1680,7 +1707,7 @@ enum Ahead {
 }
 
 impl Ahead {
-    fn of(frame: &Frame) -> Self {
+    fn of(frame: &Frame, host: methods::Host) -> Self {
         if frame.kind != KIND_JSON {
             return Ahead::Other;
         }
@@ -1699,7 +1726,8 @@ impl Ahead {
                 methods::admit(
                     &method,
                     context.caller,
-                    fc_protocol::PROTOCOL_VERSION_STREAMS
+                    fc_protocol::PROTOCOL_VERSION_STREAMS,
+                    host
                 ),
                 Admission::Allowed(_)
             ) =>
@@ -1771,7 +1799,7 @@ impl Core {
     /// Control traffic doesn't wait ([`Ahead`]).
     fn arrived(&mut self, frame: Frame, credit: transport::Credit) -> Flow {
         if self.waiting() {
-            match Ahead::of(&frame) {
+            match Ahead::of(&frame, self.host) {
                 // What waits before it never ran, and main is closing the
                 // core: dropped.
                 Ahead::Shutdown => {
@@ -2152,7 +2180,7 @@ impl Core {
         let test_methods = self.test.is_some();
         #[cfg(not(feature = "testhooks"))]
         let test_methods = false;
-        if let Err(refusal) = admitted(method, context.caller, test_methods) {
+        if let Err(refusal) = admitted(method, context.caller, self.host, test_methods) {
             return self.error(id, refusal);
         }
         // The loop's own answers, all through `send`: a change's success
@@ -2698,7 +2726,7 @@ impl Core {
             &HelloResult {
                 protocol: fc_protocol::PROTOCOL_VERSION_STREAMS,
                 core_version: env!("CARGO_PKG_VERSION"),
-                capabilities: CAPABILITIES.iter().chain(FEATURES).copied().collect(),
+                capabilities: capabilities(self.host).chain(FEATURES).copied().collect(),
                 node_recovery: &self.node_recovery,
                 store_moved: &self.stores_echo,
                 confinement: &self.confinement,
@@ -3324,10 +3352,13 @@ mod tests {
     #[test]
     fn only_requests_wait_and_shutdown_and_lock_are_seen_ahead() {
         let ahead = |message: serde_json::Value| {
-            Ahead::of(&Frame {
-                kind: KIND_JSON,
-                payload: Zeroizing::new(message.to_string().into_bytes()),
-            })
+            Ahead::of(
+                &Frame {
+                    kind: KIND_JSON,
+                    payload: Zeroizing::new(message.to_string().into_bytes()),
+                },
+                methods::Host::Process,
+            )
         };
         let request = |id: u64, method: &str, caller: &str| {
             serde_json::json!({

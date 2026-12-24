@@ -65,13 +65,41 @@ impl Callers {
     }
 }
 
+/// Who runs the core (design 0018).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Host {
+    /// `freedom-cored serve`, for desktop's main.
+    Process,
+    /// An app, in its own process.
+    App,
+}
+
+/// Where a method is served. In an app the vault has methods of its own
+/// (design 0019, "A phone's vault methods"), for nobody there has its
+/// password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Served {
+    Everywhere,
+    Only(Host),
+}
+
+impl Served {
+    pub fn on(self, host: Host) -> bool {
+        match self {
+            Served::Everywhere => true,
+            Served::Only(only) => only == host,
+        }
+    }
+}
+
 /// The deadline the core applies to a method (design 0001, "Deadlines,
 /// cancellation and commit").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Deadline {
     /// Answered at once, on the loop or its thread: no deadline.
     Immediate,
-    /// The vault queue's: 30 s from admission, queue time included.
+    /// The vault queue's: 30 s from admission, queue time included, or an
+    /// app's 5 minutes ([`vault_ms`]).
     Vault,
     /// A request that may wait on the OS key store's prompt, off the vault
     /// queue (design 0013, "The helper": the requests' own deadlines, T5):
@@ -152,14 +180,27 @@ pub const fn device_apdu_ms(confirm: bool) -> u64 {
     }
 }
 
+/// The vault queue's deadline ([`Deadline::Vault`]) in a core that `host`
+/// runs, in milliseconds. In an app the system itself asks for a face or a
+/// passcode while a job runs, and the passcode may have to be looked up
+/// (design 0019, "Prompts and deadlines"). One number for every job of a
+/// host, so they run out in the order they came.
+pub const fn vault_ms(host: Host) -> u64 {
+    match host {
+        Host::Process => 30_000,
+        Host::App => 300_000,
+    }
+}
+
 impl Deadline {
-    /// The default total deadline, in milliseconds; `None` when answered
+    /// The default total deadline on desktop ([`vault_ms`] has an app's),
+    /// in milliseconds; `None` when answered
     /// at once, when only idle bounds end the request ([`Deadline::Idle`]),
     /// or when each APDU has its own ([`Deadline::Device`]).
     pub fn default_ms(self) -> Option<u64> {
         match self {
             Deadline::Immediate | Deadline::Idle | Deadline::Device => None,
-            Deadline::Vault => Some(30_000),
+            Deadline::Vault => Some(vault_ms(Host::Process)),
             Deadline::KeyStore => Some(70_000),
             Deadline::Session => Some(120_000),
             Deadline::Head => Some(360_000),
@@ -192,6 +233,7 @@ pub struct Method {
     /// identities): design 0001's mutations, serialized and reconcilable.
     pub mutates: bool,
     pub deadline: Deadline,
+    pub served: Served,
     /// The protocol version from which the core serves it: 1, or
     /// [`crate::PROTOCOL_VERSION_STREAMS`] for the methods whose bodies are
     /// streams (design 0009). On an older connection it is unknown; the
@@ -205,7 +247,17 @@ const fn row(name: &'static str, callers: Callers, mutates: bool, deadline: Dead
         callers,
         mutates,
         deadline,
+        served: Served::Everywhere,
         since: crate::PROTOCOL_VERSION,
+    }
+}
+
+impl Method {
+    const fn only(self, host: Host) -> Method {
+        Method {
+            served: Served::Only(host),
+            ..self
+        }
     }
 }
 
@@ -225,9 +277,10 @@ use Deadline::{
     Device as DEVICE, Head as HEAD, Idle as IDLE, Immediate as NOW, KeyStore as KEYSTORE,
     Session as SESSION, Steps as STEPS, Swarm as SWARM, Vault as VAULT,
 };
+use Host::{App as APP, Process as PROCESS};
 
 /// Every method, in `core.hello`'s capability order, then the `chain.*`
-/// methods.
+/// methods. A row that only one host serves says so.
 pub const METHODS: &[Method] = &[
     row("core.hello", SHELL, false, NOW),
     row("core.shutdown", SHELL, false, NOW),
@@ -236,26 +289,29 @@ pub const METHODS: &[Method] = &[
     row("vault.status", CS, false, NOW),
     row("vault.lock", CS, false, NOW),
     row("vault.touch", CS, false, NOW),
-    row("vault.unlock", CS, false, VAULT),
-    row("vault.verify_password", CS, false, VAULT),
-    row("vault.change_password", CS, true, VAULT),
-    row("vault.delete", CS, true, VAULT),
-    row("vault.export_mnemonic", CS, false, VAULT),
-    row("vault.export_private_key", CS, false, VAULT),
+    // Design 0019: what became of a request whose answer never came.
+    row("vault.refresh", CS, false, VAULT).only(APP),
+    row("vault.unlock", CS, false, VAULT).only(PROCESS),
+    row("vault.verify_password", CS, false, VAULT).only(PROCESS),
+    row("vault.change_password", CS, true, VAULT).only(PROCESS),
+    row("vault.delete", CS, true, VAULT).only(PROCESS),
+    row("vault.export_mnemonic", CS, false, VAULT).only(PROCESS),
+    row("vault.export_private_key", CS, false, VAULT).only(PROCESS),
+    // Each host has its own form of these two (design 0019).
     row("vault.create", CS, true, VAULT),
     row("vault.import", CS, true, VAULT),
-    row("vault.reconcile", SHELL, false, VAULT),
+    row("vault.reconcile", SHELL, false, VAULT).only(PROCESS),
     // Design 0013, "The re-wrap" and API: the vault password in the core's
     // key store. Enroll is main's own (`shell`), with the password it
     // unsealed; the rest are the chrome's alone, after main's Touch ID
     // prompt, which main's own work never has. The secrets file isn't the
     // vault, and nothing reconciles them: not 0001's mutations.
-    row("quick_unlock.enroll", SHELL, false, VAULT),
+    row("quick_unlock.enroll", SHELL, false, VAULT).only(PROCESS),
     row("quick_unlock.unlock", CHROME, false, VAULT),
     row("quick_unlock.export_mnemonic", CHROME, false, VAULT),
     row("quick_unlock.export_private_key", CHROME, false, VAULT),
     row("quick_unlock.status", CHROME, false, NOW),
-    row("quick_unlock.disable", CHROME, false, VAULT),
+    row("quick_unlock.disable", CHROME, false, VAULT).only(PROCESS),
     // Design 0013, "RPC API keys" (PRF-5h): the keys reach only main; the
     // chrome sees presence, and sets or removes a key.
     row("secrets.rpc_api_keys", SHELL, false, VAULT),
@@ -507,7 +563,7 @@ pub const METHODS: &[Method] = &[
     row("chain.html", CS, false, SESSION),
 ];
 
-/// The row for `name`, if the core serves it.
+/// The row for `name`, if the core serves it on any host.
 pub fn method(name: &str) -> Option<&'static Method> {
     METHODS.iter().find(|m| m.name == name)
 }
@@ -590,6 +646,9 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("vault.status", READ),
         ("vault.lock", CHANGE),
         ("vault.touch", CHANGE),
+        // It may finish what an interrupted write left, as every vault job
+        // does first; asking again is asking again.
+        ("vault.refresh", READ),
         ("vault.unlock", CHANGE),
         // A check and two exports: the throttle counts a wrong password,
         // and nothing a caller reads back changes.
@@ -842,11 +901,11 @@ pub enum Admission {
 }
 
 /// Checks a request's method and caller against the table, on a
-/// connection at `protocol`: a method served only from a later version is
-/// unknown.
-pub fn admit(name: &str, caller: CallerKind, protocol: u32) -> Admission {
+/// connection at `protocol` to a core that `host` runs: a method served only
+/// from a later version, or on the other host, is unknown.
+pub fn admit(name: &str, caller: CallerKind, protocol: u32, host: Host) -> Admission {
     match method(name) {
-        Some(row) if row.since > protocol => Admission::Unknown,
+        Some(row) if row.since > protocol || !row.served.on(host) => Admission::Unknown,
         None => Admission::Unknown,
         Some(row) if row.callers.allow(caller) => Admission::Allowed(row),
         Some(_) => Admission::Forbidden,
@@ -857,12 +916,17 @@ pub fn admit(name: &str, caller: CallerKind, protocol: u32) -> Admission {
 /// whether each can change state ([`Reply`]: past one frame its success
 /// goes as its state unknown). A method served only from a later version than
 /// `protocol` carries its own `"protocol"`, and one that takes an optional
-/// `expect` ([`EXPECTS`]) `"expect": true`.
+/// `expect` ([`EXPECTS`]) `"expect": true`. It is desktop's: the methods an
+/// app alone has aren't in it.
 pub fn schema_json() -> String {
+    let rows: Vec<&Method> = METHODS
+        .iter()
+        .filter(|m| m.served.on(Host::Process))
+        .collect();
     let mut out = String::from("{\n  \"protocol\": ");
     out.push_str(&crate::PROTOCOL_VERSION.to_string());
     out.push_str(",\n  \"methods\": [\n");
-    for (i, m) in METHODS.iter().enumerate() {
+    for (i, m) in rows.iter().enumerate() {
         let callers: Vec<String> = m
             .callers
             .names()
@@ -891,7 +955,7 @@ pub fn schema_json() -> String {
             since,
             expect
         ));
-        out.push_str(if i + 1 < METHODS.len() { ",\n" } else { "\n" });
+        out.push_str(if i + 1 < rows.len() { ",\n" } else { "\n" });
     }
     out.push_str("  ]\n}\n");
     out
@@ -902,6 +966,11 @@ mod tests {
     use super::*;
 
     const V2: u32 = crate::PROTOCOL_VERSION_STREAMS;
+
+    /// On desktop, as every test but the hosts' own asks.
+    fn admit(name: &str, caller: CallerKind, protocol: u32) -> Admission {
+        super::admit(name, caller, protocol, Host::Process)
+    }
 
     /// Every method is classed for its reply past one frame (#697), once,
     /// and nothing else is: a new method fails here until it is. A method
@@ -1039,7 +1108,11 @@ mod tests {
             Callers::PageOrShell,
         ];
         for m in METHODS {
-            let page = admit(m.name, CallerKind::Page, V2);
+            let host = match m.served {
+                Served::Everywhere => Host::Process,
+                Served::Only(host) => host,
+            };
+            let page = super::admit(m.name, CallerKind::Page, V2, host);
             if page_callers.contains(&m.callers) {
                 assert!(matches!(page, Admission::Allowed(_)), "{}", m.name);
             } else {
@@ -1346,7 +1419,7 @@ mod tests {
         }
         assert_eq!(
             admit("vault.unlock", CallerKind::Chrome, V2),
-            Admission::Allowed(&METHODS[6])
+            Admission::Allowed(&METHODS[7])
         );
         assert_eq!(
             admit("vault.secret", CallerKind::Shell, V2),
@@ -1518,6 +1591,51 @@ mod tests {
             let name = row["name"].as_str().unwrap();
             assert_eq!(row["deadline_ms"] == "device", drives(name), "{name}");
         }
+    }
+
+    /// Design 0019, "A phone's vault methods": what each host alone serves
+    /// is unknown to every caller of the other, and `schema.json`, which is
+    /// desktop's, doesn't name an app's.
+    #[test]
+    fn each_host_has_its_own_vault_methods() {
+        let only = |host: Host| -> Vec<&str> {
+            METHODS
+                .iter()
+                .filter(|m| m.served == Served::Only(host))
+                .map(|m| m.name)
+                .collect()
+        };
+        assert_eq!(only(Host::App), ["vault.refresh"]);
+        assert_eq!(
+            only(Host::Process),
+            [
+                "vault.unlock",
+                "vault.verify_password",
+                "vault.change_password",
+                "vault.delete",
+                "vault.export_mnemonic",
+                "vault.export_private_key",
+                "vault.reconcile",
+                "quick_unlock.enroll",
+                "quick_unlock.disable",
+            ]
+        );
+        for (here, other) in [(Host::App, Host::Process), (Host::Process, Host::App)] {
+            for name in only(here) {
+                assert_eq!(method(name).map(|m| m.deadline), Some(Deadline::Vault));
+                for caller in [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell] {
+                    assert_ne!(super::admit(name, caller, V2, here), Admission::Unknown);
+                    assert_eq!(super::admit(name, caller, V2, other), Admission::Unknown);
+                }
+            }
+        }
+        let schema: serde_json::Value = serde_json::from_str(&schema_json()).unwrap();
+        for row in schema["methods"].as_array().unwrap() {
+            let name = row["name"].as_str().unwrap();
+            assert!(method(name).unwrap().served.on(Host::Process), "{name}");
+        }
+        assert_eq!(vault_ms(Host::Process), 30_000);
+        assert_eq!(vault_ms(Host::App), 300_000);
     }
 
     /// Design 0002's amendment (SWM-9): `swarm.sign_soc` has no row, so

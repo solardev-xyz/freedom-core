@@ -101,7 +101,7 @@ In an app the vault has these methods. A method that isn't here is unknown there
 | `quick_unlock.delete { fingerprint }` **new** | removes a wallet that opens |
 | `wallet_copy.list`, `wallet_copy.make`, `wallet_copy.delete` **new** | [the copies](#the-backup-copy) |
 
-- **Callers:** `chrome` and `shell`. No page, node or agent.
+- **Callers:** `chrome`, the app's own interface, and for `vault.*` and `wallet_copy.*` also `shell`, as on desktop. No page, node or agent.
 - **Not there:** `vault.unlock`, `vault.verify_password`, `vault.change_password`, `vault.delete`, `vault.export_mnemonic`, `vault.export_private_key`, `vault.reconcile`, `quick_unlock.enroll`, `quick_unlock.disable`. Each takes a password nobody has, or would leave the vault without the only thing that opens it.
 - **No overwrite.** `vault.create` and `vault.import` answer `vault_exists` where there is one. A user who wants another wallet deletes the first, and is asked about it there.
 - **`fingerprint`** is `vault.status`'s, of the vault the user was asked about. If it is another by then, the answer is `vault_changed` and nothing happens. So a request that waited, or came twice, never removes a newer wallet.
