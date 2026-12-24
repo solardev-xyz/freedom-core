@@ -1060,6 +1060,47 @@ impl Secrets {
             })
     }
 
+    /// Whether the credential of the vault with digest `fingerprint` is gone
+    /// (design 0019, "A vault whose key is gone"): there is none, or the key
+    /// store has no item for it, although it keeps one made here and gives
+    /// it back. Where the key is there, the system may ask the user for it.
+    /// Nothing that was there changes, whatever the answer.
+    pub fn is_gone(&self, fingerprint: &str, abandoned: &dyn Fn() -> bool) -> Result<bool, Error> {
+        match self.password(fingerprint, Reason::QuickUnlock) {
+            Ok(_) => return Ok(false),
+            Err(Error::NotEnabled | Error::KeyStore(KeyStoreError::NotFound)) => {}
+            Err(error) => return Err(error),
+        }
+        let (policy, backend) = self.policy(Some(Policy::Unattended))?;
+        let _held = self.lock()?;
+        let file = self.load()?;
+        let item = ItemId::random(&mut OsRng).map_err(|_| Error::Internal)?;
+        let pending = match file.begin_create(policy, backend, item) {
+            Err(Refused::ForgetBacklog) => {
+                self.drain_held(file)?.begin_create(policy, backend, item)
+            }
+            begun => begun,
+        }
+        .map_err(refused)?;
+        if abandoned() {
+            return Err(Error::Abandoned);
+        }
+        self.write_pending(&pending, "probe-pending")?;
+        let (key, sealed) = self.create_key(&pending, (policy, backend), item, "probe")?;
+        let read = self.open_key(&sealed, None);
+        // One that stays is still `pending`, and the next start removes it.
+        self.call(policy, |store| store.forget(&sealed))?;
+        self.write(&pending.drop_pending(policy, item), "probe", &|| true)?;
+        match read {
+            Ok(read) if read.expose() == key.expose() => Ok(true),
+            // What it says is gone may be there.
+            Ok(_) | Err(Error::KeyStore(KeyStoreError::NotFound)) => {
+                Err(Error::KeyStore(crate::keystore::unavailable("unreliable")))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// `quick_unlock.disable`: the entry removed (both names), and its key
     /// moved into `forget` if nothing else is under it, in one write,
     /// claimed through `gate`. No entry: nothing to do.

@@ -115,7 +115,10 @@ const MSG_NOT_REGULAR: &str = "The vault file is not a regular file. Freedom onl
 const MSG_CHANGED_SAVE: &str = "The vault changed while it was being saved; nothing was replaced";
 const MSG_CHANGED_DELETE: &str =
     "The vault changed while it was being deleted; nothing was removed";
-const MSG_OTHER_VAULT: &str = "The vault isn't the one asked about; nothing was removed";
+const MSG_OTHER_VAULT: &str = "The vault isn't the one asked about; nothing changed";
+const MSG_KEY_PRESENT: &str = "The vault still has its key; nothing changed";
+const MSG_OTHER_WALLET: &str = "The phrase is another wallet's; nothing changed";
+const MSG_NO_RECORD: &str = "Nothing says whose the vault is; nothing changed";
 const MSG_INVALID_PASSPHRASE: &str = "Passphrase contains a character that cannot be used";
 const MSG_LONG_PASSPHRASE: &str = "Passphrase is too long";
 /// The reference's refusal to export a key the vault doesn't have
@@ -196,6 +199,12 @@ pub enum OpError {
     /// The vault isn't the one the request names (design 0019): nothing
     /// happened.
     OtherVault,
+    /// The vault's key is there after all, the phrase is another wallet's,
+    /// or nothing says whose the vault is (design 0019, "A vault whose key
+    /// is gone"): nothing happened.
+    KeyPresent,
+    OtherWallet,
+    NoRecord,
     /// Quick unlock's secrets file or key store (design 0013, PRF-1c).
     Secrets(secrets::Error),
     /// The loop abandoned the job before its commit point (it already
@@ -274,6 +283,9 @@ impl OpError {
             )
             .with_data(serde_json::json!({ "kind": "changed" })),
             OpError::OtherVault => ErrorBody::new(ErrorCode::VaultChanged, MSG_OTHER_VAULT),
+            OpError::KeyPresent => ErrorBody::new(ErrorCode::KeyPresent, MSG_KEY_PRESENT),
+            OpError::OtherWallet => ErrorBody::new(ErrorCode::OtherWallet, MSG_OTHER_WALLET),
+            OpError::NoRecord => ErrorBody::new(ErrorCode::NoRecord, MSG_NO_RECORD),
             OpError::Invalid(message) => ErrorBody::new(ErrorCode::InvalidArgument, *message),
             OpError::Secrets(error) => secrets_body(*error),
             OpError::LockHeld => ErrorBody::new(ErrorCode::LockHeld, "The Radicle home is in use"),
@@ -458,6 +470,17 @@ enum Kind {
         phrase: Phrase,
         policy: fc_keystore::Policy,
     },
+    /// `vault.recover` on a phone (design 0019): the vault with this
+    /// fingerprint.
+    Recover {
+        fingerprint: String,
+        mnemonic: Mnemonic,
+        policy: fc_keystore::Policy,
+    },
+    /// `vault.discard` on a phone (design 0019).
+    Discard {
+        fingerprint: String,
+    },
     Reconcile {
         op: ReconcileOp,
         before: Option<String>,
@@ -552,6 +575,8 @@ impl Kind {
             | Kind::Create { .. }
             | Kind::Import { .. }
             | Kind::Make { .. }
+            | Kind::Recover { .. }
+            | Kind::Discard { .. }
             | Kind::Reconcile { .. }
             | Kind::NodeWrite { .. }
             | Kind::OpStatus { .. }
@@ -606,6 +631,8 @@ impl Kind {
             | Kind::Create { .. }
             | Kind::Import { .. }
             | Kind::Make { .. }
+            | Kind::Recover { .. }
+            | Kind::Discard { .. }
             | Kind::NodeWrite { .. }
             | Kind::OpStatus { .. }
             | Kind::QuickUnlock
@@ -978,6 +1005,18 @@ struct MakeParams {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TakeParams<'a> {
+    #[serde(borrow)]
+    mnemonic_b64: &'a RawValue,
+    #[serde(borrow, default)]
+    passphrase_b64: Option<&'a RawValue>,
+    policy: String,
+}
+
+/// `vault.recover`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecoverParams<'a> {
+    fingerprint: String,
     #[serde(borrow)]
     mnemonic_b64: &'a RawValue,
     #[serde(borrow, default)]
@@ -2264,6 +2303,8 @@ impl Vault {
                 | "vault.lock"
                 | "vault.touch"
                 | "vault.refresh"
+                | "vault.recover"
+                | "vault.discard"
                 | "vault.unlock"
                 | "vault.verify_password"
                 | "vault.change_password"
@@ -3089,6 +3130,17 @@ impl Vault {
     fn enqueue(&mut self, id: u64, method: &str, raw: Option<&str>) -> Result<(), ErrorBody> {
         let kind = match method {
             "vault.refresh" => Kind::Refresh,
+            "vault.recover" => {
+                let p = params::<RecoverParams>(raw)?;
+                Kind::Recover {
+                    fingerprint: named_vault(p.fingerprint)?,
+                    mnemonic: imported_seed(p.mnemonic_b64, p.passphrase_b64)?,
+                    policy: self.policy_asked(&p.policy)?,
+                }
+            }
+            "vault.discard" => Kind::Discard {
+                fingerprint: named_vault(params::<FingerprintParams>(raw)?.fingerprint)?,
+            },
             "vault.unlock" => Kind::Unlock {
                 password: secret(params::<PasswordParams>(raw)?.password_b64)?,
             },
@@ -3239,16 +3291,9 @@ impl Vault {
                 account: params::<AccountParams>(raw)?.account,
             },
             "quick_unlock.disable" => Kind::QuickDisable,
-            "quick_unlock.delete" => {
-                let fingerprint = params::<FingerprintParams>(raw)?.fingerprint;
-                if !is_fingerprint(&fingerprint) {
-                    return Err(ErrorBody::new(
-                        ErrorCode::InvalidArgument,
-                        "Invalid parameters",
-                    ));
-                }
-                Kind::QuickDelete { fingerprint }
-            }
+            "quick_unlock.delete" => Kind::QuickDelete {
+                fingerprint: named_vault(params::<FingerprintParams>(raw)?.fingerprint)?,
+            },
             _ if RPC_KEY_METHODS.contains(&method) => Kind::RpcKeys(self.rpc_job(method, raw)?),
             _ if crate::accounts::METHODS.contains(&method) => {
                 Kind::Accounts(self.accounts.op(method, raw)?)
@@ -3281,16 +3326,23 @@ impl Vault {
     /// 0019, "Making a wallet"): never over a vault, and the metadata is the
     /// core's to write. The job checks both again.
     fn make(&self, phrase: Phrase, policy: &str) -> Result<Kind, ErrorBody> {
+        let policy = self.policy_asked(policy)?;
+        if self.vault_exists()? {
+            return Err(OpError::Exists { import: false }.body(false));
+        }
+        Ok(Kind::Make { phrase, policy })
+    }
+
+    /// The policy a phone's app names for a new key, where the core can keep
+    /// one and writes the metadata.
+    fn policy_asked(&self, policy: &str) -> Result<fc_keystore::Policy, ErrorBody> {
         let policy = fc_keystore::Policy::parse(policy)
             .ok_or_else(|| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))?;
         if !self.accounts.moved() {
             return Err(crate::accounts::not_moved());
         }
-        if self.vault_exists()? {
-            return Err(OpError::Exists { import: false }.body(false));
-        }
         self.quick_offered()?;
-        Ok(Kind::Make { phrase, policy })
+        Ok(policy)
     }
 
     /// `quick_unlock: true` on create or import, at admission: refused
@@ -3620,6 +3672,35 @@ impl Vault {
                     RunningKind::Make,
                     Box::new(move |dir, control| {
                         job_make(dir, phrase, policy, secrets.as_deref(), control)
+                    }),
+                )
+            }
+            Kind::Recover {
+                fingerprint,
+                mnemonic,
+                policy,
+            } => {
+                let secrets = self.secrets.clone();
+                (
+                    RunningKind::Make,
+                    Box::new(move |dir, control| {
+                        job_recover(
+                            dir,
+                            &fingerprint,
+                            mnemonic,
+                            policy,
+                            secrets.as_deref(),
+                            control,
+                        )
+                    }),
+                )
+            }
+            Kind::Discard { fingerprint } => {
+                let secrets = self.secrets.clone();
+                (
+                    RunningKind::Delete,
+                    Box::new(move |dir, control| {
+                        job_discard(dir, &fingerprint, secrets.as_deref(), control)
                     }),
                 )
             }
@@ -4226,6 +4307,18 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D:
 }
 
 /// A vault fingerprint: 64 lowercase hex digits (SHA-256).
+/// The vault a phone's request names.
+fn named_vault(fingerprint: String) -> Result<String, ErrorBody> {
+    if is_fingerprint(&fingerprint) {
+        Ok(fingerprint)
+    } else {
+        Err(ErrorBody::new(
+            ErrorCode::InvalidArgument,
+            "Invalid parameters",
+        ))
+    }
+}
+
 fn is_fingerprint(value: &str) -> bool {
     value.len() == 64
         && value
@@ -5261,37 +5354,78 @@ fn removed(result: Result<Commit, OpError>) -> JobOutput {
     }
 }
 
-/// `quick_unlock.delete` on a phone (design 0019, "Deleting a wallet"): the
-/// vault `asked` about, and no other, once its credential has opened it,
-/// for which the system asks the user. Its metadata goes too: the names and
-/// addresses of a wallet that was deleted are nobody's any more. That is no
-/// part of the delete, which has committed by then: a file that stays names
-/// a vault that is gone.
+/// `quick_unlock.delete` on a phone (design 0019, "Deleting a wallet"):
+/// once the vault's credential has opened it, for which the system asks the
+/// user.
 fn job_quick_delete(
     dir: &Path,
     asked: &str,
     secrets: Option<&Secrets>,
     control: &JobControl,
 ) -> JobOutput {
+    remove_named(dir, asked, secrets, control, |secrets, contents| {
+        let password = secrets
+            .password(asked, fc_keystore::Reason::QuickUnlock)
+            .map_err(OpError::from_secrets)?;
+        if control.abandoned() {
+            return Err(OpError::Abandoned);
+        }
+        format::open(contents, password.expose()).map_err(OpError::from_vault)?;
+        Ok(())
+    })
+}
+
+/// `vault.discard` on a phone (design 0019, "A vault whose key is gone").
+fn job_discard(
+    dir: &Path,
+    asked: &str,
+    secrets: Option<&Secrets>,
+    control: &JobControl,
+) -> JobOutput {
+    remove_named(dir, asked, secrets, control, |secrets, _| {
+        key_is_gone(secrets, asked, control)
+    })
+}
+
+fn key_is_gone(secrets: &Secrets, vault: &str, control: &JobControl) -> Result<(), OpError> {
+    match secrets.is_gone(vault, &|| control.abandoned()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(OpError::KeyPresent),
+        Err(error) => Err(OpError::from_secrets(error)),
+    }
+}
+
+/// The vault a phone's request names, where it is still the one on the
+/// disk.
+fn named(dir: &Path, asked: &str) -> Result<String, OpError> {
+    let contents = read_vault(dir)?.ok_or(OpError::OtherVault)?;
+    if sha256_hex(contents.as_bytes()) == asked {
+        Ok(contents)
+    } else {
+        Err(OpError::OtherVault)
+    }
+}
+
+/// Removes the vault a phone's request names, and no other, once `may` says
+/// so of its contents. Its metadata goes too: the names and addresses of a
+/// wallet that was deleted are nobody's any more. That is no part of the
+/// delete, which has committed by then: a file that stays names a vault
+/// that is gone.
+fn remove_named(
+    dir: &Path,
+    asked: &str,
+    secrets: Option<&Secrets>,
+    control: &JobControl,
+    may: impl FnOnce(&Secrets, &str) -> Result<(), OpError>,
+) -> JobOutput {
     removed((|| {
         if control.abandoned() {
             return Err(OpError::Abandoned);
         }
         let secrets = secrets.ok_or(OpError::Internal)?;
-        let contents = read_vault(dir)?.ok_or(OpError::OtherVault)?;
-        let digest = sha256_hex(contents.as_bytes());
-        if digest != asked {
-            return Err(OpError::OtherVault);
-        }
-        let password = secrets
-            .password(&digest, fc_keystore::Reason::QuickUnlock)
-            .map_err(OpError::from_secrets)?;
-        if control.abandoned() {
-            return Err(OpError::Abandoned);
-        }
-        format::open(&contents, password.expose()).map_err(OpError::from_vault)?;
-        let gate = VaultClaim::deleting_named(dir, &digest, control);
-        let commit = remove_vault(dir, &digest, Some(secrets), &gate)?;
+        may(secrets, &named(dir, asked)?)?;
+        let gate = VaultClaim::deleting_named(dir, asked, control);
+        let commit = remove_vault(dir, asked, Some(secrets), &gate)?;
         let meta = dir.join(fc_wallet_state::vault_meta::FILE_NAME);
         if let Err(e) = fsx::remove(&meta, || true) {
             crate::log::warn(
@@ -5711,15 +5845,7 @@ fn made_password() -> Result<SecretBytes, OpError> {
 }
 
 /// `vault.create` and `vault.import` on a phone (design 0019, "Making a
-/// wallet"), which answer the addresses and never the words:
-/// 1. the phrase, and its addresses;
-/// 2. a password nobody sees, and the vault sealed under it, in memory;
-/// 3. the credential staged, under the policy asked for;
-/// 4. opened once out of the key store, where the system asks the user, so
-///    no wallet rests on a key that was never read;
-/// 5. the vault and its metadata, which names it, as one write.
-///
-/// Until the last there is no wallet, and what was staged is taken back.
+/// wallet"), which answer the addresses and never the words.
 fn job_make(
     dir: &Path,
     phrase: Phrase,
@@ -5733,7 +5859,6 @@ fn job_make(
         if control.abandoned() {
             return Err(OpError::Abandoned);
         }
-        let secrets = secrets.ok_or(OpError::Internal)?;
         if read_vault(dir)?.is_some() {
             return Err(exists());
         }
@@ -5745,38 +5870,118 @@ fn job_make(
             Phrase::Given(mnemonic) => (Op::Import, mnemonic),
         };
         let addresses = addresses_of(&mnemonic)?;
-        let password = made_password()?;
-        let password = password.as_bytes();
-        let contents = seal_vault(&mnemonic, password)?;
-        let fingerprint = sha256_hex(contents.as_bytes());
-        let meta = new_meta(false, &addresses, Some(&fingerprint))?;
-        let staged = secrets
-            .stage(password, None, &fingerprint, true, Some(policy), &|| {
-                control.abandoned()
-            })
-            .map_err(OpError::from_secrets)?
-            .ok_or(OpError::Internal)?;
-        let opened = staged.opens(password).map_err(OpError::from_secrets);
-        // It may have been cancelled, or run out, while the system asked.
-        let opened = opened.and_then(|()| match control.abandoned() {
-            true => Err(OpError::Abandoned),
-            false => Ok(()),
-        });
-        if let Err(error) = opened {
-            staged.rolled_back();
-            return Err(error);
+        let meta = |vault: &str| new_meta(false, &addresses, Some(vault));
+        let done = make_vault(dir, op, None, &mnemonic, policy, meta, secrets, control).map_err(
+            |error| match error {
+                // One came to be meanwhile, from outside.
+                OpError::VaultChanged { .. } => exists(),
+                error => error,
+            },
+        )?;
+        Ok(((Prepared::new(mnemonic), addresses, None), done))
+    })())
+}
+
+/// `vault.recover` on a phone (design 0019, "A vault whose key is gone"):
+/// the vault `asked` about written anew from its phrase, with a new
+/// password under a new key. Its metadata stays, but for the vault it
+/// names. All that can be checked is, before anything is written.
+fn job_recover(
+    dir: &Path,
+    asked: &str,
+    mnemonic: Mnemonic,
+    policy: fc_keystore::Policy,
+    secrets: Option<&Secrets>,
+    control: &JobControl,
+) -> JobOutput {
+    use crate::vault_meta_journal::Op;
+    written((|| {
+        if control.abandoned() {
+            return Err(OpError::Abandoned);
         }
-        let staged = Some(staged);
-        let done = write_pair(
-            dir, op, None, &contents, &mnemonic, password, &meta, staged, control,
+        named(dir, asked)?;
+        let addresses = addresses_of(&mnemonic)?;
+        let mut meta = crate::accounts::meta_of(dir, asked)
+            .map_err(|e| storage(&e))?
+            .ok_or(OpError::NoRecord)?;
+        if !meta.is_of_wallet(&addresses.user_wallet, &addresses.bee_wallet) {
+            return Err(OpError::OtherWallet);
+        }
+        key_is_gone(secrets.ok_or(OpError::Internal)?, asked, control)?;
+        let meta = |vault: &str| {
+            meta.set_vault_file(vault);
+            meta.text().ok_or(OpError::Internal)
+        };
+        let before = Some(asked);
+        let done = make_vault(
+            dir,
+            Op::Import,
+            before,
+            &mnemonic,
+            policy,
+            meta,
+            secrets,
+            control,
         )
         .map_err(|error| match error {
-            // One came to be meanwhile, from outside.
-            OpError::VaultChanged { .. } => exists(),
+            OpError::VaultChanged { .. } => OpError::OtherVault,
             error => error,
         })?;
         Ok(((Prepared::new(mnemonic), addresses, None), done))
     })())
+}
+
+/// A phone's vault, made for `mnemonic` in place of `before`:
+/// 1. a password nobody sees, and the vault sealed under it, in memory;
+/// 2. the credential staged, under the policy asked for;
+/// 3. opened once out of the key store, where the system asks the user, so
+///    no wallet rests on a key that was never read;
+/// 4. the vault, and the metadata `meta` makes for it, as one write.
+///
+/// Until the last nothing is replaced, and what was staged is taken back.
+#[allow(clippy::too_many_arguments)]
+fn make_vault(
+    dir: &Path,
+    op: crate::vault_meta_journal::Op,
+    before: Option<&str>,
+    mnemonic: &Mnemonic,
+    policy: fc_keystore::Policy,
+    meta: impl FnOnce(&str) -> Result<String, OpError>,
+    secrets: Option<&Secrets>,
+    control: &JobControl,
+) -> Result<Commit, OpError> {
+    let secrets = secrets.ok_or(OpError::Internal)?;
+    let password = made_password()?;
+    let password = password.as_bytes();
+    let contents = seal_vault(mnemonic, password)?;
+    let fingerprint = sha256_hex(contents.as_bytes());
+    let meta = meta(&fingerprint)?;
+    let abandoned = || control.abandoned();
+    let staged = secrets
+        .stage(
+            password,
+            before,
+            &fingerprint,
+            true,
+            Some(policy),
+            &abandoned,
+        )
+        .map_err(OpError::from_secrets)?
+        .ok_or(OpError::Internal)?;
+    let opened = staged.opens(password).map_err(OpError::from_secrets);
+    // It may have been cancelled, or run out, while the system asked.
+    let opened = opened.and_then(|()| match control.abandoned() {
+        true => Err(OpError::Abandoned),
+        false => Ok(()),
+    });
+    if let Err(error) = opened {
+        staged.rolled_back();
+        return Err(error);
+    }
+    let staged = Some(staged);
+    write_pair(
+        dir, op, before, &contents, mnemonic, password, &meta, staged, control,
+    )
 }
 
 /// A written vault's secrets, its addresses, and create's phrase.

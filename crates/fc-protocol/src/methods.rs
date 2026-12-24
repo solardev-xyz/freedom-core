@@ -291,6 +291,9 @@ pub const METHODS: &[Method] = &[
     row("vault.touch", CS, false, NOW),
     // Design 0019: what became of a request whose answer never came.
     row("vault.refresh", CS, false, VAULT).only(APP),
+    // Design 0019, "A vault whose key is gone".
+    row("vault.recover", CS, true, VAULT).only(APP),
+    row("vault.discard", CS, true, VAULT).only(APP),
     row("vault.unlock", CS, false, VAULT).only(PROCESS),
     row("vault.verify_password", CS, false, VAULT).only(PROCESS),
     row("vault.change_password", CS, true, VAULT).only(PROCESS),
@@ -651,6 +654,8 @@ pub const REPLIES: &[(&str, Reply)] = {
         // It may finish what an interrupted write left, as every vault job
         // does first; asking again is asking again.
         ("vault.refresh", READ),
+        ("vault.recover", CHANGE),
+        ("vault.discard", CHANGE),
         ("vault.unlock", CHANGE),
         // A check and two exports: the throttle counts a wrong password,
         // and nothing a caller reads back changes.
@@ -1609,7 +1614,15 @@ mod tests {
                 .map(|m| m.name)
                 .collect()
         };
-        assert_eq!(only(Host::App), ["vault.refresh", "quick_unlock.delete"]);
+        assert_eq!(
+            only(Host::App),
+            [
+                "vault.refresh",
+                "vault.recover",
+                "vault.discard",
+                "quick_unlock.delete"
+            ]
+        );
         assert!(matches!(
             super::admit("quick_unlock.delete", CallerKind::Chrome, V2, Host::App),
             Admission::Allowed(_)

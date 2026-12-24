@@ -150,7 +150,7 @@ A phone set up from a backup gets the app's files, but no Keychain item of the o
 **A key is gone only if** all of this holds. Otherwise the answer is `key_present`, or the key store's error, and nothing changes:
 
 1. **It is `NotFound` twice:** in the unlock the user tried, after which the app offers these methods, and again in the method's own job. No credential at all counts as well.
-2. **The Keychain works.** The job adds an item of its own, reads it and removes it.
+2. **The Keychain works.** The job adds an item of its own, reads it and removes it. If that fails, the answer is `key_store_unavailable`, with `unreliable` where the item wasn't found again.
 3. **There is a passcode,** where the key was made under `user_presence`. Swift asks, and offers neither method before there is one.
 
 It can't be proved, though: [an app signed otherwise](#the-backend) sees the same. So for a wallet whose key is there after all, `vault.recover` loses nothing, since it takes the wallet's own phrase, and `vault.discard` is for a user who was told that this phone's wallet can then only come back from its phrase or a copy.

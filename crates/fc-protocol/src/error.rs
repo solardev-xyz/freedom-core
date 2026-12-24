@@ -16,6 +16,13 @@ pub enum ErrorCode {
     /// The vault isn't the one the request names by its fingerprint (design
     /// 0019).
     VaultChanged,
+    /// A phone's vault still has its key (design 0019): it isn't replaced
+    /// or removed as one that lost it.
+    KeyPresent,
+    /// The phrase isn't the vault's (design 0019).
+    OtherWallet,
+    /// Nothing says whose the vault is (design 0019).
+    NoRecord,
     UnsupportedVaultVersion,
     CorruptVault,
     InvalidMnemonic,
@@ -283,10 +290,14 @@ mod tests {
     /// Design 0019, "Errors".
     #[test]
     fn a_phone_s_vault_codes_on_the_wire() {
-        assert_eq!(
-            serde_json::to_value(ErrorCode::VaultChanged).ok(),
-            Some("vault_changed".into())
-        );
+        for (code, wire) in [
+            (ErrorCode::VaultChanged, "vault_changed"),
+            (ErrorCode::KeyPresent, "key_present"),
+            (ErrorCode::OtherWallet, "other_wallet"),
+            (ErrorCode::NoRecord, "no_record"),
+        ] {
+            assert_eq!(serde_json::to_value(code).ok(), Some(wire.into()));
+        }
     }
 
     /// Design 0013, API: the key store's two codes.

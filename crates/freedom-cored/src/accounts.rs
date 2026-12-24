@@ -331,19 +331,12 @@ pub(crate) fn own_meta(
     fingerprint: &str,
     addresses: &crate::vault::Addresses,
 ) -> std::io::Result<()> {
-    let path = dir.join(vault_meta::FILE_NAME);
-    match read_file(&path, vault_meta::MAX_FILE_BYTES) {
-        Read::Bytes(bytes)
-            if VaultMeta::load(&bytes).is_ok_and(|meta| meta.is_of_vault(fingerprint)) =>
-        {
-            return Ok(());
-        }
-        Read::Missing => {}
-        // It may be this vault's: left as it is.
-        Read::Failed(kind) => return Err(kind.into()),
-        Read::Bytes(_) | Read::Unreadable => {
-            let _ = set_aside(dir, vault_meta::FILE_NAME)?;
-        }
+    if meta_of(dir, fingerprint)?.is_some() {
+        return Ok(());
+    }
+    match set_aside(dir, vault_meta::FILE_NAME) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
     crate::log::warn(
         "the vault opened beside metadata that isn't its own: written anew",
@@ -351,7 +344,24 @@ pub(crate) fn own_meta(
     );
     let text = crate::vault::new_meta(false, addresses, Some(fingerprint))
         .map_err(|_| std::io::Error::other("the metadata's text"))?;
+    let path = dir.join(vault_meta::FILE_NAME);
     write_file(&path, text.as_bytes(), &GrantWrite(STORE)).map(|_| ())
+}
+
+/// The metadata, if it names the vault with this fingerprint as its own.
+/// None where there is none, it is another's, or it doesn't read.
+pub(crate) fn meta_of(
+    dir: &std::path::Path,
+    fingerprint: &str,
+) -> std::io::Result<Option<VaultMeta>> {
+    match read_file(&dir.join(vault_meta::FILE_NAME), vault_meta::MAX_FILE_BYTES) {
+        Read::Bytes(bytes) => Ok(VaultMeta::load(&bytes)
+            .ok()
+            .filter(|meta| meta.is_of_vault(fingerprint))),
+        Read::Missing | Read::Unreadable => Ok(None),
+        // It may be this vault's.
+        Read::Failed(kind) => Err(kind.into()),
+    }
 }
 
 /// The reference's error: its message, and its code where it sets one.
