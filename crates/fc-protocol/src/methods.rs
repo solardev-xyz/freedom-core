@@ -1428,7 +1428,7 @@ mod tests {
         }
         assert_eq!(
             admit("vault.unlock", CallerKind::Chrome, V2),
-            Admission::Allowed(&METHODS[7])
+            Admission::Allowed(method("vault.unlock").unwrap())
         );
         assert_eq!(
             admit("vault.secret", CallerKind::Shell, V2),
