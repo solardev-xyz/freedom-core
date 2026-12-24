@@ -58,12 +58,12 @@ Three generic-password items of the service `com.freedom.wallet`:
   "taken": { "accounts": { "taken": 3, "left": [] } }, "without": [] }
 ```
 
-An app's `core.hello` says `old_app: true` if there is anything of the old app's on the phone, and the answer has the state:
+An app's `core.hello` says in `old_app` whether there is anything of the old app's on the phone, and the answer's `old_app` has the state:
 
 | State | What it means |
 |---|---|
 | `open` | The old rows aren't all taken. The hello loads none of [the stores](#the-stores), and starts nothing that works on them. The methods for the vault, the old wallet, the copies, names and chain data work. Each other method answers `old_app_pending`. The table of methods says which is which, and a test lists them |
-| `taken` | All are. Written by `old_app.finish`. The engine stays as it is, and the app closes it and opens the next |
+| `taken` | All are. Written by `old_app.finish`. The engine stays as it is, and the app closes it and opens the next. A hello answers it only where the disk was in the way, as when `done` couldn't be written: then too the stores wait, and the app opens the next engine |
 | `done` | The next hello has read each store that was taken, with the reader `take` used, which moves nothing aside. Only then does it write `done`, and load them all as at any start. If one can't be read, the state is `open` again, with its name |
 
 - **So the memory never has to follow a file that is written under it,** and the start that ends the import is the proof that the files are there and can be read.
@@ -72,7 +72,7 @@ An app's `core.hello` says `old_app: true` if there is anything of the old app's
 - **One wallet all the way.** From when `wallet` is there until `done`, `quick_unlock.delete` and `vault.discard` answer `old_app_pending`, or the rows of one wallet could end up beside another. If the vault is another's all the same, as after files were moved, each store that depends on it answers `other_wallet`. A vault whose key is lost meanwhile can be recovered, from the old wallet too. And `old_app.finish` needs no vault, so the user can always go on.
 - **`taken`** has the answer each store gave. The same request again gets that answer, and writes nothing.
 - **`done` is for good,** over a restored backup too. An old wallet that is still in the Keychain is then one the user may restore, like a copy, and no longer one the app is waiting for.
-- **A file that doesn't read** leaves the engine `open`, and every `old_app.*` answers `storage`.
+- **A file that isn't one of these** leaves the engine `open`, and every `old_app.*` answers `storage`. It is never written over.
 
 **`old_app.status {}`** answers the file.
 

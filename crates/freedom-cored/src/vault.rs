@@ -70,6 +70,7 @@ use crate::clock::Clock;
 use crate::copies::{self, Copies};
 use crate::journal;
 use crate::nodes::{self, NodeSpec};
+use crate::old_app;
 use crate::old_wallet::{self, OldApp};
 use crate::rng::OsRng;
 use crate::secrets::{self, Secrets};
@@ -596,6 +597,11 @@ enum Kind {
     OldWalletDelete {
         at: old_wallet::At,
     },
+    /// The `old_app.*` methods (design 0021, "What has been taken").
+    OldAppStatus,
+    OldAppFinish {
+        without: Vec<String>,
+    },
     /// `nodes.identities` (design 0020).
     NodeIdentities,
 }
@@ -671,6 +677,8 @@ impl Kind {
             | Kind::CopyDelete { .. }
             | Kind::OldWalletList
             | Kind::OldWalletDelete { .. }
+            | Kind::OldAppStatus
+            | Kind::OldAppFinish { .. }
             | Kind::NodeIdentities => false,
         }
     }
@@ -732,6 +740,8 @@ impl Kind {
             | Kind::CopyDelete { .. }
             | Kind::OldWalletList
             | Kind::OldWalletDelete { .. }
+            | Kind::OldAppStatus
+            | Kind::OldAppFinish { .. }
             | Kind::NodeIdentities => false,
         }
     }
@@ -1178,6 +1188,12 @@ impl OldName {
             address: self.address.clone(),
         })
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishParams {
+    without: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -2553,6 +2569,8 @@ impl Vault {
                 | "wallet_copy.delete"
                 | "old_wallet.list"
                 | "old_wallet.delete"
+                | "old_app.status"
+                | "old_app.finish"
                 | "nodes.write_identity"
                 | "nodes.op_status"
                 | "nodes.seal_radicle_key"
@@ -3384,6 +3402,10 @@ impl Vault {
             "old_wallet.delete" => Kind::OldWalletDelete {
                 at: params::<OldName>(raw)?.at()?,
             },
+            "old_app.status" => Kind::OldAppStatus,
+            "old_app.finish" => Kind::OldAppFinish {
+                without: params::<FinishParams>(raw)?.without,
+            },
             "nodes.identities" => Kind::NodeIdentities,
             "wallet_copy.delete" => {
                 let CopyDeleteParams { id, place, address } = params(raw)?;
@@ -4066,6 +4088,23 @@ impl Vault {
                     }),
                 )
             }
+            Kind::OldAppStatus => (
+                RunningKind::Answer,
+                Box::new(move |dir, control| {
+                    JobOutput::Answer(match control.abandoned() {
+                        true => Err(OpError::Abandoned),
+                        false => old_app::status(dir),
+                    })
+                }),
+            ),
+            Kind::OldAppFinish { without } => (
+                RunningKind::Answer,
+                Box::new(move |dir, control| {
+                    JobOutput::Answer(
+                        committing(control).and_then(|()| old_app::finish(dir, without)),
+                    )
+                }),
+            ),
             Kind::NodeIdentities => {
                 let nodes = self.app_nodes.clone();
                 (
