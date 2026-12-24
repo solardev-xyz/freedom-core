@@ -13,6 +13,8 @@ mod copies;
 mod nodes;
 #[path = "embed/old_app.rs"]
 mod old_app;
+#[path = "embed/old_sites.rs"]
+mod old_sites;
 #[path = "embed/old_wallet.rs"]
 mod old_wallet;
 
@@ -275,6 +277,15 @@ fn open_when_free(root: &Path) -> Shell {
         }
         assert!(Instant::now() < until, "the gate is never free");
     }
+}
+
+/// Whether an address or anything longer is in it. A folder's random name may
+/// have an `0x` as well.
+fn has_an_address(line: &str) -> bool {
+    line.match_indices("0x").any(|(at, _)| {
+        let digits = line[at + 2..].bytes().take(40);
+        digits.filter(u8::is_ascii_hexdigit).count() == 40
+    })
 }
 
 fn b64(text: &str) -> String {

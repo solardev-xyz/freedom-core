@@ -25,8 +25,11 @@ fn a_hidden_account_lets_go_of_its_sites() {
     let _alone = alone();
     let (root, ..) = dirs();
     let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    shell.chrome("vault.import", import());
+    assert_eq!(shell.close(), End::Closed);
     let data = root.path().join("userData");
-    std::fs::create_dir_all(&data).unwrap();
     let grant = |account: u32, site: &str| {
         json!({
             "origin": site, "connectedAt": 1, "lastUsed": 1, "walletIndex": account, "chainId": 100,
@@ -37,7 +40,7 @@ fn a_hidden_account_lets_go_of_its_sites() {
     let mut shell = Shell::over(root.path(), keys.stores());
     shell.grants = vec!["dapp"];
     shell.hello();
-    shell.chrome("vault.import", import());
+    shell.opens();
     for _ in 0..2 {
         shell.chrome("accounts.add_mnemonic", json!({}));
     }

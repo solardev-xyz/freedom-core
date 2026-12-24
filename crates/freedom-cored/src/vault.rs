@@ -992,6 +992,8 @@ pub struct Vault {
     intents: crate::intents::IntentStore,
     /// What the app has sent of the old app's rows.
     old_rows: old_app::Rows,
+    /// Where they are taken to, from the hello on.
+    old_place: old_app::Place,
     /// `vault-meta.json` (design 0013): read until `core.hello` names
     /// `vault_meta` in `store_moved`, written once it does.
     accounts: crate::accounts::Store,
@@ -1504,6 +1506,7 @@ impl Vault {
             file: Err(OpError::Storage("not_ready")),
             opened: None,
             old_rows: old_app::Rows::default(),
+            old_place: old_app::Place::default(),
             accounts: crate::accounts::Store::new(dir.clone()),
             dir,
             lock_dir,
@@ -1585,6 +1588,7 @@ impl Vault {
     fn set_file(&mut self, file: FileSnapshot) {
         if self.host == Host::App {
             self.accounts.set_vault(file.clone().ok());
+            self.approvals.set_wallet(matches!(file, Ok(Some(_))));
         }
         self.file = file;
     }
@@ -1592,6 +1596,7 @@ impl Vault {
     /// Installs the startup snapshot.
     pub fn set_snapshot(&mut self, file: FileSnapshot) {
         self.set_file(file);
+        self.at_the_start();
         // Startup recovery has settled the vault and metadata journal: the
         // records as it left it (G20), taken before a pending hello is
         // answered. A hello before it took them `Pending` while the journal
@@ -1632,6 +1637,16 @@ impl Vault {
         }
     }
 
+    /// How much of what the old app kept is taken over, at an app's hello,
+    /// with the grants' `root`.
+    pub fn old_app_starts(&mut self, root: &Path, old_app: bool) -> old_app::State {
+        self.old_place = old_app::Place {
+            vault: self.dir.clone(),
+            root: root.to_owned(),
+        };
+        old_app::starts(&self.old_place, old_app)
+    }
+
     /// The hello's `grant_root` and `grant_moved` (design 0012, "The
     /// files"): the moved files are loaded now.
     pub fn configure_grants(&mut self, root: PathBuf, moved: Vec<fc_approval::stores::StoreKind>) {
@@ -1640,6 +1655,41 @@ impl Vault {
         let wall_ms = self.clocks().wall_ms;
         self.phone.configure(root.clone());
         self.approvals.configure_grants(root, moved, wall_ms);
+        if self.host == Host::App {
+            if old_app::claims_lost(&self.dir) {
+                self.approvals.lose_swarm_claims();
+            }
+            self.at_the_start();
+        }
+    }
+
+    /// Before anybody is told of a change: a site whose wallet is gone isn't
+    /// connected any more.
+    fn at_the_start(&mut self) {
+        let mut out = Vec::new();
+        if let Err(error) = self.part_from_sites(&mut out) {
+            crate::log::error(
+                "the connections to a wallet that is gone stay in the file",
+                serde_json::json!({ "code": error.code }),
+            );
+        }
+    }
+
+    /// On a phone a site's connection goes with its wallet (design 0021,
+    /// "`dapp`"): the file knows an account by its number, so another wallet
+    /// would show the site an address nobody has let it see. Where there is
+    /// no vault, no site is connected to one.
+    fn part_from_sites(&mut self, out: &mut Vec<Out>) -> Result<(), ErrorBody> {
+        let is_gone = self.host == Host::App && matches!(self.file, Ok(None));
+        if !is_gone || !self.approvals.dapp_moved() {
+            return Ok(());
+        }
+        let parted = self.approvals.forget_connections();
+        out.extend(self.approvals.take_events().into_iter().map(Out::Send));
+        for narrowed in self.approvals.take_narrowed() {
+            self.phone.narrowed(&narrowed);
+        }
+        parted
     }
 
     /// The hello's `store_moved` named `rpc_api_keys`: the core serves the
@@ -3761,6 +3811,13 @@ impl Vault {
                 self.reply_error(out, pending.id, error);
                 continue;
             }
+            // No wallet is made beside the connections of the one before.
+            if matches!(pending.kind, Kind::Make { .. })
+                && let Err(error) = self.vault_exists().and_then(|_| self.part_from_sites(out))
+            {
+                self.reply_error(out, pending.id, error);
+                continue;
+            }
             let now = self.now_ms();
             let mut precheck = None;
             let attempt = if pending.kind.throttled() {
@@ -4127,24 +4184,28 @@ impl Vault {
             ),
             Kind::OldAppTake(store) => {
                 let stores = self.stores();
+                let place = self.old_place.clone();
                 (
                     RunningKind::Answer,
                     Box::new(move |dir, control| {
                         JobOutput::Answer(stores.and_then(|stores| {
                             recover_first(dir, Some(&stores.secrets))?;
-                            old_app::take(dir, &*stores.old_app, &store, &|| committing(control))
+                            old_app::take(&place, &*stores.old_app, store, &|| committing(control))
                         }))
                     }),
                 )
             }
-            Kind::OldAppFinish { without } => (
-                RunningKind::Answer,
-                Box::new(move |dir, control| {
-                    JobOutput::Answer(
-                        committing(control).and_then(|()| old_app::finish(dir, without)),
-                    )
-                }),
-            ),
+            Kind::OldAppFinish { without } => {
+                let place = self.old_place.clone();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(
+                            committing(control).and_then(|()| old_app::finish(&place, without)),
+                        )
+                    }),
+                )
+            }
             Kind::NodeIdentities => {
                 let nodes = self.app_nodes.clone();
                 (
@@ -4292,6 +4353,9 @@ impl Vault {
     /// A worker job finished.
     pub fn job_done(&mut self, job: u64, finished: Finished) -> Vec<Out> {
         let mut out = self.job_finished(job, finished);
+        // After a deletion's answer. What the disk didn't take is tried again
+        // before the next wallet is made.
+        let _ = self.part_from_sites(&mut out);
         // The job's files and the state the loop installed for it, one pair
         // (G20). The next job, if one started, hasn't run yet: its
         // `Out::Job` is in `out`.

@@ -701,6 +701,9 @@ impl World for StepWorld<'_> {
     fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
         self.grants.storage_batch_origin(batch_id).cloned()
     }
+    fn may_be_claimed(&self, batch_id: &str) -> bool {
+        self.grants.may_be_claimed(batch_id)
+    }
 }
 
 /// The methods that read or write the stores (D3): `not_moved` until main

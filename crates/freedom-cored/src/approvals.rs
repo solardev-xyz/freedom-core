@@ -186,6 +186,8 @@ pub struct Approvals {
     records: Option<crate::accounts::Records>,
     /// SAFE-3's field (design 0016, C1): main's hello declared `safe3`.
     safe3: bool,
+    /// On a phone: there is no wallet, so no site is connected to one.
+    no_wallet: bool,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -783,6 +785,7 @@ impl Approvals {
             x402: x402::X402State::default(),
             records: None,
             safe3: false,
+            no_wallet: false,
         }
     }
 
@@ -1767,6 +1770,16 @@ impl Approvals {
         self.grants.moved(StoreKind::Dapp)
     }
 
+    /// On a phone: whether there is a wallet a site can be connected to.
+    pub fn set_wallet(&mut self, is_there: bool) {
+        self.no_wallet = !is_there;
+    }
+
+    /// Claims of a phone's old app are lost (design 0021, "`swarm`").
+    pub fn lose_swarm_claims(&mut self) {
+        self.grants.lose_swarm_claims();
+    }
+
     /// The Swarm grants' shared handle and, once `swarm` is in
     /// `grant_moved`, `swarm-permissions.json` (design 0015's D2), for the
     /// swarm thread, which writes a permission manifest's projections there
@@ -1784,6 +1797,9 @@ impl Approvals {
     /// answer's choices. Whether it was written; on success one
     /// `approval.changed`.
     pub fn page_connect(&mut self, key: &str, account: u32, chain_id: u64, wall_ms: u64) -> bool {
+        if self.no_wallet {
+            return false;
+        }
         self.write::<DappStore, _>(key, |store| store.connect(key, account, chain_id, wall_ms))
             .is_ok()
     }
@@ -3060,7 +3076,7 @@ impl Approvals {
     fn forget_account(&mut self, id: u64, params: &Value) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
         let fields = object(params, &["wallet_index"], &[])?;
         let account = account(fields.get("wallet_index"), "wallet_index")?;
-        let (keys, durable) = self.forget(account)?;
+        let (keys, durable) = self.forget(Some(account))?;
         let mut reply = json!({ "keys": keys });
         if !durable {
             reply["durable"] = json!(false);
@@ -3075,7 +3091,13 @@ impl Approvals {
     /// name the account, and the removal is refused. Its events go after
     /// the removal's reply ([`Approvals::take_events`]).
     pub fn forget_removed_account(&mut self, account: u32) -> Result<bool, ErrorBody> {
-        self.forget(account).map(|(_, durable)| durable)
+        self.forget(Some(account)).map(|(_, durable)| durable)
+    }
+
+    /// The wallet is gone, and every site's connection to it (design 0021,
+    /// "`dapp`").
+    pub fn forget_connections(&mut self) -> Result<(), ErrorBody> {
+        self.forget(None).map(drop)
     }
 
     /// Ends every open Safe approval for `safe`: its account is being
@@ -3091,15 +3113,16 @@ impl Approvals {
         self.safes.end_sends(safe)
     }
 
-    /// The account's dApp grants revoked: the keys revoked, and whether the
+    /// The account's dApp grants revoked, or with `None` every account's: the
+    /// keys revoked, and whether the
     /// write is durable. A file a failed narrowing left behind memory is
     /// written even when memory names none of the account's grants
     /// ([`Grants::write_through`]), so a retry after a failed write reaches
     /// the disk.
-    fn forget(&mut self, account: u32) -> Result<(Vec<String>, bool), ErrorBody> {
+    fn forget(&mut self, account: Option<u32>) -> Result<(Vec<String>, bool), ErrorBody> {
         // A phone payment's waiting rule for the account goes, and one for
         // each key that exposed it, whatever the write does.
-        self.narrowed.push(Narrowed::Account(account));
+        self.narrowed.extend(account.map(Narrowed::Account));
         if !self.grants.moved(StoreKind::Dapp) {
             return Err(not_moved(StoreKind::Dapp));
         }
@@ -3109,7 +3132,7 @@ impl Approvals {
             let store = self.grants.view::<DappStore>(0);
             store
                 .keys()
-                .filter(|key| store.exposes(key, account))
+                .filter(|key| account.is_none_or(|account| store.exposes(key, account)))
                 .map(str::to_owned)
                 .collect()
         };
@@ -3117,7 +3140,10 @@ impl Approvals {
             .extend(exposing.iter().cloned().map(Narrowed::Key));
         let result = self
             .grants
-            .write_through::<DappStore, _>(|store| store.forget_account(account));
+            .write_through::<DappStore, _>(|store| match account {
+                Some(account) => store.forget_account(account),
+                None => store.forget_all(),
+            });
         let (keys, durable, error) = match result {
             Ok(written) => (written.value, written.durable, None),
             Err(failure @ WriteFailure::Io { applied: true }) => {
@@ -3127,7 +3153,9 @@ impl Approvals {
         };
         // A device send's receipts for the account, and for each key
         // revoked, go with it (#373).
-        self.receipts.forget_account(account);
+        if let Some(account) = account {
+            self.receipts.forget_account(account);
+        }
         for key in &keys {
             self.standing.forget_dapp(key);
             self.receipts.forget_key(key);
@@ -3578,6 +3606,22 @@ mod tests {
                 )
                 .is_ok()
         );
+    }
+
+    /// A phone without a wallet: a page's connect writes nothing.
+    #[test]
+    fn no_site_connects_to_a_wallet_that_is_not_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut approvals = Approvals::new();
+        let root = dir.path().to_path_buf();
+        approvals.configure_grants(root, vec![StoreKind::Dapp], CLOCKS.wall_ms);
+        for there in [false, true] {
+            approvals.set_wallet(there);
+            assert_eq!(approvals.page_connect("a.eth", 0, 100, 1), there);
+            assert_eq!(approvals.dapp_entry("a.eth", 1).is_some(), there);
+        }
+        approvals.forget_connections().unwrap();
+        assert_eq!(approvals.dapp_entry("a.eth", 1), None);
     }
 
     /// freedom-browser #1187's ACT grants (0012, "A page's ACT grants"):

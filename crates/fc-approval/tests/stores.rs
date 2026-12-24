@@ -965,3 +965,42 @@ fn records_sort_as_the_reference() {
         );
     }
 }
+
+/// A phone whose old claims are lost (design 0021): each batch may be some
+/// site's but those that are known to be, also after a change and in a copy.
+/// The files don't have it.
+#[test]
+fn a_batch_may_be_claimed_where_the_claims_are_lost() {
+    const SITE: &str = "https://a.example";
+    let (known, other) = ("1a".repeat(32), "2b".repeat(32));
+    let mut store = SwarmStore::new();
+    store.connect(SITE, 1);
+    store.grant_storage(SITE, 1);
+    assert!(!store.may_be_claimed(&known));
+    let text = store.text();
+    store.lose_claims();
+    assert_eq!(store.text(), text);
+    assert!(store.may_be_claimed(&known));
+    store.record_storage_batch(SITE, &known, None, 2);
+    for connected in [true, false] {
+        if !connected {
+            store.revoke(SITE);
+        }
+        let copy = store.clone();
+        assert!(!copy.may_be_claimed(&known), "{connected}");
+        assert!(copy.may_be_claimed(&other), "{connected}");
+    }
+}
+
+/// The wallet is gone: no site is connected to one.
+#[test]
+fn every_connection_goes_with_the_wallet() {
+    let mut store = DappStore::new();
+    assert_eq!(store.forget_all().effect, Effect::Unchanged);
+    store.connect("b.eth", 0, 100, 1);
+    store.connect("a.eth", 3, 1, 1);
+    let gone = store.forget_all();
+    assert_eq!(gone.value, ["b.eth", "a.eth"]);
+    assert_eq!(gone.effect, Effect::Narrowing);
+    assert_eq!(store, DappStore::new());
+}

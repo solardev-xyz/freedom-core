@@ -1684,7 +1684,7 @@ fn clear_pending(pending: &SafePending, index: f64) -> Result<bool, ErrorBody> {
 }
 
 /// An index as an account number: a non-negative integer that fits.
-fn account_index(index: f64) -> Option<u32> {
+pub(crate) fn account_index(index: f64) -> Option<u32> {
     (index.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&index)).then_some(index as u32)
 }
 

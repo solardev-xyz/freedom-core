@@ -14,22 +14,26 @@
 //!   comes to the same.
 
 mod accounts;
+mod sites;
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_store::file::{self, Read};
 use fc_store::fsx::{self, Done};
 use fc_vault::state::VaultState;
+use fc_wallet_state::vault_meta::VaultMeta;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::old_wallet::OldApp;
 use crate::secrets::io_kind;
+use crate::testhooks::GrantWrite;
 use crate::vault::{OpError, invalid_parameters, vault_digest};
 use accounts::Accounts;
+use sites::{Built, Dapp};
 
 const FILE_NAME: &str = "old-app.json";
 /// What each store answered is in it.
@@ -40,11 +44,26 @@ const FORM: OpError = OpError::Storage("form");
 
 /// The stores that are taken, by the names the app gives them. Each of the
 /// design's steps adds its own.
-const STORES: &[&str] = &[ACCOUNTS];
+const STORES: &[&str] = &[ACCOUNTS, DAPP, SWARM, MANIFESTS, RADICLE];
 const ACCOUNTS: &str = "accounts";
+const DAPP: &str = "dapp";
+const SWARM: &str = "swarm";
+const MANIFESTS: &str = "manifests";
+const RADICLE: &str = "radicle";
+/// Those that mean one wallet's accounts, and are nothing without it.
+const OF_THE_WALLET: &[&str] = &[ACCOUNTS, DAPP];
 /// Those the user can't go on without: a storage claim that isn't taken gives
 /// a batch the user has paid for to any site that asks.
-const NEEDED: &[&str] = &["swarm"];
+const NEEDED: &[&str] = &[SWARM];
+
+/// Where the files are.
+#[derive(Debug, Clone, Default)]
+pub struct Place {
+    /// The vault's directory, with `old-app.json` and the accounts.
+    pub vault: PathBuf,
+    /// The Freedom root, with what sites may do.
+    pub root: PathBuf,
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -73,6 +92,9 @@ struct Progress {
     /// The user has left the old app's Radicle identity for the wallet's.
     #[serde(default)]
     radicle_left: bool,
+    /// Which site added which batch couldn't be read.
+    #[serde(default)]
+    claims_lost: bool,
 }
 
 impl Default for Progress {
@@ -84,6 +106,7 @@ impl Default for Progress {
             taken: BTreeMap::new(),
             without: Vec::new(),
             radicle_left: false,
+            claims_lost: false,
         }
     }
 }
@@ -114,8 +137,17 @@ struct TakeParams {
     from: usize,
     rows: Vec<Box<RawValue>>,
     last: bool,
+    /// `accounts`: the user says that the wallet is the one of the list.
     #[serde(default)]
     same_phrase: bool,
+    /// `swarm`: the claims don't read, and the rows have none.
+    claims: Option<Claims>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Claims {
+    Unknown,
 }
 
 impl Rows {
@@ -139,7 +171,8 @@ impl Rows {
         }
         so_far.rows.extend(params.rows);
         if params.last {
-            return Take::new(&so_far, params.same_phrase).map(Some);
+            let claims_lost = params.claims.is_some();
+            return Take::new(&so_far, params.same_phrase, claims_lost).map(Some);
         }
         *self = so_far;
         Ok(None)
@@ -149,12 +182,27 @@ impl Rows {
 /// A store, all of its rows here.
 pub enum Take {
     Accounts(Accounts),
+    Dapp(Dapp),
+    Swarm { built: Built, claims_lost: bool },
+    Manifests(Built),
+    Radicle(Built),
 }
 
 impl Take {
-    fn new(sent: &Rows, same_phrase: bool) -> Result<Take, ErrorBody> {
-        match sent.store.as_str() {
-            ACCOUNTS => Accounts::new(&sent.rows, same_phrase).map(Take::Accounts),
+    fn new(sent: &Rows, same_phrase: bool, claims_lost: bool) -> Result<Take, ErrorBody> {
+        let (rows, store) = (&sent.rows, sent.store.as_str());
+        if (same_phrase && store != ACCOUNTS) || (claims_lost && store != SWARM) {
+            return Err(invalid_parameters());
+        }
+        match store {
+            ACCOUNTS => Accounts::new(rows, same_phrase).map(Take::Accounts),
+            DAPP => Dapp::new(rows).map(Take::Dapp),
+            SWARM => {
+                let built = Built::swarm(rows, claims_lost)?;
+                Ok(Take::Swarm { built, claims_lost })
+            }
+            MANIFESTS => Built::manifests(rows).map(Take::Manifests),
+            RADICLE => Built::radicle(rows).map(Take::Radicle),
             _ => Err(invalid_parameters()),
         }
     }
@@ -162,6 +210,10 @@ impl Take {
     fn store(&self) -> &'static str {
         match self {
             Take::Accounts(_) => ACCOUNTS,
+            Take::Dapp(_) => DAPP,
+            Take::Swarm { .. } => SWARM,
+            Take::Manifests(_) => MANIFESTS,
+            Take::Radicle(_) => RADICLE,
         }
     }
 
@@ -169,7 +221,17 @@ impl Take {
     pub fn open(&mut self, state: &VaultState) -> Result<(), ErrorBody> {
         match self {
             Take::Accounts(accounts) => accounts.open(state),
+            _ => Ok(()),
         }
+    }
+}
+
+/// Writes one of the stores' files whole.
+fn write(path: &Path, text: &str, hooks: &'static str) -> Result<(), OpError> {
+    match file::write_file(path, text.as_bytes(), &GrantWrite(hooks)) {
+        Ok(Done::Durable) => Ok(()),
+        Ok(Done::NotDurable) => Err(OpError::Storage("not_durable")),
+        Err(error) => Err(OpError::Storage(io_kind(&error))),
     }
 }
 
@@ -190,13 +252,12 @@ impl Progress {
     }
 
     fn write(&self, dir: &Path) -> Result<(), OpError> {
-        let text = serde_json::to_vec(self).map_err(|_| OpError::Internal)?;
-        let hooks = crate::testhooks::GrantWrite("old_app");
-        match file::write_file(&dir.join(FILE_NAME), &text, &hooks) {
-            Ok(Done::Durable) => Ok(()),
-            Ok(Done::NotDurable) => Err(OpError::Storage("not_durable")),
-            Err(error) => Err(OpError::Storage(io_kind(&error))),
+        let text = serde_json::to_string(self).map_err(|_| OpError::Internal)?;
+        // It couldn't be read again.
+        if text.len() > MAX_BYTES {
+            return Err(OpError::Invalid("Too many rows can't be taken"));
         }
+        write(&dir.join(FILE_NAME), &text, "old_app")
     }
 
     fn answer(&self) -> Value {
@@ -207,10 +268,10 @@ impl Progress {
     }
 }
 
-/// What a hello goes by, in the vault's directory `dir`: the stores are
-/// loaded only at [`State::Done`]. `old_app`: the app says that there is
-/// something of the one before.
-pub fn starts(dir: &Path, old_app: bool) -> State {
+/// What a hello goes by: the stores are loaded only at [`State::Done`].
+/// `old_app`: the app says that there is something of the one before.
+pub fn starts(place: &Place, old_app: bool) -> State {
+    let dir = &*place.vault;
     if let Err(error) = fsx::remove_temps(dir, FILE_NAME) {
         crate::log::warn(
             "cannot remove old-app.json's temp files",
@@ -242,7 +303,10 @@ pub fn starts(dir: &Path, old_app: bool) -> State {
         State::Open | State::Done => progress.state,
         State::Taken => {
             let there = progress.taken.len();
-            progress.taken.retain(|store, _| reads(dir, store));
+            let wallet = progress.wallet.as_deref();
+            progress
+                .taken
+                .retain(|store, _| reads(place, store, wallet));
             match progress.taken.len() == there {
                 true => State::Done,
                 false => State::Open,
@@ -267,12 +331,22 @@ pub fn starts(dir: &Path, old_app: bool) -> State {
     next
 }
 
-/// Whether what was written for `store` reads, by the reader [`take`] used.
-fn reads(dir: &Path, store: &str) -> bool {
-    let reads = match store {
-        ACCOUNTS => accounts::read(dir).is_some(),
-        _ => false,
+/// Whether what was written for `store` reads, by the reader [`take`] used,
+/// and is still beside the vault of `wallet` if it is nothing without it.
+fn reads(place: &Place, store: &str, wallet: Option<&str>) -> bool {
+    let has_its_wallet = || {
+        let meta = accounts::read(&place.vault);
+        meta.is_some_and(|meta| wallet.is_some() && meta.user_wallet() == wallet)
     };
+    let root = &*place.root;
+    let reads = match store {
+        ACCOUNTS => true,
+        DAPP => sites::dapp(root).is_some(),
+        SWARM => sites::swarm(root).is_some(),
+        MANIFESTS => sites::manifests_read(root),
+        RADICLE => sites::radicle(root).is_some(),
+        _ => false,
+    } && (!OF_THE_WALLET.contains(&store) || has_its_wallet());
     if !reads {
         crate::log::error(
             "a store that was taken from the old app doesn't read: it is open again",
@@ -291,13 +365,14 @@ pub fn status(dir: &Path) -> Result<Value, OpError> {
 /// it was taken before, what was said then. `may` is asked once, right before
 /// the first write. The job has done what a crash left of the vault's records.
 pub fn take(
-    dir: &Path,
+    place: &Place,
     old: &OldApp,
-    store: &Take,
+    store: Take,
     may: &dyn Fn() -> Result<(), OpError>,
 ) -> Result<Value, OpError> {
+    let (dir, name) = (&*place.vault, store.store());
     let mut progress = Progress::read(dir)?.unwrap_or_default();
-    if let Some(answer) = progress.taken.get(store.store()) {
+    if let Some(answer) = progress.taken.get(name) {
         // One before may have failed at the flush.
         fsx::sync_dir(dir).map_err(|error| OpError::Storage(io_kind(&error)))?;
         return Ok(answer.clone());
@@ -305,31 +380,77 @@ pub fn take(
     if progress.state != State::Open {
         return Err(OpError::Invalid("The user went on without this store"));
     }
+    let wallet = wallet(dir);
+    let its = |wallet: Result<(VaultMeta, String), OpError>| {
+        let (meta, address) = wallet?;
+        match &progress.wallet {
+            Some(before) if *before != address => Err(OpError::OtherWallet),
+            _ => Ok((meta, address)),
+        }
+    };
+    let writes = |built: Built| {
+        built.write(&place.root, may)?;
+        Ok((built.taken, built.left))
+    };
+    let mut claims_lost = progress.claims_lost;
+    let (wallet, (taken, left)) = match store {
+        Take::Accounts(accounts) => {
+            let (meta, address) = its(wallet)?;
+            accounts.take(dir, meta, old, may)?;
+            (Some(address), (accounts.len(), Vec::new()))
+        }
+        Take::Dapp(dapp) => {
+            let (meta, address) = its(wallet)?;
+            (Some(address), writes(dapp.of(&meta))?)
+        }
+        Take::Swarm {
+            built,
+            claims_lost: lost,
+        } => {
+            claims_lost = lost;
+            (its(wallet).ok().map(|its| its.1), writes(built)?)
+        }
+        Take::Manifests(built) | Take::Radicle(built) => {
+            (its(wallet).ok().map(|its| its.1), writes(built)?)
+        }
+    };
+    let mut reasons = BTreeMap::<_, usize>::new();
+    for left in &left {
+        *reasons.entry(left.reason).or_default() += 1;
+    }
+    crate::log::info(
+        "a store of the old app was taken",
+        serde_json::json!({ "store": name, "taken": taken, "left": reasons }),
+    );
+    let left: Vec<Value> = left
+        .iter()
+        .map(|left| serde_json::json!({ "row": left.row, "reason": left.reason }))
+        .collect();
+    let answer = serde_json::json!({ "taken": taken, "left": left });
+    progress.wallet = progress.wallet.or(wallet);
+    progress.claims_lost = claims_lost;
+    progress.taken.insert(name.to_owned(), answer.clone());
+    progress.write(dir)?;
+    Ok(answer)
+}
+
+/// The vault's metadata, and the address of its wallet.
+fn wallet(dir: &Path) -> Result<(VaultMeta, String), OpError> {
     let vault = vault_digest(dir)?.ok_or(OpError::NoVault)?;
     let meta = crate::accounts::meta_of(dir, &vault)
         .map_err(|error| OpError::Records(io_kind(&error)))?
         .ok_or(OpError::Records("other_vault"))?;
-    let wallet = meta.user_wallet().ok_or(OpError::NoRecord)?.to_owned();
-    if progress.wallet.as_ref().is_some_and(|w| *w != wallet) {
-        return Err(OpError::OtherWallet);
+    let address = meta.user_wallet().ok_or(OpError::NoRecord)?.to_owned();
+    Ok((meta, address))
+}
+
+/// Whether claims of the old app's couldn't be read. Where nothing says so,
+/// they could.
+pub fn claims_lost(dir: &Path) -> bool {
+    match Progress::read(dir) {
+        Ok(progress) => progress.is_some_and(|progress| progress.claims_lost),
+        Err(_) => true,
     }
-    let taken = match store {
-        Take::Accounts(accounts) => {
-            accounts.take(dir, meta, old, may)?;
-            accounts.len()
-        }
-    };
-    let answer = serde_json::json!({ "taken": taken, "left": [] });
-    crate::log::info(
-        "a store of the old app was taken",
-        serde_json::json!({ "store": store.store(), "taken": taken }),
-    );
-    progress.wallet = Some(wallet);
-    progress
-        .taken
-        .insert(store.store().to_owned(), answer.clone());
-    progress.write(dir)?;
-    Ok(answer)
 }
 
 /// Whether the vault may be deleted: not while rows of the old app's wait
@@ -360,11 +481,12 @@ pub fn leave_radicle(dir: &Path) -> Result<(), OpError> {
 
 /// `old_app.finish`: each store is taken, or one of those the user goes on
 /// `without`. The next engine loads them. Again, it changes nothing.
-pub fn finish(dir: &Path, without: Vec<String>) -> Result<Value, OpError> {
-    finish_of(STORES, dir, without)
+pub fn finish(place: &Place, without: Vec<String>) -> Result<Value, OpError> {
+    finish_of(STORES, place, without)
 }
 
-fn finish_of(stores: &[&str], dir: &Path, without: Vec<String>) -> Result<Value, OpError> {
+fn finish_of(stores: &[&str], place: &Place, without: Vec<String>) -> Result<Value, OpError> {
+    let dir = &*place.vault;
     let mut progress = Progress::read(dir)?.unwrap_or_default();
     if progress.state != State::Open {
         // One before may have failed at the flush.
@@ -381,6 +503,11 @@ fn finish_of(stores: &[&str], dir: &Path, without: Vec<String>) -> Result<Value,
         return Err(OpError::Invalid(
             "Each store is taken, or one the user goes on without",
         ));
+    }
+    // One whose rows were written, and then not said to be taken, would come
+    // back with the next engine, beside whichever wallet is there then.
+    for name in &without {
+        sites::remove(&place.root, name)?;
     }
     progress.state = State::Taken;
     progress.without = without;
@@ -401,6 +528,14 @@ mod tests {
             ..Progress::default()
         };
         progress.write(dir).unwrap();
+    }
+
+    /// All in one directory.
+    fn place(dir: &Path) -> Place {
+        Place {
+            vault: dir.to_owned(),
+            root: dir.to_owned(),
+        }
     }
 
     fn names(names: &[&str]) -> Vec<String> {
@@ -425,7 +560,7 @@ mod tests {
         ] {
             taken(dir, there);
             let before = status(dir).unwrap();
-            let finished = finish_of(TWO, dir, names(without));
+            let finished = finish_of(TWO, &place(dir), names(without));
             assert_eq!(finished.is_ok(), is_all, "{there:?} {without:?}");
             let after = status(dir).unwrap();
             assert_eq!(after["state"], if is_all { "taken" } else { "open" });
@@ -433,7 +568,8 @@ mod tests {
             // A second one changes nothing, whatever it says.
             if let Ok(first) = finished {
                 assert_eq!(first, after);
-                assert_eq!(finish_of(TWO, dir, names(&["x"])).unwrap(), after);
+                let again = finish_of(TWO, &place(dir), names(&["x"]));
+                assert_eq!(again.unwrap(), after);
             }
         }
     }
@@ -446,27 +582,28 @@ mod tests {
         let file = |dir: &Path| std::fs::read(dir.join(FILE_NAME)).ok();
 
         let dir = new();
-        assert_eq!(starts(dir.path(), true), State::Open);
+        assert_eq!(starts(&place(dir.path()), true), State::Open);
         assert_eq!(file(dir.path()), None);
-        assert_eq!(starts(dir.path(), false), State::Done);
+        assert_eq!(starts(&place(dir.path()), false), State::Done);
         let done = file(dir.path());
         assert!(done.is_some());
-        assert_eq!(starts(dir.path(), true), State::Done);
+        assert_eq!(starts(&place(dir.path()), true), State::Done);
         assert_eq!(file(dir.path()), done);
 
         let dir = new();
         std::fs::write(dir.path().join("identity-vault.json"), "{}").unwrap();
-        assert_eq!(starts(dir.path(), false), State::Open);
+        assert_eq!(starts(&place(dir.path()), false), State::Open);
         assert_eq!(status(dir.path()).unwrap()["state"], "open");
-        finish(dir.path(), names(STORES)).unwrap();
+        finish_of(&[ACCOUNTS], &place(dir.path()), names(&[ACCOUNTS])).unwrap();
         assert_eq!(status(dir.path()).unwrap()["state"], "taken");
-        assert_eq!(starts(dir.path(), true), State::Done);
+        assert_eq!(starts(&place(dir.path()), true), State::Done);
 
         for text in ["", "{}", r#"{"version":2,"state":"done"}"#, "[1]"] {
             let dir = new();
             std::fs::write(dir.path().join(FILE_NAME), text).unwrap();
-            assert_eq!(starts(dir.path(), false), State::Open, "{text}");
-            for refused in [status(dir.path()), finish(dir.path(), Vec::new())] {
+            assert_eq!(starts(&place(dir.path()), false), State::Open, "{text}");
+            let finished = finish(&place(dir.path()), Vec::new());
+            for refused in [status(dir.path()), finished] {
                 assert!(matches!(refused, Err(OpError::Storage("form"))), "{text}");
             }
             assert_eq!(file(dir.path()).as_deref(), Some(text.as_bytes()));

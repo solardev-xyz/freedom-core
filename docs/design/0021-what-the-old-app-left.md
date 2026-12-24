@@ -64,7 +64,7 @@ An app's `core.hello` says in `old_app` whether there is anything of the old app
 |---|---|
 | `open` | The old rows aren't all taken. The hello loads none of [the stores](#the-stores), and starts nothing that works on them. The methods for the vault, the old wallet, the copies, names and chain data work. Each other method answers `old_app_pending`. The table of methods says which is which, and a test lists them |
 | `taken` | All are. Written by `old_app.finish`. The engine stays as it is, and the app closes it and opens the next. A hello answers it only where the disk was in the way, as when `done` couldn't be written: then too the stores wait, and the app opens the next engine |
-| `done` | The next hello has read each store that was taken, with the reader `take` used, which moves nothing aside. Only then does it write `done`, and load them all as at any start. If one can't be read, the state is `open` again, and that one is no longer in `taken` |
+| `done` | The next hello has read each store that was taken, with the reader `take` used, which moves nothing aside, and found the vault's metadata still to be of `wallet` if `accounts` or `dapp` was. Only then does it write `done`, and load them all as at any start. If one can't be read, the state is `open` again, and that one is no longer in `taken` |
 
 - **So the memory never has to follow a file that is written under it,** and the start that ends the import is the proof that the files are there and can be read.
 - **Without the file** the state is `open` if the app said `old_app: true`, or if there is a vault. Otherwise it is a new install, and the hello writes `done`.
@@ -88,8 +88,8 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 |---|---|---|
 | `accounts` | `index`, `name`, `hidden` and `active`, in the user's order | `vault-meta.json` |
 | `dapp` | `origin`, `account`, `chain_id`, `granted_at_ms`, `last_used_at_ms` | `dapp-permissions.json` |
-| `swarm` | the sites: `origin`, `connected_at_ms`, `last_used_at_ms`, and when messaging, feeds and storage were granted. The claims: `batch`, `origin`, `relay`, `added_at_ms` | `swarm-permissions.json`, and `swarm-storage-claims.json` for the claims of a site that isn't connected |
-| `manifests` | the records, as the old file has them | `swarm-manifest-grants.json` |
+| `swarm` | `{ site: { origin, connected_at_ms, last_used_at_ms, messaging_at_ms?, storage_at_ms? } }`, the last two where that is granted, and `{ claim: { batch, origin, relay, added_at_ms } }` | `swarm-permissions.json`, and `swarm-storage-claims.json` for the claims of a site that isn't connected |
+| `manifests` | `origin`, and `record` as the old file has it | `swarm-manifest-grants.json` |
 | `feeds` | per site: which of its keys it uses, whether it may write feeds now, and each feed | `swarm-feeds.json` |
 | `radicle` | `origin`, `connected_at_ms`, `last_used_at_ms` | `radicle-permissions.json` |
 | `published` | the old history's rows | `publish-history.sqlite`, in one transaction |
@@ -97,7 +97,7 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 
 **For all of them:**
 - **An origin** must be what [`permission_key`](0012-connections-and-approvals.md) gives for it, or the row is left (`origin`). So no grant ends up under a key no page has, or another page has.
-- **No rule** ("Always allow") is taken.
+- **No rule** ("Always allow") is taken. That a site may sign with the user's Radicle identity is one, since it answers every signature after the first. The app doesn't send them, and a row that has one is left (`form`).
 - **A row that doesn't have its form** is left (`form`). Two rows for one key are the app's mistake: `invalid_argument`, and nothing is written.
 - **The app reads its old stores strictly.** In several places the old code makes an empty or a default list out of one that can't be read. Here that is an error, which the app shows, and offers to try again.
 - **The old files stay where a row was left,** or the whole store was. No code reads them again.
@@ -111,12 +111,15 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 - **An index is never used again.** Desktop gives the highest one out again once its account is removed. On a phone accounts are hidden and not removed, so `accounts.remove` isn't there.
 
 **`dapp`.** `account` must be the address of one of the wallet's accounts, by which the core finds its index. If not, it is left (`account`), and the site asks again. If the account is hidden, too (`hidden`).
-- **A connection goes with its wallet.** The old app tied it to an address, the core's file to the account's number. So after a wallet was deleted and another made, a site would see the new one's address without having asked. In an app, a deletion of the vault therefore takes the file's connections along, and so does each start that finds no vault.
+- **A connection goes with its wallet.** The old app tied it to an address, the core's file to the account's number. So after a wallet was deleted and another made, a site would see the new one's address without having asked. In an app, therefore:
+  - No wallet is made, whichever way, before the file is without connections. If it can't be written, the request answers `storage`.
+  - A deletion takes them along as well, and so does each start that finds no vault. Neither fails if the file can't be written, since the first rule still holds.
+  - Without a wallet no site can connect to one.
 - The old app kept no chain for a site: `chain_id` is the site's own where it lives in a contract, and otherwise the one that is selected.
 
-**`swarm`.** A claim binds a batch the user has paid for to one site. So here **nothing is left out:** one bad row refuses the request, and sites and claims come together, as one can't be judged without the other. No claim grants storage, not even to its own site. Where the old file with the claims doesn't read, and the user has tried again, the request says `claims: "unknown"`. Nobody can say then which batch is whose. So from then on the question whether a site may add a batch says so too, for each batch no claim is known of: another site of the user's may be using it.
+**`swarm`.** A claim binds a batch the user has paid for to one site. So **no claim is left out:** a bad one refuses the request, and `old_app.finish` can't go on without this store. Sites and claims come together, since the core has both in one record. A claim is taken under whatever origin it has, even one no page can have: all it does is to keep the other sites from the batch. It grants no storage, not even to its own site. A bad row of a site is left as elsewhere. Where the old file with the claims doesn't read, and the user has tried again, the request says `claims: "unknown"`. Nobody can say then which batch is whose. So from then on the question whether a site may add a batch says so too, for each batch no claim is known of: another site of the user's may be using it. [`swarm.describe`](0015-window-swarm.md) has `mayBeClaimed: true` then, and otherwise no such member. `old-app.json` keeps it (`claims_lost`), for good.
 
-**`manifests`.** What a manifest manages for a site, what the user has changed by hand, and the receipts. Without them the core couldn't take a grant back when the site's manifest no longer asks for it. What a manifest has set to "Always allow" isn't taken here either.
+**`manifests`.** What a manifest manages for a site, what the user has changed by hand, and the receipts. Without them the core couldn't take a grant back when the site's manifest no longer asks for it. What a manifest has set to "Always allow" isn't taken here either. The old file has the reason a manifest gives for a capability as a string, where desktop has `{ why }`: the core writes desktop's.
 
 **`feeds`.** This one can go wrong without anyone noticing: a feed under another key has another owner, and the site's readers never see an update again.
 - A site's key is one of three: the node's (`bee-wallet`), the site's own number (`app-scoped:site:<n>`), or the old counter's (`app-scoped:<n>`). Where the old row has two, the app sends the one the old app signs with, which is the site's own number. The core derives each one's address, and compares it with the owner that is written beside each feed. A feed with another owner is left (`owner`): it is from an earlier wallet, and this one can't sign for it.
@@ -141,7 +144,7 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 1. The app starts and says `old_app: true`. If `old_wallet.list` finds a wallet, it says that the wallet has to be opened once for the new version. Pages and nodes work meanwhile, and what needs a store that isn't there yet says why.
 2. `vault.import` with `from_old`. iOS asks for Face ID, as it does for an unlock.
 3. `old_app.take` for each store: `accounts` first, for the rest go by them, and `swarm` before `manifests` and `feeds`.
-4. `old_app.finish { without: […] }`. Each store is in `taken` or named in `without`, so none is forgotten. `swarm` can't be.
+4. `old_app.finish { without: […] }`. Each store is in `taken` or named in `without`, so none is forgotten. `swarm` can't be named. The core removes what a `take` may have written for one that is, where a crash kept it from saying so.
 5. The app closes the engine and opens the next, which says `done`. It is locked, and asks for Face ID when the wallet is next used.
 6. The app removes its old rows of the stores in `taken`, and nothing of those in `without`.
 7. Once `quick_unlock.unlock` has worked in an engine after the one that imported, the `device` place of this wallet goes. If the user had asked for a copy, the app first looks whether it is there, and makes it again if not.
@@ -158,7 +161,7 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 - **A crash after every write** of steps 2 to 5, and the whole run once more. The files then equal those of a run without one, byte for byte, and every answer comes a second time.
 - **Each store:** every reason a row is left, rows in one request and in many, and a request of another store in between. While `open`, each method that isn't on the list answers `old_app_pending`, and no file of a store is read or written. After `done` each method sees what was taken.
 - **A store that can't be read** when the import is to end: for a moment, and for good. The state is `open` again, and nothing was moved or removed.
-- **A wallet deleted and another one made:** no site sees its address unasked, also with a crash in between.
+- **A wallet deleted and another one made:** no site sees its address unasked, also with a crash in between, and with a disk that doesn't let go of the connections.
 - **A right that was taken back stays so:** feeds, storage, messaging, with a key, a claim and a manifest left behind.
 - **Feeds of all three kinds,** and of a row with two, with owners from the old app's own derivation.
 - **Radicle's key** of this wallet, and of another, with and without a vault.
@@ -169,7 +172,8 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 
 - **AGENTS.md, rule 3:** the core reads the old app's items on iOS, removes them, and never writes them. Radicle's old key goes the way of 0020's.
 - **0018:** `old_app` in an app's `core.hello`. `embed::Stores` has an `OldApp` beside the others, on iOS only.
-- **0012 and 0019:** in an app, a site's connection goes with the wallet.
+- **0012 and 0019:** in an app, a site's connection goes with the wallet, no wallet is made beside one, and none is made without a wallet.
+- **0015:** `mayBeClaimed` in the answer of `swarm.describe`, only on a phone whose old claims are lost.
 - **0019:** `from_old` beside `from_copy`. The non-goal about the old stores is answered here.
 - **0020:** `Kept` in `NodeStart`, and `nodes.use_wallet`.
 - **0013, the vault's metadata:** `hidden` and the order.

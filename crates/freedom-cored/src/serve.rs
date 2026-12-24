@@ -2710,7 +2710,7 @@ impl Core {
         }
         self.old_app = app
             .as_ref()
-            .map(|app| old_app::starts(&self.gate.identity_dir, app.old_app));
+            .map(|app| self.vault.old_app_starts(&grants.0, app.old_app));
         let loads = !self.awaits_old_app();
         let root = grants.0.clone();
         if loads {
