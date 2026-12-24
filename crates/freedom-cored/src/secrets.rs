@@ -1477,7 +1477,8 @@ impl Secrets {
     /// dead key") is replaced so only when `replace_dead` names a prefix
     /// that every entry under it has (the caller's own, which can't be
     /// recovered), or in an app where every entry goes with it
-    /// ([`Secrets::goes_with_a_key`]): the `pending` write keeps the dead key and its entries,
+    /// ([`Secrets::goes_with_a_key`]): the `pending` write keeps the dead key
+    /// and its entries,
     /// and the commit drops them, moving the dead key into `forget`
     /// (dropped for DPAPI) in the same write as the new key and the puts. So
     /// a crash leaves the old state with the dead key, or the new one.

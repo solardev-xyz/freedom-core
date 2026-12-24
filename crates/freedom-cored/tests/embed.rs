@@ -317,6 +317,8 @@ struct Memory {
     misses: AtomicUsize,
     /// How often an engine asked what it can do.
     capabilities: AtomicUsize,
+    /// Where the items are kept over the end of the process.
+    file: Option<std::path::PathBuf>,
     copies: Arc<copies::Copies>,
 }
 
@@ -328,12 +330,46 @@ fn beside_the_nodes(wallets: Policy) -> Vec<Policy> {
     }
 }
 
+/// Each item has a key of its own, which another process finds too.
+fn key_of(item: ItemId) -> [u8; 32] {
+    let mut key = [0; 32];
+    key[..16].copy_from_slice(item.as_bytes());
+    key[16..].copy_from_slice(item.as_bytes());
+    key
+}
+
 enum Ends {
     With(KeyStoreError),
     WithAnotherKey,
 }
 
 impl Memory {
+    /// The keys that are kept in `file`, by whichever process.
+    #[cfg(feature = "testhooks")]
+    fn on(file: &Path) -> Arc<Memory> {
+        let text = std::fs::read_to_string(file).unwrap_or("[]".into());
+        let kept: Vec<(String, String)> = serde_json::from_str(&text).unwrap();
+        let items = kept.into_iter().map(|(item, policy)| {
+            let item = ItemId::parse(&item).unwrap();
+            (item, (Policy::parse(&policy).unwrap(), key_of(item)))
+        });
+        Arc::new(Memory {
+            items: Mutex::new(items.collect()),
+            file: Some(file.to_owned()),
+            ..Memory::default()
+        })
+    }
+
+    fn keep(&self, items: &BTreeMap<ItemId, (Policy, [u8; 32])>) {
+        if let Some(file) = &self.file {
+            let kept: Vec<_> = items
+                .iter()
+                .map(|(item, (policy, _))| (item.hex(), policy.name()))
+                .collect();
+            std::fs::write(file, serde_json::to_vec(&kept).unwrap()).unwrap();
+        }
+    }
+
     /// A prompt that says when it is up and waits for the answer.
     fn holds(&self) -> (Receiver<()>, Sender<()>) {
         let (up, is_up) = mpsc::channel();
@@ -376,12 +412,13 @@ impl KeyStore for Memory {
     }
     fn create(&self, policy: Policy, label: &Label) -> Result<(WrapKey, Sealed), KeyStoreError> {
         let mut items = self.items.lock().unwrap();
-        let byte = u8::try_from(items.len()).unwrap() + 1;
+        let mut key = key_of(label.item());
         if !self.loses.load(Ordering::Relaxed) {
-            items.insert(label.item(), (policy, [byte; 32]));
+            items.insert(label.item(), (policy, key));
+            self.keep(&items);
         }
         let sealed = Sealed::new(Backend::IosKeychain, policy, label.item(), None).unwrap();
-        Ok((WrapKey::take(&mut [byte; 32]), sealed))
+        Ok((WrapKey::take(&mut key), sealed))
     }
     fn open(&self, sealed: &Sealed, reason: Option<Reason>) -> Result<WrapKey, KeyStoreError> {
         if self.locked.load(Ordering::Relaxed) {
@@ -416,7 +453,9 @@ impl KeyStore for Memory {
         Ok(WrapKey::take(&mut key))
     }
     fn forget(&self, sealed: &Sealed) -> Result<(), KeyStoreError> {
-        self.items.lock().unwrap().remove(&sealed.item());
+        let mut items = self.items.lock().unwrap();
+        items.remove(&sealed.item());
+        self.keep(&items);
         Ok(())
     }
 }

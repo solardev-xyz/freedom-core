@@ -235,7 +235,10 @@
 //!   `before-bee-handoff-file`, `after-bee-handoff-file`), or of an
 //!   adoption (PRF-7h: `bee-adopt-locked`, the Bee lock just taken;
 //!   `bee-adopt-checked`, the password checked and nothing written;
-//!   `before-bee-adopt`, `after-bee-adopt` and their `-pending`): there the
+//!   `before-bee-adopt`, `after-bee-adopt` and their `-pending`), or of an
+//!   app's nodes (design 0020: `before-node-keys`, `after-node-keys`, their
+//!   `-pending`, and `before-node-file`, `after-node-file` for the old app's
+//!   identity file): there the
 //!   core exits at once with 99, as if killed,
 //!   the files as that step left them (design 0013, PRF-1: "a crash hook
 //!   before and after each write"). The vault's two steps are those of

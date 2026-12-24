@@ -449,6 +449,134 @@ fn no_node_starts_over_a_journal() {
     assert_eq!(shell.close(), End::Closed);
 }
 
+/// Runs the test named `name` again in a process of its own, with `act` to
+/// do there, and checks that it died at `step`.
+#[cfg(feature = "testhooks")]
+fn dies_at(step: &str, name: &str, act: &str, root: &Path) {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture"])
+        .env(ACT, act)
+        .env(ROOT, root)
+        .env("FREEDOM_CORED_TEST_SECRETS_CRASH", step)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(99), "{act}, {step}:\n{stdout}");
+}
+
+#[cfg(feature = "testhooks")]
+const ACT: &str = "FREEDOM_CORED_TEST_EMBED_ACT";
+#[cfg(feature = "testhooks")]
+const ROOT: &str = "FREEDOM_CORED_TEST_EMBED_ROOT";
+
+/// The app killed at every write that has to do with a node's key: whatever
+/// it left, each node starts with what goes with the vault there, the next
+/// unlock or deletion finishes the rest, and the key store has no key too
+/// many.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_crash_at_any_write_leaves_no_wrong_key() {
+    const NAME: &str = "nodes::a_crash_at_any_write_leaves_no_wrong_key";
+    let act = |shell: &mut Shell, act: &str| match act {
+        "import" => shell.chrome("vault.import", import()),
+        "unlock" => shell.opens(),
+        "delete" => {
+            let fingerprint = shell.status()["fingerprint"].clone();
+            shell.chrome("quick_unlock.delete", discard(&fingerprint))
+        }
+        other => panic!("{other}"),
+    };
+    let open = |root: &Path| {
+        let keys = Memory::on(&root.join("keychain"));
+        let mut shell = Shell::over(root, keys.stores());
+        shell.hello();
+        (shell, keys)
+    };
+    if let Some(root) = std::env::var_os(ROOT) {
+        let (mut shell, _keys) = open(Path::new(&root));
+        act(&mut shell, &std::env::var(ACT).unwrap());
+        return;
+    }
+    let _alone = alone();
+    let around = |steps: &[&str]| -> Vec<String> {
+        let both = |step: &&str| [format!("before-{step}"), format!("after-{step}")];
+        steps.iter().flat_map(both).collect()
+    };
+    let writes = around(&["node-keys-pending", "node-keys", "node-file"]);
+    let mut making = vec!["after-meta-journal".into(), "after-meta-done".into()];
+    making.extend(writes.clone());
+    let mut deleting = around(&["node-file"]);
+    deleting.extend(
+        [
+            "before-delete-stage",
+            "before-delete-journal",
+            "after-delete-journal",
+            "after-delete-secrets",
+            "after-delete-vault",
+            "after-delete-done",
+        ]
+        .map(String::from),
+    );
+    let mut replacing = around(&["probe-pending", "probe"]);
+    replacing.extend(writes);
+    for (job, steps) in [
+        ("import", making),
+        ("unlock", replacing),
+        ("delete", deleting),
+    ] {
+        for step in steps {
+            let (root, ..) = dirs();
+            let root = root.path();
+            std::fs::create_dir_all(root).unwrap();
+            if job != "import" {
+                let (mut shell, keys) = open(root);
+                act(&mut shell, "import");
+                assert_eq!(shell.close(), End::Closed);
+                if job == "unlock" {
+                    // The shared key alone is gone.
+                    lose_the_shared_key(&keys);
+                    keys.keep(&keys.items.lock().unwrap());
+                }
+            }
+            let file = old_file(root, &wrote(SWARM_KEY));
+            dies_at(&step, NAME, job, root);
+
+            let (mut shell, keys) = open(root);
+            let there = shell.status()["exists"] == true;
+            let now = starts(&shell);
+            let expected = if there {
+                [wallets(), both("after_unlock")]
+            } else {
+                [both("own"), both("own")]
+            };
+            assert!(expected.contains(&now), "{job}, {step}: {now:?}");
+            match (job, there) {
+                ("delete", true) => assert_eq!(now, wallets(), "{step}"),
+                ("delete", false) => assert!(!file.exists(), "{step}"),
+                (_, true) => {
+                    assert_eq!(code(&shell.opens()), "none", "{job}, {step}");
+                }
+                (_, false) => {
+                    assert_eq!(code(&act(&mut shell, "import")), "none", "{step}");
+                }
+            }
+            if there || job != "delete" {
+                assert_eq!(starts(&shell), wallets(), "{job}, {step}");
+                wait_for("the end of a key too many", || {
+                    keys.policies() == beside_the_nodes(Policy::UserPresence)
+                });
+                assert_eq!(code(&act(&mut shell, "delete")), "none", "{job}, {step}");
+            }
+            assert!(!file.exists(), "{job}, {step}");
+            assert_eq!(starts(&shell), both("own"), "{job}, {step}");
+            assert_eq!(entries(&shell), Vec::<String>::new());
+            shell.keeps_no_key(&keys);
+            assert_eq!(shell.close(), End::Closed);
+        }
+    }
+}
+
 /// Ant's folder with an `identity.json`.
 fn old_file(root: &Path, text: &str) -> std::path::PathBuf {
     let folder = root.join("swarm");

@@ -193,7 +193,10 @@ impl AppNodes {
         if written.is_none() || address.is_some_and(|ours| written.as_deref() != Some(ours)) {
             return Ok(());
         }
-        match fsx::remove(&path, || true) {
+        crate::testhooks::secrets_step("before-node-file");
+        let removed = fsx::remove(&path, || true);
+        crate::testhooks::secrets_step("after-node-file");
+        match removed {
             Ok(Some(Done::Durable)) => Ok(()),
             Ok(_) => Err(OpError::Storage("not_durable")),
             Err(e) => Err(storage(&e)),
