@@ -446,37 +446,86 @@ pub struct SwarmFile {
 /// loop made that still stands, so they are no more than the store's
 /// entries. Once the entry is gone, a detach that runs later finds nothing
 /// of the loop's to leave.
+///
+/// The same holds for what a user gives back inside an entry: the loop
+/// numbers each user's change it reports, and keeps, per site and per
+/// projection (the messaging and the storage grant, each rule), the number
+/// of the last one that gave it ([`Grants::write_swarm_numbered`]). A take-
+/// back made for a user's change numbered `since` (a revoke's detach, as
+/// it runs, after a replay, after an older op, as its report arrives)
+/// leaves what the user gave after it ([`LoopConnects::wrote_after`]),
+/// even where that change's report hasn't reached the swarm thread yet.
+/// These numbers go with the entry too.
 #[derive(Debug, Clone, Default)]
-pub struct LoopConnects(Arc<Mutex<HashMap<String, u64>>>);
+pub struct LoopConnects(Arc<Mutex<Numbers>>);
+
+/// [`LoopConnects`]' numbers: per site, the last connect; per site and
+/// projection key, the last user's change that gave it.
+#[derive(Debug, Default)]
+struct Numbers {
+    connects: HashMap<String, u64>,
+    gave: HashMap<(String, String), u64>,
+}
 
 impl LoopConnects {
     /// Whether the event loop connected site `key` after its connect
     /// numbered `since`. Read under the Swarm store's lock.
     pub fn after(&self, key: &str, since: u64) -> bool {
-        self.lock().get(key).is_some_and(|number| *number > since)
+        self.lock()
+            .connects
+            .get(key)
+            .is_some_and(|number| *number > since)
     }
 
-    /// Site `key`'s entry has gone: its number goes too. Under the Swarm
+    /// Whether a user's change numbered after `since` gave site `key`'s
+    /// `projection` (its key, `messagingGrant`, `autoApprove.<rule>`).
+    /// Read under the Swarm store's lock.
+    pub fn wrote_after(&self, key: &str, projection: &str, since: u64) -> bool {
+        self.lock()
+            .gave
+            .get(&(key.to_owned(), projection.to_owned()))
+            .is_some_and(|number| *number > since)
+    }
+
+    /// Site `key`'s entry has gone: its numbers go too. Under the Swarm
     /// store's lock.
     pub fn forget(&self, key: &str) {
-        self.lock().remove(key);
+        let mut numbers = self.lock();
+        numbers.connects.remove(key);
+        numbers.gave.retain(|(site, _), _| site != key);
     }
 
-    /// How many numbers are kept.
+    /// Every number goes: a store just loaded holds none of the loop's
+    /// connects or gifts. Under the Swarm store's lock.
+    fn clear(&self) {
+        let mut numbers = self.lock();
+        numbers.connects.clear();
+        numbers.gave.clear();
+    }
+
+    /// How many connect numbers are kept.
     #[cfg(test)]
     pub fn len(&self) -> usize {
-        self.lock().len()
+        self.lock().connects.len()
     }
 
     /// Site `key`'s connect, numbered `number`, put in place. Set under the
     /// Swarm store's lock.
     fn connected(&self, key: &str, number: u64) {
-        self.lock().insert(key.to_owned(), number);
+        self.lock().connects.insert(key.to_owned(), number);
+    }
+
+    /// A user's change numbered `number` gave site `key`'s `projection`,
+    /// put in place. Set under the Swarm store's lock.
+    fn gave(&self, key: &str, projection: &str, number: u64) {
+        self.lock()
+            .gave
+            .insert((key.to_owned(), projection.to_owned()), number);
     }
 
     /// A poisoned lock still holds whole numbers: each is set in one
     /// insertion.
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, u64>> {
+    fn lock(&self) -> MutexGuard<'_, Numbers> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -756,8 +805,9 @@ impl Grants {
         }
         S::locked(self, |slot| *slot = store);
         if S::KIND == StoreKind::Swarm {
-            // None of the loop's connects stands in a store just loaded.
-            self.swarm_connects.lock().clear();
+            // None of the loop's connects or gifts stands in a store just
+            // loaded.
+            self.swarm_connects.clear();
             if read {
                 self.swarm_unread.store(false, Ordering::SeqCst);
             }
@@ -874,6 +924,37 @@ impl Grants {
             |store: &mut SwarmStore| store.connect(key, now_ms),
             false,
             || connects.connected(key, number),
+        )
+    }
+
+    /// A user's change of site `key`'s Swarm grant that the loop reports
+    /// (D17): as [`Grants::write`], numbered after every change and connect
+    /// before it ([`Grants::swarm_connected`] is then its number). Where it
+    /// gave something (a widening, once in place), `projection` (its key)
+    /// is numbered the user's under the store's lock, so a take-back made
+    /// for a change before it leaves it ([`LoopConnects::wrote_after`]).
+    pub fn write_swarm_numbered<T>(
+        &mut self,
+        key: &str,
+        projection: &str,
+        change: impl FnOnce(&mut SwarmStore) -> Applied<T>,
+    ) -> Result<Written<T>, WriteFailure> {
+        self.swarm_connected += 1;
+        let number = self.swarm_connected;
+        let connects = self.swarm_connects.clone();
+        let gave = std::cell::Cell::new(false);
+        self.write_change(
+            |store: &mut SwarmStore| {
+                let applied = change(store);
+                gave.set(applied.effect == Effect::Widening);
+                applied
+            },
+            false,
+            || {
+                if gave.get() {
+                    connects.gave(key, projection, number);
+                }
+            },
         )
     }
 
@@ -1210,8 +1291,8 @@ fn recover_swarm(
     };
     loaded.set_parked(taken_parked(root, parked));
     *store = loaded;
-    // None of the loop's connects stands in a store just loaded.
-    connects.lock().clear();
+    // None of the loop's connects or gifts stands in a store just loaded.
+    connects.clear();
     unread.store(false, Ordering::SeqCst);
     crate::log::info(
         "a permission file reads again: its store is loaded",
@@ -1760,6 +1841,47 @@ mod tests {
         std::fs::remove_dir_all(&file.path).unwrap();
         grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
         assert_eq!(connects.len(), 0);
+    }
+
+    /// The sixteenth look: a user's change the loop reports is numbered
+    /// after everything before it, and one that gives a grant or a rule is
+    /// numbered the user's for that projection once it stands; a narrowing
+    /// gives nothing, and the numbers go with the entry.
+    #[test]
+    fn a_users_gift_is_numbered_as_it_stands() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut grants = Grants::new();
+        grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+        let file = grants.swarm_file().unwrap();
+        let connects = &file.connects;
+        let a = "https://a.example";
+        let (messaging, rule) = ("messagingGrant", "autoApprove.messaging");
+        grants.connect_swarm(a, 1).unwrap();
+        let before = grants.swarm_connected();
+        grants
+            .write_swarm_numbered(a, messaging, |store| store.grant_messaging(a, 2))
+            .unwrap();
+        let given = grants.swarm_connected();
+        assert!(given > before);
+        assert!(connects.wrote_after(a, messaging, before));
+        assert!(!connects.wrote_after(a, messaging, given));
+        assert!(!connects.wrote_after(a, rule, before));
+        // A narrowing is numbered, and gives nothing.
+        grants
+            .write_swarm_numbered(a, messaging, |store| store.revoke_messaging(a))
+            .unwrap();
+        let revoked = grants.swarm_connected();
+        assert!(revoked > given);
+        assert!(!connects.wrote_after(a, messaging, given));
+        grants
+            .write_swarm_numbered(a, rule, |store| {
+                store.set_flag(a, fc_approval::stores::SwarmFlag::Messaging, true)
+            })
+            .unwrap();
+        assert!(connects.wrote_after(a, rule, revoked));
+        // The entry goes, and its numbers with it.
+        connects.forget(a);
+        assert!(!connects.wrote_after(a, rule, revoked));
     }
 
     /// The files in `dir`, sorted.

@@ -1186,6 +1186,21 @@ impl Engine {
             .filter(|detach| detach.owes())
             .map(|detach| detach.key.clone())
             .collect();
+        self.note_owed();
+    }
+
+    /// What the queued narrowings take back, per site ([`Shared::owed`]).
+    fn note_owed(&mut self) {
+        self.shared.owed = self
+            .detaches
+            .iter()
+            .flat_map(|detach| {
+                detach
+                    .owed()
+                    .into_iter()
+                    .map(|projection| (detach.key.clone(), projection))
+            })
+            .collect();
     }
 
     /// The Swarm grants a change outside any op's own run made, one
@@ -1445,13 +1460,14 @@ impl Engine {
                     // Whether this detach found the journal held: its own
                     // refusal, not a change's, which the drive loop reads.
                     let refused = self.shared.replay_refused.replace(false);
+                    let connects = self.shared.connects.clone();
                     let step = with_stores(
                         &mut self.shared,
                         io,
                         &mut changed,
                         &mut None,
                         Some((detach.since, &detach.key)),
-                        |stores| detach_step(stores, &detach),
+                        |stores| detach_step(stores, &detach, &connects),
                     );
                     let held = self.shared.replay_refused.replace(refused);
                     self.close_later(io, at, &mut changed);
@@ -1511,14 +1527,19 @@ impl Engine {
                         at += 1;
                         continue;
                     }
-                    DetachStep::Unsettled => {
-                        // The take-back isn't on disk: the record stays, and the
-                        // detach waits for the thread's settlement, which brings
-                        // it back once the files are written.
+                    step @ (DetachStep::Unsettled | DetachStep::Unclosed) => {
+                        // The take-back isn't on disk (or, unclosed, not in
+                        // memory either): the record stays, and the detach
+                        // waits for the thread's settlement, which brings it
+                        // back once the files are written.
                         steps += 1;
                         self.reread_tries = 0;
                         crate::log::warn(
-                            "a user's Swarm narrowing could not be written: its detach waits for it",
+                            if matches!(step, DetachStep::Unclosed) {
+                                "a user's Swarm narrowing could not be made again: its detach waits for it"
+                            } else {
+                                "a user's Swarm narrowing could not be written: its detach waits for it"
+                            },
                             serde_json::json!({ "projection": detach.projection.key() }),
                         );
                         if let Some(entry) = self.detaches.get_mut(at) {
@@ -1554,6 +1575,7 @@ impl Engine {
                     );
                 }
                 self.detaches.remove(at);
+                self.note_owed();
                 progressed = true;
             }
             moved |= progressed;
@@ -1681,6 +1703,7 @@ fn with_stores<R>(
         own: detach.map(|(_, key)| key.clone()),
         held: &shared.held_replays,
         refused: &shared.replay_refused,
+        owed: &shared.owed,
     };
     let mut files = OpIo {
         io,
@@ -1719,6 +1742,10 @@ enum DetachStep {
     Held,
     /// Its take-back is made in memory but isn't on disk: no transaction.
     Unsettled,
+    /// A take-back it owes didn't change memory (its write refused for
+    /// room): it stays queued, tried again on the settlement's schedule,
+    /// as nothing on disk took it back either.
+    Unclosed,
     /// The manifest store can't be read, or its pending journal replayed:
     /// the take-back is made, and no transaction runs.
     Unread,
@@ -1743,7 +1770,11 @@ enum DetachStep {
 /// waits, as a journal replayed later could give back what it took. After
 /// the transaction the narrowing is made again, for a journal the
 /// transaction replayed after all.
-fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
+fn detach_step(
+    stores: &mut ops::Stores<'_>,
+    detach: &Detach,
+    connects: &crate::grants::LoopConnects,
+) -> DetachStep {
     if ops::detach_held(stores, &detach.key, detach.projection) {
         // SW-1's hold defers the transaction (its feed-store change, or a
         // journal it replays) to the hold's end; the narrowing doesn't
@@ -1762,13 +1793,39 @@ fn detach_step(stores: &mut ops::Stores<'_>, detach: &Detach) -> DetachStep {
         if !ops::settle(stores) {
             return DetachStep::Unsettled;
         }
+        if !closed(stores, detach, connects) {
+            return DetachStep::Unclosed;
+        }
     }
     let detached = ops::detach(stores, &detach.key, detach.projection);
     if detached == ops::Detached::Held {
         return DetachStep::Held;
     }
     close_owed(stores, &detach.key, &detach.owed());
+    if !closed(stores, detach, connects) {
+        return DetachStep::Unclosed;
+    }
     DetachStep::Ran(detached)
+}
+
+/// Whether every take-back `detach` owes stands in memory: what it takes
+/// is off, or a user's change after it gave it again (a connection the
+/// loop made since, a grant or rule a user gave since). One whose write was
+/// refused for room didn't change memory, and is told apart from one whose
+/// file awaits settlement: its detach isn't done.
+fn closed(
+    stores: &mut ops::Stores<'_>,
+    detach: &Detach,
+    connects: &crate::grants::LoopConnects,
+) -> bool {
+    let site = detach.key.as_str();
+    detach.owed().into_iter().all(|projection| {
+        let given = match projection {
+            Projection::Connection => connects.after(site, detach.since),
+            _ => connects.wrote_after(site, projection.key(), detach.since),
+        };
+        given || !ops::still_grants(stores, &detach.key, projection)
+    })
 }
 
 /// A detach's take-backs (`owed`), each made again where it still grants
@@ -1815,6 +1872,9 @@ struct GrantsWorld<'a> {
     held: &'a [JsString],
     /// Set where a change found such a journal ([`Shared::replay_refused`]).
     refused: &'a std::cell::Cell<bool>,
+    /// What queued narrowings take back, per site ([`Shared::owed`]):
+    /// nothing written here gives it.
+    owed: &'a [(JsString, Projection)],
 }
 
 impl GrantsWorld<'_> {
@@ -1859,6 +1919,14 @@ impl ops::Grants for GrantsWorld<'_> {
         self.make(key, Made::GrantAlone(capability))
     }
 
+    /// A copy of the grants as they stand, for a transaction's preflight.
+    fn dry_run(&self) -> Option<Box<dyn ops::Grants>> {
+        Some(Box::new(GrantsCopy {
+            store: self.store().clone(),
+            now_ms: self.now_ms,
+        }))
+    }
+
     /// The grants are the core's once they have moved: there is a writer.
     fn ready(&self) -> bool {
         self.writer.is_some()
@@ -1887,6 +1955,79 @@ impl ops::Grants for GrantsWorld<'_> {
     }
 }
 
+/// A copy of the Swarm grants for a manifest transaction's preflight
+/// ([`ops::Grants::dry_run`]): each change is made on the copy alone, and
+/// refused ([`ops::GRANTS_FULL`]) where the permission file's bound would
+/// refuse its write, as the thread's writer would.
+struct GrantsCopy {
+    store: SwarmStore,
+    now_ms: u64,
+}
+
+impl GrantsCopy {
+    /// `change` made on a copy of the copy, kept where its file would fit.
+    fn make(&mut self, change: impl FnOnce(&mut SwarmStore)) -> Result<(), JsString> {
+        use crate::grants::StoreFile;
+        let mut next = self.store.clone();
+        change(&mut next);
+        if next.file_text().is_err() {
+            return Err(JsString::from(ops::GRANTS_FULL));
+        }
+        self.store = next;
+        Ok(())
+    }
+}
+
+impl ops::Grants for GrantsCopy {
+    fn connected(&self, key: &JsString) -> bool {
+        self.store.entry(key.as_str()).is_some()
+    }
+
+    fn messaging(&self, key: &JsString) -> bool {
+        self.store.has_messaging(key.as_str())
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        self.store.has_storage(key.as_str())
+    }
+
+    fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
+        self.store.flag(key.as_str(), flag_of(capability))
+    }
+
+    fn apply(&mut self, key: &JsString, effect: Projected) -> Result<(), JsString> {
+        let site = key.as_str();
+        let now = self.now_ms;
+        self.make(|store| {
+            let _ = match effect {
+                Projected::Connect if store.entry(site).is_some() => return,
+                Projected::Connect => store.connect(site, now).effect,
+                Projected::Disconnect => store.revoke(site).effect,
+                Projected::Flag {
+                    capability,
+                    enabled,
+                } => store.set_flag(site, flag_of(capability), enabled).effect,
+                Projected::Messaging(true) => store.grant_messaging(site, now).effect,
+                Projected::Messaging(false) => store.revoke_messaging(site).effect,
+                Projected::Storage(true) => store.grant_storage(site, now).effect,
+                Projected::Storage(false) => store.revoke_storage(site).effect,
+                Projected::FeedGrant(_) | Projected::CreateIdentity => return,
+            };
+        })
+    }
+
+    fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString> {
+        let site = key.as_str();
+        self.make(|store| {
+            let _ = match capability {
+                Capability::Messaging => store.revoke_messaging_alone(site),
+                Capability::Storage => store.revoke_storage_alone(site),
+                _ => return,
+            };
+        })
+    }
+}
+
 /// What a write of the Swarm grants for a manifest makes: a projection's
 /// effect, or a grant taken back alone ([`ops::Grants::revoke_alone`]).
 #[derive(Clone, Copy)]
@@ -1905,21 +2046,68 @@ impl GrantsWorld<'_> {
         };
         let site = key.as_str();
         let now = self.now_ms;
-        let (connects, detach) = (self.connects, self.detach);
+        let (connects, detach, owed) = (self.connects, self.detach, self.owed);
+        // A take-back made for a user's change (a detach's) leaves what a
+        // user's change numbered after it gave, read under the store's lock
+        // as the loop sets it, though that change's report hasn't come
+        // (D17, [`crate::grants::LoopConnects::wrote_after`]).
+        let newer = |projection: Projection| {
+            detach.is_some_and(|since| connects.wrote_after(site, projection.key(), since))
+        };
+        // Nothing gives what a queued narrowing of the site still takes
+        // back (a replay's enable, an older op's): there is then no
+        // take-back left to make, nor one to fail for room.
+        let owes = |projection: Projection| {
+            owed.iter().any(|(owing, taken)| {
+                owing.as_str() == site && (*taken == projection || *taken == Projection::Connection)
+            })
+        };
+        let unchanged = GrantEffect::Unchanged;
         let project = |store: &mut SwarmStore| -> GrantEffect {
             let effect = match made {
                 Made::Projected(effect) => effect,
                 Made::GrantAlone(Capability::Messaging) => {
+                    if newer(Projection::MessagingGrant) {
+                        return unchanged;
+                    }
                     return store.revoke_messaging_alone(site).effect;
                 }
                 Made::GrantAlone(Capability::Storage) => {
+                    if newer(Projection::StorageGrant) {
+                        return unchanged;
+                    }
                     return store.revoke_storage_alone(site).effect;
                 }
-                Made::GrantAlone(_) => return GrantEffect::Unchanged,
+                Made::GrantAlone(_) => return unchanged,
             };
             match effect {
                 Projected::Connect if store.entry(site).is_some() => GrantEffect::Unchanged,
+                Projected::Connect if owes(Projection::Connection) => unchanged,
                 Projected::Connect => store.connect(site, now).effect,
+                Projected::Flag {
+                    capability,
+                    enabled: true,
+                } if owes(Projection::AutoApprove(capability)) => unchanged,
+                Projected::Flag {
+                    capability,
+                    enabled: false,
+                } if newer(Projection::AutoApprove(capability)) => unchanged,
+                Projected::Messaging(true) if owes(Projection::MessagingGrant) => unchanged,
+                Projected::Storage(true) if owes(Projection::StorageGrant) => unchanged,
+                // The grant taken back, unless the user gave it since; its
+                // rule with it, unless the user gave that since.
+                Projected::Messaging(false) if newer(Projection::MessagingGrant) => unchanged,
+                Projected::Messaging(false)
+                    if newer(Projection::AutoApprove(Capability::Messaging)) =>
+                {
+                    store.revoke_messaging_alone(site).effect
+                }
+                Projected::Storage(false) if newer(Projection::StorageGrant) => unchanged,
+                Projected::Storage(false)
+                    if newer(Projection::AutoApprove(Capability::Storage)) =>
+                {
+                    store.revoke_storage_alone(site).effect
+                }
                 // The site's number goes with its entry.
                 Projected::Disconnect => {
                     let applied = store.revoke(site);

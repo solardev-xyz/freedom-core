@@ -141,7 +141,7 @@ use fc_swarm_provider::ops;
 use fc_swarm_provider::stores::feeds::FeedChange;
 use fc_swarm_provider::stores::feeds::FeedStore;
 use fc_swarm_provider::stores::history::{Row, Statement};
-use fc_swarm_provider::stores::manifests::{ManifestStore, Save};
+use fc_swarm_provider::stores::manifests::{ManifestStore, Projection, Save};
 use fc_swarm_provider::value::Value;
 
 use super::lane::{self, Mining};
@@ -614,6 +614,10 @@ pub struct Shared {
     /// manifest journal itself: no other change replays it meanwhile
     /// ([`ops::Grants::replay_held`]).
     pub held_replays: Vec<JsString>,
+    /// What those narrowings still take back, per site: nothing the swarm
+    /// thread writes gives it meanwhile (a replay's enable, an older op's),
+    /// so no take-back is left to make, nor to fail.
+    pub owed: Vec<(JsString, Projection)>,
     /// A change found a journal held so: the narrowing is tried again at
     /// once.
     pub replay_refused: std::cell::Cell<bool>,
@@ -641,6 +645,7 @@ impl Shared {
             feeds_unread: false,
             stores_unread: crate::grants::StoresUnread::default(),
             held_replays: Vec::new(),
+            owed: Vec::new(),
             replay_refused: std::cell::Cell::new(false),
             budgets: ReadBudgets::new(),
             tags: TagOwners::new(),

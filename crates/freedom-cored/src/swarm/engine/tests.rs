@@ -1665,6 +1665,11 @@ impl GrantsWriter for FileWriter {
                 effect: written.effect,
                 error: None,
             },
+            // As the thread's writer answers the file's bound.
+            Err(crate::grants::WriteFailure::Bounds(_)) => GrantWritten {
+                effect: GrantEffect::Unchanged,
+                error: Some(JsString::from(fc_swarm_provider::ops::GRANTS_FULL)),
+            },
             Err(_) => GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from(CLAIM_NOT_WRITTEN)),

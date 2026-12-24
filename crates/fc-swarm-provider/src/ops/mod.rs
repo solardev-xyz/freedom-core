@@ -193,14 +193,17 @@ pub trait Grants {
     /// The messaging or the storage grant (`capability`'s) taken away
     /// alone, its automatic-approval rule left as it stands: the core's
     /// take-back of a grant the user revoked, whose rule is taken back
-    /// apart, so a rule the user gave back since stays. As the manifest's
-    /// own `enabled: false` (which takes the rule too) by default.
-    fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString> {
-        match capability {
-            Capability::Messaging => self.apply(key, Effect::Messaging(false)),
-            Capability::Storage => self.apply(key, Effect::Storage(false)),
-            _ => Ok(()),
-        }
+    /// apart, so a rule the user gave back since stays. Required: the
+    /// manifest's own `enabled: false` takes the rule too, which a caller
+    /// of this one relies on not happening.
+    fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString>;
+    /// A copy of the grants that changes in memory alone, each change
+    /// checked against the permission file's bound (answering
+    /// [`GRANTS_FULL`]): a manifest transaction's grant writes are made on
+    /// it, in order, before its journal is saved. None (nothing checked) by
+    /// default.
+    fn dry_run(&self) -> Option<Box<dyn Grants>> {
+        None
     }
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands
@@ -226,6 +229,12 @@ pub trait Grants {
         false
     }
 }
+
+/// What a write of the Swarm grants answers where the permission file's
+/// bound refuses it ([`Grants::apply`]): refused before anything changed,
+/// in memory too, and refused again however often it is tried, unlike an
+/// I/O failure.
+pub const GRANTS_FULL: &str = "The Swarm permissions are full";
 
 /// The stores' files, their randomness and the history's database: the
 /// swarm thread's, each synchronous.
@@ -612,6 +621,13 @@ pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -
 /// backup can each fail to name.
 pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
     manifest::close(stores, key, projection);
+}
+
+/// Whether site `key`'s `projection` still grants in memory, as a take-back
+/// of it would find it: a take-back that didn't change memory (refused
+/// for room) is told apart from one whose file awaits settlement.
+pub fn still_grants(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
+    manifest::still_grants(stores, key, projection)
 }
 
 /// [`close`] of the messaging or the storage grant alone, its rule left as

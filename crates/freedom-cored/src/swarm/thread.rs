@@ -1672,7 +1672,14 @@ impl GrantsWriter for GrantsFile {
                 effect: if applied { effect } else { Effect::Unchanged },
                 error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
             },
-            Err(WriteFailure::Bounds(_) | WriteFailure::NotMoved) => GrantWritten {
+            // Refused before anything changed, and refused again however
+            // often it is tried: told apart, so a replay lets go of what
+            // it can never make (the manifest store's recovery).
+            Err(WriteFailure::Bounds(_)) => GrantWritten {
+                effect: Effect::Unchanged,
+                error: Some(fc_json::JsString::from(fc_swarm_provider::ops::GRANTS_FULL)),
+            },
+            Err(WriteFailure::NotMoved) => GrantWritten {
                 effect: Effect::Unchanged,
                 error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
             },

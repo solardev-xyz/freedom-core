@@ -651,8 +651,6 @@ impl SwarmStore {
             .collect())
     }
 
-    /// The messaging grant revoked (`revokeMessaging`), and its rule turned
-    /// off. Whether the key held it.
     /// The storage grant taken away alone, its batch claims kept and its
     /// automatic-approval rule left as it stands: the core's take-back of
     /// a grant a user's revoke took, whose rule is taken back apart (a
@@ -687,6 +685,8 @@ impl SwarmStore {
         Applied::new(true, Effect::Narrowing)
     }
 
+    /// The messaging grant revoked (`revokeMessaging`), and its rule turned
+    /// off. Whether the key held it.
     pub fn revoke_messaging(&mut self, key: &str) -> Applied<bool> {
         let applied = self.revoke_messaging_alone(key);
         if !applied.value {

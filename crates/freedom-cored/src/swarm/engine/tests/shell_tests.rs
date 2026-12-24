@@ -5020,13 +5020,10 @@ fn a_returning_check_leaves_a_waiting_narrowing_its_journal() {
     assert!(result_of(io.answer_of(4)).contains("error_typed"));
     assert!(publish(&mut engine) && on_file(), "the allow's rule");
     // The user turns the rule off, as the loop writes it; its detach can't
-    // commit the journal, takes the rule off again, and waits.
-    let _ = engine
-        .shared()
-        .grants
-        .lock()
-        .unwrap()
-        .set_flag(SITE_BZZ, SwarmFlag::Publish, false);
+    // commit the journal, whose rule it doesn't give back, and waits.
+    write_grants(&mut engine, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, false).effect
+    });
     let rule = Projection::AutoApprove(Capability::Publish);
     engine
         .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, true)
@@ -5456,10 +5453,11 @@ fn a_replay_takes_back_the_sites_later_narrowings_too() {
 /// of B and B's allow come next and wait behind that narrowing; then the
 /// user disconnects B. Once the first check answers, the rule's detach
 /// runs, the second check sends its fetch, and the allow, which came
-/// before the disconnect, connects B again while the disconnect's detach
-/// waits for the second check: the disconnect is made again at once, so
-/// memory never grants B's connection meanwhile, and its detach runs once
-/// the check answers.
+/// before the disconnect, runs while the disconnect's detach waits for the
+/// second check. It gives nothing the queued disconnect takes back (the
+/// sixteenth round; before, it connected B and the disconnect was made
+/// again at once): memory never grants B's connection meanwhile, and the
+/// disconnect's detach runs once the check answers.
 #[test]
 fn an_older_decide_running_after_a_disconnect_leaves_it_off() {
     use fc_swarm_provider::stores::manifests::{Capability, Projection};
@@ -5541,10 +5539,10 @@ fn an_older_decide_running_after_a_disconnect_leaves_it_off() {
     io.changed.clear();
     engine.response(&mut io, 0, fetch, Ok(&reply)).unwrap();
     let _ = io.answer_of(3);
-    // Three writes of B's grants, each told: the allow's connection and
-    // rule, and the disconnect made again.
+    // No write of B's grants: the allow gives neither the connection nor
+    // the rule, which the queued disconnect takes back.
     let told = io.changed.iter().filter(|key| *key == SITE_BZZ).count();
-    assert_eq!(told, 3, "{:?}", io.changed);
+    assert_eq!(told, 0, "{:?}", io.changed);
     let decided = result_of(io.answer_of(4));
     assert!(
         decided.contains(r#"["allowed",{"boolean":true}]"#),
@@ -5739,24 +5737,18 @@ fn a_held_journal_waits_for_its_sites_narrowing_not_a_retry() {
         .unwrap();
     assert!(result_of(io.answer_of(4)).contains("error_typed"));
     assert!(publish(&engine, SITE_BZZ), "the allow's rule");
-    // C's rule-off first: its detach replays B's journal, can't commit it,
-    // and waits for its retry.
-    let _ = engine
-        .shared()
-        .grants
-        .lock()
-        .unwrap()
-        .set_flag(c, SwarmFlag::Publish, false);
+    // C's rule-off first, as the loop writes it: its detach replays B's
+    // journal, can't commit it, and waits for its retry.
+    write_grants(&mut engine, |store| {
+        store.set_flag(c, SwarmFlag::Publish, false).effect
+    });
     engine.grant_changed(&mut io, 0, c, rule, 0, true).unwrap();
     assert_eq!(engine.detaches.len(), 1, "C's waits");
     // B's rule-off next: its detach replays its own journal, can't commit
     // it, and waits too.
-    let _ = engine
-        .shared()
-        .grants
-        .lock()
-        .unwrap()
-        .set_flag(SITE_BZZ, SwarmFlag::Publish, false);
+    write_grants(&mut engine, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, false).effect
+    });
     engine
         .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, true)
         .unwrap();
@@ -7003,6 +6995,7 @@ fn a_grant_given_back_alone_doesnt_bring_back_its_rule() {
 /// grant back alone, and the rule stays off.
 fn a_rule_only_journal_after_a_revoke(
     capability: fc_swarm_provider::stores::manifests::Capability,
+    again: bool,
 ) {
     use fc_approval::stores::StoreKind;
     use fc_swarm_provider::stores::manifests::{Capability, Projection};
@@ -7086,14 +7079,60 @@ fn a_rule_only_journal_after_a_revoke(
     );
     assert_eq!(pair(&engine), (true, true), "{capability:?}: the rule made");
     // The user revokes the grant, and the rule with it; its detach replays
-    // the journal.
-    write_grants(&mut engine, |store| match capability {
-        Capability::Messaging => store.revoke_messaging(SITE_BZZ).effect,
-        _ => store.revoke_storage(SITE_BZZ).effect,
-    });
-    engine
-        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, true)
-        .unwrap();
+    // the journal. `again` (the sixteenth look's extra case), the detach
+    // waits behind B's check while the user gives back both, then revokes
+    // once more: the folded narrowing owes the rule again, which the
+    // rule-only replay would otherwise leave on.
+    let revoke = |engine: &mut Engine, io: &mut Fake| {
+        write_grants(engine, |store| match capability {
+            Capability::Messaging => store.revoke_messaging(SITE_BZZ).effect,
+            _ => store.revoke_storage(SITE_BZZ).effect,
+        });
+        engine
+            .grant_changed(io, 0, SITE_BZZ, grant, 0, true)
+            .unwrap();
+    };
+    let checked = last_call(&io);
+    if again {
+        engine
+            .op(
+                &mut io,
+                0,
+                6,
+                ops::MANIFEST,
+                Some(&check_params()),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+    }
+    revoke(&mut engine, &mut io);
+    if again {
+        assert_eq!(engine.detaches.len(), 1, "{capability:?}: behind the check");
+        write_grants(&mut engine, |store| match capability {
+            Capability::Messaging => store.grant_messaging(SITE_BZZ, 2).effect,
+            _ => store.grant_storage(SITE_BZZ, 2).effect,
+        });
+        engine
+            .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, false)
+            .unwrap();
+        write_grants(&mut engine, |store| {
+            store.set_flag(SITE_BZZ, flag, true).effect
+        });
+        engine
+            .grant_changed(
+                &mut io,
+                0,
+                SITE_BZZ,
+                Projection::AutoApprove(capability),
+                0,
+                false,
+            )
+            .unwrap();
+        revoke(&mut engine, &mut io);
+        let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+        answer_fetches(&mut engine, &mut io, 0, &missing, checked);
+        let _ = io.answer_of(6);
+    }
     engine.tick(&mut io, 120_000).unwrap();
     assert!(
         engine.detaches.is_empty(),
@@ -7144,7 +7183,9 @@ fn a_rule_only_journal_after_a_revoke(
 fn a_rule_only_journal_doesnt_survive_a_revoke() {
     use fc_swarm_provider::stores::manifests::Capability;
     for capability in [Capability::Messaging, Capability::Storage] {
-        a_rule_only_journal_after_a_revoke(capability);
+        for again in [false, true] {
+            a_rule_only_journal_after_a_revoke(capability, again);
+        }
     }
 }
 
@@ -7382,5 +7423,725 @@ fn a_prune_at_the_feed_stores_bound_takes_its_grants_back() {
     assert!(
         !connected(&mut engine) && fresh.view::<SwarmStore>(0).entry(SITE_BZZ).is_none(),
         "the connection taken back, in memory and in a fresh load"
+    );
+}
+
+// --- the sixteenth look -----------------------------------------------------
+
+/// An engine over a real permission file in `dir` and `feeds`, whose
+/// event-loop side is the returned [`crate::grants::Grants`]: the loop's
+/// changes made there are numbered as the event loop numbers them, and the
+/// engine's take-backs read those numbers (D17).
+fn engine_and_loop(
+    dir: &std::path::Path,
+    feeds: fc_swarm_provider::stores::feeds::FeedStore,
+) -> (Engine, crate::grants::Grants) {
+    use fc_approval::stores::StoreKind;
+    let mut grants = crate::grants::Grants::new();
+    grants.configure(dir.to_path_buf(), vec![StoreKind::Swarm], 0);
+    let file = grants.swarm_file().unwrap();
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.connects = file.connects.clone();
+    shared.grants_writer = Some(Box::new(FileWriter(file)));
+    shared.keeper = Keeper::new(feeds);
+    (Engine::new(Bounds::default(), shared, true), grants)
+}
+
+/// A user's change of `site`'s `projection` on the loop, numbered as the
+/// event loop numbers a change it reports: its report's number.
+fn loop_change(
+    grants: &mut crate::grants::Grants,
+    site: &str,
+    projection: fc_swarm_provider::stores::manifests::Projection,
+    change: impl FnOnce(&mut SwarmStore) -> Applied<bool>,
+) -> u64 {
+    grants
+        .write_swarm_numbered(site, projection.key(), change)
+        .unwrap();
+    grants.swarm_connected()
+}
+
+/// The last call sent so far.
+fn last_call(io: &Fake) -> u64 {
+    io.sent.iter().map(|(id, _, _, _)| *id).max().unwrap_or(0)
+}
+
+/// Every manifest fetch sent after call `after` answered `reply`, in turn,
+/// those it leads to included.
+fn answer_fetches(engine: &mut Engine, io: &mut Fake, now: Ms, reply: &str, after: u64) {
+    let mut answered = after;
+    for _ in 0..4 {
+        let Some(call) = io
+            .sent
+            .iter()
+            .filter(|(id, method, _, _)| *id > answered && *method == "shell.swarm_manifest")
+            .map(|(id, _, _, _)| *id)
+            .min()
+        else {
+            return;
+        };
+        answered = call;
+        engine.response(io, now, call, Ok(reply)).unwrap();
+    }
+}
+
+/// `site`'s grant and rule of `capability` (messaging or storage) in
+/// `store`.
+fn pair_in(
+    store: &SwarmStore,
+    site: &str,
+    capability: fc_swarm_provider::stores::manifests::Capability,
+) -> (bool, bool) {
+    use fc_swarm_provider::stores::manifests::Capability;
+    match capability {
+        Capability::Messaging => (
+            store.has_messaging(site),
+            store.flag(site, SwarmFlag::Messaging),
+        ),
+        _ => (
+            store.has_storage(site),
+            store.flag(site, SwarmFlag::Storage),
+        ),
+    }
+}
+
+/// The same in a fresh load of the permission file in `dir`.
+fn pair_on_file(
+    dir: &std::path::Path,
+    site: &str,
+    capability: fc_swarm_provider::stores::manifests::Capability,
+) -> (bool, bool) {
+    use fc_approval::stores::StoreKind;
+    let mut fresh = crate::grants::Grants::new();
+    fresh.configure(dir.to_path_buf(), vec![StoreKind::Swarm], 0);
+    pair_in(&fresh.view::<SwarmStore>(0), site, capability)
+}
+
+/// The sixteenth look's first P2, and the fifteenth's ordering point. B
+/// connected and given `capability`'s grant, its rule off. The user revokes
+/// the grant on the loop (the rule with it), then gives the rule ("Always
+/// allow"), each numbered as the loop numbers them. Without a check, both
+/// are written before the revoke's report comes; `behind_check`, the
+/// revoke's narrowing waits behind B's check and the rule is written after
+/// its report but before the rule's own, when the check answers and the
+/// narrowing's detach runs. Its take-backs leave the rule the user gave
+/// after it: (off, on) before and after the rule's report, in memory and on
+/// disk; then the grant given back, (on, on).
+fn an_older_report_and_a_newer_rule(
+    capability: fc_swarm_provider::stores::manifests::Capability,
+    behind_check: bool,
+) {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let (grant, flag) = match capability {
+        Capability::Messaging => (Projection::MessagingGrant, SwarmFlag::Messaging),
+        _ => (Projection::StorageGrant, SwarmFlag::Storage),
+    };
+    let rule = Projection::AutoApprove(capability);
+    let case = format!("{capability:?}, behind a check {behind_check}");
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    let pair = |engine: &Engine| {
+        pair_in(
+            &engine.shared().grants.lock().unwrap(),
+            SITE_BZZ,
+            capability,
+        )
+    };
+    let give = |store: &mut SwarmStore| match capability {
+        Capability::Messaging => store.grant_messaging(SITE_BZZ, 1),
+        _ => store.grant_storage(SITE_BZZ, 1),
+    };
+    let take = |store: &mut SwarmStore| match capability {
+        Capability::Messaging => store.revoke_messaging(SITE_BZZ),
+        _ => store.revoke_storage(SITE_BZZ),
+    };
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    grants.connect_swarm(SITE_BZZ, 1).unwrap();
+    let given = loop_change(&mut grants, SITE_BZZ, grant, give);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, grant, given, false)
+        .unwrap();
+    engine.tick(&mut io, 0).unwrap();
+    assert!(engine.detaches.is_empty(), "{case}: the grant's report ran");
+    assert_eq!(
+        pair(&engine),
+        (true, false),
+        "{case}: the grant, its rule off"
+    );
+    let checked = last_call(&io);
+    if behind_check {
+        engine
+            .op(
+                &mut io,
+                0,
+                3,
+                ops::MANIFEST,
+                Some(&check_params()),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+    }
+    // The user revokes the grant, the rule with it.
+    let revoked = loop_change(&mut grants, SITE_BZZ, grant, take);
+    let always = |grants: &mut crate::grants::Grants| {
+        loop_change(grants, SITE_BZZ, rule, |store| {
+            store.set_flag(SITE_BZZ, flag, true)
+        })
+    };
+    let mut ruled = None;
+    if !behind_check {
+        // "Always allow", written before the revoke's report comes.
+        ruled = Some(always(&mut grants));
+    }
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, grant, revoked, true)
+        .unwrap();
+    if behind_check {
+        assert_eq!(engine.detaches.len(), 1, "{case}: behind the check");
+        // "Always allow", its report still to come; the check answers and
+        // the revoke's detach runs, its take-backs made again.
+        ruled = Some(always(&mut grants));
+        let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+        answer_fetches(&mut engine, &mut io, 0, &missing, checked);
+        let _ = io.answer_of(3);
+    }
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(
+        engine.detaches.is_empty(),
+        "{case}: the revoke's detach ran"
+    );
+    assert_eq!(
+        pair(&engine),
+        (false, true),
+        "{case}: the newer rule, in memory"
+    );
+    assert_eq!(
+        pair_on_file(dir.path(), SITE_BZZ, capability),
+        (false, true),
+        "{case}: the newer rule, on disk"
+    );
+    // The rule's report.
+    engine
+        .grant_changed(&mut io, 120_000, SITE_BZZ, rule, ruled.unwrap(), false)
+        .unwrap();
+    engine.tick(&mut io, 240_000).unwrap();
+    assert!(engine.detaches.is_empty(), "{case}: the rule's detach ran");
+    assert_eq!(
+        pair(&engine),
+        (false, true),
+        "{case}: after its report, in memory"
+    );
+    assert_eq!(
+        pair_on_file(dir.path(), SITE_BZZ, capability),
+        (false, true),
+        "{case}: after its report, on disk"
+    );
+    // The grant given back.
+    let back = loop_change(&mut grants, SITE_BZZ, grant, give);
+    engine
+        .grant_changed(&mut io, 240_000, SITE_BZZ, grant, back, false)
+        .unwrap();
+    engine.tick(&mut io, 360_000).unwrap();
+    assert_eq!(pair(&engine), (true, true), "{case}: both, in memory");
+    assert_eq!(
+        pair_on_file(dir.path(), SITE_BZZ, capability),
+        (true, true),
+        "{case}: both, on disk"
+    );
+}
+
+/// The sixteenth look's first P2 (no journal, both writes before the first
+/// report) and the fifteenth's ordering point (a narrowing's take-backs
+/// made again between a loop write and its report): messaging and storage.
+#[test]
+fn an_older_revoke_report_leaves_a_newer_rule() {
+    use fc_swarm_provider::stores::manifests::Capability;
+    for capability in [Capability::Messaging, Capability::Storage] {
+        for behind_check in [false, true] {
+            an_older_report_and_a_newer_rule(capability, behind_check);
+        }
+    }
+}
+
+/// A site key of the padding sites.
+fn nth_site(i: usize) -> String {
+    format!("bzz://{i:064x}")
+}
+
+/// `others` sites connected besides `SITE_BZZ` (connected too), in one
+/// loop write.
+fn connect_many(grants: &mut crate::grants::Grants, others: usize) {
+    grants
+        .write::<SwarmStore, _>(|store| {
+            for i in 0..others {
+                let _ = store.connect(&nth_site(i), 1);
+            }
+            let _ = store.connect(SITE_BZZ, 1);
+            Applied {
+                value: (),
+                effect: GrantEffect::Widening,
+            }
+        })
+        .unwrap();
+}
+
+/// A new site's allow journaled with its commit failing, on a store with
+/// room: the manifest file's text, its journal pending.
+fn journal_of(
+    site: &str,
+    manifest: &str,
+    prepare: impl FnOnce(&mut crate::grants::Grants),
+) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    prepare(&mut grants);
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    let token = consent_with(&mut engine, &mut io, site, 1, manifest);
+    io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{site}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(result_of(io.answer_of(2)).contains("error_typed"));
+    let text = io.manifest_saves.last().unwrap().clone();
+    assert!(text.contains("\"pending\""), "{text}");
+    text
+}
+
+/// The sixteenth look's second P2, at the permission file's 4,096 sites
+/// (`SITE_BZZ`, granted feeds, among them). A new site's allow of a
+/// messaging manifest, whose connection can't fit, is refused before its
+/// journal is saved (`store_full`). And a journal already saved (one that
+/// fit when admitted, its site's place since taken) doesn't hold back
+/// `SITE_BZZ`'s feed revoke: the replay lets go of the connection it can't
+/// make, the journal commits, the revoke reaches disk, and a get and a
+/// disconnect then go through.
+#[test]
+fn a_full_permission_store_doesnt_block_a_feed_revoke() {
+    use fc_approval::stores::MAX_KEYS;
+    let n = "bzz://7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c";
+    let revoke = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+    let feed_granted = |io: &Fake| {
+        let file: serde_json::Value = serde_json::from_str(io.feed_texts.last().unwrap()).unwrap();
+        file["origins"][SITE_BZZ]["feedGranted"] == true
+    };
+    // Admission: refused before the journal.
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    connect_many(&mut grants, MAX_KEYS - 1);
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    let token = consent_with(&mut engine, &mut io, n, 1, MESSAGING_MANIFEST);
+    let saves = io.manifest_saves.len();
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{n}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let refused = result_of(io.answer_of(2));
+    assert!(
+        refused.contains("store_full") && refused.contains(fc_swarm_provider::ops::GRANTS_FULL),
+        "{refused}"
+    );
+    assert_eq!(io.manifest_saves.len(), saves, "no journal saved");
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::IDENTITIES,
+            Some(&revoke),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert_eq!(
+        result_of(io.answer_of(3)),
+        r#"{"result_typed":{"boolean":true}}"#
+    );
+    assert!(!feed_granted(&io), "the revoke on disk");
+    // A journal already saved, its connection no longer fitting.
+    let journal = journal_of(n, MESSAGING_MANIFEST, |_| {});
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
+    connect_many(&mut grants, MAX_KEYS - 1);
+    let mut io = Fake {
+        reads_saves: true,
+        manifest_saves: vec![journal],
+        ..Fake::default()
+    };
+    engine
+        .op(
+            &mut io,
+            0,
+            3,
+            ops::IDENTITIES,
+            Some(&revoke),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert_eq!(
+        result_of(io.answer_of(3)),
+        r#"{"result_typed":{"boolean":true}}"#
+    );
+    assert!(!feed_granted(&io), "the revoke on disk");
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert!(
+        file.get("pending").is_none(),
+        "the journal committed: {file}"
+    );
+    assert!(
+        file["records"][n]["managed"]
+            .as_object()
+            .is_none_or(serde_json::Map::is_empty),
+        "the record lets go of what it couldn't make: {file}"
+    );
+    assert!(
+        engine.shared().grants.lock().unwrap().entry(n).is_none(),
+        "no connection made"
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            4,
+            ops::MANIFEST,
+            Some(&get_params(n)),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    assert!(
+        !result_of(io.answer_of(4)).contains("error"),
+        "a get goes through"
+    );
+    let disconnect = format!(
+        r#"{{"op":"disconnect","origin":{{"string":"{}"}}}}"#,
+        nth_site(0)
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            5,
+            ops::MANIFEST,
+            Some(&disconnect),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let answered = result_of(io.answer_of(5));
+    assert!(
+        !answered.contains("error"),
+        "a disconnect goes through: {answered}"
+    );
+    assert!(
+        engine
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .entry(&nth_site(0))
+            .is_none()
+    );
+}
+
+/// The padding site of [`padded_permissions`].
+const PADDING_SITE: &str = "bzz://e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0";
+
+/// Messaging and storage, for the mixed journal.
+const CHAT_DRIVE_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Chat","description":"Chat and files on Swarm","capabilities":{"swarm":{"messaging":{"why":"To chat"},"storage":{"why":"To keep your files"}}}}"#;
+
+/// The permission file of the sixteenth look's P1, written to `dir`, in
+/// bytes once B's messaging is revoked: B's entry as an earlier writer left
+/// it (its rules without `storage`), connected with the messaging grant and
+/// its rule off; a padding site sized so that, B's messaging revoked, the
+/// file is `L + 1 - g - r` bytes, `g` and `r` what B's storage grant and
+/// its rule then add. A journal of `[messaging rule, storage grant,
+/// storage rule]` then fits exactly with the messaging rule made (a byte
+/// back), leaving no byte for its take-back; and, the messaging rule not
+/// made, its last enable doesn't fit.
+fn padded_permissions(dir: &std::path::Path) -> usize {
+    use fc_approval::stores::MAX_FILE_BYTES;
+    let pad = PADDING_SITE;
+    let file = |padding: usize| {
+        serde_json::json!({
+            SITE_BZZ: {
+                "origin": SITE_BZZ,
+                "connectedAt": 1_767_225_600_123_u64,
+                "lastUsed": 1_767_225_600_123_u64,
+                "autoApprove": { "publish": false, "feeds": false, "signing": false, "messaging": false },
+                "messaging": { "grantedAt": 1_767_225_600_123_u64 },
+            },
+            pad: { "pad": "x".repeat(padding) },
+        })
+        .to_string()
+    };
+    let revoked = |text: &str| {
+        let mut store = SwarmStore::load(text.as_bytes()).unwrap();
+        let _ = store.revoke_messaging(SITE_BZZ);
+        store
+    };
+    let mut store = revoked(&file(0));
+    let empty = store.text().unwrap().len();
+    let _ = store.grant_storage(SITE_BZZ, 1_767_225_600_123);
+    let g = store.text().unwrap().len() - empty;
+    let _ = store.set_flag(SITE_BZZ, SwarmFlag::Storage, true);
+    let r = store.text().unwrap().len() - empty - g;
+    assert!(r > 1, "the storage rule is a new member: {r}");
+    let target = MAX_FILE_BYTES + 1 - g - r;
+    let text = file(target - empty);
+    assert_eq!(revoked(&text).text().unwrap().len(), target);
+    let store = SwarmStore::load(text.as_bytes()).unwrap();
+    std::fs::write(dir.join("swarm-permissions.json"), store.text().unwrap()).unwrap();
+    target
+}
+
+/// The sixteenth look's P1, at the permission file's bound
+/// ([`padded_permissions`]). B's allow of a messaging-and-storage manifest
+/// journals the messaging rule, the storage grant and the storage rule (the
+/// connection and the messaging grant being B's own). Admitted on that
+/// file, it is refused before its journal is saved: the storage rule can't
+/// fit. Saved already (on a file with room), the journal is replayed by
+/// the detach of the user's messaging revoke: the messaging rule, which
+/// that revoke still takes back, isn't made, so its take-back needs no
+/// room; the storage rule, which can't fit, is let go of; the journal
+/// commits. Messaging is (off, off) after the revoke, in memory and on
+/// disk, then (on, off) once room is made and the grant alone given back.
+#[test]
+fn a_take_back_owed_needs_no_room_at_the_permission_bound() {
+    use fc_approval::stores::MAX_FILE_BYTES;
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let file_len = |dir: &std::path::Path| {
+        std::fs::metadata(dir.join("swarm-permissions.json"))
+            .unwrap()
+            .len() as usize
+    };
+    // Admission, on the padded file: refused before the journal.
+    let dir = tempfile::tempdir().unwrap();
+    padded_permissions(dir.path());
+    let (mut engine, _grants) = engine_and_loop(dir.path(), site_feeds());
+    let mut io = Fake {
+        reads_saves: true,
+        distinct_random: true,
+        ..Fake::default()
+    };
+    let token = consent_with(&mut engine, &mut io, SITE_BZZ, 1, CHAT_DRIVE_MANIFEST);
+    let saves = io.manifest_saves.len();
+    let decide = format!(
+        r#"{{"op":"decide","key":{{"string":"{SITE_BZZ}"}},"token":{{"string":"{token}"}},"outcome":{{"string":"allow"}},"live":{{"boolean":true}}}}"#
+    );
+    engine
+        .op(
+            &mut io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&decide),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let refused = result_of(io.answer_of(2));
+    assert!(refused.contains("store_full"), "{refused}");
+    assert_eq!(io.manifest_saves.len(), saves, "no journal saved");
+    // A journal saved already, on a file with room.
+    let journal = journal_of(SITE_BZZ, CHAT_DRIVE_MANIFEST, |grants| {
+        grants.connect_swarm(SITE_BZZ, 1).unwrap();
+        grants
+            .write::<SwarmStore, _>(|store| store.grant_messaging(SITE_BZZ, 1))
+            .unwrap();
+    });
+    let doc: serde_json::Value = serde_json::from_str(&journal).unwrap();
+    assert_eq!(
+        doc["pending"]["operations"],
+        serde_json::json!([
+            { "projection": "autoApprove.messaging", "enabled": true },
+            { "projection": "storageGrant", "enabled": true },
+            { "projection": "autoApprove.storage", "enabled": true },
+        ]),
+        "{journal}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let target = padded_permissions(dir.path());
+    let (mut engine, _grants) = engine_and_loop(dir.path(), site_feeds());
+    let mut io = Fake {
+        reads_saves: true,
+        manifest_saves: vec![journal],
+        ..Fake::default()
+    };
+    let pair = |engine: &Engine, capability| {
+        pair_in(
+            &engine.shared().grants.lock().unwrap(),
+            SITE_BZZ,
+            capability,
+        )
+    };
+    // The user revokes messaging, as the loop writes it.
+    write_grants(&mut engine, |store| store.revoke_messaging(SITE_BZZ).effect);
+    assert_eq!(file_len(dir.path()), target, "the revoke written");
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::MessagingGrant, 0, true)
+        .unwrap();
+    engine.tick(&mut io, 120_000).unwrap();
+    assert!(engine.detaches.is_empty(), "the revoke's detach ran");
+    let file: serde_json::Value = serde_json::from_str(io.manifest_saves.last().unwrap()).unwrap();
+    assert!(
+        file.get("pending").is_none(),
+        "the journal committed: {file}"
+    );
+    let managed = &file["records"][SITE_BZZ]["managed"];
+    assert!(managed.get("autoApprove.storage").is_none(), "{managed}");
+    assert_eq!(
+        pair(&engine, Capability::Messaging),
+        (false, false),
+        "messaging off, in memory"
+    );
+    assert_eq!(
+        pair_on_file(dir.path(), SITE_BZZ, Capability::Messaging),
+        (false, false),
+        "messaging off, on disk"
+    );
+    assert_eq!(
+        pair(&engine, Capability::Storage),
+        (true, false),
+        "the storage grant made, its rule let go of"
+    );
+    assert!(file_len(dir.path()) <= MAX_FILE_BYTES);
+    // Room made (the padding site disconnected), and the grant alone
+    // given back.
+    write_grants(&mut engine, |store| store.revoke(PADDING_SITE).effect);
+    write_grants(&mut engine, |store| {
+        store.grant_messaging(SITE_BZZ, 2).effect
+    });
+    engine
+        .grant_changed(
+            &mut io,
+            120_000,
+            SITE_BZZ,
+            Projection::MessagingGrant,
+            0,
+            false,
+        )
+        .unwrap();
+    engine.tick(&mut io, 240_000).unwrap();
+    assert_eq!(pair(&engine, Capability::Messaging), (true, false));
+    assert_eq!(
+        pair_on_file(dir.path(), SITE_BZZ, Capability::Messaging),
+        (true, false)
+    );
+}
+
+/// The Swarm grants' writer as the thread's, refusing every write as the
+/// permission file's bound does while `refuse` is set.
+struct RefusingWriter {
+    inner: FileWriter,
+    refuse: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl GrantsWriter for RefusingWriter {
+    fn write(
+        &mut self,
+        grants: &Mutex<SwarmStore>,
+        change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        if self.refuse.load(std::sync::atomic::Ordering::SeqCst) {
+            return GrantWritten {
+                effect: GrantEffect::Unchanged,
+                error: Some(JsString::from(fc_swarm_provider::ops::GRANTS_FULL)),
+            };
+        }
+        self.inner.write(grants, change)
+    }
+
+    fn readable(&mut self, grants: &Mutex<SwarmStore>) -> bool {
+        self.inner.readable(grants)
+    }
+}
+
+/// The sixteenth look's P1, its last point: a take-back refused for room
+/// changes nothing, in memory either, and is told apart from one whose file
+/// awaits settlement. B's rule on (given back, say, by a replay before the
+/// user's rule-off reached the swarm thread); the rule-off's report comes
+/// while every write is refused: its detach doesn't retire, the rule still
+/// on, however many turns pass; once writes fit, it takes the rule back
+/// and retires.
+#[test]
+fn a_take_back_refused_for_room_keeps_its_detach() {
+    use fc_approval::stores::StoreKind;
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let dir = tempfile::tempdir().unwrap();
+    let mut grants = crate::grants::Grants::new();
+    grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    let file = grants.swarm_file().unwrap();
+    let refuse = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.stores_moved = true;
+    shared.connects = file.connects.clone();
+    shared.grants_writer = Some(Box::new(RefusingWriter {
+        inner: FileWriter(file),
+        refuse: std::sync::Arc::clone(&refuse),
+    }));
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    let mut io = Fake {
+        reads_saves: true,
+        ..Fake::default()
+    };
+    write_grants(&mut engine, |store| store.connect(SITE_BZZ, 1).effect);
+    write_grants(&mut engine, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Publish, true).effect
+    });
+    let publish = |engine: &Engine| {
+        engine
+            .shared()
+            .grants
+            .lock()
+            .unwrap()
+            .flag(SITE_BZZ, SwarmFlag::Publish)
+    };
+    refuse.store(true, std::sync::atomic::Ordering::SeqCst);
+    let rule = Projection::AutoApprove(Capability::Publish);
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, true)
+        .unwrap();
+    for now in [0, 2_000, 10_000, 60_000] {
+        engine.tick(&mut io, now).unwrap();
+    }
+    assert_eq!(engine.detaches.len(), 1, "the take-back refused: not done");
+    assert!(publish(&engine), "the rule still on");
+    refuse.store(false, std::sync::atomic::Ordering::SeqCst);
+    engine.tick(&mut io, 600_000).unwrap();
+    assert!(engine.detaches.is_empty(), "taken back, then done");
+    assert!(!publish(&engine), "the rule off");
+    let mut fresh = crate::grants::Grants::new();
+    fresh.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
+    assert!(
+        !fresh
+            .view::<SwarmStore>(0)
+            .flag(SITE_BZZ, SwarmFlag::Publish)
     );
 }

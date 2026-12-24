@@ -423,6 +423,27 @@ impl Grants for GrantMirror {
         self.of(key).is_some()
     }
 
+    /// The grant taken away, its rule put back as it stood.
+    fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString> {
+        let rule = self.auto_approve(key, capability);
+        let effect = match capability {
+            Capability::Messaging => Effect::Messaging(false),
+            Capability::Storage => Effect::Storage(false),
+            _ => return Ok(()),
+        };
+        self.apply(key, effect)?;
+        if rule {
+            self.apply(
+                key,
+                Effect::Flag {
+                    capability,
+                    enabled: true,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     fn messaging(&self, key: &JsString) -> bool {
         self.of(key)
             .and_then(|g| g.get("messaging"))
@@ -1949,6 +1970,9 @@ fn a_detach_commits_nothing_while_the_grants_file_cannot_be_settled() {
         }
         fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString> {
             self.0.apply(key, effect)
+        }
+        fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString> {
+            self.0.revoke_alone(key, capability)
         }
         fn settle(&mut self) -> Result<(), JsString> {
             Err(JsString::from("The Swarm grants could not be written"))

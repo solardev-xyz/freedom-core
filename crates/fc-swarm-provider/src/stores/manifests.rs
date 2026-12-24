@@ -394,6 +394,14 @@ pub trait World: Reads {
         let _ = error;
         false
     }
+    /// Whether `error` is the permission file's bound: refused before
+    /// anything changed, and refused again however often it is tried. At a
+    /// replay, an enable it refuses is one the site can't have, which the
+    /// record lets go of. No by default.
+    fn is_grants_full(error: &Self::Error) -> bool {
+        let _ = error;
+        false
+    }
 }
 
 /// One write of the store's file.
@@ -1049,19 +1057,46 @@ impl ManifestStore {
         // can't have: as for an unavailable identity, the record lets go of
         // what needs one and the rest is replayed, so the journal commits and
         // nothing replays it later over a user's change.
+        //
+        // Likewise an enable the permission file's bound refuses (its
+        // sites, or its bytes, used up since the journal was admitted): the
+        // record lets go of it, and of everything after a connection it
+        // couldn't make, which nothing is granted without; the rest is
+        // replayed. A bound refuses however often it is tried, unlike an
+        // I/O failure, which leaves the journal for a retry; so another
+        // site's change that settles this journal first (a feed revoke) is
+        // never held behind it.
         let mut without_identity = false;
+        let mut without_connection = false;
+        let let_go = |record: &mut Option<JsValue>,
+                      projections: &mut dyn Iterator<Item = Projection>| {
+            if let Some(managed) = record.as_mut().and_then(|r| r.get_mut("managed")) {
+                for projection in projections {
+                    remove(managed, &JsString::from(projection.key()));
+                }
+            }
+        };
         for operation in operations {
             let needs_identity = operation.enabled && operation.projection.needs_identity();
-            if without_identity && needs_identity {
+            if (without_identity && needs_identity) || (without_connection && operation.enabled) {
                 continue;
             }
             match apply_operation(world, &origin, operation) {
                 Err(ManifestError::World(error)) if needs_identity && W::is_feeds_full(&error) => {
                     without_identity = true;
-                    if let Some(managed) = record.as_mut().and_then(|r| r.get_mut("managed")) {
-                        for projection in all_projections().filter(|p| p.needs_identity()) {
-                            remove(managed, &JsString::from(projection.key()));
-                        }
+                    let_go(
+                        &mut record,
+                        &mut all_projections().filter(|p| p.needs_identity()),
+                    );
+                }
+                Err(ManifestError::World(error))
+                    if operation.enabled && W::is_grants_full(&error) =>
+                {
+                    if operation.projection == Projection::Connection {
+                        without_connection = true;
+                        let_go(&mut record, &mut all_projections());
+                    } else {
+                        let_go(&mut record, &mut std::iter::once(operation.projection));
                     }
                 }
                 other => other?,

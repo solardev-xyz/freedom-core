@@ -32,10 +32,13 @@
 //!   the same next index.
 //! - The bound (design 0015, Budgets): a change whose text would pass
 //!   [`MAX_FILE_BYTES`] is refused (`store_full`), but a feed revoke, which
-//!   only takes access away, is then written compact instead, so it always
-//!   fits ([`FeedStore::revoke_feed_access`]); and while revokes leave the
-//!   reference's text past it, a change that doesn't grow the store compact
-//!   is written compact too, a byte kept for each grant still on. A file
+//!   only takes access away, is then written compact instead, so it fits
+//!   in every store the core writes ([`FeedStore::revoke_feed_access`]);
+//!   and while revokes leave the reference's text past it, a change that
+//!   doesn't grow the store compact is written compact too, room kept for
+//!   each grant still on to be revoked. A store another writer packed
+//!   tighter (compact, with no such room) loads, but its revokes and
+//!   same-length changes are refused. A file
 //!   past it is kept
 //!   aside as one that doesn't parse (the design says nothing of reading
 //!   one; the reference reads any size).
@@ -1440,11 +1443,13 @@ impl FeedChange {
 
 /// The store's text as the reference writes it (`JSON.stringify(value,
 /// null, 2)`), or, where that passes the bound, the same store compact,
-/// which any reader reads alike (deviation, design 0015, Budgets): a
-/// change that only takes access away is never refused for its byte. The
-/// compact text is smaller by at least the indentation and line end of
-/// every `feedGranted` line, more than each revoke adds. [`StoreError::Full`]
-/// where even that passes it.
+/// which any reader reads alike (deviation, design 0015, Budgets): in a
+/// store the core writes, a change that only takes access away is never
+/// refused for its bytes. The compact text is smaller by at least the
+/// indentation and line end of every `feedGranted` line, more than each
+/// revoke adds, and a compact change keeps that room ([`change_text`]).
+/// [`StoreError::Full`] where even that passes it: a store another writer
+/// packed tighter.
 fn bounded_text(value: &JsValue) -> Result<String, StoreError> {
     match file_text(value, MAX_FILE_BYTES) {
         Err(StoreError::Full) => {
@@ -1464,14 +1469,14 @@ fn bounded_text(value: &JsValue) -> Result<String, StoreError> {
 /// grow the store compact (an update of the same length or shorter, a feed
 /// grant given back, a byte less) is written compact too, until the
 /// reference's text fits again, while room stays for every feed grant
-/// still on to be revoked (a byte each); one that grows it is refused
-/// ([`StoreError::Full`]), as any change past the bound is.
+/// still on to be revoked ([`revoke_reserve`]); one that grows it is
+/// refused ([`StoreError::Full`]), as any change past the bound is.
 fn change_text(before: &JsValue, next: &JsValue) -> Result<String, StoreError> {
     match file_text(next, MAX_FILE_BYTES) {
         Err(StoreError::Full) => {
             let text = next.stringify();
             let grows = text.len() > before.stringify().len();
-            if grows || text.len() + grants_on(next) > MAX_FILE_BYTES {
+            if grows || text.len() + revoke_reserve(next) > MAX_FILE_BYTES {
                 return Err(StoreError::Full);
             }
             Ok(text)
@@ -1480,14 +1485,17 @@ fn change_text(before: &JsValue, next: &JsValue) -> Result<String, StoreError> {
     }
 }
 
-/// The sites whose feed grant is on: each one's revoke writes a byte more
-/// (`false` for `true`).
-fn grants_on(root: &JsValue) -> usize {
+/// The bytes the feed grants still on take to revoke: each one's value
+/// written `false` in its place (a byte for `true`; more for another
+/// truthy value an older writer left, `1` say, which a grant reads as on).
+fn revoke_reserve(root: &JsValue) -> usize {
     root.get("origins").map_or(0, |origins| {
         props(origins)
             .iter()
-            .filter(|(_, entry)| matches!(entry.get("feedGranted"), Some(JsValue::Bool(true))))
-            .count()
+            .filter_map(|(_, entry)| entry.get("feedGranted"))
+            .filter(|value| value.truthy())
+            .map(|value| "false".len().saturating_sub(value.stringify().len()))
+            .sum()
     })
 }
 

@@ -617,6 +617,19 @@ pub(crate) fn close(stores: &mut Stores<'_>, key: &JsString, projection: Project
     }
 }
 
+/// Whether site `key`'s `projection` still grants in memory, as a take-back
+/// of it would find it ([`close`]): one that didn't change memory (its
+/// write refused for room, say) is told apart from one standing in memory
+/// whose file awaits settlement.
+pub(crate) fn still_grants(
+    stores: &mut Stores<'_>,
+    key: &JsString,
+    projection: Projection,
+) -> bool {
+    let (_, world) = split(stores);
+    manifests::take_back(&world, key, projection).is_some()
+}
+
 /// [`close`] of the messaging or the storage grant alone: taken back where
 /// it still grants, its automatic-approval rule left as it stands, where
 /// the user's revoke no longer owes the rule (the user gave it back since).
@@ -653,6 +666,9 @@ pub(crate) enum WorldError {
     Write(JsString),
     /// The feed store would pass its bound.
     FeedsFull,
+    /// The permission file would pass its bound ([`super::GRANTS_FULL`]):
+    /// nothing changed, in memory too, and no retry gets past it.
+    GrantsFull,
     /// SW-1's hold defers the feed-store change: never made, since the op
     /// waited for no hold to defer it.
     Held,
@@ -667,6 +683,9 @@ fn thrown(error: ManifestError<WorldError>) -> Thrown {
         ManifestError::World(WorldError::Write(text)) => Thrown::error(text.as_str()),
         ManifestError::World(WorldError::FeedsFull) => {
             Thrown::coded(STORE_FULL_MESSAGE, STORE_FULL)
+        }
+        ManifestError::World(WorldError::GrantsFull) => {
+            Thrown::coded(super::GRANTS_FULL, STORE_FULL)
         }
         ManifestError::World(WorldError::Held) => Thrown::error("Internal error"),
     }
@@ -753,23 +772,37 @@ impl manifests::Reads for World<'_> {
 struct OnCopy<'a, 's> {
     world: &'a World<'s>,
     feeds: &'a FeedStore,
+    /// The grants' copy, where the world gives one ([`Grants::dry_run`]).
+    grants: Option<&'a dyn Grants>,
 }
 
 impl manifests::Reads for OnCopy<'_, '_> {
     fn connected(&self, key: &JsString) -> bool {
-        manifests::Reads::connected(self.world, key)
+        match self.grants {
+            Some(grants) => grants.connected(key),
+            None => manifests::Reads::connected(self.world, key),
+        }
     }
 
     fn messaging(&self, key: &JsString) -> bool {
-        manifests::Reads::messaging(self.world, key)
+        match self.grants {
+            Some(grants) => grants.messaging(key),
+            None => manifests::Reads::messaging(self.world, key),
+        }
     }
 
     fn storage(&self, key: &JsString) -> bool {
-        manifests::Reads::storage(self.world, key)
+        match self.grants {
+            Some(grants) => grants.storage(key),
+            None => manifests::Reads::storage(self.world, key),
+        }
     }
 
     fn auto_approve(&self, key: &JsString, capability: manifests::Capability) -> bool {
-        manifests::Reads::auto_approve(self.world, key, capability)
+        match self.grants {
+            Some(grants) => grants.auto_approve(key, capability),
+            None => manifests::Reads::auto_approve(self.world, key, capability),
+        }
     }
 
     fn feeds(&self) -> &FeedStore {
@@ -780,29 +813,47 @@ impl manifests::Reads for OnCopy<'_, '_> {
 impl manifests::World for World<'_> {
     type Error = WorldError;
 
-    /// The feed-store changes `operations` make, in order, on a copy of the
-    /// store: one that would pass its bound (each intermediate text checked)
-    /// refuses the transaction, `store_full`, before its journal is saved.
+    /// The changes `operations` make, in order, on copies of the feed store
+    /// and of the grants, each read from the copies as it stands after the
+    /// ones before: one that would pass its store's bound (each
+    /// intermediate text checked: the feed store's 16 MiB, the permission
+    /// file's 4 MiB and 4,096 sites) refuses the transaction, `store_full`,
+    /// before its journal is saved, so no journal is saved that a replay
+    /// could never make.
     fn preflight(
         &self,
         key: &JsString,
         operations: &[manifests::Operation],
     ) -> Result<(), ManifestError<WorldError>> {
         let mut feeds = self.keeper.store().clone();
+        let mut grants = self.grants.dry_run();
         for operation in operations {
             let effect = manifests::effect_of(
                 &OnCopy {
                     world: self,
                     feeds: &feeds,
+                    grants: grants.as_deref(),
                 },
                 key,
                 *operation,
             );
-            let Some(change) = effect.and_then(|effect| feed_change(key, effect)) else {
+            let Some(effect) = effect else {
                 continue;
             };
-            if let Err(StoreError::Full) = change.apply(&mut feeds, self.now_ms) {
-                return Err(ManifestError::World(WorldError::FeedsFull));
+            match feed_change(key, effect) {
+                Some(change) => {
+                    if let Err(StoreError::Full) = change.apply(&mut feeds, self.now_ms) {
+                        return Err(ManifestError::World(WorldError::FeedsFull));
+                    }
+                }
+                None => {
+                    if let Some(copy) = grants.as_mut()
+                        && let Err(text) = copy.apply(key, effect)
+                        && text.as_str() == super::GRANTS_FULL
+                    {
+                        return Err(ManifestError::World(WorldError::GrantsFull));
+                    }
+                }
             }
         }
         Ok(())
@@ -812,12 +863,19 @@ impl manifests::World for World<'_> {
         matches!(error, WorldError::FeedsFull)
     }
 
+    fn is_grants_full(error: &WorldError) -> bool {
+        matches!(error, WorldError::GrantsFull)
+    }
+
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
         let Some(change) = feed_change(key, effect) else {
-            return self
-                .grants
-                .apply(key, effect)
-                .map_err(|text| ManifestError::World(WorldError::Write(text)));
+            return self.grants.apply(key, effect).map_err(|text| {
+                ManifestError::World(if text.as_str() == super::GRANTS_FULL {
+                    WorldError::GrantsFull
+                } else {
+                    WorldError::Write(text)
+                })
+            });
         };
         if self.through_hold && matches!(change, FeedChange::RevokeFeedAccess { .. }) {
             let io = &mut *self.io;

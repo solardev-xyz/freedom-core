@@ -104,6 +104,17 @@ const DRIVE_ALONE: &str = "bzz://d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d
 const CHAT_MANIFEST: &str = r#"{"schema":"swarm-manifest/1","name":"Chat","description":"Chat on Swarm","capabilities":{"swarm":{"messaging":{"why":"To chat"}}}}"#;
 const DRIVE_MANIFEST: &str = r#"{"schema":"swarm-manifest/1","name":"Drive","description":"Files on Swarm","capabilities":{"swarm":{"storage":{"why":"To keep your files"}}}}"#;
 
+/// Sites of their own for the sixteenth look's templates.
+const CHAT_NEWER: &str = "bzz://c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2";
+const DRIVE_NEWER: &str = "bzz://d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2";
+const FULL_SITE: &str = "bzz://c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3";
+const FULL_SECOND: &str = "bzz://c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5";
+const BOUND_SITE: &str = "bzz://c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4c4";
+const BOUND_PAD: &str = "bzz://e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1";
+
+/// Messaging and storage, for the mixed journal.
+const CHAT_DRIVE_MANIFEST: &str = r#"{"schema":"swarm-manifest/1","name":"Chat","description":"Chat and files on Swarm","capabilities":{"swarm":{"messaging":{"why":"To chat"},"storage":{"why":"To keep your files"}}}}"#;
+
 /// The feed store's padding, under a site of its own that no step picks.
 const PAD_SITE: &str = "bzz://e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0";
 
@@ -306,6 +317,12 @@ struct World {
     bounded: bool,
     /// Whether the seed ran its rule-only-journal template.
     rule_only: bool,
+    /// Whether the seed ran its newer-rule template.
+    newer: bool,
+    /// Whether the seed ran its full-permission-file template.
+    full: bool,
+    /// Whether the seed ran its permission-bound template.
+    bound: bool,
     /// What the users took away, held off until they give it back.
     off: BTreeSet<(&'static str, Access)>,
     /// What the users gave, held on until they take it away.
@@ -374,6 +391,9 @@ impl World {
             alone: false,
             bounded: false,
             rule_only: false,
+            newer: false,
+            full: false,
+            bound: false,
             off: BTreeSet::new(),
             on: BTreeSet::new(),
             awaiting: BTreeSet::new(),
@@ -718,7 +738,7 @@ impl World {
         let snapshot_before = snapshot(&self.engine.shared().grants);
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
-        const WEIGHTS: [(u64, u64); 24] = [
+        const WEIGHTS: [(u64, u64); 27] = [
             (0, 3),  // the loop takes access away
             (3, 3),  // a page gives it back
             (6, 1),  // a feed revoke
@@ -743,6 +763,9 @@ impl World {
             (28, 1), // a grant and its rule given back, in either order
             (29, 1), // the feed store at its bound
             (30, 1), // a rule-only journal replayed after a revoke
+            (31, 1), // an older revoke's report and a newer rule
+            (32, 1), // the permission file at its 4,096 sites
+            (33, 1), // the permission file at its bound, a mixed journal
         ];
         let total: u64 = WEIGHTS.iter().map(|(_, w)| w).sum();
         let mut pick = rng.below(total);
@@ -1294,6 +1317,41 @@ impl World {
                     self.rule_only = self.rule_only_journal(rng);
                 }
             }
+            // An older revoke's report and a newer rule (the sixteenth
+            // look's first P2, the fifteenth's ordering point): a site of
+            // its own given its messaging (or storage) grant; the user
+            // revokes it and gives the rule, both written before the
+            // revoke's report comes (or, behind a check, the rule written
+            // after it but before the rule's own, when the narrowing's
+            // detach runs). The rule the user gave stays, then the grant
+            // given back gives both.
+            31 => {
+                if !self.newer {
+                    self.newer = self.newer_rule(rng);
+                }
+            }
+            // The permission file at its 4,096 sites (the sixteenth look's
+            // second P2): a site's allow journaled, then its place taken;
+            // another site's feed revoke goes through, the journal letting
+            // go of the connection it can't make; another site's allow is
+            // refused before its journal. The sites taken out after.
+            32 => {
+                if !self.full {
+                    self.full = self.permissions_full(site);
+                }
+            }
+            // The permission file at its bound (the sixteenth look's P1): a
+            // site of its own, its rules as an earlier writer left them,
+            // its allow of a messaging-and-storage manifest journaled; the
+            // file padded so the journal fits only with the messaging rule
+            // made, leaving no byte to take it back. The user's messaging
+            // revoke replays it without that rule: both off; then, room
+            // made, the grant alone.
+            33 => {
+                if !self.bound {
+                    self.bound = self.permission_bound();
+                }
+            }
             // A restart from the files.
             _ => {
                 if self.holds.is_empty() && self.held.is_none() && self.broken.is_none() {
@@ -1796,15 +1854,22 @@ impl World {
     /// A loop request of a site the oracle doesn't follow (a template's
     /// other sites): its reports and reread request mailed to the worker.
     fn loop_plain(&mut self, method: &str, params: &serde_json::Value, context: &Context) {
-        let _ = self
+        let _ = self.loop_ok(method, params, context);
+    }
+
+    /// [`World::loop_plain`]: whether the loop answered a success.
+    fn loop_ok(&mut self, method: &str, params: &serde_json::Value, context: &Context) -> bool {
+        let ok = self
             .approvals
-            .request(1, method, params, context, self.clocks());
+            .request(1, method, params, context, self.clocks())
+            .is_ok();
         let _ = self.loop_events();
         let changes = self.approvals.take_swarm_changes();
         self.mailbox.extend(changes.into_iter().map(Mail::Change));
         if self.approvals.take_swarm_reread() {
             self.mailbox.push_back(Mail::Reread);
         }
+        ok
     }
 
     /// The site's messaging (or storage) grant and its rule, in memory and
@@ -1929,6 +1994,14 @@ impl World {
             .any(|detach| detach.site().as_str() == site);
         if held && !site_waits && !self.journal_left() {
             self.note("template: a grant and its rule given back");
+            self.note(match (order, again) {
+                (0, _) => "template 28: the grant alone",
+                (1, _) => "template 28: the rule alone",
+                (2, false) => "template 28: the grant, then the rule",
+                (2, true) => "template 28: the grant, the rule, again",
+                (_, false) => "template 28: the rule, then the grant",
+                (_, true) => "template 28: the rule, the grant, again",
+            });
             let (memory, file) = self.grant_pair(site, messaging, flag);
             assert_eq!(
                 memory, left,
@@ -2220,9 +2293,10 @@ impl World {
                     .push((id, Effect::Gives(s, Access::FeedGrant)));
                 self.refused_wrote_nothing(id, s, &feeds);
                 self.collect_answers();
-                if !self.holds_now(s, Access::FeedGrant) {
-                    break;
-                }
+                assert!(
+                    self.holds_now(s, Access::FeedGrant),
+                    "{s}'s feed grant given back at the bound"
+                );
                 let file = self.io.feed_texts.last().unwrap();
                 let reloaded = FeedStore::load(Some(file.as_bytes()), 0, |_| false).store;
                 assert!(
@@ -2257,6 +2331,393 @@ impl World {
                 self.engine.shared_mut().keeper = Keeper::new(store);
                 self.log
                     .push("the feed store's padding taken out".to_owned());
+            }
+        }
+        true
+    }
+
+    /// Template 31: an older revoke's report and a newer rule. Whether it
+    /// ran (else it waits for a quiet turn).
+    fn newer_rule(&mut self, rng: &mut Rng) -> bool {
+        let messaging = rng.one_in(2);
+        let behind_check = rng.one_in(2);
+        let (site, grant, flag) = if messaging {
+            (CHAT_NEWER, "messaging", SwarmFlag::Messaging)
+        } else {
+            (DRIVE_NEWER, "storage", SwarmFlag::Storage)
+        };
+        self.publish();
+        if !self.quiet(site) || self.refused_for().is_some() {
+            return false;
+        }
+        self.log.push(format!(
+            "template: {site}'s older revoke and newer rule (behind a check {behind_check})"
+        ));
+        let pair = |world: &World| world.grant_pair(site, messaging, flag);
+        for change in [
+            serde_json::json!({ "op": "connect" }),
+            serde_json::json!({ "op": grant }),
+        ] {
+            let params = serde_json::json!({ "store": "swarm", "change": change });
+            self.loop_plain("approval.grant", &params, &Self::page(site));
+        }
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        if pair(self).0 != (true, false) || !self.engine.detaches.is_empty() {
+            return true;
+        }
+        let mut fetch = None;
+        if behind_check {
+            let params = format!(
+                r#"{{"op":"check","key":{{"string":"{site}"}},"url":{{"string":"{site}/index.html"}},"eager":{{"boolean":true}}}}"#
+            );
+            let check = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
+            self.checks.push((check, site));
+            fetch = self.fetches_out().last().copied();
+            if fetch.is_none() {
+                return true;
+            }
+        }
+        let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": grant });
+        let always =
+            serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": grant } });
+        // The user revokes the grant, the rule with it; without a check,
+        // "Always allow" is written before the revoke's report comes.
+        let revoked = self.loop_ok("approval.revoke", &revoke, &Context::chrome());
+        let mut ruled = !behind_check && self.loop_ok("approval.grant", &always, &Self::page(site));
+        // The revoke's report alone.
+        self.deliver(1);
+        if behind_check {
+            // "Always allow" now, its report still to come; the check
+            // answers, and the revoke's detach runs.
+            ruled = self.loop_ok("approval.grant", &always, &Self::page(site));
+            if let Some(call) = fetch {
+                let missing = serde_json::json!({ "status": 404, "body_base64": "" });
+                self.answer_fetch(call, &missing);
+            }
+        }
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        let drained = |world: &World| {
+            !world
+                .engine
+                .detaches
+                .iter()
+                .any(|detach| detach.site().as_str() == site)
+        };
+        let expect = (false, ruled);
+        let check = |world: &World, when: &str| {
+            let (memory, file) = world.grant_pair(site, messaging, flag);
+            assert_eq!(
+                memory, expect,
+                "{site}'s {grant} and its newer rule, {when}, in memory"
+            );
+            if let Some(file) = file {
+                assert_eq!(
+                    file, expect,
+                    "{site}'s {grant} and its newer rule, {when}, in the file"
+                );
+            }
+        };
+        let required = revoked && self.quiet_faults();
+        if required && drained(self) {
+            self.note("template: an older revoke's report and a newer rule");
+            check(self, "before the rule's report");
+        }
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        if required && drained(self) {
+            check(self, "after it");
+        }
+        // The grant given back.
+        let back = serde_json::json!({ "store": "swarm", "change": { "op": grant } });
+        let given = self.loop_ok("approval.grant", &back, &Self::page(site));
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        if required && given && drained(self) && self.quiet_faults() {
+            let (memory, file) = self.grant_pair(site, messaging, flag);
+            assert_eq!(
+                memory,
+                (true, ruled),
+                "{site}'s {grant} given back, in memory"
+            );
+            if let Some(file) = file {
+                assert_eq!(
+                    file,
+                    (true, ruled),
+                    "{site}'s {grant} given back, in the file"
+                );
+            }
+        }
+        true
+    }
+
+    /// Whether no I/O fault is pending: a template's outcome can be
+    /// required of what it did since it started quiet.
+    fn quiet_faults(&self) -> bool {
+        let io = &self.io;
+        io.os_fails_next_reads == 0
+            && io.fail_reads == 0
+            && io.fail_next_saves == 0
+            && io.fail_next_feeds == 0
+            && !io.damaged
+            && self.held.is_none()
+            && self.broken.is_none()
+    }
+
+    /// Template 32: the permission file at its 4,096 sites. Whether it ran
+    /// (else it waits for a quiet turn).
+    fn permissions_full(&mut self, site: &'static str) -> bool {
+        use fc_approval::stores::MAX_KEYS;
+        self.publish();
+        if !self.quiet(site)
+            || !self.quiet(FULL_SITE)
+            || self.refused_for().is_some()
+            || !self.holds_now(site, Access::FeedGrant)
+        {
+            return false;
+        }
+        self.log.push(format!(
+            "template: the permission file full, {site}'s feed revoke"
+        ));
+        let filler = |i: usize| format!("bzz://f{i:063x}");
+        // FULL_SITE's allow journaled, its commit failing.
+        let Some(token) = self.consent_with(FULL_SITE, CHAT_MANIFEST) else {
+            return true;
+        };
+        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        let id = self.worker_op(
+            ops::MANIFEST,
+            &Self::decide_params(FULL_SITE, &token),
+            ops::Caller::Shell,
+        );
+        self.pending_ops.push((id, Effect::Neither));
+        self.io.fail_saves_from = None;
+        self.collect_answers();
+        let journaled = self
+            .io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .is_some_and(|doc| doc["pending"]["origin"] == FULL_SITE);
+        // The file filled to its 4,096 sites, FULL_SITE's place taken.
+        self.rewrite_permissions(|sites| {
+            sites.remove(FULL_SITE);
+            let mut i = 0;
+            while sites.len() < MAX_KEYS {
+                sites.insert(filler(i), serde_json::json!({}));
+                i += 1;
+            }
+        });
+        // `site`'s feed revoke on the worker, as step 6 asks it.
+        self.ungive(site, Access::FeedGrant);
+        let feeds = self.feeds_before(site);
+        let params = format!(r#"{{"op":"revoke-feed-access","origin":{{"string":"{site}"}}}}"#);
+        let id = self.worker_op(ops::IDENTITIES, &params, ops::Caller::Chrome);
+        self.pending_ops
+            .push((id, Effect::Takes(site, vec![Access::FeedGrant])));
+        self.refused_wrote_nothing(id, site, &feeds);
+        self.collect_answers();
+        if journaled && self.quiet_faults() && self.refused_for().is_none() {
+            self.note("template: the permission file full");
+            assert!(
+                !self.holds_now(site, Access::FeedGrant)
+                    && self.io.feed_texts.last().is_some_and(|text| {
+                        serde_json::from_str::<serde_json::Value>(text)
+                            .is_ok_and(|file| file["origins"][site]["feedGranted"] != true)
+                    }),
+                "{site}'s feed revoke past a journal whose connection can't fit"
+            );
+            assert!(!self.journal_left(), "the journal committed");
+            assert!(
+                self.engine
+                    .shared()
+                    .grants
+                    .lock()
+                    .unwrap()
+                    .entry(FULL_SITE)
+                    .is_none(),
+                "no connection made past the bound"
+            );
+            // Another site's allow: refused before its journal.
+            if let Some(token) = self.consent_with(FULL_SECOND, CHAT_MANIFEST) {
+                let saves = self.io.manifest_saves.len();
+                let id = self.worker_op(
+                    ops::MANIFEST,
+                    &Self::decide_params(FULL_SECOND, &token),
+                    ops::Caller::Shell,
+                );
+                self.pending_ops.push((id, Effect::Neither));
+                self.collect_answers();
+                assert_eq!(
+                    self.io.manifest_saves.len(),
+                    saves,
+                    "an allow past the bound refused before its journal"
+                );
+            }
+        }
+        // The fillers taken out again.
+        self.rewrite_permissions(|sites| {
+            sites.retain(|key, _| !key.starts_with("bzz://f"));
+        });
+        true
+    }
+
+    /// Template 33: the permission file at its bound, a mixed journal.
+    /// Whether it ran (else it waits for a quiet turn).
+    fn permission_bound(&mut self) -> bool {
+        use fc_approval::stores::MAX_FILE_BYTES;
+        let site = BOUND_SITE;
+        self.publish();
+        if !self.quiet(site) || self.refused_for().is_some() {
+            return false;
+        }
+        self.log.push(format!(
+            "template: the permission file at its bound, {site}"
+        ));
+        let pair = |world: &World, messaging: bool| {
+            let flag = if messaging {
+                SwarmFlag::Messaging
+            } else {
+                SwarmFlag::Storage
+            };
+            world.grant_pair(site, messaging, flag)
+        };
+        for change in [
+            serde_json::json!({ "op": "connect" }),
+            serde_json::json!({ "op": "messaging" }),
+        ] {
+            let params = serde_json::json!({ "store": "swarm", "change": change });
+            self.loop_plain("approval.grant", &params, &Self::page(site));
+        }
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        if pair(self, true).0 != (true, false) || !self.engine.detaches.is_empty() {
+            return true;
+        }
+        let Some(token) = self.consent_with(site, CHAT_DRIVE_MANIFEST) else {
+            return true;
+        };
+        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        let id = self.worker_op(
+            ops::MANIFEST,
+            &Self::decide_params(site, &token),
+            ops::Caller::Shell,
+        );
+        self.pending_ops.push((id, Effect::Neither));
+        self.io.fail_saves_from = None;
+        self.collect_answers();
+        let journal = self
+            .io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .map(|doc| doc["pending"].clone())
+            .unwrap_or_default();
+        if journal["origin"] != site {
+            return true;
+        }
+        assert_eq!(
+            journal["operations"],
+            serde_json::json!([
+                { "projection": "autoApprove.messaging", "enabled": true },
+                { "projection": "storageGrant", "enabled": true },
+                { "projection": "autoApprove.storage", "enabled": true },
+            ]),
+            "{site}'s mixed journal"
+        );
+        // The site's entry as an earlier writer left it (its rules without
+        // `storage`), before the allow; the file padded so that, messaging
+        // revoked, the journal fits only with the messaging rule made.
+        let legacy = serde_json::json!({
+            "origin": site,
+            "connectedAt": WALL,
+            "lastUsed": WALL,
+            "autoApprove": { "publish": false, "feeds": false, "signing": false, "messaging": false },
+            "messaging": { "grantedAt": WALL },
+        });
+        let path = self.dir.path().join("swarm-permissions.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+        doc[site] = legacy;
+        let with_pad = |doc: &serde_json::Value, pad: usize| {
+            let mut doc = doc.clone();
+            doc[BOUND_PAD] = serde_json::json!({ "pad": "x".repeat(pad) });
+            SwarmStore::load(doc.to_string().as_bytes()).unwrap()
+        };
+        let mut store = with_pad(&doc, 0);
+        let _ = store.revoke_messaging(site);
+        let Ok(empty) = store.text().map(|text| text.len()) else {
+            return true;
+        };
+        let _ = store.grant_storage(site, WALL);
+        let g = store.text().unwrap().len() - empty;
+        let _ = store.set_flag(site, SwarmFlag::Storage, true);
+        let r = store.text().unwrap().len() - empty - g;
+        let target = MAX_FILE_BYTES + 1 - g - r;
+        let padded = with_pad(&doc, target - empty);
+        std::fs::write(&path, padded.text().unwrap()).unwrap();
+        self.reload();
+        // The user revokes messaging; its detach replays the journal.
+        let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": "messaging" });
+        let revoked = self.loop_ok("approval.revoke", &revoke, &Context::chrome());
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        let drained = |world: &World| {
+            !world
+                .engine
+                .detaches
+                .iter()
+                .any(|detach| detach.site().as_str() == site)
+                && !world.journal_left()
+        };
+        let required = revoked && self.quiet_faults() && self.refused_for().is_none();
+        if required && drained(self) {
+            self.note("template: the permission file at its bound");
+            let (memory, file) = pair(self, true);
+            assert_eq!(
+                memory,
+                (false, false),
+                "{site}'s messaging off at the bound, in memory"
+            );
+            if let Some(file) = file {
+                assert_eq!(
+                    file,
+                    (false, false),
+                    "{site}'s messaging off at the bound, in the file"
+                );
+            }
+            assert_eq!(
+                pair(self, false).0,
+                (true, false),
+                "{site}'s storage grant made, its rule let go of"
+            );
+        }
+        // Room made, and the grant alone given back.
+        self.rewrite_permissions(|sites| {
+            sites.remove(BOUND_PAD);
+        });
+        let back = serde_json::json!({ "store": "swarm", "change": { "op": "messaging" } });
+        let given = self.loop_ok("approval.grant", &back, &Self::page(site));
+        self.deliver(usize::MAX);
+        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.collect_answers();
+        if required && given && drained(self) && self.quiet_faults() {
+            let (memory, file) = pair(self, true);
+            assert_eq!(
+                memory,
+                (true, false),
+                "{site}'s messaging given back alone, in memory"
+            );
+            if let Some(file) = file {
+                assert_eq!(
+                    file,
+                    (true, false),
+                    "{site}'s messaging given back alone, in the file"
+                );
             }
         }
         true
@@ -2359,6 +2820,41 @@ impl World {
     }
 
     fn restart(&mut self, rng: &mut Rng) {
+        // The feed file reads only after some tries, a time in four; the
+        // stores are pending until the thread's first load, a time in
+        // three.
+        let feeds_unread = rng
+            .one_in(4)
+            .then(|| u32::try_from(rng.below(3)).unwrap_or(0));
+        let publish = !rng.one_in(3);
+        self.restart_with(feeds_unread, publish);
+    }
+
+    /// A restart whose stores read at once: a template's own.
+    fn reload(&mut self) {
+        self.log.push("reload".to_owned());
+        self.restart_with(None, true);
+    }
+
+    /// The permission file rewritten as `edit` makes its sites (a file
+    /// mended by hand), then read again at a [`World::reload`].
+    fn rewrite_permissions(
+        &mut self,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+    ) {
+        let path = self.dir.path().join("swarm-permissions.json");
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_owned());
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}));
+        if let Some(sites) = doc.as_object_mut() {
+            edit(sites);
+        }
+        let store = SwarmStore::load(doc.to_string().as_bytes()).unwrap();
+        std::fs::write(&path, store.text().unwrap()).unwrap();
+        self.reload();
+    }
+
+    fn restart_with(&mut self, feeds_unread: Option<u32>, publish: bool) {
         self.crash_window();
         self.mailbox.clear();
         let mut approvals = Approvals::new();
@@ -2381,13 +2877,6 @@ impl World {
         self.unattributed = 0;
         self.told.clear();
         self.collapsed.clear();
-        // The feed file reads only after some tries, a time in four; the
-        // stores are pending until the thread's first load, a time in
-        // three.
-        let feeds_unread = rng
-            .one_in(4)
-            .then(|| u32::try_from(rng.below(3)).unwrap_or(0));
-        let publish = !rng.one_in(3);
         if feeds_unread.is_some() {
             self.log.push("feed file unread".to_owned());
         }
