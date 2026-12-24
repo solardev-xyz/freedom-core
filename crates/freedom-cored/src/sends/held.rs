@@ -1,13 +1,16 @@
 //! The held payments, as the app sees them (design 0022, "Held payments"),
-//! read from the journal.
+//! read from the journal, with what the tracker and the history know of them.
+
+use std::collections::BTreeSet;
 
 use fc_evm::{U256, checksum_address, parse_address, parse_bytes, parse_unsigned, to_hex};
 use fc_json::JsValue;
 use fc_protocol::error::ErrorBody;
 use fc_sends::fees::Fees;
 use fc_sends::paid::{Paid, paid};
-use fc_sends::waiting::{self, Held, May, Standing};
-use fc_wallet_state::intents::{HeldKey, Intents};
+use fc_sends::tracker::Records;
+use fc_sends::waiting::{self, Held, May, Standing, Unconfirmed};
+use fc_wallet_state::intents::HeldKey;
 use serde_json::{Value, json};
 
 use super::{Account, Hold, invalid, not_offered, object, text};
@@ -32,6 +35,9 @@ pub struct Record {
     /// In lowercase.
     pub sender: String,
     pub nonce: u64,
+    /// Its latest transaction's.
+    pub hash: String,
+    pub created_at: u64,
     /// The account it was signed for.
     pub index: Option<u32>,
     pub kind: String,
@@ -80,7 +86,7 @@ impl Payment {
 impl Record {
     /// A view of the journal's: `get`'s, or a summary with the payment's
     /// `data` beside it.
-    fn of(view: &JsValue, data: Option<&str>) -> Option<Record> {
+    pub fn of(view: &JsValue, data: Option<&str>) -> Option<Record> {
         let member = |name| view.get(name);
         let number = |value: Option<&JsValue>| match value {
             Some(JsValue::Number(n)) if *n >= 0.0 => Some(*n as u64),
@@ -95,6 +101,8 @@ impl Record {
             chain_id: number(member("chainId"))?,
             sender: member("sender")?.as_str()?.to_owned(),
             nonce: number(member("nonce"))?,
+            hash: member("hash")?.as_str()?.to_owned(),
+            created_at: number(member("createdAt"))?,
             index: number(of_context("walletIndex")).and_then(|index| u32::try_from(index).ok()),
             kind: of_context("kind")
                 .and_then(JsValue::as_str)
@@ -181,6 +189,21 @@ pub fn quoted(payload: &[u8]) -> Option<Fees> {
     }
 }
 
+/// What the held payments are looked at with.
+pub struct Look<'a> {
+    /// Those whose broadcast is out.
+    pub broadcasting: &'a [String],
+    /// Those the history has a receipt of.
+    pub receipts: BTreeSet<String>,
+}
+
+/// A payment that couldn't be confirmed for a day.
+pub struct CouldntConfirm {
+    since: u64,
+    /// The finalized block where its nonce was seen used, if it was.
+    block: Option<u64>,
+}
+
 impl Hold<'_> {
     /// The held payment `intent`, or the journal's refusal for one it doesn't
     /// have or hold.
@@ -205,16 +228,110 @@ impl Hold<'_> {
         which: impl Fn(&May) -> bool,
     ) -> Result<(), ErrorBody> {
         let record = self.record(intent)?;
-        let signable = self.signable(&record);
+        let look = self.look(broadcasting);
+        let (standing, _) = self.stands(&look, &record)?;
+        if which(&standing.may) {
+            Ok(())
+        } else {
+            Err(not_offered())
+        }
+    }
+
+    /// Whether a payment the site `origin` asked for waits: held, and no
+    /// receipt has shown it mined. Then no rule of the site's answers the next
+    /// one (D12). Records that can't be read count as one.
+    pub fn waits_for(&mut self, origin: &str) -> bool {
+        let held = match self.intents.own_state(self.clocks.wall_ms) {
+            Ok((intents, _)) => intents.held_from(origin),
+            Err(_) => return true,
+        };
+        if held.is_empty() {
+            return false;
+        }
+        let look = self.look(&[]);
+        held.iter().any(|summary| {
+            Record::of(summary, None)
+                .and_then(|record| self.stands(&look, &record).ok())
+                .is_none_or(|(standing, _)| !standing.mined)
+        })
+    }
+
+    fn look<'a>(&mut self, broadcasting: &'a [String]) -> Look<'a> {
+        Look {
+            broadcasting,
+            receipts: self.receipts(),
+        }
+    }
+
+    /// Where `record` stands, and since when it can't be confirmed.
+    pub fn stands(
+        &mut self,
+        look: &Look<'_>,
+        record: &Record,
+    ) -> Result<(Standing, Option<CouldntConfirm>), ErrorBody> {
+        let intent = record.intent.as_str();
+        let signable = self.signable(record);
         let (intents, run) = self.intents.own_state(self.clocks.wall_ms)?;
         let run = run.to_string();
-        let standing = intents
-            .summary(intent)
-            .map(|summary| standing(intents, &run, &record, &summary, broadcasting, signable));
-        match standing {
-            Some(standing) if which(&standing.may) => Ok(()),
-            _ => Err(not_offered()),
-        }
+        let summary = intents.summary(intent).ok_or_else(crate::vault::internal)?;
+        let earlier_out = intents.may_be_out(intent, 1);
+        let voidable = intents.void_refusal(intent, &run) == Some(None);
+        let couldnt_confirm = match summary.get("unreadSince") {
+            Some(JsValue::Number(_)) => self.couldnt_confirm(intent),
+            _ => None,
+        };
+        let last = summary
+            .get("lastHandoff")
+            .filter(|last| !matches!(last, JsValue::Null))
+            .map(|last| last.get("outcome").filter(|o| o.get("outcome").is_some()));
+        let class = last
+            .flatten()
+            .and_then(|outcome| outcome.get("reasonClass"))
+            .and_then(JsValue::as_str);
+        let last = last.map(|outcome| waiting::Handoff {
+            outcome: match outcome
+                .and_then(|o| o.get("outcome"))
+                .and_then(JsValue::as_str)
+            {
+                Some("sent") => Some(waiting::Outcome::Sent),
+                Some("rejected") => Some(waiting::Outcome::Rejected),
+                Some("not_sent") => Some(waiting::Outcome::NotSent),
+                Some(_) => Some(waiting::Outcome::Uncertain),
+                // Its broadcast is out; or it has ended and that couldn't be
+                // written, so the payment may be out.
+                None if look.broadcasting.contains(&record.intent) => None,
+                None => Some(waiting::Outcome::Uncertain),
+            },
+            class,
+        });
+        let standing = waiting::standing(&Held {
+            last,
+            handoffs: record.handoffs,
+            possibly_sent: summary.get("possiblySent").is_some_and(JsValue::truthy),
+            earlier_out,
+            seen: self.tracker.seen(intent),
+            receipt: look.receipts.contains(intent),
+            unconfirmed: couldnt_confirm.as_ref().map(|unconfirmed| Unconfirmed {
+                closable: unconfirmed.block.is_some(),
+            }),
+            voidable,
+            signable,
+        });
+        Ok((standing, couldnt_confirm))
+    }
+
+    /// Since when the held payment `intent` can't be confirmed, if that is a
+    /// day or more.
+    fn couldnt_confirm(&mut self, intent: &str) -> Option<CouldntConfirm> {
+        let (payment, now) = (self.get(intent)?, self.now());
+        self.tracker.unconfirmed(&payment, now)?;
+        Some(CouldntConfirm {
+            since: payment.unread_since?,
+            block: self
+                .tracker
+                .close_evidence(&payment, now)
+                .map(|used| used.block),
+        })
     }
 
     /// Whether the wallet still has the account that signed `record`: an
@@ -231,52 +348,6 @@ impl Hold<'_> {
                     .is_none_or(|address| to_hex(&address) == record.sender)
         })
     }
-}
-
-/// Where `record` stands. `summary` is the journal's own of it.
-fn standing(
-    intents: &Intents,
-    run: &str,
-    record: &Record,
-    summary: &JsValue,
-    broadcasting: &[String],
-    signable: bool,
-) -> Standing {
-    let last = summary
-        .get("lastHandoff")
-        .filter(|last| !matches!(last, JsValue::Null))
-        .map(|last| last.get("outcome").filter(|o| o.get("outcome").is_some()));
-    let class = last
-        .flatten()
-        .and_then(|outcome| outcome.get("reasonClass"))
-        .and_then(JsValue::as_str);
-    let last = last.map(|outcome| waiting::Handoff {
-        outcome: match outcome
-            .and_then(|o| o.get("outcome"))
-            .and_then(JsValue::as_str)
-        {
-            Some("sent") => Some(waiting::Outcome::Sent),
-            Some("rejected") => Some(waiting::Outcome::Rejected),
-            Some("not_sent") => Some(waiting::Outcome::NotSent),
-            Some(_) => Some(waiting::Outcome::Uncertain),
-            // Its broadcast is out; or it has ended and that couldn't be
-            // written, so the payment may be out.
-            None if broadcasting.contains(&record.intent) => None,
-            None => Some(waiting::Outcome::Uncertain),
-        },
-        class,
-    });
-    waiting::standing(&Held {
-        last,
-        handoffs: record.handoffs,
-        possibly_sent: summary.get("possiblySent").is_some_and(JsValue::truthy),
-        earlier_out: intents.may_be_out(&record.intent, 1),
-        seen: None,
-        receipt: false,
-        unconfirmed: None,
-        voidable: intents.void_refusal(&record.intent, run) == Some(None),
-        signable,
-    })
 }
 
 /// `send.list { limit?, cursor? }`: a page of the held payments, by chain,
@@ -302,9 +373,7 @@ pub fn list(
             Some(cursor.ok_or_else(|| invalid("cursor: not one of a page's"))?)
         }
     };
-    let wall_ms = hold.clocks.wall_ms;
-    let (intents, run) = hold.intents.own_state(wall_ms)?;
-    let run = run.to_string();
+    let (intents, _) = hold.intents.own_state(hold.clocks.wall_ms)?;
     let page = intents.held_page(after.as_ref(), limit, PAGE_BYTES);
     let next = page.next.map(|key| key.cursor());
     let mut records = Vec::with_capacity(page.intents.len());
@@ -319,24 +388,22 @@ pub fn list(
         let record = Record::of(&summary, data.as_deref());
         records.push((record.ok_or_else(crate::vault::internal)?, summary));
     }
-    let signable: Vec<bool> = records
-        .iter()
-        .map(|(record, _)| hold.signable(record))
-        .collect();
-    let (intents, _) = hold.intents.own_state(wall_ms)?;
-    let payments: Vec<Value> = records
-        .iter()
-        .zip(signable)
-        .map(|((record, summary), signable)| {
-            let standing = standing(intents, &run, record, summary, broadcasting, signable);
-            shown(record, summary, &standing)
-        })
-        .collect();
+    let look = hold.look(broadcasting);
+    let mut payments = Vec::with_capacity(records.len());
+    for (record, summary) in &records {
+        let (standing, couldnt_confirm) = hold.stands(&look, record)?;
+        payments.push(shown(record, summary, &standing, couldnt_confirm.as_ref()));
+    }
     Ok(json!({ "payments": payments, "next": next }))
 }
 
-fn shown(record: &Record, summary: &JsValue, standing: &Standing) -> Value {
-    let time = |name| match summary.get(name) {
+fn shown(
+    record: &Record,
+    summary: &JsValue,
+    standing: &Standing,
+    couldnt_confirm: Option<&CouldntConfirm>,
+) -> Value {
+    let updated_at = match summary.get("updatedAt") {
         Some(JsValue::Number(at)) => json!(*at as u64),
         _ => Value::Null,
     };
@@ -362,7 +429,7 @@ fn shown(record: &Record, summary: &JsValue, standing: &Standing) -> Value {
         "sender": parse_address(&record.sender).map_or(Value::Null, |a| json!(checksum_address(&a))),
         "account": record.index,
         "nonce": record.nonce,
-        "hash": summary.get("hash").and_then(JsValue::as_str),
+        "hash": record.hash,
         "kind": record.kind,
         "origin": record.origin,
         "asset": paid.and_then(|paid| paid.token).map(|token| checksum_address(&token)),
@@ -371,12 +438,15 @@ fn shown(record: &Record, summary: &JsValue, standing: &Standing) -> Value {
             payment.paid().map_or(payment.value, |paid| paid.amount).to_decimal()
         }),
         "fees": record.payment.as_ref().map(|payment| fees_json(&payment.fees)),
-        "created_at_ms": time("createdAt"),
-        "updated_at_ms": time("updatedAt"),
+        "created_at_ms": record.created_at,
+        "updated_at_ms": updated_at,
         "attention": standing.attention.as_str(),
         "mined": standing.mined,
         "may": may,
         "gap": standing.gap,
+        "couldnt_confirm": couldnt_confirm.map(|unconfirmed| json!({
+            "since_ms": unconfirmed.since, "block": unconfirmed.block,
+        })),
     })
 }
 

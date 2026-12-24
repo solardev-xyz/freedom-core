@@ -5302,6 +5302,1079 @@
           }
         }
       ]
+    },
+    {
+      "id": "paid",
+      "steps": [
+        {
+          "do": "start",
+          "count": "0x7",
+          "tx": {
+            "to": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "value": "0",
+            "gasLimit": "65000",
+            "maxFeePerGas": "30000000000",
+            "maxPriorityFeePerGas": "2000000000",
+            "data": "0xa9059cbb000000000000000000000000abababababababababababababababababababab0000000000000000000000000000000000000000000000000000000000000007"
+          },
+          "node": "accepts",
+          "sent": [
+            "0x02f8b0640784773594008506fc23ac0082fde894cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd80b844a9059cbb000000000000000000000000abababababababababababababababababababab0000000000000000000000000000000000000000000000000000000000000007c080a03ec8a7ae7bcdc7757088db127bdb63c691a6a44ad43afc12391bea13a7d4f7e7a00c006b664d030ef8dbc6c2a5ba155b47e8aaafa357b838ba227ac393f4eb9851"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "chainId": 100,
+                "sender": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "nonce": 7,
+                "hash": "0x6686415501d1d75c159d9424d858ff4efe5c8e2c01c6e5c63cca2e769b22a50e",
+                "raw": "0x02f8b0640784773594008506fc23ac0082fde894cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd80b844a9059cbb000000000000000000000000abababababababababababababababababababab0000000000000000000000000000000000000000000000000000000000000007c080a03ec8a7ae7bcdc7757088db127bdb63c691a6a44ad43afc12391bea13a7d4f7e7a00c006b664d030ef8dbc6c2a5ba155b47e8aaafa357b838ba227ac393f4eb9851",
+                "via": "original",
+                "context": {
+                  "kind": "wallet-send",
+                  "origin": null,
+                  "key": null,
+                  "walletIndex": 0
+                }
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x6686415501d1d75c159d9424d858ff4efe5c8e2c01c6e5c63cca2e769b22a50e"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-1",
+                "outcome": "sent",
+                "source": "direct",
+                "reasonClass": null
+              }
+            }
+          ],
+          "history": [
+            {
+              "id": 1,
+              "status": "pending",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+              "amount": "7",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "sent"
+              },
+              "txHash": "0x6686415501d1d75c159d9424d858ff4efe5c8e2c01c6e5c63cca2e769b22a50e"
+            }
+          ],
+          "answer": {
+            "outcome": "sent",
+            "hash": "0x6686415501d1d75c159d9424d858ff4efe5c8e2c01c6e5c63cca2e769b22a50e",
+            "nonce": 7,
+            "paymentId": 1
+          }
+        },
+        {
+          "do": "ends",
+          "payment": 0,
+          "label": "paid",
+          "of": 0,
+          "block": 90,
+          "history": [
+            {
+              "id": 1,
+              "status": "confirmed",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+              "amount": "7",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "sent",
+                "finality": {
+                  "label": "paid",
+                  "block": 90
+                }
+              },
+              "txHash": "0x6686415501d1d75c159d9424d858ff4efe5c8e2c01c6e5c63cca2e769b22a50e"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "failed",
+      "steps": [
+        {
+          "do": "start",
+          "count": "0x7",
+          "tx": {
+            "to": "0xabababababababababababababababababababab",
+            "value": "5",
+            "gasLimit": "21000",
+            "maxFeePerGas": "30000000000",
+            "maxPriorityFeePerGas": "2000000000"
+          },
+          "node": {
+            "error": {
+              "code": -32603,
+              "message": "Internal error"
+            }
+          },
+          "sent": [
+            "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "chainId": 100,
+                "sender": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "nonce": 7,
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+                "raw": "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469",
+                "via": "original",
+                "context": {
+                  "kind": "wallet-send",
+                  "origin": null,
+                  "key": null,
+                  "walletIndex": 0
+                }
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-1",
+                "outcome": "uncertain",
+                "source": "direct",
+                "reasonClass": null
+              }
+            }
+          ],
+          "history": [
+            {
+              "id": 1,
+              "status": "pending",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "uncertain"
+              },
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+            }
+          ],
+          "answer": {
+            "outcome": "uncertain",
+            "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+            "nonce": 7,
+            "paymentId": 1
+          }
+        },
+        {
+          "do": "ends",
+          "payment": 0,
+          "label": "failed",
+          "of": 0,
+          "block": 90,
+          "history": [
+            {
+              "id": 1,
+              "status": "failed",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "uncertain",
+                "finality": {
+                  "label": "failed",
+                  "block": 90
+                }
+              },
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "taken",
+      "steps": [
+        {
+          "do": "start",
+          "count": "0x7",
+          "tx": {
+            "to": "0xabababababababababababababababababababab",
+            "value": "5",
+            "gasLimit": "21000",
+            "maxFeePerGas": "30000000000",
+            "maxPriorityFeePerGas": "2000000000"
+          },
+          "node": "accepts",
+          "sent": [
+            "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "chainId": 100,
+                "sender": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "nonce": 7,
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+                "raw": "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469",
+                "via": "original",
+                "context": {
+                  "kind": "wallet-send",
+                  "origin": null,
+                  "key": null,
+                  "walletIndex": 0
+                }
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-1",
+                "outcome": "sent",
+                "source": "direct",
+                "reasonClass": null
+              }
+            }
+          ],
+          "history": [
+            {
+              "id": 1,
+              "status": "pending",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "sent"
+              },
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+            }
+          ],
+          "answer": {
+            "outcome": "sent",
+            "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+            "nonce": 7,
+            "paymentId": 1
+          }
+        },
+        {
+          "do": "ends",
+          "payment": 0,
+          "label": "taken",
+          "of": null,
+          "block": 90,
+          "history": [
+            {
+              "id": 1,
+              "status": "taken",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "sent",
+                "finality": {
+                  "label": "taken",
+                  "block": 90
+                }
+              },
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "closed-by-hand",
+      "steps": [
+        {
+          "do": "start",
+          "count": "0x7",
+          "tx": {
+            "to": "0xabababababababababababababababababababab",
+            "value": "5",
+            "gasLimit": "21000",
+            "maxFeePerGas": "30000000000",
+            "maxPriorityFeePerGas": "2000000000"
+          },
+          "node": {
+            "error": {
+              "code": -32603,
+              "message": "Internal error"
+            }
+          },
+          "sent": [
+            "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "chainId": 100,
+                "sender": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "nonce": 7,
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+                "raw": "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469",
+                "via": "original",
+                "context": {
+                  "kind": "wallet-send",
+                  "origin": null,
+                  "key": null,
+                  "walletIndex": 0
+                }
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-1",
+                "outcome": "uncertain",
+                "source": "direct",
+                "reasonClass": null
+              }
+            }
+          ],
+          "history": [
+            {
+              "id": 1,
+              "status": "pending",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "uncertain"
+              },
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+            }
+          ],
+          "answer": {
+            "outcome": "uncertain",
+            "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+            "nonce": 7,
+            "paymentId": 1
+          }
+        },
+        {
+          "do": "ends",
+          "payment": 0,
+          "label": "closed",
+          "of": null,
+          "block": 90,
+          "history": [
+            {
+              "id": 1,
+              "status": "unconfirmed",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "uncertain",
+                "finality": {
+                  "label": "closed",
+                  "block": 90
+                }
+              },
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "paid-by-the-first",
+      "steps": [
+        {
+          "do": "start",
+          "count": "0x7",
+          "tx": {
+            "to": "0xabababababababababababababababababababab",
+            "value": "5",
+            "gasLimit": "21000",
+            "maxFeePerGas": "30000000000",
+            "maxPriorityFeePerGas": "2000000000"
+          },
+          "node": {
+            "error": {
+              "code": -32603,
+              "message": "Internal error"
+            }
+          },
+          "sent": [
+            "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "chainId": 100,
+                "sender": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "nonce": 7,
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+                "raw": "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469",
+                "via": "original",
+                "context": {
+                  "kind": "wallet-send",
+                  "origin": null,
+                  "key": null,
+                  "walletIndex": 0
+                }
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-1",
+                "outcome": "uncertain",
+                "source": "direct",
+                "reasonClass": null
+              }
+            }
+          ],
+          "history": [
+            {
+              "id": 1,
+              "status": "pending",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "uncertain"
+              },
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+            }
+          ],
+          "answer": {
+            "outcome": "uncertain",
+            "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+            "nonce": 7,
+            "paymentId": 1
+          }
+        },
+        {
+          "do": "replace",
+          "payment": 0,
+          "fees": {
+            "maxFeePerGas": "40000000000",
+            "maxPriorityFeePerGas": "3000000000"
+          },
+          "node": "accepts",
+          "sent": [
+            "0x02f86b640784b2d05e008509502f900082520894abababababababababababababababababababab0580c001a016af9dcb422b09b65ac196b3d8e11ec2494b6bde307da61b488eeda9cbf5f2d0a0717c7b0467fdc6a76426d358457fe52b0e92f929f89b2e2d592722251e7610c2"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "intentId": "payment-0",
+                "chainId": 100,
+                "sender": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+                "nonce": 7,
+                "hash": "0x5e5eea5db2d4a9f297feb32eb433d6b90204764fb169623b255725bf8747e538",
+                "raw": "0x02f86b640784b2d05e008509502f900082520894abababababababababababababababababababab0580c001a016af9dcb422b09b65ac196b3d8e11ec2494b6bde307da61b488eeda9cbf5f2d0a0717c7b0467fdc6a76426d358457fe52b0e92f929f89b2e2d592722251e7610c2",
+                "via": "replacement"
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x5e5eea5db2d4a9f297feb32eb433d6b90204764fb169623b255725bf8747e538"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-2",
+                "outcome": "sent",
+                "source": "direct",
+                "reasonClass": null
+              }
+            }
+          ],
+          "history": [
+            {
+              "id": 1,
+              "status": "pending",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "sent"
+              },
+              "txHash": "0x5e5eea5db2d4a9f297feb32eb433d6b90204764fb169623b255725bf8747e538"
+            }
+          ],
+          "answer": {
+            "outcome": "sent",
+            "hash": "0x5e5eea5db2d4a9f297feb32eb433d6b90204764fb169623b255725bf8747e538",
+            "nonce": 7,
+            "paymentId": 1
+          }
+        },
+        {
+          "do": "ends",
+          "payment": 0,
+          "label": "paid",
+          "of": 0,
+          "block": 90,
+          "history": [
+            {
+              "id": 1,
+              "status": "confirmed",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "toAddress": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "outcome": "sent",
+                "finality": {
+                  "label": "paid",
+                  "block": 90
+                }
+              },
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "refused-but-paid",
+      "steps": [
+        {
+          "do": "start",
+          "count": "0x7",
+          "tx": {
+            "to": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "value": "0",
+            "gasLimit": "65000",
+            "maxFeePerGas": "30000000000",
+            "maxPriorityFeePerGas": "2000000000",
+            "data": "0xa9059cbb000000000000000000000000abababababababababababababababababababab0000000000000000000000000000000000000000000000000000000000000007"
+          },
+          "node": {
+            "error": {
+              "code": -32000,
+              "message": "nonce too low"
+            }
+          },
+          "sent": [
+            "0x02f8b0640784773594008506fc23ac0082fde894cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd80b844a9059cbb000000000000000000000000abababababababababababababababababababab0000000000000000000000000000000000000000000000000000000000000007c080a03ec8a7ae7bcdc7757088db127bdb63c691a6a44ad43afc12391bea13a7d4f7e7a00c006b664d030ef8dbc6c2a5ba155b47e8aaafa357b838ba227ac393f4eb9851"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "chainId": 100,
+                "sender": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "nonce": 7,
+                "hash": "0x6686415501d1d75c159d9424d858ff4efe5c8e2c01c6e5c63cca2e769b22a50e",
+                "raw": "0x02f8b0640784773594008506fc23ac0082fde894cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd80b844a9059cbb000000000000000000000000abababababababababababababababababababab0000000000000000000000000000000000000000000000000000000000000007c080a03ec8a7ae7bcdc7757088db127bdb63c691a6a44ad43afc12391bea13a7d4f7e7a00c006b664d030ef8dbc6c2a5ba155b47e8aaafa357b838ba227ac393f4eb9851",
+                "via": "original",
+                "context": {
+                  "kind": "wallet-send",
+                  "origin": null,
+                  "key": null,
+                  "walletIndex": 0
+                }
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x6686415501d1d75c159d9424d858ff4efe5c8e2c01c6e5c63cca2e769b22a50e"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-1",
+                "outcome": "rejected",
+                "source": null,
+                "reasonClass": "nonce too low"
+              }
+            }
+          ],
+          "history": [],
+          "answer": {
+            "outcome": "rejected",
+            "code": null,
+            "reasonClass": "nonce too low"
+          }
+        },
+        {
+          "do": "ends",
+          "payment": 0,
+          "label": "paid",
+          "of": 0,
+          "block": 90,
+          "history": [
+            {
+              "id": 1,
+              "status": "confirmed",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "txHash": "0x6686415501d1d75c159d9424d858ff4efe5c8e2c01c6e5c63cca2e769b22a50e",
+              "fromAddress": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+              "asset": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+              "toAddress": "0xabababababababababababababababababababab",
+              "amount": "7",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "finality": {
+                  "label": "paid",
+                  "block": 90
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "refused-but-failed",
+      "steps": [
+        {
+          "do": "start",
+          "count": "0x7",
+          "tx": {
+            "to": "0xabababababababababababababababababababab",
+            "value": "5",
+            "gasLimit": "21000",
+            "maxFeePerGas": "30000000000",
+            "maxPriorityFeePerGas": "2000000000"
+          },
+          "node": {
+            "error": {
+              "code": -32000,
+              "message": "transaction underpriced"
+            }
+          },
+          "sent": [
+            "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "chainId": 100,
+                "sender": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "nonce": 7,
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+                "raw": "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469",
+                "via": "original",
+                "context": {
+                  "kind": "wallet-send",
+                  "origin": null,
+                  "key": null,
+                  "walletIndex": 0
+                }
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-1",
+                "outcome": "rejected",
+                "source": null,
+                "reasonClass": "transaction underpriced"
+              }
+            }
+          ],
+          "history": [],
+          "answer": {
+            "outcome": "rejected",
+            "code": null,
+            "reasonClass": "transaction underpriced"
+          }
+        },
+        {
+          "do": "replace",
+          "payment": 0,
+          "fees": {
+            "maxFeePerGas": "40000000000",
+            "maxPriorityFeePerGas": "3000000000"
+          },
+          "node": {
+            "error": {
+              "code": -32000,
+              "message": "replacement transaction underpriced"
+            }
+          },
+          "sent": [
+            "0x02f86b640784b2d05e008509502f900082520894abababababababababababababababababababab0580c001a016af9dcb422b09b65ac196b3d8e11ec2494b6bde307da61b488eeda9cbf5f2d0a0717c7b0467fdc6a76426d358457fe52b0e92f929f89b2e2d592722251e7610c2"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "intentId": "payment-0",
+                "chainId": 100,
+                "sender": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+                "nonce": 7,
+                "hash": "0x5e5eea5db2d4a9f297feb32eb433d6b90204764fb169623b255725bf8747e538",
+                "raw": "0x02f86b640784b2d05e008509502f900082520894abababababababababababababababababababab0580c001a016af9dcb422b09b65ac196b3d8e11ec2494b6bde307da61b488eeda9cbf5f2d0a0717c7b0467fdc6a76426d358457fe52b0e92f929f89b2e2d592722251e7610c2",
+                "via": "replacement"
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x5e5eea5db2d4a9f297feb32eb433d6b90204764fb169623b255725bf8747e538"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-2",
+                "outcome": "rejected",
+                "source": null,
+                "reasonClass": "replacement transaction underpriced"
+              }
+            }
+          ],
+          "history": [],
+          "answer": {
+            "outcome": "rejected",
+            "code": null,
+            "reasonClass": "replacement transaction underpriced"
+          }
+        },
+        {
+          "do": "ends",
+          "payment": 0,
+          "label": "failed",
+          "of": 0,
+          "block": 90,
+          "history": [
+            {
+              "id": 1,
+              "status": "failed",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+              "fromAddress": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+              "asset": null,
+              "toAddress": "0xabababababababababababababababababababab",
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "finality": {
+                  "label": "failed",
+                  "block": 90
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "refused-and-taken",
+      "steps": [
+        {
+          "do": "start",
+          "count": "0x7",
+          "tx": {
+            "to": "0xabababababababababababababababababababab",
+            "value": "5",
+            "gasLimit": "21000",
+            "maxFeePerGas": "30000000000",
+            "maxPriorityFeePerGas": "2000000000"
+          },
+          "node": {
+            "error": {
+              "code": -32000,
+              "message": "nonce too low"
+            }
+          },
+          "sent": [
+            "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469"
+          ],
+          "journal": [
+            {
+              "commit": {
+                "chainId": 100,
+                "sender": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "nonce": 7,
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+                "raw": "0x02f86b640784773594008506fc23ac0082520894abababababababababababababababababababab0580c001a0bcae6689b1aa8ab30735a46c735858c9f91c48f728c2f159fe62d6a0dd426936a0662f5e29e51d273c9fed4ff9e74df4ea9a819997d17ab2b0861277892897f469",
+                "via": "original",
+                "context": {
+                  "kind": "wallet-send",
+                  "origin": null,
+                  "key": null,
+                  "walletIndex": 0
+                }
+              }
+            },
+            {
+              "handoff": {
+                "intentId": "payment-0",
+                "hash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31"
+              }
+            },
+            {
+              "outcome": {
+                "intentId": "payment-0",
+                "handoffId": "payment-0-handoff-1",
+                "outcome": "rejected",
+                "source": null,
+                "reasonClass": "nonce too low"
+              }
+            }
+          ],
+          "history": [],
+          "answer": {
+            "outcome": "rejected",
+            "code": null,
+            "reasonClass": "nonce too low"
+          }
+        },
+        {
+          "do": "ends",
+          "payment": 0,
+          "label": "taken",
+          "of": null,
+          "block": 90,
+          "history": [
+            {
+              "id": 1,
+              "status": "taken",
+              "kind": "wallet-send",
+              "chainId": 100,
+              "txHash": "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31",
+              "fromAddress": "0x9858effd232b4033e47d90003d41ec34ecaeda94",
+              "asset": null,
+              "toAddress": "0xabababababababababababababababababababab",
+              "amount": "5",
+              "origin": null,
+              "metadata": {
+                "intentId": "payment-0",
+                "finality": {
+                  "label": "taken",
+                  "block": 90
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "receipts": [
+    {
+      "receipt": null,
+      "mined": null
+    },
+    {
+      "receipt": {
+        "status": "0x1",
+        "blockNumber": "0x5a",
+        "gasUsed": "0x5208",
+        "effectiveGasPrice": "0x6fc23ac00"
+      },
+      "mined": {
+        "succeeded": true,
+        "gasUsed": "21000",
+        "gasPrice": "30000000000"
+      }
+    },
+    {
+      "receipt": {
+        "status": "0x0",
+        "blockNumber": "0x5a",
+        "gasUsed": "0x5208",
+        "effectiveGasPrice": "0x6fc23ac00"
+      },
+      "mined": {
+        "succeeded": false,
+        "gasUsed": "21000",
+        "gasPrice": "30000000000"
+      }
+    },
+    {
+      "receipt": {
+        "status": "0x01",
+        "blockNumber": "0x5a",
+        "gasUsed": "0x05",
+        "effectiveGasPrice": "0x0"
+      },
+      "mined": {
+        "succeeded": true,
+        "gasUsed": "5",
+        "gasPrice": "0"
+      }
+    },
+    {
+      "receipt": {
+        "status": "0x2",
+        "blockNumber": "0x5a",
+        "gasUsed": "0x5208",
+        "effectiveGasPrice": "0x1"
+      },
+      "mined": {
+        "succeeded": false,
+        "gasUsed": "21000",
+        "gasPrice": "1"
+      }
+    },
+    {
+      "receipt": {
+        "status": "0x1",
+        "blockNumber": "0x5a"
+      },
+      "mined": {
+        "succeeded": true,
+        "gasUsed": null,
+        "gasPrice": null
+      }
+    },
+    {
+      "receipt": {
+        "status": "0x1",
+        "blockNumber": "0x5a",
+        "gasUsed": null,
+        "effectiveGasPrice": null
+      },
+      "mined": {
+        "succeeded": true,
+        "gasUsed": null,
+        "gasPrice": null
+      }
+    },
+    {
+      "receipt": {
+        "status": "0x1",
+        "blockNumber": "0x5a",
+        "gasUsed": "0xffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "effectiveGasPrice": "0x1"
+      },
+      "mined": {
+        "succeeded": true,
+        "gasUsed": "115792089237316195423570985008687907853269984665640564039457584007913129639935",
+        "gasPrice": "1"
+      }
+    },
+    {
+      "receipt": {
+        "status": "0x1",
+        "blockNumber": "0x5a",
+        "gasUsed": "many",
+        "effectiveGasPrice": "0x1"
+      },
+      "mined": null
+    },
+    {
+      "receipt": {
+        "status": "0x",
+        "blockNumber": "0x5a",
+        "gasUsed": "0x5208",
+        "effectiveGasPrice": "0x1"
+      },
+      "mined": null
+    },
+    {
+      "receipt": {
+        "status": "yes",
+        "blockNumber": "0x5a",
+        "gasUsed": "0x5208",
+        "effectiveGasPrice": "0x1"
+      },
+      "mined": null
+    },
+    {
+      "receipt": {
+        "blockNumber": "0x5a",
+        "gasUsed": "0x5208",
+        "effectiveGasPrice": "0x1"
+      },
+      "mined": {
+        "succeeded": false,
+        "gasUsed": "21000",
+        "gasPrice": "1"
+      },
+      "deviation": "receipt-status"
     }
   ],
   "sources": {

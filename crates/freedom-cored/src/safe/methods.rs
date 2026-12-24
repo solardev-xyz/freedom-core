@@ -1462,6 +1462,7 @@ impl Safes {
             chain_id: CHAIN_ID,
             method,
             params,
+            options: fc_chain::machine::ReadOptions::default(),
             deadline_ms: left_ms(op, now),
         })
     }

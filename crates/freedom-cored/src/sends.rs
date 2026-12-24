@@ -17,12 +17,15 @@
 //!   history, before the request is answered.
 //! - **A cancel** ends a request until its payment is signed, and does nothing
 //!   after. A presented token is burnt however the request ends.
+//! - **What went out is followed** (SND-5) until its block is final, with its
+//!   receipt and the history on the way ([`follow`]).
 //! - **A page's payment** (SND-4) comes from its own request
 //!   ([`crate::eip1193`]), once nothing is left to ask. Between the count and
 //!   the signature that request looks at the page one last time, and every
 //!   answer goes back through it ([`page`]).
 //! - Nothing here logs an address, a hash or a node's text.
 
+mod follow;
 mod held;
 mod history;
 mod page;
@@ -30,6 +33,7 @@ mod page;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
+use fc_chain::machine::ReadOptions;
 use fc_eip1193::Answer;
 use fc_evm::Transaction;
 use fc_json::JsValue;
@@ -37,6 +41,7 @@ use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::Context;
 use fc_sends::failure::Reason;
 use fc_sends::fees::Fees;
+use fc_sends::tracker::{Ask, Tracker};
 use fc_sends::{failure, fees, nonce};
 use fc_vault::state::VaultState;
 use serde_json::{Map, Value, json};
@@ -46,9 +51,11 @@ use crate::approvals::{Approvals, Clocks};
 use crate::phone::ChainRead;
 use crate::signing;
 use crate::vault::{Out, SUSPEND_CHECK, Vault};
+pub use follow::Notes;
+use follow::Receipts;
 use held::Record;
 pub use held::replacement;
-use history::Asset;
+use history::{Asset, Row};
 pub use page::{FromPage, Page, Payment, ToPage};
 
 pub const METHODS: &[&str] = &[
@@ -56,6 +63,7 @@ pub const METHODS: &[&str] = &[
     "send.again",
     "send.replace",
     "send.discard",
+    "send.close",
     "send.fees",
     "send.list",
 ];
@@ -95,7 +103,11 @@ pub struct Hold<'a> {
     pub approvals: &'a mut Approvals,
     pub intents: &'a mut crate::intents::IntentStore,
     pub payments: &'a mut crate::payments_store::Store,
+    pub tracker: &'a mut Tracker,
     pub clocks: Clocks,
+    /// The app is in front.
+    pub front: bool,
+    pub notes: Notes,
 }
 
 /// Whose turn it is about: a chain and an address, in lowercase.
@@ -108,9 +120,25 @@ pub struct Sends {
     open: BTreeMap<u64, Open>,
     /// Each account's requests: the first has the turn.
     turns: BTreeMap<Account, VecDeque<u64>>,
-    /// The chain reads out, by tag: whose they are.
-    reads: BTreeMap<u64, u64>,
+    /// The chain reads out, by tag.
+    reads: BTreeMap<u64, Reader>,
     next_tag: u64,
+    /// The receipts that are read.
+    receipts: Receipts,
+    /// Something of [`follow`]'s waits for the app to come back.
+    put_off: bool,
+}
+
+/// Whose a chain read is.
+enum Reader {
+    /// The request with this id.
+    Request(u64),
+    /// The tracker's.
+    Label(Ask),
+    /// The receipt of a payment that just went out.
+    Watched(Row),
+    /// The receipt of a pending row of the history.
+    Swept(Row),
 }
 
 struct Open {
@@ -158,6 +186,11 @@ enum Work {
     Discard {
         intent: String,
     },
+    Close {
+        intent: String,
+        /// Where the app was told that its nonce is used.
+        block: u64,
+    },
 }
 
 impl Work {
@@ -165,7 +198,7 @@ impl Work {
         match self {
             Work::Start(start) => start.token(),
             Work::Replace { token, .. } => Some(token),
-            Work::Again { .. } | Work::Discard { .. } => None,
+            Work::Again { .. } | Work::Discard { .. } | Work::Close { .. } => None,
         }
     }
 }
@@ -281,6 +314,7 @@ impl Sends {
             }
             outs.push(refuse(id, &error));
         }
+        self.follow(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
     }
@@ -365,6 +399,15 @@ impl Sends {
                 let record = hold.record(text(fields, "intent_id")?)?;
                 let intent = record.intent.clone();
                 (record.account(), Work::Discard { intent })
+            }
+            "send.close" => {
+                let fields = object(params, &["intent_id", "block"], &[])?;
+                let record = hold.record(text(fields, "intent_id")?)?;
+                let block = fields["block"]
+                    .as_u64()
+                    .ok_or_else(|| invalid("block: expected a block's number"))?;
+                let intent = record.intent.clone();
+                (record.account(), Work::Close { intent, block })
             }
             _ => return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method")),
         };
@@ -452,6 +495,7 @@ impl Sends {
                 }
             }
         }
+        self.follow(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
     }
@@ -556,6 +600,11 @@ impl Sends {
                 hold.discard(intent)?;
                 Ok(None)
             }
+            Work::Close { intent, block } => {
+                hold.offered(intent, &broadcasting, |may| may.close)?;
+                hold.close(intent, *block)?;
+                Ok(None)
+            }
             Work::Start(_) => Err(crate::vault::internal().into()),
         }
     }
@@ -609,14 +658,28 @@ impl Sends {
         params: String,
         deadline_ms: u64,
     ) -> Out {
+        let (whose, options) = (Reader::Request(id), ReadOptions::default());
+        self.ask(whose, chain_id, method, params, options, deadline_ms)
+    }
+
+    fn ask(
+        &mut self,
+        whose: Reader,
+        chain_id: u64,
+        method: &'static str,
+        params: String,
+        options: ReadOptions,
+        deadline_ms: u64,
+    ) -> Out {
         let tag = SENDS_TAG | self.next_tag;
         self.next_tag = (self.next_tag + 1) & (SENDS_TAG - 1);
-        self.reads.insert(tag, id);
+        self.reads.insert(tag, whose);
         Out::ChainRead(ChainRead {
             tag,
             chain_id,
             method,
             params,
+            options,
             deadline_ms,
         })
     }
@@ -624,8 +687,10 @@ impl Sends {
     /// The chain thread answered one of these reads: `payload`, its whole
     /// response. One whose request has ended is dropped.
     pub fn chain_read_done(&mut self, tag: u64, payload: &[u8], vault: &mut Vault) -> Vec<Out> {
-        let Some(id) = self.reads.remove(&tag) else {
-            return Vec::new();
+        let id = match self.reads.remove(&tag) {
+            Some(Reader::Request(id)) => id,
+            Some(whose) => return self.heard(whose, payload, vault),
+            None => return Vec::new(),
         };
         let Some(Open { context, step }) = self.open.remove(&id) else {
             return Vec::new();
@@ -670,6 +735,7 @@ impl Sends {
                 self.open.insert(id, Open { context, step });
             }
         }
+        self.follow(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         if let Some(site) = used {
             outs.extend(vault.eip1193_touch(&site, None));
@@ -698,7 +764,9 @@ impl Sends {
             return Vec::new();
         };
         let mut outs = vec![answer(id, &open.context, Err(refusal))];
-        self.over(id, &open.step, &mut vault.sends(), &mut outs);
+        let mut hold = vault.sends();
+        self.over(id, &open.step, &mut hold, &mut outs);
+        self.follow(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
     }
@@ -722,18 +790,25 @@ impl Sends {
         }
     }
 
-    /// When the first of those that wait for a turn has waited long enough.
+    /// When the first of those that wait for a turn has waited long enough, or
+    /// a payment is looked at again.
     pub fn next_wakeup(&self, vault: &Vault) -> Option<Instant> {
         let now = vault.approval_ms();
-        self.waiting()
-            .map(|(_, until)| until)
+        let left = |until: u64| Duration::from_millis(until.saturating_sub(now));
+        let turn = self.waiting().map(|(_, until)| until).min();
+        // The vault's clock counts sleep, and the loop's wait may not.
+        let turn = turn.map(|until| left(until).min(SUSPEND_CHECK));
+        // This one needn't be so exact: `host.lifecycle` wakes the loop.
+        let look = self.follow_due(vault).map(left);
+        [turn, look]
+            .into_iter()
+            .flatten()
             .min()
-            .map(|until| Duration::from_millis(until.saturating_sub(now)))
-            // The vault's clock counts sleep, and the loop's wait may not.
-            .map(|left| Instant::now() + left.min(SUSPEND_CHECK))
+            .map(|left| Instant::now() + left)
     }
 
-    /// Ends those that have waited for their turn long enough.
+    /// Ends those that have waited for their turn long enough, and looks at
+    /// the payments that are due.
     pub fn tick(&mut self, vault: &mut Vault) -> Vec<Out> {
         let now = vault.approval_ms();
         let due: Vec<u64> = self
@@ -744,6 +819,11 @@ impl Sends {
         let mut outs = Vec::new();
         for id in due {
             outs.extend(self.end(id, waiting(), vault));
+        }
+        if self.follow_due(vault).is_some_and(|due| due <= now) {
+            let mut hold = vault.sends();
+            self.follow(&mut hold, &mut outs);
+            vault.after_send(&mut outs);
         }
         outs
     }
@@ -851,6 +931,18 @@ fn heard(payload: &[u8]) -> String {
 }
 
 impl Hold<'_> {
+    /// Writes a line of the journal, which those that follow the payment hear
+    /// of.
+    fn write(&mut self, method: &str, args: JsValue) -> Result<JsValue, ErrorBody> {
+        let of = args.get("intentId").and_then(JsValue::as_str);
+        let of = of.map(str::to_owned);
+        let wall_ms = self.clocks.wall_ms;
+        let answer = self.intents.own_write(method, args, wall_ms)?;
+        self.notes.wrote.extend(of);
+        self.notes.changed = true;
+        Ok(answer)
+    }
+
     /// `not_moved` until the hello hands the app's journal and its history to
     /// the core: neither is ever written by two.
     pub fn moved(&mut self) -> Result<(), ErrorBody> {
@@ -1013,22 +1105,21 @@ impl Hold<'_> {
     /// Writes a signed payment down. Its id, or why it isn't sent: `intent`
     /// is the held one it belongs to, if there is one.
     fn commit(&mut self, args: JsValue, intent: Option<&str>) -> Result<String, Refusal> {
-        let committed = self
-            .intents
-            .own_write("intents.commit", args, self.clocks.wall_ms)
-            .map_err(|error| {
-                let reason = unwritten(&error);
-                let refusal = match intent {
-                    Some(intent) => self.held_unsent(reason, intent),
-                    None => unsent(reason),
-                };
-                refusal.saying(&error)
-            })?;
+        let committed = self.write("intents.commit", args).map_err(|error| {
+            let reason = unwritten(&error);
+            let refusal = match intent {
+                Some(intent) => self.held_unsent(reason, intent),
+                None => unsent(reason),
+            };
+            refusal.saying(&error)
+        })?;
         let intent = committed
             .get("intent")
             .and_then(|view| view.get("intentId"));
         let intent = intent.and_then(JsValue::as_str).map(str::to_owned);
-        Ok(intent.ok_or_else(crate::vault::internal)?)
+        let intent = intent.ok_or_else(crate::vault::internal)?;
+        self.notes.wrote.push(intent.clone());
+        Ok(intent)
     }
 
     /// Writes down that a held payment goes out, by its latest transaction or
@@ -1043,8 +1134,7 @@ impl Hold<'_> {
         let mut args = vec![("intentId", JsValue::string(intent))];
         args.extend(hash.map(|hash| ("hash", JsValue::string(hash))));
         let answer = self
-            .intents
-            .own_write("intents.handoff", object_of(args), self.clocks.wall_ms)
+            .write("intents.handoff", object_of(args))
             .map_err(|error| self.held_unsent(unwritten(&error), intent).saying(&error))?;
         let member = |name| {
             answer
@@ -1091,8 +1181,7 @@ impl Hold<'_> {
     /// 0005's void: a payment that never left the phone is given up.
     fn discard(&mut self, intent: &str) -> Result<(), ErrorBody> {
         let args = object_of(vec![("intentId", JsValue::string(intent))]);
-        self.intents
-            .own_write("intents.void", args, self.clocks.wall_ms)?;
+        self.write("intents.void", args)?;
         Ok(())
     }
 
@@ -1115,10 +1204,7 @@ impl Hold<'_> {
             ("source", text(source.as_deref())),
             ("reasonClass", text(class)),
         ]);
-        if let Err(error) = self
-            .intents
-            .own_write("intents.outcome", args, self.clocks.wall_ms)
-        {
+        if let Err(error) = self.write("intents.outcome", args) {
             // The handoff stays open: possibly sent, which is the safe
             // reading.
             crate::log::error(

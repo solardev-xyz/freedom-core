@@ -1756,11 +1756,13 @@ impl Intents {
             })
     }
 
-    /// Whether a payment that `origin` asked for is held.
-    pub fn holds_from(&self, origin: &str) -> bool {
+    /// The held payments `origin` asked for, each as its [`summary`].
+    pub fn held_from(&self, origin: &str) -> Vec<JsValue> {
         let origin = JsString::from(origin);
         self.held_intents()
-            .any(|i| i.context.as_ref().and_then(|c| c.origin.as_ref()) == Some(&origin))
+            .filter(|i| i.context.as_ref().and_then(|c| c.origin.as_ref()) == Some(&origin))
+            .map(summary)
+            .collect()
     }
 
     /// `byKey(key)`: the last held intent whose context has `key` (none:

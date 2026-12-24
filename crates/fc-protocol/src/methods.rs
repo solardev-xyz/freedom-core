@@ -424,6 +424,7 @@ pub const METHODS: &[Method] = &[
     row("send.again", CS, false, SEND).only(APP),
     row("send.replace", SHELL, false, SEND).only(APP),
     row("send.discard", CS, false, SEND).only(APP),
+    row("send.close", CS, false, SEND).only(APP),
     row("send.fees", CS, false, SESSION).only(APP),
     row("send.list", CS, false, NOW).only(APP),
     row("sign.message", PCS, false, DEVICE),
@@ -789,6 +790,7 @@ pub const REPLIES: &[(&str, Reply)] = {
             made(&["intent_id"], &["outcome", "hash", "payment_id"]),
         ),
         ("send.discard", named(&["intent_id"])),
+        ("send.close", named(&["intent_id"])),
         ("send.fees", READ),
         ("send.list", READ),
         ("sign.message", CHANGE),
@@ -1717,6 +1719,7 @@ mod tests {
                 "send.again",
                 "send.replace",
                 "send.discard",
+                "send.close",
                 "send.fees",
                 "send.list",
             ]

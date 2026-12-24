@@ -997,6 +997,37 @@ fn a_rule_waits_for_no_other_payment() {
     web.ends();
 }
 
+/// A payment whose receipt is there waits for nothing the site could undo, so
+/// the site's rule goes on.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_mined_payment_holds_no_rule_up() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let grants = json!({ SITE: ruled(grant(SITE, 0, 100)) });
+    let mut web = Web::new(root.path(), &grants);
+    let txs = |txs: Value| Some(chain::Chain::new(&json!({ "head": 122, "txs": txs })));
+    web.payer.chain = txs(json!([]));
+    let first = web.asks(SITE, &call(0));
+    web.looks();
+    let hash = web.paid(first);
+    let second = web.asks(SITE, &call(0));
+    let prompt = web.prompted();
+    web.no(&prompt);
+    assert!(web.hears(second).contains("4001"));
+    web.payer.chain = txs(json!([{ "hash": hash, "nonce": 7, "block": 121 }]));
+    let until = Instant::now() + READ_TIMEOUT;
+    while web.payer.history()[0]["status"] != "confirmed" {
+        assert!(Instant::now() < until, "the receipt never came");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(web.payer.held_payments().len(), 1);
+    let third = web.asks(SITE, &call(0));
+    web.looks();
+    web.paid(third);
+    web.ends();
+}
+
 /// A rule that is gone at the last look pays nothing, and one that doesn't
 /// cover today's fee asks the user, with the turn given back meanwhile.
 #[test]

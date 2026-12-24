@@ -345,6 +345,7 @@ const CAPABILITIES: &[&str] = &[
     "send.again",
     "send.replace",
     "send.discard",
+    "send.close",
     "send.fees",
     "send.list",
     "sign.message",
@@ -1081,6 +1082,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
                         chain_id: read.chain_id,
                         method: read.method,
                         params: read.params,
+                        options: read.options,
                         deadline_ms: read.deadline_ms,
                     },
                     None,
@@ -2847,6 +2849,10 @@ impl Core {
         self.vault.set_auto_lock_ms(params.auto_lock_ms);
         if let Some(app) = app {
             self.vault.set_app_nodes(app.swarm_dir);
+            let has = |store| self.stores_echo.contains(&store);
+            if has("intents") && has("payments") {
+                self.sends.begin(&mut self.vault);
+            }
         }
         spawn_adoption(
             params.node_roots.map(NodeRoots::valid).unwrap_or_default(),
@@ -3019,6 +3025,7 @@ impl Core {
                             chain_id: read.chain_id,
                             method: read.method,
                             params: read.params,
+                            options: read.options,
                             deadline_ms: read.deadline_ms,
                         },
                         None,

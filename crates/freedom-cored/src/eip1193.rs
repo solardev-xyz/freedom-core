@@ -889,7 +889,7 @@ impl Connects {
                 }
                 if vault.sends_itself() {
                     let busy = self.sites.contains_key(&held.key);
-                    send.replace_paused(busy || vault.holds_payment_of(&held.key));
+                    send.replace_paused(busy || vault.sends().waits_for(&held.key));
                 }
                 let prepared = send.prepare(
                     held.context.agent,
@@ -1426,6 +1426,7 @@ impl Connects {
             chain_id,
             method,
             params,
+            options: fc_chain::machine::ReadOptions::default(),
             deadline_ms,
         })
     }

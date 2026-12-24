@@ -55,7 +55,7 @@ A send is prepared and approved before it comes here: by the page's dispatcher (
 |---|---|
 | before the commit's sync | nothing. Nothing was sent |
 | after the commit, before the handoff | a held intent, never handed over. It is listed, and the user can send it |
-| after the handoff | a held intent, possibly sent. It is followed. Once a receipt shows, or the payment is final, it has its place in the history |
+| after the handoff | a held intent, possibly sent. It gets its row in the history, and is followed |
 
 Discarding needs 0005's conditions, and one of them is that every handoff happened in this run. So an intent found at a start can't be discarded, as today: it is sent again, replaced, or stays.
 
@@ -78,7 +78,7 @@ Discarding needs 0005's conditions, and one of them is that every handoff happen
 
 | Method | |
 |---|---|
-| `send.list { limit?, cursor? }` | `intents.held_page`'s pages, as `{ payments, next }`: each payment (below) with where it stands (`attention`), whether a receipt shows it mined, `may` (any of `again`, `replace`, `discard` and `close`), `couldnt_confirm: { since }` where it is, and `gap: true` where a later payment from the account would wait behind it |
+| `send.list { limit?, cursor? }` | `intents.held_page`'s pages, as `{ payments, next }`: each payment (below) with where it stands (`attention`), whether a receipt shows it mined, `may` (any of `again`, `replace`, `discard` and `close`), `couldnt_confirm: { since_ms, block }` where it is, and `gap: true` where a later payment from the account would wait behind it |
 | `send.again { intent_id, hash? }` | hands the same bytes over once more, under the account's turn. Answers as a send |
 | `send.fees { intent_id }` | what a replacement has to pay: each fee 10% higher, and at least today's |
 | `send.replace { intent_id, fees, token }` | the same payment at the same nonce with higher fees |
@@ -89,19 +89,22 @@ Discarding needs 0005's conditions, and one of them is that every handoff happen
 - **`attention` and `may` are the reference's rules** (`intentSummary`, `replacementOffer`), so the app only shows what the core says. A method that isn't in `may` is refused all the same.
 - **`send.again` needs no token.** It signs nothing, and the user approved these bytes. At most one transaction can use the nonce.
 - **`send.replace` needs one** (`intent-replace`), as it signs. `approval.issue` takes the intent's id and the fees, and binds the payment from the core's own record. A row the history gets for it only after a restart lacks `asset`'s symbol and decimals: the journal doesn't keep them.
-- **`send.close` names the block** whose evidence the app showed. If another has taken its place, nothing is closed.
+- **`couldnt_confirm`** is null, or since when the payment can't be confirmed, once that is a day. `block` is the finalized block where its nonce was seen used, or null. Only with a block may the payment be closed.
+- **`send.close` names that block**, as the app showed it. If another has taken its place, nothing is closed. It takes no token (*Deviations*).
 
 ## Following a payment
 
 The tracker is the reference's, with its evidence, its bounds and its bracket. Three things differ in an app:
 
 - **It runs while the app is in front.** `host.lifecycle` says so. A pass that fell due meanwhile starts when the app returns. That can leave the block that used a nonce deeper than the nodes' memory, and then the payment stays held as *Couldn't confirm*. 0005 accepts that.
-- **After each handoff** the core reads the receipt every 2 seconds for a minute, so that the user sees the payment go through. That marks the history's row `confirmed` or `failed`. The intent stays held until its block is final.
-- **Rows without an intent** are those the app before this core left ([0021](0021-what-the-old-app-left.md)). They have no nonce and no bytes, so the core reads their receipts at each start and every 10 minutes, and marks what it finds. One that no node knows stays `pending`.
+- **After each handoff** the core reads the receipt every 2 seconds for a minute, so that the user sees the payment go through. A receipt marks the history's row `confirmed` or `failed`, with the gas and the hash of the transaction that was mined, if the row is still `pending`. It ends nothing: the intent stays held until its block is final. A site's rule answers again from the receipt on.
+- **The history is swept** for rows that are still `pending`: every 2 minutes while one is younger than an hour, then every 10 minutes as long as one is, or anything is held. The rows of the app before this core ([0021](0021-what-the-old-app-left.md)) are among them. They have no intent, no nonce and no bytes, so a receipt is all there is to find. A row older than a day is looked for once in each run. One that no node knows stays `pending`.
 
-**At a start,** the first pass comes after 15 seconds. It gives every held intent that was handed over a row, if it has none.
+**What the reads ask.** The tracker's carry trust, and only a verified answer ends a payment. A receipt for the history needs none, as in the reference. Colibri may prove the receipt of what just went out. A sweep does without it, as it can't say that a transaction has no receipt.
 
-**`send.changed {}`** is the event for all of it: a payment was added, or left the list, or looks different.
+**At a start,** the first pass and the first sweep come after 15 seconds. Each sweep gives every held intent that may be out a row, if it has none.
+
+**`send.changed {}`** is the event for all of it: a payment was added, or left the list, or looks different, or the history does. It comes once for each step that changed something, and says no more than that. The app reads what it shows.
 
 ## Pages
 
@@ -135,7 +138,8 @@ In an app, `eip1193.request` answers an `eth_sendTransaction` with `{ result: "0
 
 `vectors/sends.json`, recorded from the reference's modules over a scripted chain and clock:
 - **the rules:** the nonce, the fees, each refusal's text and class, what a transaction pays, and for each held payment where it stands and what may be done with it;
-- **whole payments:** each outcome, sent again and replaced, above a held nonce, with the bytes, the journal's lines and the history's rows;
+- **whole payments:** each outcome, sent again and replaced, above a held nonce, with the bytes, the journal's lines and the history's rows, and each way a payment ends;
+- **receipts,** and what the history shows of them;
 - **labels:** paid, failed, taken and held, with each kind of bad evidence, the bracket, and the bound at 8192 blocks;
 - **the tracker:** its passes over a day, with settlements and a replacement in between.
 
@@ -153,8 +157,10 @@ The core's own cases, beside them: two at once from one account and from two; tu
 | A handoff whose end couldn't be written down | shown as being sent | shown as *may have been sent*, and can be sent again | nothing is under way any more |
 | The `pending` count | an empty text counts as zero | only a quantity counts | a payment signed at a nonce long used |
 | The tracker's passes | by the wall clock | by a steady one | a phone's clock can be set back |
-| `send.again` | with an `intent-resend` token | without | it protects against a renderer that was taken over, which an app doesn't have |
+| `send.again`, `send.close` | with an `intent-resend` and an `intent-close` token | without | they protect against a renderer that was taken over, which an app doesn't have |
 | Row of an intent whose app ended | when it settles | at the next start | iOS ends apps all the time, and a sent payment missing from the history for a quarter of an hour invites a second one |
+| A receipt without a status | a failed payment | nothing is known yet | a user who reads "failed" pays again |
+| A pending row that can't be mined any more | `dropped`, by the nonce it was sent at | stays `pending` until its intent settles | an app's rows with a nonce have an intent, and the tracker ends that |
 
 ## Desktop
 

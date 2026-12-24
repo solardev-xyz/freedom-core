@@ -1,5 +1,5 @@
 //! Replays vectors/sends.json, which the reference's own modules answered
-//! (design 0022, SND-1).
+//! (design 0022, SND-1 and SND-5).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -11,6 +11,7 @@ use fc_sends::failure::{self, Reason};
 use fc_sends::fees::{self, Fees};
 use fc_sends::nonce;
 use fc_sends::paid::paid;
+use fc_sends::receipt::mined;
 use fc_sends::waiting::{self, Attention, Handoff, Held, Outcome, Seen, Unconfirmed};
 use serde_json::Value;
 
@@ -45,6 +46,33 @@ fn a_nonce_is_read_as_a_quantity_only() {
             assert_eq!(read, case["nonce"].as_u64(), "{case}");
         }
     }
+}
+
+#[test]
+fn a_receipt_says_what_became_of_it() {
+    let vectors = vectors();
+    let (mut says, mut differs) = (0, 0);
+    for case in cases(&vectors, "/receipts") {
+        let read = mined(&fc_json::parse(&case["receipt"].to_string()).unwrap());
+        if case["deviation"] == "receipt-status" {
+            assert_eq!(case["mined"]["succeeded"], false, "{case}");
+            assert_eq!(read, None, "{case}");
+            differs += 1;
+            continue;
+        }
+        let read = read.map(|mined| {
+            serde_json::json!({
+                "succeeded": mined.succeeded, "gasUsed": mined.gas_used, "gasPrice": mined.gas_price,
+            })
+        });
+        assert_eq!(
+            read,
+            Some(case["mined"].clone()).filter(Value::is_object),
+            "{case}"
+        );
+        says += u32::from(read.is_some());
+    }
+    assert_eq!((says, differs), (7, 1));
 }
 
 #[test]
