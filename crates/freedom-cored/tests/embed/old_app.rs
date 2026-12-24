@@ -190,7 +190,7 @@ fn a_new_phone_has_nothing_to_wait_for() {
     assert_eq!(shell.close(), End::Closed);
 
     let file = root.path().join("identity/old-app.json");
-    let kept = std::fs::read(&file).unwrap();
+    let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     for lost in [None, Some("{}")] {
         match lost {
             None => std::fs::remove_file(&file).unwrap(),
@@ -201,7 +201,11 @@ fn a_new_phone_has_nothing_to_wait_for() {
         let list = shell.chrome("accounts.list", json!({}));
         assert_eq!(list["result"]["wallets"][0]["address"], WALLET, "{list}");
         assert_eq!(shell.close(), End::Closed);
-        assert_eq!(std::fs::read(&file).unwrap(), kept);
+        let mut now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        // One that doesn't read may have said that claims were lost.
+        assert_eq!(now["claims_lost"], lost.is_some());
+        now["claims_lost"] = json!(false);
+        assert_eq!(now, kept);
     }
 }
 

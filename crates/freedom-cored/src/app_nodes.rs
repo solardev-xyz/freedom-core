@@ -132,24 +132,27 @@ impl AppNodes {
     /// so the vault is looked at again afterwards: a key is only ever that of
     /// the wallet that is there.
     pub fn start(&self, node: Node) -> Result<Start, OpError> {
-        let mut old = match node {
-            Node::Swarm => None,
-            Node::Radicle => self.old_radicle()?,
+        // Looked at last, for reading the wallet's may take its time, and it
+        // goes before its vault does.
+        let old = || match node {
+            Node::Swarm => Ok(None),
+            Node::Radicle => self.old_radicle(),
         };
         for _ in 0..LOOKS {
             let Some(vault) = crate::vault::vault_digest(&self.dir)? else {
                 // Ant's own is the deleted wallet's until that is taken off.
                 return match node {
                     Node::Swarm if self.leaving()?.is_some() => Err(OpError::Storage("leaving")),
-                    _ => Ok(old.map_or(Start::Own, |key| Start::Old { key, wallets: None })),
+                    _ => Ok(old()?.map_or(Start::Own, |key| Start::Old { key, wallets: None })),
                 };
             };
             let key = self
                 .secrets
                 .node_key(node, &vault)
                 .map_err(OpError::Secrets)?;
+            let old = old()?;
             if crate::vault::vault_digest(&self.dir)?.as_ref() == Some(&vault) {
-                return Ok(match (old.take(), key) {
+                return Ok(match (old, key) {
                     (Some(key), wallets) if wallets.as_ref() != Some(&key) => {
                         Start::Old { key, wallets }
                     }
@@ -262,13 +265,16 @@ impl AppNodes {
         let Some(old) = self.old_item()? else {
             return Ok(());
         };
-        if let Some(kept) = keys.map(node_keys)
-            && kept[1].as_slice() == old.as_slice()
-        {
+        if let Some(kept) = keys.map(node_keys) {
+            let [_, ours] = &kept;
+            if ours.as_slice() != old.as_slice() {
+                return Ok(());
+            }
             self.secrets
                 .keep_node_keys(vault, &kept)
                 .map_err(OpError::Secrets)?;
             fsx::sync_dir(&self.dir).map_err(|e| storage(&e))?;
+            return self.forget_radicle(ours);
         }
         match self
             .secrets

@@ -266,9 +266,28 @@ impl Progress {
         };
         serde_json::from_slice::<Progress>(&bytes)
             .ok()
-            .filter(|progress| progress.version == VERSION)
+            .filter(Progress::is_ours)
             .map(Some)
             .ok_or(FORM)
+    }
+
+    /// Whether it says what this core writes.
+    fn is_ours(&self) -> bool {
+        let is_store = |name: &String| STORES.contains(&name.as_str());
+        let is_answer = |answer: &Value| answer["taken"].is_u64() && answer["left"].is_array();
+        let mut taken = self.taken.iter();
+        let mut without = self.without.iter();
+        self.version == VERSION
+            && match &self.wallet {
+                Some(address) => fc_evm::parse_address(address).is_ok(),
+                None => !OF_THE_WALLET
+                    .iter()
+                    .any(|name| self.taken.contains_key(*name)),
+            }
+            && taken.all(|(name, answer)| is_store(name) && is_answer(answer))
+            && without.all(|name| {
+                is_store(name) && !NEEDED.contains(&name.as_str()) && !self.taken.contains_key(name)
+            })
     }
 
     fn write(&self, dir: &Path) -> Result<(), OpError> {
@@ -335,7 +354,11 @@ pub fn starts(place: &Place, old_app: bool) -> State {
         Err(FORM) => {
             crate::log::error("old-app.json isn't one: made anew", serde_json::json!({}));
             is_there = false;
-            anew(place, old_app)
+            Progress {
+                // It may have said so.
+                claims_lost: true,
+                ..anew(place, old_app)
+            }
         }
         Err(error) => {
             crate::log::error(
@@ -589,10 +612,62 @@ mod tests {
     use super::*;
 
     const TWO: &[&str] = &["accounts", "swarm"];
+    const ADDRESS: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
+
+    /// Nothing is concluded from a file that says what this core never
+    /// writes.
+    #[test]
+    fn a_file_says_what_we_write_or_nothing() {
+        let good = serde_json::json!({
+            "version": 1, "state": "taken", "wallet": ADDRESS,
+            "taken": {
+                "accounts": { "taken": 1, "left": [] },
+                "swarm": { "taken": 0, "left": [{ "row": 2, "reason": "form" }] },
+            },
+            "without": ["dapp"],
+        });
+        let read = |member: &str, value: Value| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut file = good.clone();
+            file[member] = value;
+            std::fs::write(dir.path().join(FILE_NAME), file.to_string()).unwrap();
+            Progress::read(dir.path()).map(|progress| progress.is_some())
+        };
+        let swarm = |answer: Value| serde_json::json!({ "swarm": answer });
+        let fine = swarm(serde_json::json!({ "taken": 0, "left": [] }));
+        assert!(read("version", 1.into()).unwrap());
+        assert!(read("taken", fine).unwrap());
+        for (member, value) in [
+            ("wallet", "invalid".into()),
+            // Accounts are somebody's.
+            ("wallet", Value::Null),
+            ("taken", swarm(false.into())),
+            (
+                "taken",
+                swarm(serde_json::json!({ "taken": true, "left": [] })),
+            ),
+            ("taken", swarm(serde_json::json!({ "taken": 1 }))),
+            (
+                "taken",
+                serde_json::json!({ "others": good["taken"]["swarm"] }),
+            ),
+            ("without", serde_json::json!(["accounts"])),
+            ("without", serde_json::json!(["swarm"])),
+            ("without", serde_json::json!(["others"])),
+        ] {
+            let answer = read(member, value.clone());
+            assert!(
+                matches!(answer, Err(OpError::Storage("form"))),
+                "{member}: {value}"
+            );
+        }
+    }
 
     fn taken(dir: &Path, stores: &[&str]) {
-        let answer = |name: &&str| ((*name).to_owned(), serde_json::json!({ "taken": 1 }));
+        let answer = serde_json::json!({ "taken": 1, "left": [] });
+        let answer = |name: &&str| ((*name).to_owned(), answer.clone());
         let progress = Progress {
+            wallet: Some(ADDRESS.to_owned()),
             taken: stores.iter().map(answer).collect(),
             ..Progress::default()
         };

@@ -2,7 +2,7 @@
 //! 0020).
 
 use fc_keystore::OldItem;
-use freedom_cored::embed::{Node, NodeKey, NodeStart};
+use freedom_cored::embed::{Node, NodeKey, NodeStart, NodeStartError};
 
 use super::*;
 
@@ -20,9 +20,13 @@ const OTHER_KEY: &str = "4646464646464646464646464646464646464646464646464646464
 /// `own`, `after_unlock`, the key in hex, one that was kept as `kept` and the
 /// key, or the error's name.
 fn start(shell: &Shell, node: Node) -> String {
+    started(shell.engine.as_ref().unwrap().node_start(node))
+}
+
+fn started(answer: Result<NodeStart, NodeStartError>) -> String {
     let hex =
         |key: NodeKey| -> String { key.expose().iter().map(|b| format!("{b:02x}")).collect() };
-    match shell.engine.as_ref().unwrap().node_start(node) {
+    match answer {
         Ok(NodeStart::Own) => "own".into(),
         Ok(NodeStart::AfterUnlock) => "after_unlock".into(),
         Ok(NodeStart::Wallet(key)) => hex(key),
@@ -199,6 +203,46 @@ fn a_start_that_outlasts_the_engine_hands_nothing_out() {
         let ended = pending.join().unwrap();
         assert_eq!(format!("{ended:?}"), "Err(Ended)");
     });
+}
+
+/// The same, and the wallet is deleted before it has answered, or the user
+/// leaves the old app's identity: the node starts with what goes for it then.
+#[test]
+fn a_start_that_waited_goes_by_what_is_there_now() {
+    let _alone = alone();
+    for (key, method, expected) in [
+        (RADICLE_KEY, "quick_unlock.delete", "own"),
+        (OTHER_KEY, "nodes.use_wallet", RADICLE_KEY),
+    ] {
+        let (root, ..) = dirs();
+        let keys = Arc::new(Memory::default());
+        let mut shell = Shell::over(root.path(), keys.stores());
+        shell.hello();
+        shell.chrome("vault.import", import());
+        keys.old_app.put_radicle_key(&bytes(key));
+        let params = match method {
+            "nodes.use_wallet" => json!({}),
+            _ => discard(&shell.status()["fingerprint"]),
+        };
+        shell.id += 1;
+        let asks = json!({
+            "type": "request", "id": shell.id, "method": method, "params": params,
+            "context": { "caller": "chrome" },
+        });
+        let (is_up, answer) = Memory::held(&keys.slow);
+        std::thread::scope(|scope| {
+            let engine = shell.engine.as_ref().unwrap();
+            let pending = scope.spawn(|| started(engine.node_start(Node::Radicle)));
+            is_up.recv_timeout(READ_TIMEOUT).unwrap();
+            shell.send(&asks);
+            let answered = shell.answer(shell.id).unwrap();
+            assert_eq!(code(&answered), "none", "{answered}");
+            answer.send(()).unwrap();
+            assert_eq!(pending.join().unwrap(), expected, "{method}");
+        });
+        assert_eq!(start(&shell, Node::Radicle), expected, "{method}");
+        assert_eq!(shell.close(), End::Closed);
+    }
 }
 
 /// Every way to a wallet, under both policies: its nodes' keys are there
@@ -1125,6 +1169,32 @@ fn radicle_starts_on_nothing_it_can_not_read() {
     let refused = shell.chrome("nodes.identities", json!({}));
     assert_eq!(code(&refused), "key_store_unavailable", "{refused}");
     assert_eq!(shell.close(), End::Closed);
+}
+
+/// The key store finds the shared key and then, for one of the reads of a
+/// deletion, doesn't: whichever it is, the node doesn't go on as the wallet
+/// that went.
+#[test]
+fn radicle_goes_with_its_wallet_whatever_the_key_store_says() {
+    let _alone = alone();
+    for finds in 0..6 {
+        let (root, ..) = dirs();
+        let keys = Arc::new(Memory::default());
+        let mut shell = Shell::over(root.path(), keys.stores());
+        shell.hello();
+        shell.chrome("vault.import", import());
+        keys.old_app.put_radicle_key(&bytes(RADICLE_KEY));
+        let asked = discard(&shell.status()["fingerprint"]);
+        keys.finds.store(finds, Ordering::Relaxed);
+        keys.misses.store(1, Ordering::Relaxed);
+        let deleted = shell.chrome("quick_unlock.delete", asked);
+        keys.finds.store(0, Ordering::Relaxed);
+        keys.misses.store(0, Ordering::Relaxed);
+        assert_eq!(deleted["result"], json!({}), "{finds}: {deleted}");
+        assert_eq!(keys.old_app.radicle_key(), None, "{finds}");
+        assert_eq!(starts(&shell), both("own"), "{finds}");
+        assert_eq!(shell.close(), End::Closed);
+    }
 }
 
 /// Nor does the node go on as a wallet that is deleted, or discarded, before
