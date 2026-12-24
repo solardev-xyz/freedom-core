@@ -33,8 +33,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fc_keystore::{
-    Capabilities, CopyStore, ItemId, KeyStore, KeyStoreError, Label, Place, Policy, Reason, Sealed,
-    WrapKey,
+    Capabilities, CopyStore, ItemId, KeyStore, KeyStoreError, Label, OldAppStore, OldItem, Place,
+    Policy, Reason, Sealed, WrapKey,
 };
 use fc_protocol::frame::MAX_PAYLOAD;
 use zeroize::Zeroizing;
@@ -42,6 +42,7 @@ use zeroize::Zeroizing;
 use crate::copies::Copies;
 use crate::exit::Exit;
 use crate::keystore::{Keys, unavailable};
+use crate::old_wallet::OldApp;
 use crate::{app_nodes, log, nodes, serve};
 
 /// How long the engine waits for `core.hello`, as `serve` does (0001).
@@ -82,6 +83,8 @@ pub struct Stores {
     pub keys: Arc<Keys>,
     /// The backup copies of the user's wallets, whichever profile made them.
     pub copies: Arc<Copies>,
+    /// What the app before this core kept there (design 0021).
+    pub old_app: Arc<OldApp>,
 }
 
 impl Stores {
@@ -92,6 +95,7 @@ impl Stores {
         Stores {
             keys: Arc::new(crate::keystore::ios::Keychain),
             copies: Arc::new(crate::keystore::ios::WalletCopies),
+            old_app: Arc::new(crate::keystore::ios::OldItems),
         }
     }
 
@@ -101,6 +105,7 @@ impl Stores {
         Stores {
             keys: Arc::new(NoKeys),
             copies: Arc::new(NoKeys),
+            old_app: Arc::new(NoKeys),
         }
     }
 }
@@ -134,6 +139,15 @@ impl CopyStore for NoKeys {
         Err(unavailable("unsupported"))
     }
     fn remove(&self, _: ItemId, _: Place) -> Result<(), KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+}
+
+impl OldAppStore for NoKeys {
+    fn get(&self, _: OldItem, _: Place) -> Result<Zeroizing<Vec<u8>>, KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+    fn remove(&self, _: OldItem, _: Place) -> Result<(), KeyStoreError> {
         Err(unavailable("unsupported"))
     }
 }
@@ -529,6 +543,7 @@ fn run(
         }),
         keys: stores.keys,
         copies: stores.copies,
+        old_app: stores.old_app,
         nodes: Arc::clone(&nodes),
     };
     // A panic on the loop's thread drops its state, the vault with it, and

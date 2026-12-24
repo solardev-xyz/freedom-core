@@ -27,7 +27,7 @@ The code holds users' keys and money. Every rule below exists for that reason.
    - Secret files are written atomically (temp file, fsync, rename) with mode `0600`.
    - A password change keeps the old vault until the new one decrypts.
    - Never store a secret next to the thing it protects. The one exception is Bee's keystore password in `config.yaml`, beside `keys/swarm.key`, where no OS key store keeps it (the core has none that answers for the run, its key is dead, or its forget backlog is full) and main hasn't sealed it with Electron's keyring (design 0013, 5.4c; [freedom-browser#946](https://github.com/solardev-xyz/freedom-browser/issues/946)). No new code may add another.
-   - OS key-store items hold wrapping keys only, one per profile and policy, never shared between profiles. The one exception is the backup copy on iOS (rule 3), which is an item of its own service.
+   - OS key-store items hold wrapping keys only, one per profile and policy, never shared between profiles. The one exception is the backup copy on iOS (rule 3), which is an item of its own service. What the iOS app before this core kept in the Keychain, the core reads and removes, and never writes (design 0021).
    - Unlock attempts are throttled.
    These rules come from weaknesses found in the desktop JS code.
 5. **The desktop JS implementation is the reference.** Anything that reads or writes user data must reproduce `vectors/` exactly. Never edit a vector to make a test pass. If a vector looks wrong, stop and raise it.
