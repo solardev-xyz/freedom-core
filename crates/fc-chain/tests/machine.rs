@@ -977,18 +977,30 @@ fn an_excluded_broadcaster_is_not_asked() {
         (BroadcastOutcome::Sent, Some("direct"))
     );
 
+    // The same for the servers.
+    let mut world = World::new(
+        Bounds::default(),
+        &[broadcaster(&["direct", "myotis"], &["a"])],
+    );
+    world.machine.availability(1, true);
+    let id = world.submit(send_without(&["direct"]), None);
+    let op = world.requests[0].0;
+    world.answer(op, Answer::Myotis(MyotisReply::NotSent));
+    assert_eq!(outcome(world.reply(id)), (BroadcastOutcome::NotSent, None));
+    assert!(world.rpcs().is_empty());
+
     // With nobody left it wasn't sent, and the error says why.
     let id = world.submit(send_without(&["direct", "myotis"]), None);
     assert_eq!(outcome(world.reply(id)), (BroadcastOutcome::NotSent, None));
     match &world.reply(id).result {
         Err(ChainError::Thrown(thrown)) => assert_eq!(
             thrown.message.to_string_lossy(),
-            "All transaction broadcasters failed (myotis: excluded for this request; \
-             direct: excluded for this request)"
+            "All transaction broadcasters failed (direct: excluded for this request; \
+             myotis: excluded for this request)"
         ),
         other => panic!("{other:?}"),
     }
-    assert_eq!(world.rpcs().len(), 1);
+    assert!(world.rpcs().is_empty());
 }
 
 #[test]
