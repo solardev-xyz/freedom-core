@@ -400,6 +400,13 @@ struct World {
     unpersisted_debts: BTreeSet<&'static str>,
     /// The failed writes (the fake's, all sites) charged so far.
     faults_seen: u64,
+    /// Each journal save's writer, by its index in the fake's saves: the op
+    /// whose answer followed it in the same engine call, admitted before it.
+    /// A detach's, or a background save's, has none (#752).
+    save_owner: BTreeMap<usize, u64>,
+    /// The manifest saves made before each worker op came: none before it
+    /// is its own.
+    op_admitted_saves: BTreeMap<u64, usize>,
     /// The failed writes charged to a site's detach that may have met them,
     /// beside its transactions' own.
     charged: BTreeMap<&'static str, u64>,
@@ -541,6 +548,8 @@ impl World {
             debts_failing: false,
             unpersisted_debts: BTreeSet::new(),
             faults_seen: 0,
+            save_owner: BTreeMap::new(),
+            op_admitted_saves: BTreeMap::new(),
             charged: BTreeMap::new(),
             pruned_at: BTreeMap::new(),
             deferred_losses: Vec::new(),
@@ -1028,6 +1037,8 @@ impl World {
         let id = self.id();
         let snapshot = self.fault_snapshot();
         self.op_faults.insert(id, snapshot);
+        self.op_admitted_saves
+            .insert(id, self.io.manifest_saves.len());
         let now = self.now;
         self.engine_call(&[], |engine, io| {
             engine.op(io, now, id, method, Some(params), caller)
@@ -2194,8 +2205,9 @@ impl World {
         }
     }
 
-    /// The user's detaches queued in the engine now.
-    fn queued_detaches(&self) -> Vec<(&'static str, Access)> {
+    /// The user's detaches queued in the engine now, each with whether it
+    /// waits for the thread's settlement.
+    fn queued_settling(&self) -> Vec<((&'static str, Access), bool)> {
         self.engine
             .detaches
             .iter()
@@ -2204,46 +2216,123 @@ impl World {
                     .iter()
                     .copied()
                     .find(|s| *s == detach.site().as_str())?;
-                Some((site, Access::of(detach.projection())?))
+                Some(((site, Access::of(detach.projection())?), detach.settling))
             })
             .collect()
     }
 
-    /// An engine call that can run the user's detaches (`call`), handed
-    /// `reports` (the changes it gives the worker): a write that fails
-    /// during it is charged also to each detach it could have run (queued
-    /// as it began, handed to it, or queued by it) whose record still
-    /// manages its projection, so it didn't commit. That covers the
-    /// settlement a detach makes before its journal, and another site's
-    /// journal it replays first. Only a failure during the call counts: a
-    /// report still in the mailbox, or a detach that committed, meets
-    /// nothing (#752).
+    /// An engine call (`call`), handed `reports` (the changes it gives the
+    /// worker), and what the oracle learns from it (#752):
+    ///
+    /// - The detach attempts it made: one gone after it, one that waits for
+    ///   the settlement from it, and, where the retry timer it waits for
+    ///   fired or was set again, one waiting for that. One that only waited
+    ///   for its retry made no attempt.
+    /// - A failed write during it is charged to those attempts that didn't
+    ///   commit (the record still manages its projection), where none of
+    ///   their own transactions met it: one outside any transaction (the
+    ///   settlement a detach makes before its journal), or one in the
+    ///   transaction of a journal left standing as the call began (an
+    ///   attempt replays it first).
+    /// - Each journal saved during it is the op's whose answer followed it
+    ///   in the call, if that op came before it; a journal of a site whose
+    ///   detach the call could run is that detach's; any other is no op's.
     fn engine_call<R>(
         &mut self,
         reports: &[(&'static str, Access)],
         call: impl FnOnce(&mut Engine, &mut Fake) -> R,
     ) -> R {
-        let total =
-            |world: &World| -> u64 { world.io.write_faults.lock().unwrap().by_site.values().sum() };
-        self.faults_seen = total(self);
-        let mut could_run = self.queued_detaches();
-        could_run.extend_from_slice(reports);
+        let before = self.queued_settling();
+        let (reread, settle) = (self.engine.reread, self.engine.settle_due);
+        let by_site = self.io.write_faults.lock().unwrap().by_site.clone();
+        let standing = self.standing_journal();
+        let (saves, answers) = (self.io.manifest_saves.len(), self.io.answer_log.len());
         let result = call(&mut self.engine, &mut self.io);
-        could_run.extend(self.queued_detaches());
-        let now = total(self);
-        if now > self.faults_seen {
-            let delta = now - self.faults_seen;
-            let sites: BTreeSet<&'static str> = could_run
+        let after = self.queued_settling();
+        let reread_moved = self.engine.reread != reread;
+        let settle_moved = self.engine.settle_due != settle;
+        // The attempts it made.
+        let mut attempted: BTreeSet<(&'static str, Access)> = BTreeSet::new();
+        let present: BTreeMap<(&'static str, Access), bool> = after.iter().copied().collect();
+        let was: BTreeMap<(&'static str, Access), bool> = before.iter().copied().collect();
+        let candidates: BTreeSet<(&'static str, Access)> = before
+            .iter()
+            .map(|(key, _)| *key)
+            .chain(reports.iter().copied())
+            .chain(after.iter().map(|(key, _)| *key))
+            .collect();
+        for key in candidates {
+            let tried = match present.get(&key) {
+                None => true,
+                Some(settling) => {
+                    (*settling && !was.get(&key).copied().unwrap_or(false))
+                        || (*settling && settle_moved)
+                        || (!*settling && reread_moved)
+                }
+            };
+            if tried {
+                attempted.insert(key);
+            }
+        }
+        // The failures it met, charged to those attempts.
+        let now = self.io.write_faults.lock().unwrap().by_site.clone();
+        let grew = |site: &str| -> u64 {
+            now.get(site).copied().unwrap_or(0) - by_site.get(site).copied().unwrap_or(0)
+        };
+        let met = grew("") + standing.as_deref().map_or(0, grew);
+        if met > 0 {
+            let sites: BTreeSet<&'static str> = attempted
                 .iter()
                 .filter(|(site, access)| self.record_manages(site, *access))
                 .map(|(site, _)| *site)
                 .collect();
             for site in sites {
-                *self.charged.entry(site).or_default() += delta;
+                *self.charged.entry(site).or_default() += met;
             }
         }
-        self.faults_seen = now;
+        self.faults_seen = now.values().sum();
+        // Its journals' writers.
+        let detach_sites: BTreeSet<&'static str> = before
+            .iter()
+            .map(|((site, _), _)| *site)
+            .chain(reports.iter().map(|(site, _)| *site))
+            .chain(after.iter().map(|((site, _), _)| *site))
+            .collect();
+        for index in saves..self.io.manifest_saves.len() {
+            let origin = serde_json::from_str::<serde_json::Value>(&self.io.manifest_saves[index])
+                .ok()
+                .and_then(|doc| doc["pending"]["origin"].as_str().map(str::to_owned));
+            let Some(origin) = origin else {
+                continue;
+            };
+            if detach_sites.contains(origin.as_str()) {
+                continue;
+            }
+            let Some(answered) = self.io.save_answered.get(&index).copied() else {
+                continue;
+            };
+            if answered < answers || answered >= self.io.answer_log.len() {
+                continue;
+            }
+            let op = self.io.answer_log[answered];
+            if self
+                .op_admitted_saves
+                .get(&op)
+                .is_some_and(|admitted| *admitted <= index)
+            {
+                self.save_owner.insert(index, op);
+            }
+        }
         result
+    }
+
+    /// The origin of the journal standing in the manifest file.
+    fn standing_journal(&self) -> Option<String> {
+        self.io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .and_then(|doc| doc["pending"]["origin"].as_str().map(str::to_owned))
     }
 
     /// The engine's timers run at the world's clock ([`World::engine_call`]).
@@ -4687,14 +4776,14 @@ impl World {
             || self.rollback_journal.as_ref().is_some_and(takes)
     }
 
-    /// The accesses `site`'s journals written by op `op` turned off (the
-    /// fake's `save_writer`: an op saves its journals, then answers): a
-    /// connection takes the entry's rules and grants with it. Another op's
-    /// journal, saved while both were out, isn't this one's (#752).
+    /// The accesses `site`'s journals written by op `op` turned off
+    /// ([`World::save_owner`]): a connection takes the entry's rules and
+    /// grants with it. Another op's journal, a detach's or a background
+    /// save, isn't this one's (#752).
     fn journal_removals(&self, site: &str, op: u64) -> Vec<Access> {
         let mut removed = Vec::new();
         for (index, text) in self.io.manifest_saves.iter().enumerate() {
-            if self.io.save_writer(index) != Some(op) {
+            if self.save_owner.get(&index) != Some(&op) {
                 continue;
             }
             let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else {
@@ -5419,66 +5508,112 @@ fn a_past_charge_explains_no_later_loss() {
     assert!(world.loss_explained(site, Access::FeedGrant, admitted, faults));
 }
 
-/// #752, fault scope: a write that fails while a site's report is still in
-/// the mailbox (its detach not yet run) isn't charged to it; one that fails
-/// in the engine call its report is handed to is.
+/// #752, fault scope: a failure is charged to the detach attempt that met
+/// it. A's narrowing taken back while the permission file can't be
+/// written: its detach waits for the thread's settlement. A write that
+/// fails in a call that doesn't attempt it (B's, unrelated) isn't charged to
+/// A; the settlement's own retry, failing again, is.
 #[test]
-fn a_failure_before_a_detach_runs_isnt_charged_to_it() {
-    let (a, b) = (SITES[0], SITES[1]);
+fn a_failure_is_charged_only_to_the_attempt_that_met_it() {
+    let a = SITES[0];
     let mut world = World::new(true);
     assert!(world.allowed_with_commits(a, 0), "{a} allowed");
+    assert!(world.break_file(), "the permission file broken");
+    let off = serde_json::json!({ "store": "swarm", "key": a, "what": { "flag": "publish" } });
+    world.loop_ok("approval.revoke", &off, &Context::chrome());
+    world.deliver(usize::MAX);
     assert!(
-        world.record_manages(a, Access::Publish),
-        "{a}'s record manages its rule"
+        world.engine.detaches.iter().any(|detach| detach.settling),
+        "{a}'s detach waits for the settlement"
     );
-    world.mailbox.push_back(Mail::Change(SwarmChange {
-        key: a.to_owned(),
-        projection: Projection::AutoApprove(Capability::Publish),
-        since: 0,
-        narrowed: false,
-    }));
-    let before = world.faults_now(a);
-    // B's standalone write fails in a call that runs no detach of A's.
+    let waiting = world.faults_now(a);
+    // Unrelated: a write that fails outside any transaction, in a call
+    // that attempts no detach.
     world.engine_call(&[], |_, io| {
-        io.write_faults.lock().unwrap().met(Some(b.to_owned()));
+        let mut faults = io.write_faults.lock().unwrap();
+        faults.transaction = None;
+        faults.met(None);
     });
     assert_eq!(
         world.faults_now(a),
-        before,
-        "not charged to A's detach, not yet run"
+        waiting,
+        "not charged to a detach waiting for its retry"
     );
-    // One that fails in the call A's report is handed to is.
-    world.engine_call(&[(a, Access::Publish)], |_, io| {
-        io.write_faults.lock().unwrap().met(Some(b.to_owned()));
-    });
-    assert_eq!(
-        world.faults_now(a),
-        before + 1,
-        "charged to the detach it could meet"
+    // The settlement's retry at its time, the file still broken.
+    let due = world.engine.settle_due.map(|(at, _)| at).unwrap();
+    world.now = world.now.max(due);
+    world.tick();
+    assert!(
+        world.faults_now(a) > waiting,
+        "charged to the attempt that met it"
     );
 }
 
-/// #752, pending checks: a check claims only the journals it wrote. Two
-/// checks of a site out at once, the older's prune journaled before its
-/// answer: the newer, answering after (a 503), claims nothing of it.
+/// #752, journal writers, Codex's sequence: a background cleanup journals
+/// a site's rule off and commits in a call no op answers; the user gives
+/// the rule back; a check of the site, admitted after, answers `storage` in
+/// a later call. The cleanup's journal isn't the check's, so it explains no
+/// loss of the rule given back. A check's own journal, saved before its
+/// answer in its call, is its own; of two checks out at once, only the one
+/// whose answer followed the journal claims it.
 #[test]
-fn a_check_claims_only_its_own_journals() {
+fn a_check_claims_only_the_journals_it_wrote() {
     let site = SITES[0];
     let mut world = World::new(true);
-    let (older, newer) = (9001, 9002);
     let journal = format!(
         r#"{{"version":1,"records":{{}},"pending":{{"origin":"{site}","record":null,"operations":[{{"projection":"autoApprove.publish","enabled":false}}]}}}}"#
     );
+    let commit = r#"{"version":1,"records":{}}"#.to_owned();
+    let saved = |io: &mut Fake, text: &str| {
+        io.save_answered
+            .insert(io.manifest_saves.len(), io.answer_log.len());
+        io.manifest_saves.push(text.to_owned());
+    };
+    // The cleanup, no op answering.
+    world.engine_call(&[], |_, io| {
+        saved(io, &journal);
+        saved(io, &commit);
+    });
+    // The user gives the rule back.
+    world.action_seq += 1;
+    let widened = world.action_seq;
     world
-        .io
-        .save_answered
-        .insert(world.io.manifest_saves.len(), world.io.answer_log.len());
-    world.io.manifest_saves.push(journal);
-    world.io.answer_log.extend([older, newer]);
+        .widened_at
+        .insert((site.to_owned(), Access::Publish), widened);
+    let faults = world.faults_now(site);
+    // A check of the site admitted after, answering `storage` later.
+    let check = 9101;
+    world
+        .op_admitted_saves
+        .insert(check, world.io.manifest_saves.len());
+    world.action_seq += 1;
+    let admitted = world.action_seq;
+    world.engine_call(&[], |_, io| io.answer_log.push(check));
+    assert!(
+        world.journal_removals(site, check).is_empty(),
+        "the cleanup's journal isn't the check's"
+    );
+    world.record_removals(site, check, admitted);
+    assert!(
+        !world.loss_explained(site, Access::Publish, widened, faults),
+        "the rule given back isn't excused"
+    );
+    // A check's own journal, then its answer, in its call.
+    let (older, newer) = (9102, 9103);
+    for op in [older, newer] {
+        world
+            .op_admitted_saves
+            .insert(op, world.io.manifest_saves.len());
+    }
+    world.engine_call(&[], |_, io| {
+        saved(io, &journal);
+        io.answer_log.push(older);
+        io.answer_log.push(newer);
+    });
     assert_eq!(world.journal_removals(site, older), vec![Access::Publish]);
     assert!(
         world.journal_removals(site, newer).is_empty(),
-        "the newer check wrote nothing"
+        "not the newer's"
     );
 }
 

@@ -160,7 +160,8 @@ struct Fake {
     answer_log: Vec<u64>,
     /// For each manifest save (by its index in `manifest_saves`), how many
     /// ops had answered before it: an op saves its journals, then answers,
-    /// so the next answered is the op that wrote it.
+    /// so within one engine call the next answered is the op that wrote it
+    /// (the state machine's `engine_call`).
     save_answered: BTreeMap<usize, usize>,
     /// The OS fails every read of `swarm-manifest-grants.json`.
     os_fails_reads: bool,
@@ -422,13 +423,6 @@ impl Io for Fake {
 }
 
 impl Fake {
-    /// The op that wrote manifest save `index`: the next op answered after
-    /// it, if one has.
-    fn save_writer(&self, index: usize) -> Option<u64> {
-        let answered = *self.save_answered.get(&index)?;
-        self.answer_log.get(answered).copied()
-    }
-
     /// A write failed, met by `origin`'s transaction (a save's journal
     /// origin), else by the one in progress.
     fn write_fault(&mut self, origin: Option<String>) {
