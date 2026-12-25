@@ -1,11 +1,10 @@
 //! The Swarm permission file's bound (design 0015, Budgets): a change that
-//! takes access away past the bound as the reference writes the file is
-//! written compact; while takings away leave it past that bound, a change
-//! that doesn't grow the file compact is written compact too, room kept for
-//! every rule still on to be turned off; growth is refused.
+//! takes access away past the bound is written all the same, into the room
+//! the file keeps for every site's narrowings; a file that loads has that
+//! room; growth past the bound is refused.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fc_approval::stores::{MAX_FILE_BYTES, Refused, SwarmFlag, SwarmStore};
+use fc_approval::stores::{Effect, MAX_FILE_BYTES, Refused, SwarmFlag, SwarmStore};
 use serde_json::json;
 
 const A: &str = "bzz://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -33,55 +32,46 @@ fn at_bound(margin: usize) -> SwarmStore {
     store
 }
 
-fn compact(text: &str) -> bool {
-    !text.contains('\n')
-}
-
+/// A rule off past the bound: written, a byte more, and the file loads;
+/// a second too; a new site, a widening, is refused; so is a rule given
+/// back while the file stands past the bound (#704's text_within, where
+/// #701 wrote such a change compact); once the offs are made, the file
+/// loads with room for them all.
 #[test]
-fn a_rule_off_past_the_bound_is_written_compact() {
+fn a_rule_off_past_the_bound_is_written() {
     let mut store = at_bound(0);
-    let before = store.clone();
     let _ = store.set_flag(A, SwarmFlag::Publish, false);
-    let text = store.text_after(&before, true).unwrap();
-    assert!(compact(&text) && text.len() < MAX_FILE_BYTES);
+    let text = store.text_after(Effect::Narrowing).unwrap();
+    assert_eq!(text.len(), MAX_FILE_BYTES + 1);
     assert!(
         !SwarmStore::load(text.as_bytes())
             .unwrap()
             .flag(A, SwarmFlag::Publish)
     );
-    // A second, B's: compact too.
-    let before = store.clone();
+    // A second, B's: written too.
     let _ = store.set_flag(B, SwarmFlag::Publish, false);
-    let both = store.text_after(&before, true).unwrap();
-    assert!(compact(&both));
+    let both = store.text_after(Effect::Narrowing).unwrap();
+    assert_eq!(both.len(), MAX_FILE_BYTES + 2);
+    assert!(SwarmStore::load(both.as_bytes()).is_ok());
     // A new site grows the file: refused.
-    let before = store.clone();
     let mut grown = store.clone();
     let _ = grown.connect(
         "bzz://cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
         1,
     );
-    assert_eq!(grown.text_after(&before, false), Err(Refused::TooLarge));
-    // A's rule given back, a byte less (two past as the reference writes
-    // it, then one): compact, room kept for both rules' take-backs.
-    let _ = store.set_flag(A, SwarmFlag::Publish, true);
-    let back = store.text_after(&before, false).unwrap();
-    assert!(compact(&back));
-    // B's too: the reference's text fits again, at the bound exactly.
-    let before = store.clone();
-    let _ = store.set_flag(B, SwarmFlag::Publish, true);
-    let pretty = store.text_after(&before, false).unwrap();
-    assert!(!compact(&pretty));
-    assert_eq!(pretty.len(), MAX_FILE_BYTES);
+    assert_eq!(grown.text_after(Effect::Widening), Err(Refused::TooLarge));
+    // A's rule given back while the file stands past the bound: refused.
+    let mut back = store.clone();
+    let _ = back.set_flag(A, SwarmFlag::Publish, true);
+    assert_eq!(back.text_after(Effect::Widening), Err(Refused::TooLarge));
 }
 
-/// A file another writer packed compact, a byte below the bound, without
-/// the byte per rule the core keeps for its take-backs (design 0015,
-/// Budgets), A's and B's rules on. It loads. A's off writes it at the bound
-/// exactly, compact; B's needs one byte more: refused before anything is
-/// put in place, its rule left on in what was written.
+/// A file another writer packed compact, a byte below the bound, A's and
+/// B's rules on. It loads, as its text as the core writes it, with the room
+/// every narrowing can take, fits the held bound; both offs are written
+/// (#701 refused the second, past the bound compact).
 #[test]
-fn a_file_packed_tighter_refuses_its_second_off() {
+fn a_file_packed_tighter_takes_both_offs() {
     let entry = |site: &str| {
         json!({
             "origin": site,
@@ -97,20 +87,12 @@ fn a_file_packed_tighter_refuses_its_second_off() {
     let packed = with_pad(MAX_FILE_BYTES - 1 - empty);
     assert_eq!(packed.len(), MAX_FILE_BYTES - 1);
     let mut store = SwarmStore::load(packed.as_bytes()).unwrap();
-    let before = store.clone();
     let _ = store.set_flag(A, SwarmFlag::Publish, false);
-    let first = store.text_after(&before, true).unwrap();
-    assert!(compact(&first));
-    assert_eq!(
-        first.len(),
-        MAX_FILE_BYTES,
-        "the first off at the bound exactly"
-    );
-    let before = store.clone();
-    let mut second = store.clone();
-    let _ = second.set_flag(B, SwarmFlag::Publish, false);
-    assert_eq!(second.text_after(&before, true), Err(Refused::TooLarge));
-    let written = SwarmStore::load(first.as_bytes()).unwrap();
+    let first = store.text_after(Effect::Narrowing).unwrap();
+    let _ = store.set_flag(B, SwarmFlag::Publish, false);
+    let second = store.text_after(Effect::Narrowing).unwrap();
+    assert!(second.len() > first.len());
+    let written = SwarmStore::load(second.as_bytes()).unwrap();
     assert!(!written.flag(A, SwarmFlag::Publish));
-    assert!(written.flag(B, SwarmFlag::Publish), "B's rule left on");
+    assert!(!written.flag(B, SwarmFlag::Publish));
 }

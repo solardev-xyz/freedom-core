@@ -71,6 +71,9 @@ struct Fake {
     /// Each draw of `random` distinct (a counter in its first bytes) where
     /// set, as the OS's are; else the same bytes each time.
     distinct_random: bool,
+    /// Each draw of `random` the same 24 bytes, where set (#701's default
+    /// before #704's distinct draws).
+    same_random: bool,
     randoms: u64,
     /// `.bak` holds the previous primary, as each save that copies the
     /// file first leaves it, where set; else `backup` stays as given.
@@ -90,6 +93,13 @@ struct Fake {
     /// OS still fails the read; how many times it was tried.
     reread: Option<FeedStore>,
     rereads: usize,
+    /// The feed store's writes from this many made on fail, until
+    /// cleared.
+    fail_feeds_from: Option<usize>,
+    /// The feed store's writes land, their directory flush failing.
+    feeds_not_durable: bool,
+    /// What a read of the feed store again finds: known to be the file's.
+    reloads: Option<fc_swarm_provider::stores::feeds::FeedStore>,
     /// The history's statements run, in order.
     statements: Vec<Statement>,
     /// The vault's asks, by tag.
@@ -187,12 +197,33 @@ impl Io for Fake {
     fn mine(&mut self, lane: u64, batch: fc_swarm_provider::mining::Batch) {
         self.batches.push((lane, batch));
     }
-    fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
+    fn reload_feeds(&mut self) -> Option<crate::swarm::stores::FeedsRead> {
+        let known = |store| crate::swarm::stores::FeedsRead {
+            store,
+            known: true,
+            durable: true,
+        };
+        // A feed file the OS failed to read: read again until it reads.
+        self.rereads += 1;
+        if self.reread_fails > 0 {
+            self.reread_fails -= 1;
+            return None;
+        }
+        if let Some(store) = self.reread.take() {
+            return Some(known(store));
+        }
+        self.reloads.take().map(known)
+    }
+
+    fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
         if let Some(status) = &self.status {
             let seen = status.ready().err().and_then(|refused| refused.data);
             self.status_at_feed_writes.push(seen);
         }
-        if self.fail_feeds {
+        let from = self
+            .fail_feeds_from
+            .is_some_and(|from| self.feed_texts.len() >= from);
+        if self.fail_feeds || from {
             return Err(JsString::from("disk full"));
         }
         if self.fail_next_feeds > 0 {
@@ -200,7 +231,7 @@ impl Io for Fake {
             return Err(JsString::from("disk full"));
         }
         self.feed_texts.push(text.to_owned());
-        Ok(())
+        Ok(!self.feeds_not_durable)
     }
     fn save_manifests(&mut self, save: &Save) -> Result<(), crate::swarm::stores::SaveFailed> {
         use crate::swarm::stores::SaveFailed;
@@ -309,20 +340,19 @@ impl Io for Fake {
         }
         FileRead::found(self.backup.clone().map(String::into_bytes))
     }
-    fn reread_feeds(&mut self) -> Option<FeedStore> {
-        self.rereads += 1;
-        if self.reread_fails > 0 {
-            self.reread_fails -= 1;
-            return None;
-        }
-        self.reread.take()
-    }
+    /// A different 24 bytes each time, so two consents give two tokens.
     fn random(&mut self) -> Option<[u8; 24]> {
         let mut bytes = [7; 24];
+        if self.same_random {
+            return Some(bytes);
+        }
         if self.distinct_random {
             self.randoms += 1;
             bytes[..8].copy_from_slice(&self.randoms.to_le_bytes());
+            return Some(bytes);
         }
+        self.randoms = self.randoms.wrapping_add(1);
+        bytes = [self.randoms.to_le_bytes()[0].wrapping_add(6); 24];
         Some(bytes)
     }
     fn history_rows(&mut self, statement: &Statement) -> Result<Vec<Row>, JsString> {
@@ -1507,12 +1537,14 @@ impl GrantsWriter for ClaimWriter {
             return GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from("The Swarm grants could not be written")),
+                full: false,
             };
         }
         *store = next;
         GrantWritten {
             effect,
             error: None,
+            full: false,
         }
     }
 }
@@ -1675,21 +1707,24 @@ impl GrantsWriter for FileWriter {
             Ok(written) => GrantWritten {
                 effect: written.effect,
                 error: None,
+                full: false,
             },
             // As the thread's writer answers the file's bound.
             Err(crate::grants::WriteFailure::Bounds(_)) => GrantWritten {
                 effect: GrantEffect::Unchanged,
-                error: Some(JsString::from(fc_swarm_provider::ops::GRANTS_FULL)),
+                error: Some(JsString::from(CLAIM_NOT_WRITTEN)),
+                full: true,
             },
             Err(_) => GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from(CLAIM_NOT_WRITTEN)),
+                full: false,
             },
         }
     }
 
-    fn readable(&mut self, grants: &Mutex<SwarmStore>) -> bool {
-        crate::grants::reread_swarm(grants, &self.0)
+    fn refresh_claims(&mut self, grants: &Mutex<SwarmStore>) {
+        crate::grants::refresh_swarm_claims(grants, &self.0);
     }
 }
 

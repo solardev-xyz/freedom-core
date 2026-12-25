@@ -2193,13 +2193,16 @@ impl Core {
                         page: context.page.clone(),
                         cancelled: self.swarm_cancellable(id),
                     },
-                    // Main's own Swarm methods, and the chrome's (D5).
+                    // Main's own Swarm methods, and the chrome's (D5). A
+                    // manifest request is numbered as it is accepted, before
+                    // the loop handles any other write (D17).
                     _ => swarm::In::Own {
                         id,
                         method: loggable(method),
                         params,
                         caller: context.caller,
                         cancelled: self.swarm_cancellable(id),
+                        admitted: self.swarm.as_ref().and_then(|thread| thread.admit(method)),
                     },
                 };
                 let sent = self
@@ -2558,8 +2561,14 @@ impl Core {
         let Some(start) = self.dweb_start.take() else {
             return Flow::Exit(Exit::Internal);
         };
+        // The feed store moves with `swarm_stores`: the revokes the user's
+        // disconnects owe it are read now (D17).
+        if swarm_stores.is_some() {
+            self.vault.configure_feed_owner();
+        }
         let swarm_start = {
             let (grants, grants_file) = self.vault.swarm_grants();
+            let (ledger, owed) = self.vault.swarm_shared();
             swarm::Spawn {
                 out: start.out.clone(),
                 events: start.events.clone(),
@@ -2571,6 +2580,8 @@ impl Core {
                 grants_file,
                 bindings: self.connects.bindings(),
                 stores: swarm_stores,
+                ledger,
+                owed,
             }
         };
         match dweb::spawn(start.out, start.events, Arc::clone(&self.requests)) {
@@ -2719,6 +2730,14 @@ impl Core {
                 // reply and the events that made it: the swarm thread, which
                 // holds the manifest store, detaches it. With no thread
                 // (protocol 1) the core holds no manifest store.
+                // A write left the Swarm grants' file behind (D17): the
+                // swarm thread settles it.
+                Out::SwarmSettle => match self.swarm.as_ref() {
+                    Some(thread) if !thread.send(swarm::In::Settle, None) => {
+                        Flow::Exit(Exit::Internal)
+                    }
+                    _ => Flow::Continue,
+                },
                 Out::SwarmChange(change) => match self.swarm.as_ref() {
                     Some(thread)
                         if !thread.send(

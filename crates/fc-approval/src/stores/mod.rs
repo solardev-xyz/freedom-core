@@ -49,7 +49,10 @@ pub use claims::{Corrupt, Parked, STORAGE_CLAIMS_FILE, StorageClaims};
 pub use dapp::{DappStore, LIMITED_FIELD, RULE_TTL_MS, SigningRule, TransactionRule};
 pub use fc_json::{JsString, JsValue, ToPrimitiveError};
 pub use radicle::{RadicleFlag, RadicleStore};
-pub use swarm::{ClaimsWrite, StorageBatch, SwarmFlag, SwarmStore, act_publisher};
+pub use swarm::{
+    ClaimsWrite, ENTRY_NARROWING_ROOM, MAX_HELD_SWARM_BYTES, NARROWING_ROOM, StorageBatch,
+    SwarmFlag, SwarmStore, act_publisher,
+};
 
 use crate::js;
 
@@ -184,7 +187,12 @@ impl<T> Applied<T> {
 /// (`JSON.parse(fs.readFileSync(file, 'utf-8'))`) within
 /// [`MAX_FILE_BYTES`].
 fn parse(bytes: &[u8]) -> Result<JsValue, Unreadable> {
-    if bytes.len() > MAX_FILE_BYTES {
+    parse_within(bytes, MAX_FILE_BYTES)
+}
+
+/// [`parse`] within `bound` bytes.
+fn parse_within(bytes: &[u8], bound: usize) -> Result<JsValue, Unreadable> {
+    if bytes.len() > bound {
         return Err(Unreadable::TooLarge);
     }
     // Node decodes as the WHATWG decoder does: each maximal invalid
@@ -200,7 +208,12 @@ fn parse(bytes: &[u8]) -> Result<JsValue, Unreadable> {
 /// A site-keyed file (dApp, Swarm, Radicle): every entry an object, at most
 /// [`MAX_KEYS`] of them.
 fn parse_sites(bytes: &[u8]) -> Result<JsValue, Unreadable> {
-    let map = parse(bytes)?;
+    parse_sites_within(bytes, MAX_FILE_BYTES)
+}
+
+/// [`parse_sites`] within `bound` bytes.
+fn parse_sites_within(bytes: &[u8], bound: usize) -> Result<JsValue, Unreadable> {
+    let map = parse_within(bytes, bound)?;
     if props(&map).len() > MAX_KEYS {
         return Err(Unreadable::TooManyKeys);
     }
@@ -215,51 +228,19 @@ fn parse_sites(bytes: &[u8]) -> Result<JsValue, Unreadable> {
 
 /// The file's text, within [`MAX_KEYS`] and [`MAX_FILE_BYTES`].
 fn text_of(map: &JsValue) -> Result<String, Refused> {
+    text_within(map, MAX_FILE_BYTES)
+}
+
+/// The file's text, within [`MAX_KEYS`] and `bound` bytes.
+fn text_within(map: &JsValue, bound: usize) -> Result<String, Refused> {
     if props(map).len() > MAX_KEYS {
         return Err(Refused::TooManyKeys);
     }
     let text = map.stringify_pretty();
-    if text.len() > MAX_FILE_BYTES {
+    if text.len() > bound {
         return Err(Refused::TooLarge);
     }
     Ok(text)
-}
-
-/// The Swarm file's text (design 0015, Budgets): as [`text_of`], or, where
-/// that passes [`MAX_FILE_BYTES`], the same sites compact, which any reader
-/// reads alike, so a change that only takes access away (a rule turned off,
-/// a byte more) always fits a file the core wrote. [`Refused::TooLarge`]
-/// where even that passes it.
-fn bounded_text_of(map: &JsValue) -> Result<String, Refused> {
-    match text_of(map) {
-        Err(Refused::TooLarge) => {
-            let text = map.stringify();
-            if text.len() > MAX_FILE_BYTES {
-                return Err(Refused::TooLarge);
-            }
-            Ok(text)
-        }
-        other => other,
-    }
-}
-
-/// The Swarm file's text after a change from `before` to `next` that gives
-/// something (or changes nothing it grants): as [`text_of`] where that
-/// fits; else, while takings away left the file past the bound as the
-/// reference writes it, compact where the change doesn't grow the sites
-/// compact and room stays for every rule still on to be turned off
-/// (`reserve`, its bytes); else refused.
-fn text_after(before: &JsValue, next: &JsValue, reserve: usize) -> Result<String, Refused> {
-    match text_of(next) {
-        Err(Refused::TooLarge) => {
-            let text = next.stringify();
-            if text.len() > before.stringify().len() || text.len() + reserve > MAX_FILE_BYTES {
-                return Err(Refused::TooLarge);
-            }
-            Ok(text)
-        }
-        other => other,
-    }
 }
 
 /// A new, empty object.

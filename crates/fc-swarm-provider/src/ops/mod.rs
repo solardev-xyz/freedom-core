@@ -18,9 +18,8 @@
 //!
 //! **Running an op.** The swarm thread makes an [`Op`] for each call and
 //! moves it with its [`Stores`] in hand: [`Op::start`], then each answer
-//! ([`Op::answer`]), its feed-store change's answer if the change waited
-//! for SW-1's hold ([`Op::changed`]), and [`Op::retry`] after each hold's
-//! end while it waits for one, until a [`Step::Done`].
+//! ([`Op::answer`]), and its feed-store change's answer if the change
+//! waited for SW-1's hold ([`Op::changed`]), until a [`Step::Done`].
 //! - **The stores are synchronous** (the amendment's "SWM-4 must apply
 //!   feed-store writes in order"): the feed store through SW-1's keeper
 //!   ([`Keeper::change`], each change written durably before it is kept),
@@ -31,11 +30,11 @@
 //!   and the user's accounts for an identity list, and D6's
 //!   `shell.swarm_manifest` fetch for a check.
 //! - **SW-1's hold** ("SW-1 in the core"): a feed-store change the keeper
-//!   defers ([`crate::machine::keeper`]: an activation, a revoke, an index
-//!   taken) is answered when the hold ends, under the op's [`Ticket`]. A
-//!   manifest op whose transaction would revoke a held site's feed grant
-//!   waits, whole, for the hold's end, so no transaction stops half-way;
-//!   every other op goes on.
+//!   defers ([`crate::machine::keeper`]: an activation, an index taken) is
+//!   answered when the hold ends, under the op's [`Ticket`]. A site with a
+//!   change waiting takes no other change of a user's until it is made, and
+//!   neither does one whose manifest journal waits to be written (design
+//!   0015, D17): it is refused, to try again, rather than queued.
 //!
 //! **Admission** (design 0015, Budgets): [`Call::gated`] names the ops that
 //! take a place in the swarm thread's 64 and 256: `swarm.manifest`'s
@@ -51,8 +50,11 @@ pub mod manifest;
 pub use crate::machine::AskId;
 use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Keeper, STORE_FULL_MESSAGE, Ticket};
+use crate::stores::feeds::{FeedChange, Source};
 use crate::stores::history::{Row, Statement};
-use crate::stores::manifests::{Capability, Effect, ManifestStore, Projection, Save};
+use crate::stores::manifests::{
+    Capability, Effect, Journal, ManifestStore, Projection, Save, Skip,
+};
 use crate::stores::{StoreError, Thrown};
 use crate::value::Value;
 
@@ -188,53 +190,9 @@ pub trait Grants {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// One of a projection's grant effects ([`Effect::Connect`],
     /// [`Effect::Disconnect`], [`Effect::Flag`], [`Effect::Messaging`],
-    /// [`Effect::Storage`]), written durably as main's own change; the write's text if it fails.
-    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), JsString>;
-    /// The messaging or the storage grant (`capability`'s) taken away
-    /// alone, its automatic-approval rule left as it stands: the core's
-    /// take-back of a grant the user revoked, whose rule is taken back
-    /// apart, so a rule the user gave back since stays. Required: the
-    /// manifest's own `enabled: false` takes the rule too, which a caller
-    /// of this one relies on not happening.
-    fn revoke_alone(&mut self, key: &JsString, capability: Capability) -> Result<(), JsString>;
-    /// A copy of the grants that changes in memory alone, each change
-    /// checked against the permission file's bound (answering
-    /// [`GRANTS_FULL`]): a manifest transaction's grant writes are made on
-    /// it, in order, before its journal is saved. None (nothing checked) by
-    /// default.
-    fn dry_run(&self) -> Option<Box<dyn Grants>> {
-        None
-    }
-    /// A transaction of `origin` is about to save its journal: the journal
-    /// is published as standing, so no user's change it could undo after a
-    /// restart is acknowledged meanwhile, and its position is answered
-    /// ([`crate::stores::manifests::World::opening`]). None by default.
-    fn opening(&mut self, origin: &JsString) -> Option<u64> {
-        let _ = origin;
-        None
-    }
-    /// Whether the user's own changes supersede `operation` of `origin`'s
-    /// journal ([`crate::stores::manifests::World::superseded`]). No by
-    /// default.
-    fn superseded(
-        &self,
-        origin: &JsString,
-        operation: crate::stores::manifests::Operation,
-    ) -> bool {
-        let _ = (origin, operation);
-        false
-    }
-    /// The journal standing on disk now
-    /// ([`crate::stores::manifests::World::standing`]). Nothing by default.
-    fn standing(&mut self, origin: Option<&JsString>) {
-        let _ = origin;
-    }
-    /// A journal's replay starts (its origin, and its position where known)
-    /// or ends (`None`) ([`crate::stores::manifests::World::replaying`]).
-    /// Nothing by default.
-    fn replaying(&mut self, replay: Option<(JsString, Option<u64>)>) {
-        let _ = replay;
-    }
+    /// [`Effect::Storage`]), written durably as main's own change; why it
+    /// wasn't made if it wasn't ([`GrantRefusal`]).
+    fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), GrantRefusal>;
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands
     /// in memory alone); the write's text if it fails. The manifest store
@@ -246,31 +204,112 @@ pub trait Grants {
     fn settle(&mut self) -> Result<(), JsString> {
         Ok(())
     }
-    /// Whether the grants a journal's projections write are the core's to
-    /// write (`swarm` in `grant_moved`): until they are, no journal is
-    /// replayed or detach run against the stand-in. Yes by default.
-    fn ready(&self) -> bool {
-        true
+    /// Whether a manifest decision's enable of `projection` for site `key`
+    /// that the feed store makes (the feed grant, the identity) is made,
+    /// or left undone and why (design 0015, D17: a user's narrowing of it
+    /// came after the decision, the decision's order isn't known, the site
+    /// waits). Made by default.
+    fn admits(&self, _key: &JsString, _projection: Projection) -> Option<Skip> {
+        None
     }
-    /// Whether `origin`'s journal is held for its own narrowing's replay
-    /// ([`crate::stores::manifests::Reads::replay_held`]). No by default.
-    fn replay_held(&self, origin: &JsString) -> bool {
-        let _ = origin;
+    /// A user's narrowing of site `key` made on the swarm thread (its feed
+    /// grant's revoke, through `swarm.identities`), numbered as the event
+    /// loop numbers its own. Nothing by default.
+    fn narrowing(&mut self, _key: &JsString) {}
+    /// The user's disconnect of site `key` through `swarm.manifest`,
+    /// numbered as the event loop numbers its own: a decision that came
+    /// before it turns nothing on for the site. Nothing by default.
+    fn disconnecting(&mut self, _key: &JsString) {}
+    /// Whether the event loop connected site `key` after the op came (D17):
+    /// a removal of the connection the op would journal is left out, as in
+    /// the reference's order the connect comes after it. `false` by
+    /// default.
+    fn reconnected(&self, _key: &JsString) -> bool {
         false
     }
+    /// Whether site `key` owes a revoke of its feed grant, or holds a paid
+    /// one's record still (design 0015, D17): its feed access is granted
+    /// again only once that is made and its record gone ([`Grants::pay`]).
+    /// [`Owes::Unknown`] while the debts can't be listed: nothing is made
+    /// of the site's grant then, neither revoked nor given. None by default.
+    fn owes(&self, _key: &JsString) -> Owes {
+        Owes::No
+    }
+    /// Site `key`'s debt paid, its feed grant off in the feed store on
+    /// disk, before it is granted again: by a user's own grant whatever
+    /// the debt, by a manifest decision's only a debt recorded before the
+    /// decision came ([`Paid`]). [`Paid::Yes`] by default.
+    fn pay(&mut self, _key: &JsString) -> Paid {
+        Paid::Yes
+    }
+    /// Site `key`'s feed grant owes a revoke its store can't take (its
+    /// bound): recorded durably, its feed access withheld until it is
+    /// made. Whether it is on disk. `false` by default.
+    fn owe_feed(&mut self, _key: &JsString) -> bool {
+        false
+    }
+    /// Whether the user widened site `key`'s `projection` after the
+    /// running change came (after its detach's change, in a detach): a
+    /// take-back or a removal of it the change makes leaves it, as in the
+    /// reference's order the user's widening comes last (design 0015, D17;
+    /// Codex's eighth review of #704). `false` by default.
+    fn rewidened(&self, _key: &JsString, _projection: Projection) -> bool {
+        false
+    }
+    /// The user's widening of site `key`'s `projection` the running op
+    /// made (main's direct feed grant), numbered with the op. Nothing by
+    /// default.
+    fn widened(&mut self, _key: &JsString, _projection: Projection) {}
+    /// Whether a waiting journal may be replayed now: the daemon replays one
+    /// only while it writes the Swarm grants its projections change, so a
+    /// replay never commits away what it couldn't make (design 0015, D17).
+    /// `true` by default.
+    fn can_replay(&self) -> bool {
+        true
+    }
+    /// Whether site `key` is unsettled: its manifest journal waits, or may
+    /// (a save that failed left the store unread), so it takes no change of
+    /// a user's that widens until the journal is replayed (design 0015,
+    /// D17). `false` by default.
+    fn unsettled(&self, _key: &JsString) -> bool {
+        false
+    }
+    /// The manifest store's journal decided, read, gone or cut to its
+    /// narrowings ([`crate::stores::manifests::World::journal`]). Nothing by
+    /// default.
+    fn journal(&mut self, _journal: Journal<'_>) {}
 }
 
-/// What a write of the Swarm grants answers where the permission file's
-/// bound refuses it ([`Grants::apply`]): refused before anything changed,
-/// in memory too, and refused again while the file stays as it is, unlike
-/// an I/O failure (a later change elsewhere can make room).
-pub const GRANTS_FULL: &str = "The Swarm permissions are full";
+/// What paying a site's owed revoke came to ([`Grants::pay`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Paid {
+    /// Paid, or none was owed: its record is gone.
+    Yes,
+    /// Recorded after the decision asking: its disconnect came later, so
+    /// the decision's grant yields to it (and its detach follows).
+    Later,
+    /// Not now: its record can't be removed, or the debts can't be read.
+    No,
+}
+
+/// Why a grant effect wasn't made ([`Grants::apply`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantRefusal {
+    /// Its write failed: the text.
+    Write(JsString),
+    /// The grants' file can't take it (its bound): it never will.
+    Full,
+    /// An enable left undone ([`Skip`]).
+    Skipped(Skip),
+}
 
 /// The stores' files, their randomness and the history's database: the
 /// swarm thread's, each synchronous.
 pub trait Io {
-    /// `swarm-feeds.json`'s text, written durably (0013).
-    fn write_feeds(&mut self, text: &str) -> Result<(), JsString>;
+    /// `swarm-feeds.json`'s text, written: whether durably (a directory
+    /// flush that failed leaves the text in place, which may not survive
+    /// power loss); its error's text if it wasn't (0013).
+    fn write_feeds(&mut self, text: &str) -> Result<bool, JsString>;
     /// `swarm-manifest-grants.json` as read: its bytes, none there, or a
     /// read the OS failed, which loads nothing (its backup isn't read).
     fn read_manifests(&mut self) -> crate::stores::manifests::FileRead;
@@ -377,8 +416,6 @@ pub enum Waiting {
     /// Its feed-store change, which SW-1's hold deferred: the keeper's
     /// release answers it under the op's ticket ([`Op::changed`]).
     Change,
-    /// A hold's end, before it can run ([`Op::retry`]).
-    Hold,
 }
 
 /// What an op needs next.
@@ -458,10 +495,7 @@ impl Op {
     }
 
     /// Whether it only takes access away: the chrome's
-    /// `revoke-feed-access`, and its manifest `disconnect`. Once its wait
-    /// for SW-1's hold has run out, it is made through the hold
-    /// ([`Op::through_hold`] for a `disconnect`; the keeper's deferred
-    /// change for a revoke) rather than refused.
+    /// `revoke-feed-access`, and its manifest `disconnect`.
     pub fn narrows(&self) -> bool {
         match &self.run {
             Run::Identities(run) => run.narrows(),
@@ -470,14 +504,26 @@ impl Op {
         }
     }
 
-    /// A `swarm.manifest` `disconnect` waiting for SW-1's hold
-    /// ([`Waiting::Hold`]), made now through it: its wait has run out.
-    /// [`Step::Ended`] for any other op.
-    pub fn through_hold(&mut self, stores: &mut Stores<'_>) -> Step {
-        match &mut self.run {
-            Run::Manifest(run) => run.through_hold(stores),
-            Run::Identities(_) | Run::History(_) => Step::Ended,
+    /// Whether it is a manifest decision that may turn grants on (a
+    /// `check`, a `decide`, a `use-individual`): the daemon numbers it as
+    /// it comes, and checks each enable it makes against the user's
+    /// narrowings since (design 0015, D17).
+    pub fn decides(&self) -> bool {
+        match &self.run {
+            Run::Manifest(run) => run.decides(),
+            Run::Identities(_) | Run::History(_) => false,
         }
+    }
+
+    /// Whether it is a manifest check, which reads its manifest from main
+    /// (design 0015, D17): a decision that came after it waits for it.
+    pub fn checks(&self) -> bool {
+        matches!(&self.run, Run::Manifest(run) if run.checks())
+    }
+
+    /// Whether it is a manifest decision on a consent.
+    pub fn is_decide(&self) -> bool {
+        matches!(&self.run, Run::Manifest(run) if run.is_decide())
     }
 
     /// The site whose manifest record a `swarm.manifest` op reads or
@@ -547,23 +593,6 @@ impl Op {
         self.settle(step)
     }
 
-    /// A hold ended: an op waiting for one tries again.
-    pub fn retry(&mut self, stores: &mut Stores<'_>) -> Step {
-        if self.ended {
-            return Step::Ended;
-        }
-        let mut cx = Cx {
-            ticket: self.ticket,
-            next_ask: &mut self.next_ask,
-        };
-        let step = match &mut self.run {
-            Run::Manifest(run) => run.retry(&mut cx, stores),
-            Run::Identities(run) => run.retry(&mut cx, stores),
-            Run::History(_) => Step::Ended,
-        };
-        self.settle(step)
-    }
-
     /// Main cancelled it: it ends now. A feed-store change already handed
     /// to the keeper is still made (a write can't be called back), and its
     /// answer dropped.
@@ -601,25 +630,22 @@ impl Cx<'_> {
 /// D17: a change of the Swarm grants, which the event loop writes):
 /// `detachManaged(key, projection)`, as the reference's
 /// `detachManagedLater` runs it. A connection changed by hand disconnects
-/// (the record removed, the feed grant and the connection revoked); any
+/// (the record removed and the feed grant revoked; the connection is the
+/// user's own revoke's, which [`close`] makes sure of); any
 /// other projection is marked detached in the site's record, dropped from
 /// what it manages, the revision moved on and the store saved, and a site
 /// with no record keeps nothing to change. A store that can't be read or
 /// written keeps its record, as the reference only logs that failure.
 ///
-/// [`Detached::Held`], with nothing changed, while SW-1's hold would defer
-/// a feed-store change it makes (the disconnect's revoke of a held site's
-/// feed grant, or a journal it replays): the caller tries again once a
-/// hold ends, as a manifest op waits ([`Waiting::Hold`]).
-///
 /// [`Detached::Failed`] when the store can't be read or one of the
 /// transaction's writes fails: the record is left as it was. What the
 /// user's change took away is made sure of by [`close`] all the same.
 pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> Detached {
-    if manifest::detach_held(stores, key, projection) {
-        return Detached::Held;
+    if manifest::detach(stores, key, projection) {
+        Detached::Done
+    } else {
+        Detached::Failed
     }
-    manifest::detach(stores, key, projection)
 }
 
 /// The user's narrowing of site `key`'s `projection` (a disconnect, a rule
@@ -630,10 +656,9 @@ pub fn detach(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -
 /// `grant-check-order`), so a manifest decision that came before it can
 /// run after it and give back what it took away; in the reference the
 /// decision comes first, under the site's lock, and the user's change
-/// last. A disconnect turns off the site's feed grant (through SW-1's hold,
-/// if one stands, as a narrowing whose wait has run out is) and its
-/// connection; a rule, the rule; the messaging grant, the grant and its
-/// rule.
+/// last. A disconnect turns off the site's feed grant (which no hold
+/// defers) and its connection; a rule, the rule; the messaging grant, the
+/// grant and its rule.
 ///
 /// A narrowing always stands in memory, whether its write succeeded or not
 /// (the grants' and the feed store's keep a failed narrowing), so nothing
@@ -653,26 +678,6 @@ pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
     manifest::close(stores, key, projection);
 }
 
-/// Whether site `key`'s `projection` still grants in memory, as a take-back
-/// of it would find it: a take-back that didn't change memory (refused
-/// for room) is told apart from one whose file awaits settlement.
-pub fn still_grants(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
-    manifest::still_grants(stores, key, projection)
-}
-
-/// [`close`] of the messaging or the storage grant alone, its rule left as
-/// it stands (a rule the user gave back since the revoke stays).
-pub fn close_alone(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
-    manifest::close_alone(stores, key, projection);
-}
-
-/// Whether SW-1's hold would defer a feed-store change the detach of
-/// `projection` makes, or one of a journal it replays: tried on a copy,
-/// nothing made.
-pub fn detach_held(stores: &mut Stores<'_>, key: &JsString, projection: Projection) -> bool {
-    manifest::detach_held(stores, key, projection)
-}
-
 /// A pending journal, any site's, replayed and committed now, as the next
 /// manifest op would (`recoverPending`): whether it stands, or there was
 /// none. A narrowing's detach runs it before its take-back (design 0015,
@@ -686,9 +691,7 @@ pub fn recover(stores: &mut Stores<'_>) -> bool {
 /// detach it now ([`Call::detaches`]): the store's file read, read first
 /// where the store isn't loaded, as a store op loads it (a file that, with
 /// its backup, doesn't read as a store is damaged, not unread: the change
-/// goes on, as on main); and a pending journal, which the detach replays
-/// first, replayable, the grants its projections write the core's
-/// ([`Grants::ready`]). Every user change checks this immediately before
+/// goes on, as on main). Every user change checks this immediately before
 /// its write, on every path that makes it.
 pub fn detach_ready(stores: &mut Stores<'_>) -> Result<(), Unready> {
     manifest::detach_ready(stores)
@@ -714,31 +717,88 @@ pub fn settle_deferred(stores: &mut Stores<'_>) -> Result<(), Option<Outcome>> {
 pub enum Unready {
     /// The OS fails the manifest store's read.
     Unread,
-    /// Its pending journal writes the Swarm grants, which aren't the
-    /// core's yet.
-    Grants,
 }
 
 /// The files a failed write left behind memory written: the feed store's
 /// and the grants'. Whether both now hold what memory does.
 pub fn settle(stores: &mut Stores<'_>) -> bool {
     let io = &mut *stores.io;
+    // The feed store's write flushed too: a take-back that may not survive
+    // power loss isn't on disk (design 0015, D17).
     let feeds = stores
         .keeper
         .settle(&mut |text: &str| io.write_feeds(text))
-        .is_ok();
+        .is_ok()
+        && !stores.keeper.unsettled();
     feeds & stores.grants.settle().is_ok()
+}
+
+/// Whether a site owes a revoke of its feed grant ([`Grants::owes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owes {
+    /// It owes none.
+    No,
+    /// It owes one, or holds a paid one's record still.
+    Yes,
+    /// The debts can't be listed: it might.
+    Unknown,
+}
+
+/// What a feed grant answers while a revoke its site owes can't be made
+/// first (design 0015, D17).
+pub const DEBT_WAITS: &str = "This site's last Swarm disconnect isn't written yet; try again";
+
+/// What a user's feed grant answers when the order of the site's changes
+/// while it waited isn't known (design 0015, D17).
+pub const CHANGED_WAITS: &str =
+    "This site's Swarm access changed while the change waited; try again";
+
+/// The revoke of site `key`'s feed grant a user's disconnect owes, made
+/// before its feed access is granted again (design 0015, D17): the grant
+/// off, durably, in a feed store known to be what the file holds, then the
+/// debt's record gone ([`Grants::pay`]), so a crash leaves neither the old
+/// grant nor a record that would take back the new one. Nothing for a site
+/// that owes none; what to answer if it can't be made.
+pub(crate) fn settle_debt(
+    keeper: &mut Keeper,
+    grants: &mut dyn Grants,
+    io: &mut dyn Io,
+    key: &JsString,
+    now_ms: u64,
+) -> Result<(), Paid> {
+    match grants.owes(key) {
+        Owes::No => return Ok(()),
+        // Nothing made of the site's grant on a debt that may not be its:
+        // the grant waits for the debts to be read.
+        Owes::Unknown => return Err(Paid::No),
+        Owes::Yes => {}
+    }
+    let mut write = |text: &str| io.write_feeds(text);
+    if keeper.store().feed_granted_on_file(key) {
+        let revoke = FeedChange::RevokeFeedAccess {
+            key: key.clone(),
+            source: Source::Manifest,
+        };
+        keeper
+            .apply_through(&revoke, now_ms, &mut write)
+            .map_err(|_| Paid::No)?;
+    } else {
+        keeper.settle(&mut write).map_err(|_| Paid::No)?;
+    }
+    if !keeper.known() || keeper.unsettled() {
+        return Err(Paid::No);
+    }
+    match grants.pay(key) {
+        Paid::Yes => Ok(()),
+        refused => Err(refused),
+    }
 }
 
 /// What [`detach`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Detached {
     Done,
-    /// SW-1's hold defers it: nothing changed.
-    Held,
-    /// Its transaction failed, the store unread or a write failed (its
-    /// journal maybe saved): the record is left as it was, and a later try
-    /// may run it.
+    /// Its transaction failed: the record is left as it was.
     Failed,
     /// No try ever will in this process: the grants aren't the core's
     /// ([`Grants::ready`]), or the record's change could never be committed
@@ -754,6 +814,7 @@ pub(crate) fn change_thrown(error: ChangeError) -> Thrown {
         ChangeError::Store(StoreError::Thrown(thrown)) => thrown,
         ChangeError::Store(StoreError::Full) => Thrown::coded(STORE_FULL_MESSAGE, STORE_FULL),
         ChangeError::Write(text) => Thrown::error(text.as_str()),
+        ChangeError::Unknown => Thrown::coded(crate::machine::keeper::FEEDS_UNKNOWN, "storage"),
     }
 }
 
