@@ -82,10 +82,16 @@ pub const MAX_RELEASE_ROOM: usize = 256 * 1024;
 /// The most a store, its records' remaining releases and the journal copy
 /// of its largest record may take (design 0015, Budgets; the twentieth and
 /// twenty-first reviews of #701, A4, A4.1): [`MAX_HELD_BYTES`] less the
-/// room a journal's envelope takes. Every committed store the
-/// core writes or reads keeps them within it ([`admissible`]), and a
-/// release (letting go of what a record manages) never adds more than its
-/// record's need, so a release, its journal included, always fits.
+/// room a journal's envelope takes. Every committed store the core writes
+/// or reads keeps them within it ([`admissible`]). A release (letting go
+/// of what a record manages), its journal included, fits in any store
+/// within the ordinary budget ([`MAX_FILE_BYTES`]): there the text, its
+/// largest record's copy and every record's need take at most about twice
+/// the budget. Past that budget (a store an older writer left), this bound
+/// is all a release has, and one exactly at it can be refused before any
+/// save (design 0015, known limits): a revision or a timestamp that gains
+/// digits, or a release of the largest record whose journal copy grows
+/// past what its need counts.
 pub const MAX_RELEASE_BOUND: usize = MAX_HELD_BYTES - JOURNAL_ENVELOPE;
 
 /// A journal's envelope past the record it copies: its origin, operations
@@ -115,10 +121,12 @@ pub const RECORD_REMOVAL_ROOM: usize = 512;
 enum Room {
     /// It lets go of what a record manages or takes away (a disconnect, a
     /// prune, the release of an owner, a switch to the user's own grants):
-    /// never refused for the file's size while its result is
-    /// [`admissible`], which every store the core writes or reads is, past
-    /// [`MAX_FILE_BYTES`] too. A detach of a projection a record doesn't
-    /// manage releases nothing, and isn't one.
+    /// never refused for the file's size in a store within
+    /// [`MAX_FILE_BYTES`]; past it (a store an older writer left), only
+    /// while its result stays [`admissible`], which a release in a store
+    /// exactly at [`MAX_RELEASE_BOUND`] can fail to (design 0015, known
+    /// limits). A detach of a projection a record doesn't manage releases
+    /// nothing, and isn't one.
     Removal,
     /// Anything else: its result keeps the removals' room within
     /// [`MAX_FILE_BYTES`], unless it is no longer than the file, and is
@@ -2029,7 +2037,8 @@ impl ManifestStore {
         };
         let record = &mut record;
         // A projection the record manages: its owners let go of, a release,
-        // which always fits ([`Room::Removal`]). One it doesn't manage
+        // which fits but at the release bound exactly ([`Room::Removal`]).
+        // One it doesn't manage
         // releases nothing: it is only named in `detached` (a later
         // decision leaves it to the user, as the reference's), a change
         // that keeps the room every record's releases need, and where that
