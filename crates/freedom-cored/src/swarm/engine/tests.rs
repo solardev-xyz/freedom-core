@@ -22,6 +22,35 @@ mod state_machine;
 /// they leave behind.
 mod secrets_tests;
 
+/// The writes that failed (a manifest save, a feed write, a permission
+/// write), by the site whose transaction met them: a save's journal origin,
+/// else the transaction in progress, from its journal's save until its
+/// commit or its first failure (`""`: none). What can make a detach drop,
+/// charged to that detach's attempt alone.
+#[derive(Default)]
+struct WriteFaults {
+    by_site: BTreeMap<String, u64>,
+    /// The origin of the journal whose transaction is in progress.
+    transaction: Option<String>,
+}
+
+impl WriteFaults {
+    /// A write failed: charged to `origin`, else to the transaction in
+    /// progress, which it ends.
+    fn met(&mut self, origin: Option<String>) {
+        let site = origin
+            .or_else(|| self.transaction.take())
+            .unwrap_or_default();
+        self.transaction = None;
+        *self.by_site.entry(site).or_default() += 1;
+    }
+
+    /// The writes `site`'s transactions met.
+    fn of(&self, site: &str) -> u64 {
+        self.by_site.get(site).copied().unwrap_or(0)
+    }
+}
+
 #[derive(Default)]
 struct Fake {
     next: u64,
@@ -124,6 +153,16 @@ struct Fake {
     /// How many reads of `swarm-manifest-grants.json` from now fail, as an
     /// unreadable file reads (`u32::MAX`: all of them).
     fail_reads: u32,
+    /// The writes that failed, by the transaction that met them
+    /// ([`WriteFaults`]), shared with the state machine's permission writer.
+    write_faults: std::sync::Arc<std::sync::Mutex<WriteFaults>>,
+    /// Every op answered, in order, never drained.
+    answer_log: Vec<u64>,
+    /// For each manifest save (by its index in `manifest_saves`), how many
+    /// ops had answered before it: an op saves its journals, then answers,
+    /// so within one engine call the next answered is the op that wrote it
+    /// (the state machine's `engine_call`).
+    save_answered: BTreeMap<usize, usize>,
     /// The OS fails every read of `swarm-manifest-grants.json`.
     os_fails_reads: bool,
     /// How many times `swarm-manifest-grants.json` was read.
@@ -168,6 +207,7 @@ impl Io for Fake {
         self.name_cancels.push(tag);
     }
     fn answer(&mut self, id: u64, answer: Answer) {
+        self.answer_log.push(id);
         self.answers.push((id, answer));
     }
     fn wall_ms(&self) -> u64 {
@@ -224,10 +264,12 @@ impl Io for Fake {
             .fail_feeds_from
             .is_some_and(|from| self.feed_texts.len() >= from);
         if self.fail_feeds || from {
+            self.write_fault(None);
             return Err(JsString::from("disk full"));
         }
         if self.fail_next_feeds > 0 {
             self.fail_next_feeds -= 1;
+            self.write_fault(None);
             return Err(JsString::from("disk full"));
         }
         self.feed_texts.push(text.to_owned());
@@ -243,7 +285,11 @@ impl Io for Fake {
         let from = self
             .fail_saves_from
             .is_some_and(|from| self.manifest_saves.len() >= from);
+        let origin = serde_json::from_str::<serde_json::Value>(&save.text)
+            .ok()
+            .and_then(|doc| doc["pending"]["origin"].as_str().map(str::to_owned));
         if self.fail_manifests || from || dead {
+            self.write_fault(origin);
             return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
         if save.backup
@@ -252,10 +298,12 @@ impl Io for Fake {
         {
             self.os_fails_next_copies = self.os_fails_next_copies.saturating_sub(1);
             self.last_manifest_read_failed = true;
+            self.write_fault(origin);
             return Err(SaveFailed::CopyUnread);
         }
         if self.fail_next_saves > 0 {
             self.fail_next_saves -= 1;
+            self.write_fault(origin);
             return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
         if self.fail_commits > 0
@@ -263,12 +311,18 @@ impl Io for Fake {
                 .is_ok_and(|doc| doc.get("pending").is_none_or(serde_json::Value::is_null))
         {
             self.fail_commits -= 1;
+            self.write_fault(origin);
             return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
         if self.backup_follows && save.backup {
             self.backup = self.manifest_saves.last().cloned();
         }
         self.damaged = false;
+        // A journal saved starts its transaction; a save without one (its
+        // commit) ends it.
+        self.write_faults.lock().unwrap().transaction = origin;
+        self.save_answered
+            .insert(self.manifest_saves.len(), self.answer_log.len());
         self.manifest_saves.push(save.text.clone());
         if let Some((after, dead)) = &self.dies_after
             && self.manifest_saves.len() == *after
@@ -369,6 +423,12 @@ impl Io for Fake {
 }
 
 impl Fake {
+    /// A write failed, met by `origin`'s transaction (a save's journal
+    /// origin), else by the one in progress.
+    fn write_fault(&mut self, origin: Option<String>) {
+        self.write_faults.lock().unwrap().met(origin);
+    }
+
     /// The last thing sent: its ID, method and params.
     fn last(&self) -> (u64, &'static str, serde_json::Value) {
         let (id, method, params, _) = self.sent.last().unwrap().clone();
