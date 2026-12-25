@@ -75,14 +75,29 @@ pub const MAX_FILE_BYTES: usize = 1024 * 1024;
 /// at most [`MAX_RELEASE_ROOM`], plus room for the journal's envelope.
 pub const MAX_HELD_BYTES: usize = 2 * (MAX_FILE_BYTES + MAX_RELEASE_ROOM) + 64 * 1024;
 
-/// The most a removal may take the store past [`MAX_FILE_BYTES`] (design
-/// 0015, Budgets): a store written before the removals' room was kept
-/// stands at [`MAX_FILE_BYTES`] with no room for them, and letting go of
-/// what a record manages adds to it (its `detached` named, a decision made
-/// `individual`, a revision's digit), some tens of bytes a record over its
-/// life, so this covers every record of such a store, and a removal is
-/// never refused for size (the nineteenth review of #701, A4).
+/// Half of the room past [`MAX_FILE_BYTES`] the file may hold for a store
+/// written before the removals' room was kept ([`MAX_RELEASE_BOUND`]).
 pub const MAX_RELEASE_ROOM: usize = 256 * 1024;
+
+/// The most a store and its records' remaining releases may take (design
+/// 0015, Budgets; the twentieth review of #701, A4): [`MAX_HELD_BYTES`]
+/// less the room its journal's envelope and record copy take. A store the
+/// core reads keeps its text and every record's [`release_need`] within it,
+/// at load as on every write, and a release (letting go of what a record
+/// manages) never adds more than its record's need, so a release always
+/// fits, whatever the store a writer without this room left.
+pub const MAX_RELEASE_BOUND: usize = MAX_HELD_BYTES - 64 * 1024;
+
+/// What a record's first release adds past what it lets go of: its
+/// `detached` object named, at the file's indentation.
+const DETACHED_ROOM: usize = 48;
+
+/// What letting go of a capability's decision adds: `managed` made
+/// `individual`.
+const INDIVIDUAL_ROOM: usize = 3;
+
+/// A revision's digit a record's releases can add.
+const REVISION_ROOM: usize = 2;
 
 /// The most a record's removals can add to it over its life (letting go of
 /// each projection names it in `detached`, a capability's decision becomes
@@ -94,12 +109,14 @@ pub const RECORD_REMOVAL_ROOM: usize = 512;
 /// Which bound a change's write keeps ([`ManifestStore::run_transaction`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Room {
-    /// It only takes away (a disconnect, a prune, a detach, a switch to
-    /// the user's own grants): never refused for the file's size while its
-    /// result is within [`MAX_FILE_BYTES`] or no longer than the file,
-    /// using the room kept for it, and past [`MAX_FILE_BYTES`] by its
-    /// records' removals' room, at most [`MAX_RELEASE_ROOM`], for a store
-    /// written before that room was kept.
+    /// It lets go of what a record manages or takes away (a disconnect, a
+    /// prune, the release of an owner, a switch to the user's own grants):
+    /// never refused for the file's size while its result is within
+    /// [`MAX_FILE_BYTES`] or no longer than the file, using the room kept
+    /// for it, and past [`MAX_FILE_BYTES`] while its text and every
+    /// record's [`release_need`] stay within [`MAX_RELEASE_BOUND`], for a
+    /// store written before that room was kept. A detach of a projection a
+    /// record doesn't manage releases nothing, and isn't one.
     Removal,
     /// Anything else: its result keeps the removals' room within
     /// [`MAX_FILE_BYTES`], unless it is no longer than the file.
@@ -113,9 +130,50 @@ enum Room {
 fn fits_text(len: usize, doc: &JsValue, before: usize, room: Room) -> bool {
     len <= before
         || match room {
-            Room::Removal => len <= MAX_FILE_BYTES + removal_room(doc).min(MAX_RELEASE_ROOM),
+            Room::Removal => len <= MAX_FILE_BYTES || len + release_room(doc) <= MAX_RELEASE_BOUND,
             Room::Ordinary => len + removal_room(doc) <= MAX_FILE_BYTES,
         }
+}
+
+/// What `record`'s remaining releases can add to it, past what they let
+/// go of: nothing for a record that manages nothing; else its `detached`
+/// object where it has none yet, each capability's decision still
+/// `managed` made `individual`, and a revision's digit. Letting go of a
+/// projection names it in `detached` for its entry in `managed`, which
+/// takes more, so a release adds no more than the need it settles.
+fn release_need(record: &JsValue) -> usize {
+    let owns = record
+        .get("managed")
+        .map(props)
+        .unwrap_or_default()
+        .iter()
+        .any(|(_, owners)| owners.as_array().is_some_and(|o| !o.is_empty()));
+    if !owns {
+        return 0;
+    }
+    let detached = if truthy(record.get("detached")) {
+        0
+    } else {
+        DETACHED_ROOM
+    };
+    let managed_decisions = record
+        .get("acknowledged")
+        .map(props)
+        .unwrap_or_default()
+        .iter()
+        .filter(|(_, decision)| crate::stores::is_str(decision.get("decision"), "managed"))
+        .count();
+    detached + INDIVIDUAL_ROOM * managed_decisions + REVISION_ROOM
+}
+
+/// The room every record's remaining releases need ([`release_need`]).
+fn release_room(doc: &JsValue) -> usize {
+    doc.get("records")
+        .map(props)
+        .unwrap_or_default()
+        .iter()
+        .map(|(_, record)| release_need(record))
+        .sum()
 }
 
 /// The room the removals of `doc`'s records can take ([`Room`]).
@@ -847,7 +905,13 @@ fn read_doc(bytes: &[u8]) -> Option<JsValue> {
     }
     let mut doc = empty_doc();
     super::spread_into(&mut doc, &parsed);
-    readable(&doc).then_some(doc)
+    // A store with no journal keeps its text and its records' releases
+    // within their bound, as every write keeps them ([`Room::Removal`]):
+    // one past it (only a writer without that room makes one) could refuse
+    // a release, so it is read as one past its bound.
+    let releasable = doc.get("pending").is_some_and(JsValue::truthy)
+        || doc.stringify_pretty().len() + release_room(&doc) <= MAX_RELEASE_BOUND;
+    (readable(&doc) && releasable).then_some(doc)
 }
 
 /// The shape the core reads (module docs).
@@ -1908,6 +1972,18 @@ impl ManifestStore {
             return Ok(());
         };
         let record = &mut record;
+        // A projection the record manages: its owners let go of, a release,
+        // which always fits ([`Room::Removal`]). One it doesn't manage
+        // releases nothing: it is only named in `detached` (a later
+        // decision leaves it to the user, as the reference's), a change
+        // that keeps the room every record's releases need, and where that
+        // room is gone it writes nothing, rather than spend it (the
+        // twentieth review of #701, A4).
+        let owned = record
+            .get("managed")
+            .and_then(|managed| managed.get(projection.key()))
+            .and_then(JsValue::as_array)
+            .is_some_and(|owners| !owners.is_empty());
         // The live record changes before its journal, as the reference's,
         // once nothing refuses the change.
         if !truthy(record.get("detached")) {
@@ -1924,14 +2000,11 @@ impl ManifestStore {
         let revision = revision_of(Some(record)) + 1.0;
         record.set("revision", JsValue::Number(revision));
         let record = record.clone();
-        self.run_transaction(
-            world,
-            key,
-            Some(record.clone()),
-            &[],
-            Room::Removal,
-            Some(record),
-        )
+        let room = if owned { Room::Removal } else { Room::Ordinary };
+        match self.run_transaction(world, key, Some(record.clone()), &[], room, Some(record)) {
+            Err(ManifestError::Full) if !owned => Ok(()),
+            other => other,
+        }
     }
 }
 
@@ -3569,6 +3642,98 @@ mod tests {
         assert_eq!(journals, [true, false]);
     }
 
+    /// The twentieth review of #701, A4: five successive detaches of
+    /// projections a small `existing-grant` record doesn't manage (the
+    /// user's Publish off, messaging granted and its rule on, storage
+    /// granted and its rule on) release nothing. On a store written before
+    /// the removals' room was kept, its text and that room past 1 MiB, they
+    /// write nothing, where they once spent the room a real release needs:
+    /// the target's release of its managed rule still fits and lets it go.
+    /// With the room there, they name `detached` as the reference does.
+    #[test]
+    fn detaches_of_what_a_record_doesnt_manage_never_spend_a_releases_room() {
+        let other = JsString::from(
+            "bzz://6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f6f",
+        );
+        let existing = r#"{"managed":{},"acknowledged":{"publish":{"decision":"existing-grant","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let target = r#"{"managed":{"autoApprove.publish":["publish"]},"acknowledged":{"publish":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let five = [
+            Projection::AutoApprove(Capability::Publish),
+            Projection::MessagingGrant,
+            Projection::AutoApprove(Capability::Messaging),
+            Projection::StorageGrant,
+            Projection::AutoApprove(Capability::Storage),
+        ];
+        let store_text = |pad: usize| {
+            let text = format!(
+                r#"{{"version":1,"records":{{"{other}":{existing},"{}":{target}}},"pad":"{}"}}"#,
+                site(),
+                "x".repeat(pad)
+            );
+            fc_json::parse(&text).unwrap().stringify_pretty()
+        };
+        // With room: each names `detached`, as the reference does.
+        let mut world = TestWorld::default();
+        world.files.insert(FILE_NAME, store_text(0));
+        let mut store = loaded(&world);
+        for projection in five {
+            store
+                .detach_managed(&other, projection, &mut world)
+                .unwrap();
+        }
+        let record = store.get_record(&other, &mut world).unwrap();
+        assert_eq!(
+            props(record.get("detached").unwrap()).len(),
+            5,
+            "named with room"
+        );
+        let grown = store_text(0).len();
+        let after_five = world.saves.last().unwrap().text.len();
+        // Without it: a legacy store whose text, with the five detaches the
+        // old allowance took, would leave the target's release no room.
+        let removal: usize = [other.len(), site().len()]
+            .iter()
+            .map(|k| RECORD_REMOVAL_ROOM + k)
+            .sum();
+        let start = MAX_FILE_BYTES + removal - (after_five - grown);
+        let pad = start - store_text(0).len();
+        let mut world = TestWorld::default();
+        world.files.insert(FILE_NAME, store_text(pad));
+        assert_eq!(world.files[FILE_NAME].len(), start);
+        let mut store = loaded(&world);
+        for projection in five {
+            store
+                .detach_managed(&other, projection, &mut world)
+                .unwrap();
+            assert!(world.saves.is_empty(), "{projection:?}: nothing written");
+        }
+        assert!(
+            store
+                .get_record(&other, &mut world)
+                .unwrap()
+                .get("detached")
+                .is_none(),
+            "nothing named"
+        );
+        store
+            .detach_managed(
+                &site(),
+                Projection::AutoApprove(Capability::Publish),
+                &mut world,
+            )
+            .unwrap();
+        let record = store.get_record(&site(), &mut world).unwrap();
+        assert!(
+            record
+                .get("managed")
+                .unwrap()
+                .get("autoApprove.publish")
+                .is_none(),
+            "the target's owner let go of"
+        );
+        assert!(world.saves.last().unwrap().text.len() > MAX_FILE_BYTES);
+    }
+
     #[test]
     fn a_user_change_detaches_the_manifest_s_claim() {
         let mut world = TestWorld::default();
@@ -3843,6 +4008,70 @@ mod tests {
     /// could never be written again); #704 writes such a store as long as a
     /// change leaves it no longer than it is, so neither is stuck. A
     /// journal past the bound whose commit fits reads too.
+    /// The twentieth review of #701, A4's invariant: letting go of each
+    /// owner of a record that manages the connection, Publish, Messaging and
+    /// storage, in turn, never adds more than the need it settles: the
+    /// text and every record's remaining need never grow, so a store read
+    /// within its bound takes every release.
+    #[test]
+    fn a_release_adds_no_more_than_the_need_it_settles() {
+        let record = r#"{"managed":{"connection":["publish","messaging"],"autoApprove.publish":["publish"],"messagingGrant":["messaging"],"autoApprove.messaging":["messaging"],"storageGrant":["storage"],"autoApprove.storage":["storage"]},"acknowledged":{"publish":{"decision":"managed","source":"sheet","decidedAt":1},"messaging":{"decision":"managed","source":"sheet","decidedAt":1},"storage":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":9}"#;
+        let mut world = TestWorld::default();
+        world.files.insert(
+            FILE_NAME,
+            format!(r#"{{"version":1,"records":{{"{SITE}":{record}}}}}"#),
+        );
+        let mut store = loaded(&world);
+        let measure = |text: &str| {
+            let doc = fc_json::parse(text).unwrap();
+            doc.stringify_pretty().len() + release_room(&doc)
+        };
+        let mut before = measure(&world.files[FILE_NAME]);
+        for projection in [
+            Projection::AutoApprove(Capability::Publish),
+            Projection::MessagingGrant,
+            Projection::AutoApprove(Capability::Messaging),
+            Projection::StorageGrant,
+            Projection::AutoApprove(Capability::Storage),
+        ] {
+            store
+                .detach_managed(&site(), projection, &mut world)
+                .unwrap();
+            let after = measure(&world.saves.last().unwrap().text);
+            assert!(after <= before, "{projection:?}: {after} > {before}");
+            before = after;
+        }
+    }
+
+    /// The twentieth review of #701, A4, at load: a store with no journal
+    /// is read while its text and its records' releases fit their bound
+    /// ([`MAX_RELEASE_BOUND`]), so every release it can take fits; one a
+    /// byte past it (only a writer without the removals' room makes one)
+    /// is read as one past its bound. A record that manages nothing needs
+    /// no room.
+    #[test]
+    fn a_store_is_read_only_with_room_for_its_releases() {
+        let target = r#"{"managed":{"autoApprove.publish":["publish"]},"acknowledged":{"publish":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let text = |pad: usize| {
+            fc_json::parse(&format!(
+                r#"{{"version":1,"records":{{"{SITE}":{target}}},"pad":"{}"}}"#,
+                "x".repeat(pad)
+            ))
+            .unwrap()
+            .stringify_pretty()
+        };
+        let need = release_need(&fc_json::parse(target).unwrap());
+        assert_eq!(need, DETACHED_ROOM + INDIVIDUAL_ROOM + REVISION_ROOM);
+        let at = MAX_RELEASE_BOUND - need - text(0).len();
+        assert!(read_doc(text(at).as_bytes()).is_some(), "at the bound");
+        assert!(
+            read_doc(text(at + 1).as_bytes()).is_none(),
+            "a byte past it"
+        );
+        let unowned = r#"{"managed":{},"acknowledged":{},"revision":1}"#;
+        assert_eq!(release_need(&fc_json::parse(unowned).unwrap()), 0);
+    }
+
     #[test]
     fn a_store_past_the_bound_as_the_core_writes_it_reads() {
         // 200,000 zeros: two bytes each compact, seven written.

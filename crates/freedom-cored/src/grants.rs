@@ -917,7 +917,9 @@ impl Grants {
         let Some(path) = self.path(S::KIND) else {
             return Ok(Cow::Owned(S::default()));
         };
-        let store = match read(&path, MAX_FILE_BYTES) {
+        // Within the same bound as `view`'s read (a Swarm file in its
+        // narrowings' room past 4 MiB reads alike).
+        let store = match read(&path, S::READ_BOUND) {
             Read::Bytes(bytes) => S::from_bytes(&bytes, wall_s).unwrap_or_default(),
             Read::Missing | Read::Unreadable => S::default(),
             Read::Failed(_) => return Err(Unread),
@@ -1349,14 +1351,18 @@ fn known_now<S: StoreFile>(
     let Some(root) = path.parent() else {
         return false;
     };
-    let (loaded, now_known) = load_known_at::<S>(root, path, 0);
+    let (mut loaded, now_known) = load_known_at::<S>(root, path, 0);
     if !now_known {
         return false;
     }
+    // The claims it held (loaded apart at the start, or the sentinel that
+    // they couldn't be read) stay with the store read now, then are read
+    // again where they couldn't be: a claims write can't drop a funder's
+    // claims for a store that came back without them (the twentieth review
+    // of #701, C1).
+    S::keep_claims(&mut loaded, slot);
     *slot = loaded;
-    if let Some(dir) = path.parent() {
-        S::refresh_claims(slot, dir);
-    }
+    S::refresh_claims(slot, root);
     known.store(true, Ordering::SeqCst);
     true
 }
@@ -1671,6 +1677,60 @@ mod tests {
         claimed(&mut grants, &batch);
         grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
         assert!(std::fs::read_to_string(&claims).unwrap().contains(&batch));
+    }
+
+    /// The twentieth review of #701, C1: A's batch claims parked (A
+    /// disconnected), then a start that can't read `swarm-permissions.json`
+    /// (the claims loaded apart). Once the file reads again (#704's locked
+    /// reread), A's claims stay with the store read now, so B's disconnect
+    /// that parks its own claims writes both funders, not B's alone.
+    #[test]
+    fn parked_claims_survive_the_permission_files_reread() {
+        const B: &str = "https://b.example";
+        let dir = tempfile::tempdir().unwrap();
+        let swarm = dir.path().join("swarm-permissions.json");
+        let claims = dir.path().join(STORAGE_CLAIMS_FILE);
+        let (batch_a, batch_b) = ("1a".repeat(32), "2b".repeat(32));
+        let mut grants = swarm_grants(dir.path());
+        claimed(&mut grants, &batch_a);
+        grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
+        assert!(std::fs::read_to_string(&claims).unwrap().contains(&batch_a));
+        let Some(held) = crate::unreadable::Unreadable::make(&swarm) else {
+            return;
+        };
+        let grants = swarm_grants(dir.path());
+        let funder = |grants: &Grants, batch: &str| {
+            grants
+                .swarm_handle()
+                .lock()
+                .unwrap()
+                .storage_batch_origin(batch)
+                .map(|origin| origin.to_string())
+        };
+        assert_eq!(
+            funder(&grants, &batch_a).as_deref(),
+            Some(SITE),
+            "loaded apart"
+        );
+        drop(held);
+        let file = grants.swarm_file().unwrap();
+        let handle = grants.swarm_handle();
+        assert!(reload_swarm(&handle, &file), "the file reads again");
+        assert_eq!(
+            funder(&grants, &batch_a).as_deref(),
+            Some(SITE),
+            "A's claims stay with the store read now"
+        );
+        // B disconnected with its own batch: the claims file names both.
+        write_swarm(&handle, &file, |s| s.connect(B, 4)).unwrap();
+        write_swarm(&handle, &file, |s| s.grant_storage(B, 5)).unwrap();
+        write_swarm(&handle, &file, |s| {
+            s.record_storage_batch(B, &batch_b, None, 6)
+        })
+        .unwrap();
+        write_swarm(&handle, &file, |s| s.revoke(B)).unwrap();
+        let text = std::fs::read_to_string(&claims).unwrap();
+        assert!(text.contains(&batch_a) && text.contains(&batch_b), "{text}");
     }
 
     /// D2: the loop's write of the shared Swarm store and the swarm

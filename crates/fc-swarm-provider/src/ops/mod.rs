@@ -800,11 +800,6 @@ pub enum Detached {
     Done,
     /// Its transaction failed: the record is left as it was.
     Failed,
-    /// No try ever will in this process: the grants aren't the core's
-    /// ([`Grants::ready`]), or the record's change could never be committed
-    /// within the store's bound (refused before its journal was saved). The
-    /// record is left as it was.
-    Refused,
 }
 
 /// A feed-store change's refusal as its caller reads it: the reference's

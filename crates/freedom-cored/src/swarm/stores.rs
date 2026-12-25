@@ -25,7 +25,7 @@
 //!   if it still fails, the file is left as it is, never renamed, copied or
 //!   written over, and the store is unread ([`Unread`]): the methods that
 //!   touch the Swarm stores answer `storage` ([`FEEDS_UNREAD`]), each first
-//!   trying the read again ([`Files::reread_feeds`]), and the store is the
+//!   trying the read again ([`Files::reload_feeds`]), and the store is the
 //!   file's once it reads. A copy, or a v1 migration's write, the OS fails
 //!   leaves the file so too, unread, where the reference starts an empty
 //!   store a later write puts over it: the copies that load made are taken
@@ -228,7 +228,7 @@ impl Files {
     /// `saveStore()`: the file as it stands copied to `.bak` first where
     /// `save` says so (a missing file has nothing to copy), then the text,
     /// each durably. The file may hold a journal past the store's bound
-    /// ([`manifests::MAX_JOURNAL_FILE_BYTES`]): it is copied whole, as each
+    /// ([`manifests::MAX_HELD_BYTES`]): it is copied whole, as each
     /// read of the file takes up to that bound, and the store itself refuses
     /// past [`manifests::MAX_FILE_BYTES`] a document with no journal.
     pub fn save_manifests(&mut self, save: &Save) -> Result<(), SaveFailed> {

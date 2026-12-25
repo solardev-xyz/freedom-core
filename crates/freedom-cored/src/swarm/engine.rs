@@ -1407,9 +1407,6 @@ pub struct Engine {
     /// count of notices against writes.
     #[cfg(test)]
     collapsed: Vec<JsString>,
-    /// Whether the Swarm grants are the file's, as this event's first look
-    /// found them ([`Engine::grants_readable`]): one read again per event.
-    grants_known: Option<bool>,
     /// A file a failed write left behind memory (the feed store's, the
     /// grants'): when the thread writes it again, and how many times it
     /// has failed (D17).
@@ -1495,7 +1492,6 @@ impl Engine {
             detach_backlog: false,
             #[cfg(test)]
             collapsed: Vec::new(),
-            grants_known: None,
             settle_due: None,
             reread: None,
             reread_tries: 0,
@@ -2187,8 +2183,6 @@ impl Engine {
     /// it had it turned first. So a name check that fails then ends no
     /// binding: a deadline ends nothing.
     fn deadlines(&mut self, io: &mut impl Io, now: Ms) -> Result<(), Fault> {
-        // Each event looks at the Swarm grants' file afresh, once.
-        self.grants_known = None;
         let wait = self.bounds.wait_ms;
         let due: Vec<u64> = self
             .slots
