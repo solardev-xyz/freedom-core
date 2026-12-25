@@ -382,9 +382,10 @@ struct World {
     /// fake's `WriteFaults`): a loss is explained by one met since (#752:
     /// only what its detach's attempt met, not every fault armed).
     widened_faults: BTreeMap<(String, Access), u64>,
-    /// The writes each site's transactions met as each worker op came, for
+    /// The writes charged to each site as each worker op came
+    /// ([`World::faults_now`], the same total a loss is judged against), for
     /// main's direct feed grant, whose detach can run inline.
-    op_faults: BTreeMap<u64, BTreeMap<String, u64>>,
+    op_faults: BTreeMap<u64, BTreeMap<&'static str, u64>>,
     /// A survivor's check waiting on later takes still out: their ids, the
     /// site, the access and its widening's number (the twenty-second
     /// review: kept, and resolved on those takes' outcome).
@@ -397,12 +398,6 @@ struct World {
     /// owed in memory only, lost at a restart unless written since (design
     /// 0015, known limits: a narrowing not on disk when the process ends).
     unpersisted_debts: BTreeSet<&'static str>,
-    /// The user's detaches that may have run this step: queued as it began
-    /// or since, or widened in it. A failed write met in the step (the
-    /// settlement a detach makes before its journal, another site's journal
-    /// it replays first) is also charged to those whose record still
-    /// manages their projection: that detach didn't commit.
-    step_detaches: BTreeSet<(&'static str, Access)>,
     /// The failed writes (the fake's, all sites) charged so far.
     faults_seen: u64,
     /// The failed writes charged to a site's detach that may have met them,
@@ -412,9 +407,6 @@ struct World {
     /// site's access off (a prune's, a removal's): a later op that took it
     /// (D17), by the removal it made (#752).
     pruned_at: BTreeMap<(&'static str, Access), u64>,
-    /// The manifest saves made before each worker op came: its own journals
-    /// are those after.
-    op_saves: BTreeMap<u64, usize>,
     /// Losses (or ownership kept) that only a later op still out can
     /// explain: those ops, the site, the access, its widening's number, the
     /// writes met then, and what was found. Judged again once they reply
@@ -548,11 +540,9 @@ impl World {
             giving: None,
             debts_failing: false,
             unpersisted_debts: BTreeSet::new(),
-            step_detaches: BTreeSet::new(),
             faults_seen: 0,
             charged: BTreeMap::new(),
             pruned_at: BTreeMap::new(),
-            op_saves: BTreeMap::new(),
             deferred_losses: Vec::new(),
             t38_journal: 0,
             t38_failing_commits: 2,
@@ -718,7 +708,8 @@ impl World {
             self.log.push("stores published".to_owned());
             self.engine.shared().publish_stores();
             self.engine.shared_mut().manifests_read();
-            self.engine.begin(&mut self.io, self.now);
+            let now = self.now;
+            self.engine_call(&[], |engine, io| engine.begin(io, now));
         }
     }
 
@@ -1002,20 +993,31 @@ impl World {
                         change.projection,
                         if change.narrowed { " narrowed" } else { "" }
                     ));
-                    self.engine
-                        .grant_changed(
-                            &mut self.io,
-                            self.now,
+                    let report: Vec<(&'static str, Access)> = SITES
+                        .iter()
+                        .copied()
+                        .find(|s| *s == change.key)
+                        .zip(Access::of(change.projection))
+                        .into_iter()
+                        .collect();
+                    let now = self.now;
+                    self.engine_call(&report, |engine, io| {
+                        engine.grant_changed(
+                            io,
+                            now,
                             &change.key,
                             change.projection,
                             change.since,
                             change.narrowed,
                         )
-                        .unwrap();
+                    })
+                    .unwrap();
                 }
                 Mail::Reread => {
                     self.log.push("reread asked".to_owned());
-                    self.engine.reread_stores(&mut self.io, self.now).unwrap();
+                    let now = self.now;
+                    self.engine_call(&[], |engine, io| engine.reread_stores(io, now))
+                        .unwrap();
                 }
             }
         }
@@ -1024,12 +1026,13 @@ impl World {
     fn worker_op(&mut self, method: &'static str, params: &str, caller: ops::Caller) -> u64 {
         self.publish();
         let id = self.id();
-        let by_site = self.io.write_faults.lock().unwrap().by_site.clone();
-        self.op_faults.insert(id, by_site);
-        self.op_saves.insert(id, self.io.manifest_saves.len());
-        self.engine
-            .op(&mut self.io, self.now, id, method, Some(params), caller)
-            .unwrap();
+        let snapshot = self.fault_snapshot();
+        self.op_faults.insert(id, snapshot);
+        let now = self.now;
+        self.engine_call(&[], |engine, io| {
+            engine.op(io, now, id, method, Some(params), caller)
+        })
+        .unwrap();
         self.action_seq += 1;
         self.op_seq.insert(id, self.action_seq);
         id
@@ -1082,9 +1085,6 @@ impl World {
     /// One random step, and what it says about the invariants.
     #[expect(clippy::too_many_lines, reason = "one arm per kind of step")]
     fn step(&mut self, rng: &mut Rng) {
-        self.charge_unattributed();
-        self.step_detaches.clear();
-        self.note_detaches();
         let snapshot_before = snapshot(&self.engine.shared().grants);
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
@@ -1297,8 +1297,8 @@ impl World {
                     let at = usize::try_from(rng.below(self.holds.len() as u64)).unwrap_or(0);
                     let (hold, site) = self.holds.remove(at);
                     self.log.push(format!("release {site}"));
-                    self.engine.release_hold(&mut self.io, hold);
-                    self.engine.tick(&mut self.io, self.now).unwrap();
+                    self.engine_call(&[], |engine, io| engine.release_hold(io, hold));
+                    self.tick();
                 }
             }
             // One-shot failures.
@@ -1310,7 +1310,7 @@ impl World {
                 self.now = self.now.saturating_add(by);
                 self.io.wall_later = self.io.wall_later.saturating_add(by);
                 self.log.push(format!("tick {by}"));
-                self.engine.tick(&mut self.io, self.now).unwrap();
+                self.tick();
             }
             // A held permission file reads again, a broken one is mended.
             18 => {
@@ -1572,7 +1572,7 @@ impl World {
                             });
                             self.answer_fetch(call, &manifest);
                         }
-                        self.engine.tick(&mut self.io, self.now).unwrap();
+                        self.tick();
                         let site_waits = self
                             .engine
                             .detaches
@@ -1830,8 +1830,9 @@ impl World {
         self.io.sent.retain(|(id, _, _, _)| *id != call);
         self.log
             .push(format!("fetch {call} -> {}", reply["status"]));
-        self.engine
-            .response(&mut self.io, self.now, call, Ok(&reply.to_string()))
+        let now = self.now;
+        let reply = reply.to_string();
+        self.engine_call(&[], |engine, io| engine.response(io, now, call, Ok(&reply)))
             .unwrap();
     }
 
@@ -2121,7 +2122,6 @@ impl World {
     /// The grants awaited whose widening has detached (or was dropped):
     /// held from now where they still stand.
     fn settle_given(&mut self) {
-        self.charge_unattributed();
         let awaited: Vec<(&'static str, Access)> = self.awaiting.iter().copied().collect();
         for (site, access) in awaited {
             // Its widening's detach still queued, or its report still on its
@@ -2194,43 +2194,46 @@ impl World {
         }
     }
 
-    /// The user's detaches that can run now, among this step's: queued, a
-    /// report still on its way to the worker, or a grant whose detach
-    /// hasn't settled.
-    fn note_detaches(&mut self) {
-        let site_of = |key: &str| SITES.iter().copied().find(|s| *s == key);
-        let mut can_run: Vec<(&'static str, Access)> = self
-            .engine
+    /// The user's detaches queued in the engine now.
+    fn queued_detaches(&self) -> Vec<(&'static str, Access)> {
+        self.engine
             .detaches
             .iter()
             .filter_map(|detach| {
-                Some((
-                    site_of(detach.site().as_str())?,
-                    Access::of(detach.projection())?,
-                ))
+                let site = SITES
+                    .iter()
+                    .copied()
+                    .find(|s| *s == detach.site().as_str())?;
+                Some((site, Access::of(detach.projection())?))
             })
-            .collect();
-        can_run.extend(self.mailbox.iter().filter_map(|mail| match mail {
-            Mail::Change(change) => Some((site_of(&change.key)?, Access::of(change.projection)?)),
-            Mail::Reread => None,
-        }));
-        can_run.extend(self.awaiting.iter().copied());
-        self.step_detaches.extend(can_run);
+            .collect()
     }
 
-    /// The failed writes since the last charge, charged also to each site
-    /// whose detach may have run this step and whose record still manages
-    /// its projection (that detach didn't commit): its attempt includes the
-    /// settlement it makes before its journal and another site's journal it
-    /// replays first (#752). A detach that committed met nothing, so a write
-    /// that fails after it never counts against it.
-    fn charge_unattributed(&mut self) {
-        self.note_detaches();
-        let now: u64 = self.io.write_faults.lock().unwrap().by_site.values().sum();
+    /// An engine call that can run the user's detaches (`call`), handed
+    /// `reports` (the changes it gives the worker): a write that fails
+    /// during it is charged also to each detach it could have run (queued
+    /// as it began, handed to it, or queued by it) whose record still
+    /// manages its projection, so it didn't commit. That covers the
+    /// settlement a detach makes before its journal, and another site's
+    /// journal it replays first. Only a failure during the call counts: a
+    /// report still in the mailbox, or a detach that committed, meets
+    /// nothing (#752).
+    fn engine_call<R>(
+        &mut self,
+        reports: &[(&'static str, Access)],
+        call: impl FnOnce(&mut Engine, &mut Fake) -> R,
+    ) -> R {
+        let total =
+            |world: &World| -> u64 { world.io.write_faults.lock().unwrap().by_site.values().sum() };
+        self.faults_seen = total(self);
+        let mut could_run = self.queued_detaches();
+        could_run.extend_from_slice(reports);
+        let result = call(&mut self.engine, &mut self.io);
+        could_run.extend(self.queued_detaches());
+        let now = total(self);
         if now > self.faults_seen {
             let delta = now - self.faults_seen;
-            let sites: BTreeSet<&'static str> = self
-                .step_detaches
+            let sites: BTreeSet<&'static str> = could_run
                 .iter()
                 .filter(|(site, access)| self.record_manages(site, *access))
                 .map(|(site, _)| *site)
@@ -2240,10 +2243,28 @@ impl World {
             }
         }
         self.faults_seen = now;
+        result
     }
 
-    /// The writes `site`'s transactions met so far (the fake's
-    /// `WriteFaults`).
+    /// The engine's timers run at the world's clock ([`World::engine_call`]).
+    fn tick(&mut self) {
+        let now = self.now;
+        self.engine_call(&[], |engine, io| engine.tick(io, now))
+            .unwrap();
+    }
+
+    /// [`World::faults_now`] for every site: what an op's admission
+    /// snapshots, so its loss is judged against the same total (#752).
+    fn fault_snapshot(&self) -> BTreeMap<&'static str, u64> {
+        SITES
+            .iter()
+            .map(|site| (*site, self.faults_now(site)))
+            .collect()
+    }
+
+    /// The writes charged to `site` so far: those its transactions met (the
+    /// fake's `WriteFaults`) and those met by its detach's attempts
+    /// ([`World::engine_call`]).
     fn faults_now(&self, site: &str) -> u64 {
         self.io.write_faults.lock().unwrap().of(site)
             + SITES
@@ -2299,7 +2320,6 @@ impl World {
         faults: u64,
         what: &'static str,
     ) {
-        self.charge_unattributed();
         if self.loss_explained(site, access, widened, faults) {
             return;
         }
@@ -2318,7 +2338,6 @@ impl World {
     /// run fails. One that answered `storage` or took nothing explains
     /// nothing (#752).
     fn resolve_losses(&mut self, id: u64) {
-        self.charge_unattributed();
         let mut ready = Vec::new();
         self.deferred_losses
             .retain_mut(|(ops, site, access, widened, faults, what)| {
@@ -2341,10 +2360,10 @@ impl World {
         }
     }
 
-    /// What `site`'s journals among the saves from the `from`th turned off,
-    /// as a later op admitted at `admitted` made it.
-    fn record_removals(&mut self, site: &'static str, from: usize, admitted: u64) {
-        for access in self.journal_removals(site, from) {
+    /// What `site`'s journals written by op `op` turned off, as a later op
+    /// admitted at `admitted` made it.
+    fn record_removals(&mut self, site: &'static str, op: u64, admitted: u64) {
+        for access in self.journal_removals(site, op) {
             let at = self.pruned_at.entry((site, access)).or_default();
             *at = (*at).max(admitted);
         }
@@ -2387,6 +2406,32 @@ impl World {
         }
     }
 
+    /// The sites marked for an unpersisted debt whose debt is gone from that
+    /// state: written to disk (durable), paid (no live debt names the site),
+    /// or superseded by a grant since ([`World::regranted`]). A marker never
+    /// outlives its debt (#752).
+    fn expire_debt_markers(&mut self) {
+        let live: BTreeSet<String> = self
+            .engine
+            .shared()
+            .owed
+            .owed()
+            .into_iter()
+            .filter_map(|debt| debt.site)
+            .collect();
+        let root = self.dir.path().to_path_buf();
+        self.unpersisted_debts
+            .retain(|site| !debt_on_disk(&root, site) && live.contains(*site));
+    }
+
+    /// The user gave `site`'s feed access again: a debt marked for it is
+    /// superseded (the grant pays it first).
+    fn regranted(&mut self, site: &str, access: Access) {
+        if access == Access::FeedGrant {
+            self.unpersisted_debts.retain(|marked| *marked != site);
+        }
+    }
+
     /// The ops out lost at a restart: what each did before it, read from
     /// its journals (a feed revoke's from the feed file), then the losses
     /// that waited on them judged.
@@ -2409,15 +2454,14 @@ impl World {
             .unwrap_or(serde_json::Value::Null);
         let mut lost = Vec::new();
         for (op, site) in checks {
-            if let (Some(from), Some(admitted)) = (self.op_saves.get(&op), self.op_seq.get(&op)) {
-                self.record_removals(site, *from, *admitted);
+            if let Some(admitted) = self.op_seq.get(&op).copied() {
+                self.record_removals(site, op, admitted);
             }
             lost.push(op);
         }
         for (op, site, taken) in takes {
-            if let (Some(from), Some(admitted)) = (self.op_saves.get(&op), self.op_seq.get(&op)) {
-                let (from, admitted) = (*from, *admitted);
-                self.record_removals(site, from, admitted);
+            if let Some(admitted) = self.op_seq.get(&op).copied() {
+                self.record_removals(site, op, admitted);
                 if taken.contains(&Access::FeedGrant)
                     && !feeds_file.is_null()
                     && feeds_file["origins"][site]["feedGranted"] != true
@@ -2431,7 +2475,6 @@ impl World {
         for op in lost {
             self.resolve_losses(op);
         }
-        self.op_saves.clear();
     }
 
     /// The worker's answers, each acknowledged as main writes it: what a
@@ -2441,7 +2484,9 @@ impl World {
             let answers = std::mem::take(&mut self.io.answers);
             for (id, answer) in answers {
                 self.answered(id, &answer);
-                self.engine.written(&mut self.io, self.now, id).unwrap();
+                let now = self.now;
+                self.engine_call(&[], |engine, io| engine.written(io, now, id))
+                    .unwrap();
             }
         }
     }
@@ -2483,12 +2528,8 @@ impl World {
             // What a check's own journals turned off (a prune's, a removal's):
             // a later op for what the user gave before it came, by the
             // removal it made (#752).
-            let saves = self.op_saves.remove(&id);
-            if let (Answer::Result(text), Some(admitted), Some(from)) =
-                (answer, self.op_seq.remove(&id), saves)
-                && !text.contains("error_typed")
-            {
-                self.record_removals(site, from, admitted);
+            if let Some(admitted) = self.op_seq.remove(&id) {
+                self.record_removals(site, id, admitted);
             }
             self.resolve_losses(id);
             if let Answer::Result(text) = answer
@@ -2506,7 +2547,6 @@ impl World {
             let (_, effect) = self.pending_ops.remove(at);
             let succeeded = matches!(answer, Answer::Result(text) if !text.contains("error_typed"));
             let since = self.op_seq.remove(&id).unwrap_or(u64::MAX);
-            self.op_saves.remove(&id);
             self.resolve_survivors(id, succeeded);
             match effect {
                 Effect::Takes(site, accesses) if succeeded => {
@@ -2609,10 +2649,10 @@ impl World {
                     self.widened_at.insert(key.clone(), since);
                     let faults = op_faults.map_or_else(
                         || self.faults_now(site),
-                        |by_site| by_site.get(site).copied().unwrap_or(0),
+                        |by_site| by_site.get(&site).copied().unwrap_or(0),
                     );
                     self.widened_faults.insert(key, faults);
-                    self.step_detaches.insert((site, access));
+                    self.regranted(site, access);
                     self.off.remove(&(site, access));
                     if self.holds_now(site, access) {
                         self.given(site, access);
@@ -2698,9 +2738,6 @@ impl World {
         let faults = self.faults_now(site);
         self.widened_faults
             .insert((site.to_owned(), access), faults);
-        if let Some(site) = SITES.iter().copied().find(|s| *s == site) {
-            self.step_detaches.insert((site, access));
-        }
     }
 
     /// [`World::loop_plain`]: whether the loop answered a success.
@@ -2836,7 +2873,7 @@ impl World {
             "body_base64": fc_swarm_provider::value::encode_base64(manifest.as_bytes()),
         });
         self.answer_fetch(fetch, &reply);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         let site_waits = self
             .engine
@@ -2894,7 +2931,7 @@ impl World {
             self.loop_plain("approval.grant", &params, &Self::page(site));
             self.deliver(usize::MAX);
         }
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         if pair(self) != (true, false) || !self.engine.detaches.is_empty() {
             return true;
         }
@@ -2931,7 +2968,7 @@ impl World {
         let revoke = serde_json::json!({ "store": "swarm", "key": site, "what": grant });
         self.loop_plain("approval.revoke", &revoke, &Context::chrome());
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         let drained = |world: &World| {
             !world
@@ -2962,7 +2999,7 @@ impl World {
         let give = serde_json::json!({ "store": "swarm", "change": { "op": grant } });
         self.loop_plain("approval.grant", &give, &Self::page(site));
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         if drained(self) && pair(self).0 {
             let (memory, file) = self.grant_pair(site, messaging, flag);
@@ -3078,7 +3115,7 @@ impl World {
         self.revoked(other, Access::Connection, &reply);
         let revoked = reply.as_ref().is_ok_and(|r| r["revoked"] == true);
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         if journaled && revoked && self.engine.detaches.is_empty() && !self.journal_left() {
             self.note("template: the feed store at its bound");
@@ -3209,7 +3246,7 @@ impl World {
             self.loop_plain("approval.grant", &params, &Self::page(site));
         }
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         if pair(self).0 != (true, false) || !self.engine.detaches.is_empty() {
             return true;
         }
@@ -3260,7 +3297,7 @@ impl World {
                 }
             }
         }
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         let drained = |world: &World| {
             !world
@@ -3300,7 +3337,7 @@ impl World {
             check(self, "before the rule's report");
         }
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         if required && drained(self) {
             check(self, "after it");
@@ -3309,7 +3346,7 @@ impl World {
         let back = serde_json::json!({ "store": "swarm", "change": { "op": grant } });
         let given = self.loop_ok("approval.grant", &back, &Self::page(site));
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         if required && given && drained(self) && self.quiet_faults() {
             let (memory, file) = self.grant_pair(site, messaging, flag);
@@ -3494,7 +3531,7 @@ impl World {
             self.loop_plain("approval.grant", &params, &Self::page(site));
         }
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         if pair(self, true).0 != (true, false) || !self.engine.detaches.is_empty() {
             return true;
         }
@@ -3573,7 +3610,7 @@ impl World {
             self.collect_answers();
         }
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         let drained = |world: &World| {
             !world
@@ -3631,7 +3668,7 @@ impl World {
         let back = serde_json::json!({ "store": "swarm", "change": { "op": "messaging" } });
         let given = self.loop_ok("approval.grant", &back, &Self::page(site));
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         if required && given && drained(self) && self.quiet_faults() {
             let (memory, file) = pair(self, true);
@@ -3668,7 +3705,7 @@ impl World {
         let answered = self.peek_answer(id).unwrap_or_default();
         self.pending_ops.push((id, Effect::Neither));
         self.collect_answers();
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         !answered.contains("Error")
     }
 
@@ -3732,7 +3769,7 @@ impl World {
         self.io.fail_commits = 0;
         self.pending_ops.push((id, Effect::Neither));
         self.collect_answers();
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.publish_pair(site).0
     }
 
@@ -3807,7 +3844,7 @@ impl World {
         }
         let ruled = self.always_publish(site);
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         let drained = !self
             .engine
@@ -3890,7 +3927,7 @@ impl World {
             }
             let ruled = self.always_publish(site);
             self.deliver(usize::MAX);
-            self.engine.tick(&mut self.io, self.now).unwrap();
+            self.tick();
             self.collect_answers();
             if ruled && self.quiet_faults() && self.refused_for().is_none() {
                 self.note("template 38: a rule refused, then given");
@@ -3933,9 +3970,9 @@ impl World {
         // second, so its journal stands).
         self.io.fail_commits = self.t38_failing_commits;
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.now += 2_000;
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         let failed_through = self.io.fail_commits == 0;
         self.io.fail_commits = 0;
@@ -3995,7 +4032,7 @@ impl World {
                         break;
                     }
                     self.now = self.engine.next_due().unwrap_or(self.now).max(self.now);
-                    self.engine.tick(&mut self.io, self.now).unwrap();
+                    self.tick();
                     self.collect_answers();
                 }
                 if self.quiet_faults() && !self.journal_left() {
@@ -4068,7 +4105,7 @@ impl World {
         // The cleanup: its journal saved, its commit failing.
         self.fail_saves_from(self.io.manifest_saves.len() + 1);
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.io.fail_saves_from = None;
         self.collect_answers();
         if !(disconnected && reconnected && self.quiet_faults()) {
@@ -4157,7 +4194,7 @@ impl World {
         }
         let ruled = self.always_publish(site);
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         let drained = !self
             .engine
@@ -4201,7 +4238,7 @@ impl World {
             self.loop_plain("approval.grant", &grant(change), &Self::page(site));
         }
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         if self.grant_pair(site, true, SwarmFlag::Messaging).0 != (true, false) {
             return true;
         }
@@ -4231,7 +4268,7 @@ impl World {
         let replayed = !self.journal_left();
         let before_report = self.grant_pair(site, true, SwarmFlag::Messaging);
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         if revoked && replayed && self.quiet_faults() && self.refused_for().is_none() {
             self.note("template: a revoke before a replay");
@@ -4293,7 +4330,7 @@ impl World {
             &Self::page(a),
         );
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         if !self.engine.detaches.is_empty() {
             return true;
         }
@@ -4339,7 +4376,7 @@ impl World {
                 self.loop_plain(method, &params, &context);
             }
             self.deliver(usize::MAX);
-            self.engine.tick(&mut self.io, self.now).unwrap();
+            self.tick();
             // B's allow manages both rules; its check finds it gone; the
             // prune's journal left, its first write failing.
             let Some(token) = self.consent_with(b, PUBLISH_CHAT_MANIFEST) else {
@@ -4430,7 +4467,7 @@ impl World {
         }
         for later in [60_000, 600_000] {
             self.now += later;
-            self.engine.tick(&mut self.io, self.now).unwrap();
+            self.tick();
             self.collect_answers();
         }
         let drained = self.engine.detaches.is_empty() && !self.journal_left();
@@ -4501,7 +4538,7 @@ impl World {
             &Self::page(c),
         );
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         if !self.publish_pair(c).0 || !self.engine.detaches.is_empty() {
             return true;
         }
@@ -4525,7 +4562,7 @@ impl World {
         let off = serde_json::json!({ "store": "swarm", "key": c, "what": { "flag": "publish" } });
         let c_off = self.loop_ok("approval.revoke", &off, &Context::chrome());
         self.deliver(usize::MAX);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         // B's Ask each time: admitted, its off a byte past the bound as the
         // reference writes the file, written compact (or, `pending`, its
         // write failing, replayed by a read).
@@ -4545,7 +4582,7 @@ impl World {
             self.worker_op(ops::MANIFEST, &get, ops::Caller::Shell);
             self.collect_answers();
         }
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         if c_off && self.quiet_faults() && self.refused_for().is_none() {
             if !pending {
@@ -4650,12 +4687,16 @@ impl World {
             || self.rollback_journal.as_ref().is_some_and(takes)
     }
 
-    /// The accesses `site`'s journals among the manifest saves from the
-    /// `from`th turned off: a connection takes the entry's rules and grants
-    /// with it.
-    fn journal_removals(&self, site: &str, from: usize) -> Vec<Access> {
+    /// The accesses `site`'s journals written by op `op` turned off (the
+    /// fake's `save_writer`: an op saves its journals, then answers): a
+    /// connection takes the entry's rules and grants with it. Another op's
+    /// journal, saved while both were out, isn't this one's (#752).
+    fn journal_removals(&self, site: &str, op: u64) -> Vec<Access> {
         let mut removed = Vec::new();
-        for text in self.io.manifest_saves.iter().skip(from) {
+        for (index, text) in self.io.manifest_saves.iter().enumerate() {
+            if self.io.save_writer(index) != Some(op) {
+                continue;
+            }
             let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else {
                 continue;
             };
@@ -4699,6 +4740,7 @@ impl World {
     /// report hadn't reached the worker, is lost with the thread, so its
     /// projection isn't held past the restart, either way.
     fn crash_window(&mut self) {
+        self.expire_debt_markers();
         // A Disconnect answered `feed_revoke_owed` whose debt still isn't on
         // disk: its feed revoke, owed in memory only, is lost with the
         // process where the feed file still grants (design 0015, known
@@ -4885,6 +4927,7 @@ impl World {
         reason = "the trace a sweep asks for in its environment"
     )]
     fn check(&mut self, before: &BTreeMap<&'static str, String>) {
+        self.expire_debt_markers();
         if std::env::var_os("FREEDOM_SWARM_STATE_TRACE").is_some() {
             eprintln!(
                 "TRACE {:?} told {:?} wrote {:?} collapsed {:?} changed {:?} off {:?} on {:?} detaches {:?} pending {} mail {} feeds read {} file journal {} damaged {} backup journal {}",
@@ -5105,15 +5148,17 @@ impl World {
         // Each hold's end is an event the thread drives at once, as step
         // 13's: what it made is answered before any later deadline.
         for (hold, _) in std::mem::take(&mut self.holds) {
-            self.engine.release_hold(&mut self.io, hold);
-            self.engine.tick(&mut self.io, self.now).unwrap();
+            self.engine_call(&[], |engine, io| engine.release_hold(io, hold));
+            self.tick();
         }
         self.collect_answers();
         let absent = serde_json::json!({ "status": 404, "body_base64": "" });
         for _ in 0..40 {
             self.deliver(usize::MAX);
             // What the loop's refusal would ask: the unread stores read.
-            self.engine.reread_stores(&mut self.io, self.now).unwrap();
+            let now = self.now;
+            self.engine_call(&[], |engine, io| engine.reread_stores(io, now))
+                .unwrap();
             // Every fetch answered, the next files' too, before time moves
             // on (a fetch past its bound is unresolved, not absent).
             for _ in 0..8 {
@@ -5128,14 +5173,14 @@ impl World {
             }
             self.now = self.now.saturating_add(61_000);
             self.io.wall_later = self.io.wall_later.saturating_add(61_000);
-            self.engine.tick(&mut self.io, self.now).unwrap();
+            self.tick();
             // A turn owed at once is taken at once, as the thread takes
             // it; one owed again and again never lets the thread wait.
             let mut owed = 0;
             while self.engine.next_due() == Some(0) {
                 owed += 1;
                 assert!(owed < 64, "a turn owed at once, again and again");
-                self.engine.tick(&mut self.io, self.now).unwrap();
+                self.tick();
             }
             self.collect_answers();
             // A journal left with nothing queued replays at the store's
@@ -5228,7 +5273,7 @@ impl World {
             .push((id, Effect::Takes(SITES[1], vec![Access::FeedGrant])));
         self.collect_answers();
         self.now = self.now.saturating_add(61_000);
-        self.engine.tick(&mut self.io, self.now).unwrap();
+        self.tick();
         self.collect_answers();
         assert!(
             self.engine.detaches.is_empty(),
@@ -5355,6 +5400,112 @@ const PINNED_SAME_TOKENS: &[(u64, usize)] = &[
     // with distinct tokens, as every seed does.
     (4785, 60),
 ];
+
+/// #752, fault attribution: an op's admission snapshots the same total its
+/// loss is judged against. A charge to the site before it (its detach met
+/// a failed write) explains no loss after it; one after it does.
+#[test]
+fn a_past_charge_explains_no_later_loss() {
+    let mut world = World::new(true);
+    let site = SITES[0];
+    world.charged.insert(site, 1);
+    let faults = world.fault_snapshot()[&site];
+    let admitted = world.action_seq;
+    assert!(
+        !world.loss_explained(site, Access::FeedGrant, admitted, faults),
+        "a charge before the op explains nothing after it"
+    );
+    *world.charged.entry(site).or_default() += 1;
+    assert!(world.loss_explained(site, Access::FeedGrant, admitted, faults));
+}
+
+/// #752, fault scope: a write that fails while a site's report is still in
+/// the mailbox (its detach not yet run) isn't charged to it; one that fails
+/// in the engine call its report is handed to is.
+#[test]
+fn a_failure_before_a_detach_runs_isnt_charged_to_it() {
+    let (a, b) = (SITES[0], SITES[1]);
+    let mut world = World::new(true);
+    assert!(world.allowed_with_commits(a, 0), "{a} allowed");
+    assert!(
+        world.record_manages(a, Access::Publish),
+        "{a}'s record manages its rule"
+    );
+    world.mailbox.push_back(Mail::Change(SwarmChange {
+        key: a.to_owned(),
+        projection: Projection::AutoApprove(Capability::Publish),
+        since: 0,
+        narrowed: false,
+    }));
+    let before = world.faults_now(a);
+    // B's standalone write fails in a call that runs no detach of A's.
+    world.engine_call(&[], |_, io| {
+        io.write_faults.lock().unwrap().met(Some(b.to_owned()));
+    });
+    assert_eq!(
+        world.faults_now(a),
+        before,
+        "not charged to A's detach, not yet run"
+    );
+    // One that fails in the call A's report is handed to is.
+    world.engine_call(&[(a, Access::Publish)], |_, io| {
+        io.write_faults.lock().unwrap().met(Some(b.to_owned()));
+    });
+    assert_eq!(
+        world.faults_now(a),
+        before + 1,
+        "charged to the detach it could meet"
+    );
+}
+
+/// #752, pending checks: a check claims only the journals it wrote. Two
+/// checks of a site out at once, the older's prune journaled before its
+/// answer: the newer, answering after (a 503), claims nothing of it.
+#[test]
+fn a_check_claims_only_its_own_journals() {
+    let site = SITES[0];
+    let mut world = World::new(true);
+    let (older, newer) = (9001, 9002);
+    let journal = format!(
+        r#"{{"version":1,"records":{{}},"pending":{{"origin":"{site}","record":null,"operations":[{{"projection":"autoApprove.publish","enabled":false}}]}}}}"#
+    );
+    world
+        .io
+        .save_answered
+        .insert(world.io.manifest_saves.len(), world.io.answer_log.len());
+    world.io.manifest_saves.push(journal);
+    world.io.answer_log.extend([older, newer]);
+    assert_eq!(world.journal_removals(site, older), vec![Access::Publish]);
+    assert!(
+        world.journal_removals(site, newer).is_empty(),
+        "the newer check wrote nothing"
+    );
+}
+
+/// #752, the restart exception: a marker for an unpersisted debt expires
+/// with its debt (paid, or superseded by a grant), so a feed off standing at
+/// a later restart, the feed file granting and no debt on disk, isn't
+/// dropped by it.
+#[test]
+fn a_spent_debts_marker_drops_no_later_off() {
+    let site = SITES[0];
+    let mut world = World::new(true);
+    // Paid: no live debt names the site.
+    world.unpersisted_debts.insert(site);
+    world.off.insert((site, Access::FeedGrant));
+    world.crash_window();
+    assert!(
+        world.off.contains(&(site, Access::FeedGrant)),
+        "a paid debt's marker drops no later off"
+    );
+    // Superseded by a grant.
+    world.unpersisted_debts.insert(site);
+    world.regranted(site, Access::FeedGrant);
+    assert!(
+        world.unpersisted_debts.is_empty(),
+        "a grant supersedes the debt"
+    );
+}
 
 /// Oracle 4 (the twenty-second review of #701): a loop connect made after
 /// the stores publish and before the thread registers the journal it found

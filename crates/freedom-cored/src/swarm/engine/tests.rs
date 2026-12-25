@@ -156,6 +156,12 @@ struct Fake {
     /// The writes that failed, by the transaction that met them
     /// ([`WriteFaults`]), shared with the state machine's permission writer.
     write_faults: std::sync::Arc<std::sync::Mutex<WriteFaults>>,
+    /// Every op answered, in order, never drained.
+    answer_log: Vec<u64>,
+    /// For each manifest save (by its index in `manifest_saves`), how many
+    /// ops had answered before it: an op saves its journals, then answers,
+    /// so the next answered is the op that wrote it.
+    save_answered: BTreeMap<usize, usize>,
     /// The OS fails every read of `swarm-manifest-grants.json`.
     os_fails_reads: bool,
     /// How many times `swarm-manifest-grants.json` was read.
@@ -200,6 +206,7 @@ impl Io for Fake {
         self.name_cancels.push(tag);
     }
     fn answer(&mut self, id: u64, answer: Answer) {
+        self.answer_log.push(id);
         self.answers.push((id, answer));
     }
     fn wall_ms(&self) -> u64 {
@@ -313,6 +320,8 @@ impl Io for Fake {
         // A journal saved starts its transaction; a save without one (its
         // commit) ends it.
         self.write_faults.lock().unwrap().transaction = origin;
+        self.save_answered
+            .insert(self.manifest_saves.len(), self.answer_log.len());
         self.manifest_saves.push(save.text.clone());
         if let Some((after, dead)) = &self.dies_after
             && self.manifest_saves.len() == *after
@@ -413,6 +422,13 @@ impl Io for Fake {
 }
 
 impl Fake {
+    /// The op that wrote manifest save `index`: the next op answered after
+    /// it, if one has.
+    fn save_writer(&self, index: usize) -> Option<u64> {
+        let answered = *self.save_answered.get(&index)?;
+        self.answer_log.get(answered).copied()
+    }
+
     /// A write failed, met by `origin`'s transaction (a save's journal
     /// origin), else by the one in progress.
     fn write_fault(&mut self, origin: Option<String>) {
