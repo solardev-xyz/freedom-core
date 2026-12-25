@@ -671,6 +671,7 @@ impl Chain {
                     INTERNAL_BROADCAST => Call::Broadcast {
                         chain_id,
                         raw: params,
+                        exclude_sources: Vec::new(),
                     },
                     INTERNAL_FEE_QUOTE => Call::FeeQuote { chain_id },
                     INTERNAL_FEE_REFERENCE => Call::FeeReference { chain_id },
@@ -2247,7 +2248,19 @@ struct FeeQuoteParams {
 struct BroadcastParams {
     chain_id: u64,
     raw: String,
+    /// Broadcasters it must not go through (design 0005, Methods main
+    /// calls).
+    #[serde(default)]
+    exclude_sources: Vec<String>,
     deadline_ms: u64,
+}
+
+/// Whether `excluded` names only sources in `known`, each at most once.
+fn excludes(excluded: &[String], known: &[&str]) -> bool {
+    excluded
+        .iter()
+        .enumerate()
+        .all(|(i, source)| known.contains(&source.as_str()) && !excluded[..i].contains(source))
 }
 
 /// `chain.html`'s params (design 0006, `chain.html`).
@@ -2281,13 +2294,8 @@ fn call_params(method: &str, params: &str) -> Option<(Call, Ms)> {
                 Profile::Default => ReadOptions::default(),
                 Profile::AntScan => ReadOptions::ant_scan(),
             };
-            // Only the sources the router knows, each at most once.
-            for (i, source) in p.exclude_sources.iter().enumerate() {
-                if !READ_SOURCES.contains(&source.as_str())
-                    || p.exclude_sources[..i].contains(source)
-                {
-                    return None;
-                }
+            if !excludes(&p.exclude_sources, &READ_SOURCES) {
+                return None;
             }
             for source in p.exclude_sources {
                 if !options.exclude_sources.contains(&source) {
@@ -2330,10 +2338,14 @@ fn call_params(method: &str, params: &str) -> Option<(Call, Ms)> {
         "chain.broadcast" => {
             let p: BroadcastParams = parse(params)?;
             let deadline_ms = valid(p.chain_id, p.deadline_ms)?;
+            if !excludes(&p.exclude_sources, &["myotis", "direct"]) {
+                return None;
+            }
             Some((
                 Call::Broadcast {
                     chain_id: p.chain_id,
                     raw: p.raw,
+                    exclude_sources: p.exclude_sources,
                 },
                 deadline_ms,
             ))

@@ -1312,6 +1312,7 @@ fn call_of(call: &Json) -> Call {
         "broadcastRawTransaction" => Call::Broadcast {
             chain_id,
             raw: str_of(call, "raw").to_owned(),
+            exclude_sources: Vec::new(),
         },
         _ => {
             let mut options = if str_of(call, "profile") == "ant_scan" {
