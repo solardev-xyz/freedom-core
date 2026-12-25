@@ -3805,7 +3805,7 @@ fn a_feed_revoke_on_a_damaged_manifest_store_goes_on() {
 /// narrowing instead, and no manifest change of the grants is made while
 /// they aren't known to be the file's.)
 #[test]
-fn a_feed_revoke_waits_for_unread_grants() {
+fn a_feed_revoke_with_unread_grants_is_made() {
     use fc_swarm_provider::machine::keeper::Keeper;
     let mut engine = moved(Bounds::default());
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3989,7 +3989,7 @@ fn new_manifest_changes_behind_an_unread_store_are_refused() {
 /// made. At its wait's bound instead it ends `busy`, taken back, not made
 /// (#701 checked the store there, for the revoke it made through the hold).
 #[test]
-fn a_deferred_feed_revoke_is_checked_again_as_it_would_be_made() {
+fn a_deferred_identity_change_is_checked_again_as_it_would_be_made() {
     use fc_swarm_provider::machine::keeper::{HoldId, Keeper};
     use fc_swarm_provider::stores::manifests::ManifestStore;
     for timed_out in [false, true] {
@@ -4090,9 +4090,9 @@ fn a_feed_change_waits_for_a_held_older_journal() {
         })
         .collect();
     assert_eq!(
-        granted.last(),
-        Some(&serde_json::json!(true)),
-        "{granted:?}"
+        granted,
+        [serde_json::json!(false), serde_json::json!(true)],
+        "the off, then the grant: {granted:?}"
     );
     engine.release_hold(&mut io, HoldId(7));
     engine.tick(&mut io, 1).unwrap();
@@ -4300,6 +4300,93 @@ fn a_saves_read_failure_is_published_at_once() {
     assert!(engine.shared().manifests.read_failed());
     assert!(engine.shared().stores_unread.manifests(), "published");
     assert!(engine.shared().stores_unread.ready().is_err());
+}
+
+/// The twentieth look's C3, unread at execution rather than at admission:
+/// the chrome's Disconnect, admitted while the manifest store reads, waits
+/// behind the site's earlier detach (a widening's, itself behind the
+/// site's check). Another site's failed save then unloads the store and
+/// the OS fails its next read. The Disconnect runs as it resumes (the
+/// check answers, the widening's detach dropped) or at its blocked bound:
+/// a narrowing, its disconnect made first, so the site's access is gone,
+/// then refused for the store it can't read (`storage`), as D17 says.
+#[test]
+fn a_blocked_disconnect_meeting_an_unread_store_disconnects_then_refuses() {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    for at_the_bound in [false, true] {
+        let case = if at_the_bound {
+            "at the bound"
+        } else {
+            "as it resumes"
+        };
+        let mut engine = managed();
+        let mut io = Fake::default();
+        engine
+            .op(
+                &mut io,
+                0,
+                2,
+                ops::MANIFEST,
+                Some(&check_params()),
+                ops::Caller::Shell,
+            )
+            .unwrap();
+        let (fetch, _, _) = io.last();
+        let rule = Projection::AutoApprove(Capability::Publish);
+        engine
+            .grant_changed(&mut io, 0, SITE_BZZ, rule, 0, false)
+            .unwrap();
+        assert_eq!(engine.detaches.len(), 1, "{case}: behind the check");
+        let disconnect = format!(r#"{{"op":"disconnect","origin":{{"string":"{SITE_BZZ}"}}}}"#);
+        engine
+            .op(
+                &mut io,
+                0,
+                1,
+                ops::MANIFEST,
+                Some(&disconnect),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        assert!(io.answers.is_empty(), "{case}: blocked behind the detach");
+        if at_the_bound {
+            // Another site's failed save unloads the store; its reads fail.
+            let other = "bzz://6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c6c";
+            io.fail_manifests = true;
+            let gone = format!(r#"{{"op":"disconnect","origin":{{"string":"{other}"}}}}"#);
+            engine
+                .op(
+                    &mut io,
+                    0,
+                    5,
+                    ops::MANIFEST,
+                    Some(&gone),
+                    ops::Caller::Chrome,
+                )
+                .unwrap();
+            let _ = io.answer_of(5);
+            io.fail_manifests = false;
+            assert!(!engine.shared().manifests.is_loaded(), "{case}: unloaded");
+            io.os_fails_reads = true;
+            engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+        } else {
+            // The check answers, the manifest as it was; the widening's
+            // detach then fails its save (dropped, the store unloaded), and
+            // the OS fails the next read, the Disconnect's as it resumes.
+            io.fail_saves_from = Some(io.manifest_saves.len() + 1);
+            io.os_fails_reads = true;
+            let same = serde_json::json!({
+                "status": 200,
+                "body_base64": fc_swarm_provider::value::encode_base64(MANIFEST.as_bytes()),
+            })
+            .to_string();
+            answer_fetches(&mut engine, &mut io, 0, &same, fetch - 1);
+            let _ = io.answer_of(2);
+        }
+        let error = error_of(io.answer_of(1));
+        assert_eq!(error.code, ErrorCode::Storage, "{case}: {error:?}");
+        assert!(!connected(&mut engine), "{case}: the disconnect made first");
+    }
 }
 
 /// Eighth look, a flip between admission and a later start: a live
@@ -7008,30 +7095,30 @@ fn a_grant_alone_given_back(
         "{case}: B's journal committed by the check's start"
     );
     let revoke = |engine: &mut Engine, io: &mut Fake, grants: &mut crate::grants::Grants| {
-        loop_change(grants, SITE_BZZ, grant, |store| match capability {
+        let number = loop_change(grants, SITE_BZZ, grant, |store| match capability {
             Capability::Messaging => store.revoke_messaging(SITE_BZZ),
             _ => store.revoke_storage(SITE_BZZ),
         });
         engine
-            .grant_changed(io, 0, SITE_BZZ, grant, 0, true)
+            .grant_changed(io, 0, SITE_BZZ, grant, number, true)
             .unwrap();
     };
     let give_grant = |engine: &mut Engine, io: &mut Fake, grants: &mut crate::grants::Grants| {
-        loop_change(grants, SITE_BZZ, grant, |store| match capability {
+        let number = loop_change(grants, SITE_BZZ, grant, |store| match capability {
             Capability::Messaging => store.grant_messaging(SITE_BZZ, 2),
             _ => store.grant_storage(SITE_BZZ, 2),
         });
         engine
-            .grant_changed(io, 0, SITE_BZZ, grant, 0, false)
+            .grant_changed(io, 0, SITE_BZZ, grant, number, false)
             .unwrap();
     };
     let give_rule = |engine: &mut Engine, io: &mut Fake, grants: &mut crate::grants::Grants| {
         let rule = Projection::AutoApprove(capability);
-        loop_change(grants, SITE_BZZ, rule, |store| {
+        let number = loop_change(grants, SITE_BZZ, rule, |store| {
             store.set_flag(SITE_BZZ, flag, true)
         });
         engine
-            .grant_changed(io, 0, SITE_BZZ, rule, 0, false)
+            .grant_changed(io, 0, SITE_BZZ, rule, number, false)
             .unwrap();
     };
     // The user revokes the grant, and the rule with it.
@@ -7242,25 +7329,25 @@ fn a_rule_only_journal_after_a_revoke(
     // The user's writes are the loop's (`Grants::write_swarm`, the ledger
     // noted).
     let revoke = |engine: &mut Engine, io: &mut Fake, grants: &mut crate::grants::Grants| {
-        loop_change(grants, SITE_BZZ, grant, |store| match capability {
+        let number = loop_change(grants, SITE_BZZ, grant, |store| match capability {
             Capability::Messaging => store.revoke_messaging(SITE_BZZ),
             _ => store.revoke_storage(SITE_BZZ),
         });
         engine
-            .grant_changed(io, 0, SITE_BZZ, grant, 0, true)
+            .grant_changed(io, 0, SITE_BZZ, grant, number, true)
             .unwrap();
     };
     revoke(&mut engine, &mut io, &mut grants);
     if again {
         assert_eq!(engine.detaches.len(), 1, "{capability:?}: behind the check");
-        loop_change(&mut grants, SITE_BZZ, grant, |store| match capability {
+        let number = loop_change(&mut grants, SITE_BZZ, grant, |store| match capability {
             Capability::Messaging => store.grant_messaging(SITE_BZZ, 2),
             _ => store.grant_storage(SITE_BZZ, 2),
         });
         engine
-            .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, false)
+            .grant_changed(&mut io, 0, SITE_BZZ, grant, number, false)
             .unwrap();
-        loop_change(
+        let number = loop_change(
             &mut grants,
             SITE_BZZ,
             Projection::AutoApprove(capability),
@@ -7272,7 +7359,7 @@ fn a_rule_only_journal_after_a_revoke(
                 0,
                 SITE_BZZ,
                 Projection::AutoApprove(capability),
-                0,
+                number,
                 false,
             )
             .unwrap();
@@ -7302,12 +7389,12 @@ fn a_rule_only_journal_after_a_revoke(
         "{capability:?}: both off in a fresh load"
     );
     // A page gives the grant back alone: the rule stays off.
-    loop_change(&mut grants, SITE_BZZ, grant, |store| match capability {
+    let number = loop_change(&mut grants, SITE_BZZ, grant, |store| match capability {
         Capability::Messaging => store.grant_messaging(SITE_BZZ, 2),
         _ => store.grant_storage(SITE_BZZ, 2),
     });
     engine
-        .grant_changed(&mut io, 0, SITE_BZZ, grant, 0, false)
+        .grant_changed(&mut io, 0, SITE_BZZ, grant, number, false)
         .unwrap();
     engine.tick(&mut io, 240_000).unwrap();
     assert!(
@@ -9035,6 +9122,46 @@ fn a_replay_before_the_revoke_report(known: bool) {
         (true, false),
         "{case}: the grant alone, on disk"
     );
+    // The user turns the messaging rule on too, then a check finds the
+    // manifest gone and prunes the record: the user's own grant and rule
+    // stay, the record having let the rule go as it was turned on.
+    let rule = Projection::AutoApprove(Capability::Messaging);
+    let ruled = loop_change(&mut grants, SITE_BZZ, rule, |store| {
+        store.set_flag(SITE_BZZ, SwarmFlag::Messaging, true)
+    });
+    engine
+        .grant_changed(&mut io, 700_000, SITE_BZZ, rule, ruled, false)
+        .unwrap();
+    engine.tick(&mut io, 800_000).unwrap();
+    let checked = last_call(&io);
+    engine
+        .op(
+            &mut io,
+            800_000,
+            9,
+            ops::MANIFEST,
+            Some(&check_params()),
+            ops::Caller::Shell,
+        )
+        .unwrap();
+    let missing = serde_json::json!({ "status": 404, "body_base64": "" }).to_string();
+    answer_fetches(&mut engine, &mut io, 800_000, &missing, checked);
+    let _ = io.answer_of(9);
+    engine.tick(&mut io, 900_000).unwrap();
+    assert!(
+        manifest_file(&io)["records"].get(SITE_BZZ).is_none(),
+        "{case}: the record pruned"
+    );
+    assert_eq!(
+        pair(&engine, Capability::Messaging),
+        (true, true),
+        "{case}: the user's grant and rule after the prune, in memory"
+    );
+    assert_eq!(
+        pair_on_file(dir.path(), SITE_BZZ, Capability::Messaging),
+        (true, true),
+        "{case}: the user's grant and rule after the prune, on disk"
+    );
 }
 
 /// The seventeenth look's first P1: a journal this run saved, and one
@@ -9747,20 +9874,18 @@ fn a_delayed_disconnect_journals_its_own_position() {
 
 // --- the nineteenth look ----------------------------------------------------
 
-/// The nineteenth look's A4, `under` bytes below the bound. B connected on
+/// The nineteenth look's A4, the file `size` bytes long. B connected on
 /// its own; its allow of Publish and Messaging (the record manages both,
 /// no `detached` yet); the manifest file padded so that its committed text,
-/// as the core writes it, stands `under` bytes below 1 MiB, and read again
-/// at a restart. The user turns Publish off, then on ("Always allow"),
-/// each numbered and its report drained: the first detach lets the rule go
-/// (the record's `detached` named, one byte longer, so a byte past the
-/// bound at `under == 0`), the second finds it let go. Reopened, a fresh
-/// check finds both manifest files gone and prunes: the rule the record
-/// no longer manages stays on, in memory and on reload. At `under == 1`
-/// (the control) the release fits the bound as it always did.
-fn an_ownership_release_at_the_manifest_bound(under: usize) {
-    use fc_swarm_provider::stores::manifests::{Capability, MAX_FILE_BYTES, Projection};
-    let case = format!("{under} under the bound");
+/// as the core writes it, is `size` bytes, and read again at a restart.
+/// The user turns Publish off, then on ("Always allow"), each numbered and
+/// its report drained: the first detach lets the rule go (the record's
+/// `detached` named, one byte longer), the second finds it let go.
+/// Reopened, a fresh check finds both manifest files gone and prunes: the
+/// rule the record no longer manages stays on, in memory and on reload.
+fn an_ownership_release_at_the_manifest_bound(size: usize) {
+    use fc_swarm_provider::stores::manifests::{Capability, Projection};
+    let case = format!("a file of {size} bytes");
     let dir = tempfile::tempdir().unwrap();
     let (mut engine, mut grants) = engine_and_loop(dir.path(), site_feeds());
     let mut io = Fake {
@@ -9796,13 +9921,13 @@ fn an_ownership_release_at_the_manifest_bound(under: usize) {
     let mut doc = fc_json::parse(&text).unwrap();
     doc.set("pad", fc_json::JsValue::String(fc_json::JsString::from("")));
     let bare = doc.stringify_pretty().len();
-    let fill = MAX_FILE_BYTES - under - bare;
+    let fill = size - bare;
     doc.set(
         "pad",
         fc_json::JsValue::String(fc_json::JsString::from("x".repeat(fill))),
     );
     let padded = doc.stringify_pretty();
-    assert_eq!(padded.len(), MAX_FILE_BYTES - under, "{case}: padded");
+    assert_eq!(padded.len(), size, "{case}: padded");
     io.manifest_saves.push(padded);
     drop((engine, grants));
     let (mut engine, mut grants, mut io) = reopened(dir.path(), &io);
@@ -9825,7 +9950,7 @@ fn an_ownership_release_at_the_manifest_bound(under: usize) {
     assert_eq!(record["detached"]["autoApprove.publish"], true, "{case}");
     assert_eq!(
         io.manifest_saves.last().unwrap().len(),
-        MAX_FILE_BYTES + 1 - under,
+        size + 1,
         "{case}: the release takes a byte"
     );
     // On, numbered ("Always allow"); its report drained.
@@ -9878,11 +10003,15 @@ fn an_ownership_release_at_the_manifest_bound(under: usize) {
 }
 
 /// The nineteenth look's A4: at the bound, and one byte below it (the
-/// control).
+/// control). And the twentieth's: a file of 1,310,720 bytes (1 MiB and the
+/// 256 KiB the old allowance for releases took, all of it spent), and one
+/// byte less, as a writer without the removals' room (main's JavaScript,
+/// with no byte bound) could leave one, no journal pending.
 #[test]
 fn an_ownership_release_at_the_manifest_bound_is_never_refused() {
-    for under in [0, 1] {
-        an_ownership_release_at_the_manifest_bound(under);
+    use fc_swarm_provider::stores::manifests::MAX_FILE_BYTES;
+    for size in [MAX_FILE_BYTES, MAX_FILE_BYTES - 1, 1_310_720, 1_310_719] {
+        an_ownership_release_at_the_manifest_bound(size);
     }
 }
 

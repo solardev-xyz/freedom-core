@@ -273,6 +273,20 @@ impl Access {
     }
 }
 
+/// Whether site `site`'s own feed-revoke debt is on disk under `root`
+/// (`swarm-feed-revokes/`, each record `{"version":1,"site":…}`).
+fn debt_on_disk(root: &std::path::Path, site: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(root.join(crate::grants::OWED_REVOKES_DIR)) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        std::fs::read(entry.path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+            .is_some_and(|record| record["site"] == site)
+    })
+}
+
 /// What a worker op does to a site's access if it succeeds.
 #[derive(Debug, Clone)]
 enum Effect {
@@ -321,6 +335,17 @@ struct World {
     /// Each worker op's place in the ledger as it was admitted (D17): a
     /// Disconnect leaves a connection the loop made after it.
     op_seq: BTreeMap<u64, u64>,
+    /// The oracle's own count of the user's actions (production's ledger
+    /// not read): each op's admission and each successful widening or
+    /// narrowing takes the next number.
+    action_seq: u64,
+    /// When the user last widened, and last narrowed, each site's access,
+    /// by [`World::action_seq`].
+    widened_at: BTreeMap<(String, Access), u64>,
+    narrowed_at: BTreeMap<(String, Access), u64>,
+    /// Template 38's next run replays its journal in the same process
+    /// (else it restarts first): the runs alternate.
+    replay_in_process: bool,
     /// The loop's reports and reread requests not yet with the worker.
     mailbox: VecDeque<Mail>,
     /// The thread's first load hasn't said how the stores read.
@@ -396,6 +421,9 @@ impl World {
         let dir = tempfile::tempdir().unwrap();
         let mut approvals = Approvals::new();
         approvals.configure_grants(dir.path().to_path_buf(), vec![StoreKind::Swarm], WALL);
+        // The hello moved the Swarm stores too: the thread writes the feed
+        // store and pays the debts (D17), as the vault sets it.
+        approvals.configure_feed_owner();
         let writes = Arc::new(Mutex::new(Vec::new()));
         let mut io = Fake {
             reads_saves: true,
@@ -419,6 +447,10 @@ impl World {
             tokens: Vec::new(),
             pending_ops: Vec::new(),
             op_seq: BTreeMap::new(),
+            action_seq: 0,
+            widened_at: BTreeMap::new(),
+            narrowed_at: BTreeMap::new(),
+            replay_in_process: true,
             mailbox: VecDeque::new(),
             unpublished: false,
             taking_journal: false,
@@ -593,8 +625,10 @@ impl World {
         // the first load said whether a journal of the site stood).
         let refused_for = self.refused_for().filter(|_| !connect);
         // A site unsettled (its manifest journal waits, or a change of its
-        // feed identity): a user's widening of it is refused (D17, #704).
-        let journal = self.engine.shared().ledger.unsettled(site).is_some();
+        // feed identity): a user's widening of it is refused (D17, #704),
+        // `busy` with the reason that names which; a narrowing never is.
+        let unsettled = self.engine.shared().ledger.unsettled(site);
+        let widening = method == "approval.grant";
         let reply = self
             .approvals
             .request(1, method, params, context, self.clocks())
@@ -639,9 +673,22 @@ impl World {
                             assert_eq!(store, Some(expected), "the refusal's store: {error:?}");
                         }
                     }
-                    None if journal && error.code == ErrorCode::Busy => {
+                    None if error.code == ErrorCode::Busy => {
                         self.note("loop refused: a site unsettled");
+                        let reason = error
+                            .data
+                            .as_ref()
+                            .and_then(|data| data.get("reason"))
+                            .and_then(serde_json::Value::as_str);
+                        let expected = match unsettled {
+                            Some(crate::grants::Unsettled::Journal) => "manifest_journal",
+                            Some(crate::grants::Unsettled::Waits) => "feed_identity",
+                            None => panic!("busy for a settled site: {error:?}"),
+                        };
+                        assert!(widening, "busy for a narrowing: {error:?}");
                         assert_eq!(store, Some("swarm"), "{error:?}");
+                        assert_eq!(reason, Some(expected), "{error:?}");
+                        assert!(!applied, "busy, and applied: {error:?}");
                     }
                     None => assert!(
                         !matches!(store, Some("swarm_feeds" | "swarm_manifests")),
@@ -669,6 +716,9 @@ impl World {
                     events.iter().all(|key| key == site),
                     "the loop told another site: {events:?}"
                 );
+                // The user's widening, as it succeeded: the oracle's own
+                // record, which an op that came before it leaves (D17).
+                self.record_widening(site, method, params);
             }
         }
         // What the user's own change took from the site in memory (a
@@ -748,8 +798,8 @@ impl World {
         self.engine
             .op(&mut self.io, self.now, id, method, Some(params), caller)
             .unwrap();
-        let seq = self.engine.shared().ledger.seq();
-        self.op_seq.insert(id, seq);
+        self.action_seq += 1;
+        self.op_seq.insert(id, self.action_seq);
         id
     }
 
@@ -1751,11 +1801,17 @@ impl World {
             && reply["revoked"] == true
         {
             self.took_away(site, access);
+            // The user's disconnect owes the site's feed grant a revoke
+            // (D17): its feed access goes too, withheld at once.
+            if access == Access::Connection {
+                self.off.insert((site, Access::FeedGrant));
+                self.ungive(site, Access::FeedGrant);
+            }
         }
     }
 
-    /// The user gave `access`: held on, unless a narrowing still queued
-    /// takes it back at its detach ([`World::narrowing_queued`]).
+    /// The user gave `access`: held on once its widening detaches, unless
+    /// the record or a journal may still take it.
     fn given(&mut self, site: &'static str, access: Access) {
         let in_entry = matches!(
             access,
@@ -1817,11 +1873,29 @@ impl World {
         self.awaiting.remove(&(site, access));
     }
 
+    /// Whether the user's widening of `site`'s `access` still waits to
+    /// detach, or to reach the worker.
+    fn widening_queued(&self, site: &str, access: Access) -> bool {
+        self.engine.detaches.iter().any(|detach| {
+            !detach.narrowed()
+                && Access::of(detach.projection()) == Some(access)
+                && detach.site().as_str() == site
+        }) || self.mailbox.iter().any(|mail| {
+            matches!(mail, Mail::Change(change)
+                if !change.narrowed && Access::of(change.projection) == Some(access) && change.key == site)
+        })
+    }
+
     /// The grants awaited whose widening has detached (or was dropped):
     /// held from now where they still stand.
     fn settle_given(&mut self) {
         let awaited: Vec<(&'static str, Access)> = self.awaiting.iter().copied().collect();
         for (site, access) in awaited {
+            // Its widening's detach still queued, or its report still on its
+            // way: the obligation stays until that detach's real outcome.
+            if self.widening_queued(site, access) {
+                continue;
+            }
             self.awaiting.remove(&(site, access));
             if self.holds_now(site, access)
                 && !self.taking_journal
@@ -1842,7 +1916,10 @@ impl World {
     /// The user took `access` away: it and what it takes are off, and no
     /// longer held on; a disconnect's detach takes the feed grant too.
     fn took_away(&mut self, site: &'static str, access: Access) {
+        self.action_seq += 1;
         for taken in access.group() {
+            self.narrowed_at
+                .insert((site.to_owned(), *taken), self.action_seq);
             self.off.insert((site, *taken));
             self.ungive(site, *taken);
         }
@@ -1922,43 +1999,84 @@ impl World {
                 Effect::Takes(site, accesses) if succeeded => {
                     // D17 (#704): an op leaves what the user turned on after
                     // it came (a connection the loop made, a rule or grant
-                    // given, main's direct feed grant), taking the rest.
-                    let shared = self.engine.shared();
-                    let ledger = shared.ledger.clone();
-                    let connected_later = shared.connects.after(site, since);
-                    let later = |access: Access| match access {
-                        Access::Connection => connected_later,
-                        Access::Publish => ledger.widened_after(
-                            site,
-                            Projection::AutoApprove(Capability::Publish),
-                            since,
-                        ),
-                        Access::Messaging => {
-                            ledger.widened_after(site, Projection::MessagingGrant, since)
-                        }
-                        Access::Storage => {
-                            ledger.widened_after(site, Projection::StorageGrant, since)
-                        }
-                        Access::FeedGrant => {
-                            ledger.widened_after(site, Projection::FeedGrant, since)
-                        }
+                    // given, main's direct feed grant), taking the rest. By
+                    // the oracle's own record of the user's widenings, not
+                    // production's ledger; the surviving grant asserted held
+                    // where that widening is the user's last action on it.
+                    let key = |access: Access| (site.to_owned(), access);
+                    let later = |world: &World, access: Access| {
+                        world
+                            .widened_at
+                            .get(&key(access))
+                            .is_some_and(|at| *at > since)
                     };
+                    let last_widened = |world: &World, access: Access| {
+                        let widened = world.widened_at.get(&key(access)).copied().unwrap_or(0);
+                        widened > world.narrowed_at.get(&key(access)).copied().unwrap_or(0)
+                    };
+                    let mut surviving = Vec::new();
+                    // The entry removed (no connect of the loop's since):
+                    // the rules and grants in it go with it, whenever they
+                    // came. A page write while a Disconnect of its site is
+                    // out is what main's per-origin queue orders away (D17's
+                    // caller's contract); the feed grant stands apart.
+                    let entry_goes =
+                        accesses.contains(&Access::Connection) && !later(self, Access::Connection);
                     for access in accesses {
                         for taken in access.group() {
-                            if !later(*taken) {
+                            let in_entry = matches!(
+                                taken,
+                                Access::Publish | Access::Messaging | Access::Storage
+                            );
+                            if later(self, *taken) && entry_goes && in_entry {
+                                self.note("an entry removed, a later rule in it with it");
                                 self.off.insert((site, *taken));
                                 self.ungive(site, *taken);
+                            } else if later(self, *taken) {
+                                // Asserted held where production keeps it
+                                // whatever the overlap: a connection the loop
+                                // made since (`connects.after`). A rule or
+                                // grant in the entry given while the op was
+                                // out is an order main's per-origin queue
+                                // keeps from happening: neither held nor
+                                // required off.
+                                if *taken == Access::Connection && last_widened(self, *taken) {
+                                    surviving.push(*taken);
+                                }
+                            } else {
+                                self.off.insert((site, *taken));
+                                self.ungive(site, *taken);
+                                // The op's take, a narrowing as it came.
+                                let at = self.narrowed_at.entry(key(*taken)).or_default();
+                                *at = (*at).max(since);
                             }
                         }
-                        if access == Access::Connection && !later(Access::FeedGrant) {
+                        if access == Access::Connection && !later(self, Access::FeedGrant) {
                             self.ungive(site, Access::FeedGrant);
                         }
+                        // Main's direct feed grant since the op came: the
+                        // feed store's revoke leaves it (`rewidened`), held.
+                        if access == Access::FeedGrant
+                            && later(self, Access::FeedGrant)
+                            && last_widened(self, Access::FeedGrant)
+                        {
+                            surviving.push(Access::FeedGrant);
+                        }
+                    }
+                    for taken in surviving {
+                        assert!(
+                            self.holds_now(site, taken),
+                            "{site}'s {taken:?}, widened after the op came, survives it"
+                        );
                     }
                 }
                 // Given where the store holds it once answered (main's
                 // grant for a site with no feed record grants nothing), and
                 // held unless a narrowing still queued takes it back.
                 Effect::Gives(site, access) if succeeded && self.holds_now(site, access) => {
+                    self.action_seq += 1;
+                    self.widened_at
+                        .insert((site.to_owned(), access), self.action_seq);
                     self.off.remove(&(site, access));
                     self.given(site, access);
                 }
@@ -1990,6 +2108,11 @@ impl World {
         let reply = self
             .approvals
             .request(1, method, params, context, self.clocks());
+        if reply.is_ok()
+            && let Some(page) = &context.page
+        {
+            self.record_widening(&page.origin.clone(), method, params);
+        }
         let _ = self.loop_events();
         let changes = self.approvals.take_swarm_changes();
         self.mailbox.extend(changes.into_iter().map(Mail::Change));
@@ -1999,12 +2122,34 @@ impl World {
         reply.is_ok()
     }
 
+    /// A loop change of `site` that succeeded: where it widened an access
+    /// the oracle tracks, the user's widening, numbered by the oracle's own
+    /// count ([`World::widened_at`]).
+    fn record_widening(&mut self, site: &str, method: &str, params: &serde_json::Value) {
+        if method != "approval.grant" {
+            return;
+        }
+        let access = match params["change"]["op"].as_str() {
+            Some("connect") => Access::Connection,
+            Some("messaging") => Access::Messaging,
+            Some("storage") => Access::Storage,
+            Some("flag") if params["change"]["flag"] == "publish" => Access::Publish,
+            _ => return,
+        };
+        self.action_seq += 1;
+        self.widened_at
+            .insert((site.to_owned(), access), self.action_seq);
+    }
+
     /// [`World::loop_plain`]: whether the loop answered a success.
     fn loop_ok(&mut self, method: &str, params: &serde_json::Value, context: &Context) -> bool {
         let ok = self
             .approvals
             .request(1, method, params, context, self.clocks())
             .is_ok();
+        if ok && let Some(page) = &context.page {
+            self.record_widening(&page.origin.clone(), method, params);
+        }
         let _ = self.loop_events();
         let changes = self.approvals.take_swarm_changes();
         self.mailbox.extend(changes.into_iter().map(Mail::Change));
@@ -2715,6 +2860,7 @@ impl World {
             // (#701 refused it before its journal; #704 saves the journal
             // and commits nothing of it).
             if let Some(token) = self.consent_with(FULL_SECOND, CHAT_MANIFEST) {
+                let saves = self.io.manifest_saves.len();
                 let id = self.worker_op(
                     ops::MANIFEST,
                     &Self::decide_params(FULL_SECOND, &token),
@@ -2732,6 +2878,12 @@ impl World {
                     !self.journal_left(),
                     "an allow past the bound leaves no journal"
                 );
+                // Its journal was saved first, then nothing of it committed.
+                let journaled = self.io.manifest_saves[saves..].iter().any(|text| {
+                    serde_json::from_str::<serde_json::Value>(text)
+                        .is_ok_and(|doc| doc["pending"]["origin"] == FULL_SECOND)
+                });
+                assert!(journaled, "the allow's journal saved before its refusal");
                 assert!(
                     self.engine
                         .shared()
@@ -2900,11 +3052,19 @@ impl World {
             // on #704 it widens nothing, so the storage grant isn't made
             // either (#701 replayed it at position zero, making the grant
             // and letting go of the rule that didn't fit).
+            let (memory, file) = pair(self, false);
             assert_eq!(
-                pair(self, false).0,
+                memory,
                 (false, false),
                 "{site}'s storage: nothing of the read journal's widening made"
             );
+            if let Some(file) = file {
+                assert_eq!(
+                    file,
+                    (false, false),
+                    "{site}'s storage: nothing of it made on disk either"
+                );
+            }
         }
         // Room made, and the grant alone given back.
         self.rewrite_permissions(|sites| {
@@ -3220,6 +3380,13 @@ impl World {
         self.collect_answers();
         let failed_through = self.io.fail_commits == 0;
         self.io.fail_commits = 0;
+        if required && failed_through {
+            assert_eq!(
+                self.publish_pair(site),
+                (false, Some(false)),
+                "{site}'s rule off through the failed retries"
+            );
+        }
         // A standing journal may still hold the rule's enable (#701 saved it
         // without the enable; #704 leaves the journal as it is): #704's
         // ledger admits that enable only before the user's later off, so no
@@ -3243,6 +3410,21 @@ impl World {
                     crate::grants::Admit::Yes,
                     "{site}'s journal's enable isn't admitted over the later off"
                 );
+            }
+            // Every other run, the journal replayed in this process, its
+            // commit working: the replay makes no enable over the off.
+            let in_process = self.replay_in_process;
+            self.replay_in_process = !in_process;
+            if in_process {
+                self.note("template 38: replayed in the process");
+                self.read_another();
+                if self.quiet_faults() && !self.journal_left() {
+                    assert_eq!(
+                        self.publish_pair(site),
+                        (false, Some(false)),
+                        "{site}'s rule off after an in-process replay"
+                    );
+                }
             }
         }
         self.reload();
@@ -3814,6 +3996,15 @@ impl World {
                 text.len() <= fc_approval::stores::MAX_HELD_SWARM_BYTES,
                 "the file within its narrowings' room"
             );
+            // Those exact bytes load as a store (the text and the room its
+            // later narrowings take within the bound), the offs in them.
+            let loaded = SwarmStore::load(text.as_bytes()).expect("the bytes on disk load");
+            for site in [b, c] {
+                assert!(
+                    !loaded.flag(site, SwarmFlag::Publish),
+                    "{site}'s off in the bytes that load"
+                );
+            }
         }
         // The padding taken out again.
         self.rewrite_permissions(|sites| {
@@ -3951,6 +4142,7 @@ impl World {
             vec![StoreKind::Swarm],
             self.clocks().wall_ms,
         );
+        approvals.configure_feed_owner();
         self.approvals = approvals;
         self.io.sent.clear();
         self.io.answers.clear();
@@ -4057,8 +4249,11 @@ impl World {
                 ),
                 Access::Messaging => (memory.has_messaging(site), on_disk.has_messaging(site)),
                 Access::Storage => (memory.has_storage(site), on_disk.has_storage(site)),
+                // As a store op reads it: what the owed revokes withhold is
+                // withheld before it runs (`Shared::sync`).
                 Access::FeedGrant => (
-                    shared.keeper.store().has_feed_grant(&JsString::from(site)),
+                    shared.keeper.store().has_feed_grant(&JsString::from(site))
+                        && !shared.owed.owes(site),
                     feeds_file["origins"][site]["feedGranted"] == true,
                 ),
             }
@@ -4068,9 +4263,12 @@ impl World {
             if *access != Access::FeedGrant || feeds_read {
                 assert!(!in_memory, "{site}'s {access:?} back on in memory");
             }
-            // A feed revoke owed (#704's durable debt): the site's access
-            // withheld, the feed file written on the debt's schedule.
-            let owed = *access == Access::FeedGrant && shared.owed.owes(site);
+            // A feed revoke owed (#704's durable debt): its record on disk,
+            // the site's access withheld, the feed file written on the
+            // debt's schedule (as #704's explorer holds it). Not an unknown
+            // debts directory, a stale paid marker or a debt whose own
+            // write failed: none of those is the site's debt on disk.
+            let owed = *access == Access::FeedGrant && debt_on_disk(self.dir.path(), site);
             if (*access == Access::FeedGrant && !owed)
                 || (*access != Access::FeedGrant && readable && !behind)
             {
@@ -4250,6 +4448,26 @@ impl World {
         assert!(self.awaiting.is_empty(), "grants awaiting their detach");
         let before = snapshot(&self.engine.shared().grants);
         self.check(&before);
+        // After a drain with no fault, every feed revoke is on disk itself
+        // and its debt paid (#704's durable debts).
+        let feeds_file: serde_json::Value = self
+            .io
+            .feed_texts
+            .last()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .unwrap_or(serde_json::Value::Null);
+        for (site, access) in &self.off {
+            if *access == Access::FeedGrant {
+                assert!(
+                    feeds_file["origins"][*site]["feedGranted"] != true,
+                    "{site}'s feed revoke on disk after the drain"
+                );
+                assert!(
+                    !debt_on_disk(self.dir.path(), site),
+                    "{site}'s debt paid after the drain"
+                );
+            }
+        }
         // A fresh change of each kind goes through: the loop's, then the
         // worker's.
         let mut rng = Rng::new(1);
