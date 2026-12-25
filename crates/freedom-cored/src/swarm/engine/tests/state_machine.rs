@@ -381,6 +381,9 @@ struct World {
     /// site, the access and its widening's number (the twenty-second
     /// review: kept, and resolved on those takes' outcome).
     deferred_survivors: Vec<(Vec<u64>, &'static str, Access, u64)>,
+    /// The latest admission number of a check that pruned each site: a
+    /// later op that took the record's grants with it (D17).
+    pruned_at: BTreeMap<&'static str, u64>,
     /// Whether the site of main's direct feed grant (by op) had a feed
     /// record in memory as it came: a success then grants.
     feed_record_at: BTreeMap<u64, bool>,
@@ -513,6 +516,7 @@ impl World {
             op_faults: BTreeMap::new(),
             deferred_survivors: Vec::new(),
             feed_record_at: BTreeMap::new(),
+            pruned_at: BTreeMap::new(),
             t38_journal: 0,
             t38_failing_commits: 2,
             widened_at: BTreeMap::new(),
@@ -2158,9 +2162,10 @@ impl World {
     /// Whether a loss of `site`'s `access`, given at the oracle's number
     /// `widened` with the failed writes then `faults`, is explained: a
     /// write that failed since (its site's, the permission file's), a later
-    /// change of it by the user or an op that took it, or a later take of
-    /// it still out (the twenty-second review: only failures its detach
-    /// can have met, not every fault armed).
+    /// change of it by the user or an op that took it, a later take of it
+    /// still out, or a later check of its site that pruned or is still out
+    /// (the twenty-second review: only failures its detach can have met,
+    /// not every fault armed).
     fn loss_explained(&self, site: &str, access: Access, widened: u64, faults: (u64, u64)) -> bool {
         let (site_faults, perm_faults) = self.faults_now(site);
         site_faults > faults.0
@@ -2170,6 +2175,10 @@ impl World {
                 .get(&(site.to_owned(), access))
                 .is_some_and(|at| *at > widened)
             || !self.later_takes_out(site, access, widened).is_empty()
+            || self.pruned_at.get(site).is_some_and(|at| *at > widened)
+            || self.checks.iter().any(|(check, s)| {
+                *s == site && self.op_seq.get(check).is_some_and(|at| *at > widened)
+            })
     }
 
     /// The takes of `site`'s `access` still out that came after `widened`.
@@ -2255,6 +2264,14 @@ impl World {
         let had_record = self.feed_record_at.remove(&id).unwrap_or(false);
         if let Some(at) = self.checks.iter().position(|(check, _)| *check == id) {
             let (_, site) = self.checks.remove(at);
+            // A check that pruned its site's record: a later op for what the
+            // user gave before it came (the twenty-second review's sweep).
+            if let (Answer::Result(text), Some(admitted)) = (answer, self.op_seq.remove(&id))
+                && text.contains(r#"["pruned",{"boolean":true}]"#)
+            {
+                let at = self.pruned_at.entry(site).or_default();
+                *at = (*at).max(admitted);
+            }
             if let Answer::Result(text) = answer
                 && text.contains(r#"["kind",{"string":"consent"}]"#)
                 && let Some(token) = text
