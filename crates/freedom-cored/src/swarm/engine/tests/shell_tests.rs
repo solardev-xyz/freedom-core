@@ -1754,6 +1754,61 @@ fn a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_written_
     }
 }
 
+/// [`a_disconnects_narrowing_that_cant_be_written_stands_in_memory_and_is_written_later`]
+/// with the manifest store saving: the chrome's `get` of the site, waiting
+/// behind that detach while the feed store's write fails, answers once the
+/// write works and the detach's transaction has run, and answers the
+/// record as that transaction left it, removed: typed `null` (Codex's
+/// review of #749).
+#[test]
+fn a_get_behind_a_disconnects_unwritten_narrowing_answers_null_once_it_runs() {
+    use fc_swarm_provider::machine::keeper::Keeper;
+    use fc_swarm_provider::stores::manifests::Projection;
+    let mut engine = managed();
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::new(site_feeds());
+    {
+        let mut grants = shared.grants.lock().unwrap();
+        let _ = grants.revoke(SITE_BZZ);
+        let _ = grants.connect(SITE_BZZ, 2);
+    }
+    let mut io = Fake {
+        fail_feeds: true,
+        ..Fake::default()
+    };
+    engine
+        .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+        .unwrap();
+    assert_eq!(engine.detaches.len(), 1, "waits for its take-back on disk");
+    engine
+        .op(
+            &mut io,
+            0,
+            1,
+            ops::MANIFEST,
+            Some(&get_params(SITE_BZZ)),
+            ops::Caller::Chrome,
+        )
+        .unwrap();
+    assert!(io.answers.is_empty(), "the get waits for the detach");
+    assert_eq!(engine.next_due(), Some(1_000), "written again in 1 s");
+    let saves = io.manifest_saves.len();
+    io.fail_feeds = false;
+    engine.tick(&mut io, 1_000).unwrap();
+    assert!(engine.detaches.is_empty(), "the detach's transaction ran");
+    assert!(io.manifest_saves.len() > saves, "and saved");
+    assert_eq!(saved_record(&io, SITE_BZZ), None, "the record removed");
+    assert_eq!(
+        result_of(io.answer_of(1)),
+        r#"{"result_typed":{"null":true}}"#,
+        "the get reads the record as the detach left it"
+    );
+    engine.written(&mut io, 1_000, 1).unwrap();
+    assert!(!connected(&mut engine));
+    assert!(!feed_granted(&mut engine));
+    assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
 /// A manifest asking for feeds.
 const FEEDS_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Feeds","description":"Feeds on Swarm","capabilities":{"swarm":{"feeds":{"why":"To keep your feeds"}}}}"#;
 
@@ -1856,6 +1911,79 @@ fn a_check_blocked_behind_a_waiting_detach_answers_within_its_budget() {
     assert!(engine.detaches.is_empty());
     engine.written(&mut io, 6 * 60_000, 1).unwrap();
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// D17 and main's hang watchdog: the chrome's `get` (which the browser
+/// awaits inside the site's origin lock) behind a disconnect's detach that
+/// waits for the manifest store to read again is never left unanswered. If
+/// the store reads at the detach's retry, the detach runs and the `get`
+/// answers the record after it; if it never does, the `get` ends `busy` at
+/// `HOLD_WAIT_MS` from its coming, having read nothing, and the detach goes
+/// on. (Found as the explorer's classic seed 2036, whose drain let no time
+/// pass.)
+#[test]
+fn a_get_behind_a_waiting_detach_is_answered_by_its_retry_or_its_bound() {
+    use fc_swarm_provider::stores::manifests::{ManifestStore, Projection};
+    for reads_again in [true, false] {
+        let mut engine = managed();
+        let mut io = Fake {
+            fail_reads: u32::MAX,
+            ..Fake::default()
+        };
+        let shared = engine.shared_mut();
+        shared.manifests = ManifestStore::new();
+        let _ = shared.grants.lock().unwrap().revoke(SITE_BZZ);
+        engine
+            .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+            .unwrap();
+        assert_eq!(engine.detaches.len(), 1, "the detach waits for a read");
+        engine
+            .op(
+                &mut io,
+                0,
+                1,
+                ops::MANIFEST,
+                Some(&get_params(SITE_BZZ)),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        assert!(io.answers.is_empty(), "the get waits for the detach");
+        let retry = engine.next_due().expect("the detach's retry is due");
+        assert!(retry < HOLD_WAIT_MS, "{retry}");
+        if reads_again {
+            io.fail_reads = 0;
+            engine.tick(&mut io, retry).unwrap();
+            assert!(engine.detaches.is_empty(), "the detach ran");
+            let text = result_of(io.answer_of(1));
+            assert!(!text.contains("error_typed"), "the record, read: {text}");
+            engine.written(&mut io, retry, 1).unwrap();
+        } else {
+            // Woken only as the thread wakes, at what is due: the detach's
+            // retries, then the get's own bound, which is due itself.
+            let mut now = 0;
+            while let Some(due) = engine.next_due().filter(|due| *due < HOLD_WAIT_MS) {
+                assert!(due > now, "{due}");
+                now = due;
+                engine.tick(&mut io, now).unwrap();
+                assert!(io.answers.is_empty(), "within its bound, at {now}");
+            }
+            engine.tick(&mut io, HOLD_WAIT_MS - 1).unwrap();
+            assert!(io.answers.is_empty(), "within its bound");
+            assert_eq!(
+                engine.next_due(),
+                Some(HOLD_WAIT_MS),
+                "the get's bound is in the wake-up schedule"
+            );
+            engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+            assert_eq!(error_of(io.answer_of(1)).code, ErrorCode::Busy);
+            engine.written(&mut io, HOLD_WAIT_MS, 1).unwrap();
+            assert_eq!(engine.detaches.len(), 1, "the detach goes on waiting");
+            io.fail_reads = 0;
+            engine.tick(&mut io, 6 * 60_000).unwrap();
+            assert!(engine.detaches.is_empty());
+        }
+        assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+    }
 }
 
 /// The budget counts a check's own waits, and cuts none of them: a check
