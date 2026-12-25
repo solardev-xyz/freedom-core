@@ -818,6 +818,11 @@ impl Shared {
         }
         if let Some(read) = io.reload_feeds().filter(|read| read.known) {
             self.keeper.reloaded(read.store, read.durable);
+            // The file read: unread no more, for the loop's refusal too,
+            // as the loop's reread clears it (the twentieth review of #701,
+            // C5).
+            self.feeds_unread = false;
+            self.stores_unread.set_feeds(false);
         }
     }
 

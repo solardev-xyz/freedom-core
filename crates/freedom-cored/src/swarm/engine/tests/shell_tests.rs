@@ -3696,6 +3696,36 @@ fn the_loops_reread_brings_an_unread_feed_store_back() {
     assert!(feed_granted(&mut engine));
 }
 
+/// The twentieth look's C5: an unread feed file read again on the debts'
+/// timer (#704's reload) puts its store in and clears the unread flags, the
+/// loop's included, as the loop's reread does: the next loop edit isn't
+/// refused for a file that reads.
+#[test]
+fn a_feed_file_read_on_the_debts_timer_is_unread_no_more() {
+    use fc_swarm_provider::machine::keeper::Keeper;
+    let mut engine = moved(Bounds::default());
+    let shared = engine.shared_mut();
+    shared.keeper = Keeper::with_evidence(
+        fc_swarm_provider::stores::feeds::FeedStore::load(None, 0, |_| false).store,
+        false,
+    );
+    shared.feeds_unread = true;
+    shared.publish_stores();
+    assert!(shared.stores_unread.feeds(), "published unread");
+    let mut io = Fake {
+        reloads: Some(site_feeds()),
+        ..Fake::default()
+    };
+    engine.shared_mut().reload_feeds(&mut io);
+    assert!(engine.shared().keeper.known(), "the file's store in");
+    assert!(!engine.shared().feeds_unread, "unread no more");
+    assert!(
+        !engine.shared().stores_unread.feeds(),
+        "the loop's flag down"
+    );
+    assert!(feed_granted(&mut engine));
+}
+
 /// Round 19's sweep, seed 229: `SITE_BZZ` owes a feed revoke (a durable
 /// debt, its write having failed before a restart) and the restarted
 /// thread finds `swarm-feeds.json` unread, its file still granting the

@@ -515,7 +515,11 @@ impl World {
         io.reread_fails = 0;
         match feeds_unread {
             Some(fails) => {
-                shared.keeper = Keeper::new(FeedStore::load(None, 0, |_| false).store);
+                // As the thread starts it (`swarm/thread.rs`): the stand-in
+                // not known to be the file's, so nothing is inferred from it
+                // (no debt paid from its empty store).
+                shared.keeper =
+                    Keeper::with_evidence(FeedStore::load(None, 0, |_| false).store, false);
                 shared.feeds_unread = true;
                 io.reread = Some(store);
                 io.reread_fails = fails;
@@ -1806,6 +1810,8 @@ impl World {
             if access == Access::Connection {
                 self.off.insert((site, Access::FeedGrant));
                 self.ungive(site, Access::FeedGrant);
+                self.narrowed_at
+                    .insert((site.to_owned(), Access::FeedGrant), self.action_seq);
             }
         }
     }
@@ -2010,9 +2016,23 @@ impl World {
                             .get(&key(access))
                             .is_some_and(|at| *at > since)
                     };
+                    // The user's last action on it a widening: no narrowing
+                    // since, answered or still out (an op admitted after it
+                    // that takes it).
                     let last_widened = |world: &World, access: Access| {
                         let widened = world.widened_at.get(&key(access)).copied().unwrap_or(0);
+                        let takes = |taken: &[Access]| {
+                            taken.iter().any(|a| {
+                                a.group().contains(&access)
+                                    || (*a == Access::Connection && access == Access::FeedGrant)
+                            })
+                        };
+                        let out_since = world.pending_ops.iter().any(|(op, effect)| {
+                            matches!(effect, Effect::Takes(s, taken) if *s == site && takes(taken))
+                                && world.op_seq.get(op).is_some_and(|at| *at > widened)
+                        });
                         widened > world.narrowed_at.get(&key(access)).copied().unwrap_or(0)
+                            && !out_since
                     };
                     let mut surviving = Vec::new();
                     // The entry removed (no connect of the loop's since):
@@ -3418,6 +3438,17 @@ impl World {
             if in_process {
                 self.note("template 38: replayed in the process");
                 self.read_another();
+                // The off's detach, waiting for its retry, runs before the
+                // restart below (one that came first would drop it: D17's
+                // crash window, which this branch doesn't test).
+                for _ in 0..8 {
+                    if self.engine.detaches.is_empty() {
+                        break;
+                    }
+                    self.now = self.engine.next_due().unwrap_or(self.now).max(self.now);
+                    self.engine.tick(&mut self.io, self.now).unwrap();
+                    self.collect_answers();
+                }
                 if self.quiet_faults() && !self.journal_left() {
                     assert_eq!(
                         self.publish_pair(site),
