@@ -73,7 +73,7 @@ fn feeds_load_as_load_feeds_reads_them() {
     let root = dir.path();
     let file = root.join(feeds::FILE_NAME);
     let mut big = b"{}".to_vec();
-    big.resize(feeds::MAX_FILE_BYTES + 1, b' ');
+    big.resize(feeds::MAX_HELD_BYTES + 1, b' ');
     std::fs::write(&file, &big).unwrap();
     assert_eq!(load_feeds(root, NOW), FeedStore::empty());
     assert_eq!(
@@ -87,7 +87,7 @@ fn feeds_load_as_load_feeds_reads_them() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let file = root.join(feeds::FILE_NAME);
-    big.resize(feeds::MAX_FILE_BYTES + 2, b' ');
+    big.resize(feeds::MAX_HELD_BYTES + 2, b' ');
     std::fs::write(&file, &big).unwrap();
     assert_eq!(load_feeds(root, NOW), FeedStore::empty());
     assert_eq!(names(root), ["swarm-feeds.corrupt.json"]);
@@ -153,9 +153,10 @@ fn the_manifest_store_reads_its_backup_and_saves_one() {
     assert!(!load_manifests(root).is_loaded());
     std::fs::write(&bak, good).unwrap();
     assert!(load_manifests(root).is_loaded());
-    // Past the bound: its backup too.
+    // Past the bound a change that only takes away may write (D17): its
+    // backup too.
     let mut big = good.as_bytes().to_vec();
-    big.resize(manifests::MAX_FILE_BYTES + 5, b' ');
+    big.resize(manifests::MAX_HELD_BYTES + 5, b' ');
     std::fs::write(&file, &big).unwrap();
     assert!(load_manifests(root).is_loaded());
     std::fs::remove_file(&bak).unwrap();
@@ -169,6 +170,7 @@ fn the_manifest_store_reads_its_backup_and_saves_one() {
         .save_manifests(&Save {
             text: next.to_owned(),
             backup: true,
+            journal: false,
         })
         .unwrap();
     assert_eq!(read(&bak), good);
@@ -178,10 +180,43 @@ fn the_manifest_store_reads_its_backup_and_saves_one() {
         .save_manifests(&Save {
             text: good.to_owned(),
             backup: false,
+            journal: false,
         })
         .unwrap();
     assert_eq!(read(&bak), good);
     assert_eq!(read(&file), good);
+}
+
+/// A manifest file a removal left past the 1 MiB an enable may write,
+/// within the 2 MiB a removal may (D17, found by review of #704): read at
+/// the next start, not set aside for its backup, and copied to `.bak` at
+/// the next save, so the store isn't read as one that can't be.
+#[test]
+fn a_manifest_file_a_removal_left_past_the_bound_reads_and_backs_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(manifests::FILE_NAME);
+    let bak = root.join(manifests::BACKUP_NAME);
+    let pad = "x".repeat(manifests::MAX_FILE_BYTES);
+    let held = format!(r#"{{"version":1,"records":{{}},"pad":"{pad}"}}"#);
+    assert!(held.len() > manifests::MAX_FILE_BYTES && held.len() < manifests::MAX_HELD_BYTES);
+    std::fs::write(&file, &held).unwrap();
+    assert!(load_manifests(root).is_loaded(), "read, with no backup");
+    let mut files = Files::load(place(root), NOW).files;
+    assert_eq!(files.read_manifests().as_deref(), Some(held.as_bytes()));
+    let next = r#"{"version":1,"records":{}}"#;
+    files
+        .save_manifests(&Save {
+            text: next.to_owned(),
+            backup: true,
+            journal: false,
+        })
+        .unwrap();
+    assert_eq!(read(&bak), held);
+    assert_eq!(
+        files.read_manifests_backup().as_deref(),
+        Some(held.as_bytes())
+    );
 }
 
 /// A connection of the test's own, as another reader sees the database.
@@ -389,4 +424,121 @@ fn a_history_that_wont_open_fails_each_statement_and_retries() {
     }
     // The next statement opens it.
     assert_eq!(files.history_insert(&insert("uploading", 1.0), NOW), Ok(1));
+}
+
+/// A manifest save whose directory flush fails (D17, found by review of
+/// #704): a commit's stands, as it is in place; a journal's fails, so no
+/// operation is made on a journal a power loss could take away.
+#[test]
+fn a_journal_save_that_may_not_last_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut files = Files::load(place(root), NOW).files;
+    files.flush_fails = true;
+    let commit = r#"{"version":1,"records":{}}"#;
+    files
+        .save_manifests(&Save {
+            text: commit.to_owned(),
+            backup: false,
+            journal: false,
+        })
+        .unwrap();
+    let journal = r#"{"version":1,"records":{},"pending":{"origin":"https://a.example","record":null,"operations":[]}}"#;
+    let saved = files.save_manifests(&Save {
+        text: journal.to_owned(),
+        backup: false,
+        journal: true,
+    });
+    assert!(saved.is_err());
+    files.flush_fails = false;
+    files
+        .save_manifests(&Save {
+            text: journal.to_owned(),
+            backup: false,
+            journal: true,
+        })
+        .unwrap();
+}
+
+/// A v1 store (one site, its grant on).
+const V1: &str = r#"{"version":1,"origins":{"https://a.example":{"identityMode":"bee-wallet","publisherKeyIndex":null,"feedGranted":true,"grantedAt":1,"feeds":{}}}}"#;
+
+/// Codex's fourth review of #704, "progress": a v1 store whose migration
+/// can't be written (the directory takes new files, the file in place
+/// can't be replaced) is copied aside once for its bytes: reading it again
+/// while the write keeps failing copies nothing more, and a read once the
+/// write works migrates it, still with no copy.
+#[test]
+fn a_feed_store_read_again_copies_no_backup_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(feeds::FILE_NAME), V1).unwrap();
+    MIGRATION_FAILS.set(true);
+    let loaded = Files::load(place(root), NOW);
+    assert!(!loaded.feeds_known);
+    let copies = names(root).len();
+    let mut files = loaded.files;
+    for _ in 0..3 {
+        assert!(!files.reload_feeds(NOW).known);
+    }
+    assert_eq!(names(root).len(), copies, "{:?}", names(root));
+    MIGRATION_FAILS.set(false);
+    let read = files.reload_feeds(NOW);
+    assert!(read.known && read.durable);
+    assert!(
+        read.store
+            .feed_granted_on_file(&fc_json::JsString::from("https://a.example"))
+    );
+    assert_eq!(names(root).len(), copies);
+    assert!(read_to_string_contains(
+        &root.join(feeds::FILE_NAME),
+        r#""version": 2"#
+    ));
+}
+
+/// Codex's fourth review of #704, durability: a migration written whose
+/// directory flush fails loads, the store the file's, but not durable, so
+/// the keeper writes it again before anything counts on it.
+#[test]
+fn a_migration_that_isnt_flushed_isnt_durable() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(feeds::FILE_NAME), V1).unwrap();
+    MIGRATION_UNFLUSHED.set(true);
+    let loaded = Files::load(place(root), NOW);
+    MIGRATION_UNFLUSHED.set(false);
+    assert!(loaded.feeds_known);
+    assert!(!loaded.feeds_durable);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(feeds::FILE_NAME), V1).unwrap();
+    assert!(Files::load(place(dir.path()), NOW).feeds_durable);
+}
+
+fn read_to_string_contains(path: &Path, text: &str) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|read| read.contains(text))
+}
+
+/// Codex's fourth review of #704: a primary that doesn't parse falls back
+/// to its `.bak`, which a removal's journal left past the 1 MiB an
+/// ordinary change writes: read whole, its journal waiting to be
+/// replayed.
+#[test]
+fn a_bad_primary_falls_back_to_a_journal_past_the_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join(manifests::FILE_NAME), "{").unwrap();
+    let pad = "x".repeat(manifests::MAX_FILE_BYTES + manifests::MAX_FILE_BYTES / 2);
+    let backup = format!(
+        r#"{{"version":1,"records":{{}},"pad":"{pad}","pending":{{"origin":"https://a.example","record":null,"operations":[{{"projection":"connection","enabled":false}}]}}}}"#
+    );
+    assert!(backup.len() > manifests::MAX_FILE_BYTES && backup.len() < manifests::MAX_HELD_BYTES);
+    std::fs::write(root.join(manifests::BACKUP_NAME), &backup).unwrap();
+    let store = load_manifests(root);
+    assert!(store.is_loaded());
+    assert_eq!(
+        store
+            .journal_origin()
+            .map(|origin| origin.as_str().to_owned()),
+        Some("https://a.example".to_owned())
+    );
 }

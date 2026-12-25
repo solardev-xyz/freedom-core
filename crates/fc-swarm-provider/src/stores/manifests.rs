@@ -12,7 +12,12 @@
 //! written first (`pending`), then each projection applied to the Swarm
 //! grants (0012) or the feed store, then the record committed and the
 //! journal cleared. A journal left by a crash or a failed step is replayed
-//! before the next change ([`ManifestStore::recover_pending`]). Each write
+//! before the next change ([`ManifestStore::recover_pending`]), and never
+//! replaced by another. Its removals are always made; an enable the world
+//! leaves undone ([`World::skipped`]: in the daemon, one a user's later
+//! narrowing of the projection came after, one of a journal this process
+//! didn't save, or one its store can't take, design 0015's D17) is
+//! skipped, and the record let go of it where nothing else will. Each write
 //! copies the file as it stands to `.bak` first ([`Save::backup`]), unless
 //! the store was read from that backup.
 //!
@@ -49,8 +54,8 @@ use sha2::{Digest, Sha256};
 use super::feeds::FeedStore;
 use super::origin::normalize_origin;
 use super::{
-    Thrown, UNDEFINED, get, get_mut, is_plain_object, object, parse_file, props, remove, spread,
-    text, time, truthy,
+    Thrown, UNDEFINED, get, is_plain_object, object, parse_file, props, remove, spread, text, time,
+    truthy,
 };
 
 /// The file's name at the Freedom root.
@@ -61,6 +66,56 @@ pub const BACKUP_NAME: &str = "swarm-manifest-grants.json.bak";
 
 /// The most the file may hold, in bytes (design 0015, Budgets: 1 MiB).
 pub const MAX_FILE_BYTES: usize = 1024 * 1024;
+
+/// The most the file may hold (design 0015, D17): a journal, its record
+/// copied beside the store it is replayed into, which a removal's fits
+/// whatever the store's size, as the store a change other than a removal
+/// leaves keeps within [`MAX_FILE_BYTES`] the room every record's removals
+/// can take ([`RECORD_REMOVAL_ROOM`]), plus room for the journal's
+/// envelope.
+pub const MAX_HELD_BYTES: usize = 2 * MAX_FILE_BYTES + 64 * 1024;
+
+/// The most a record's removals can add to it over its life (letting go of
+/// each projection names it in `detached`, a capability's decision becomes
+/// `individual`), past its key's length: the room a change other than a
+/// removal keeps for each record within [`MAX_FILE_BYTES`] (design 0015,
+/// D17), as the permission file does for narrowings.
+pub const RECORD_REMOVAL_ROOM: usize = 512;
+
+/// Which bound a change's write keeps ([`ManifestStore::run_transaction`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Room {
+    /// It only takes away (a disconnect, a prune, a detach, a switch to
+    /// the user's own grants): never refused for the file's size while its
+    /// result is within [`MAX_FILE_BYTES`] or no longer than the file,
+    /// using the room kept for it.
+    Removal,
+    /// Anything else: its result keeps the removals' room within
+    /// [`MAX_FILE_BYTES`], unless it is no longer than the file.
+    Ordinary,
+}
+
+/// Whether `doc`'s text, `len` bytes, keeps its bound ([`Room`]): no
+/// longer than the file's text (`before`), or within [`MAX_FILE_BYTES`],
+/// with every record's removals' room kept there by a change other than a
+/// removal.
+fn fits_text(len: usize, doc: &JsValue, before: usize, room: Room) -> bool {
+    len <= before
+        || match room {
+            Room::Removal => len <= MAX_FILE_BYTES,
+            Room::Ordinary => len + removal_room(doc) <= MAX_FILE_BYTES,
+        }
+}
+
+/// The room the removals of `doc`'s records can take ([`Room`]).
+fn removal_room(doc: &JsValue) -> usize {
+    doc.get("records")
+        .map(props)
+        .unwrap_or_default()
+        .iter()
+        .map(|(key, _)| RECORD_REMOVAL_ROOM + key.len())
+        .sum()
+}
 
 /// The most a manifest may hold, in bytes (`MAX_BYTES`, 8 KiB).
 pub const MAX_MANIFEST_BYTES: usize = 8 * 1024;
@@ -232,6 +287,17 @@ pub enum Projection {
 }
 
 impl Projection {
+    /// Whether the Swarm grants hold it (0012's store), not the feed store.
+    pub fn in_grants(self) -> bool {
+        matches!(
+            self,
+            Projection::Connection
+                | Projection::AutoApprove(_)
+                | Projection::MessagingGrant
+                | Projection::StorageGrant
+        )
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             Projection::Connection => "connection",
@@ -337,6 +403,44 @@ pub trait Reads {
     fn auto_approve(&self, key: &JsString, capability: Capability) -> bool;
     /// The feed store, as it stands.
     fn feeds(&self) -> &FeedStore;
+    /// Whether the feed store is known to be what its file holds (design
+    /// 0015, D17): while it isn't, what its file holds of a site isn't
+    /// known either. `true` by default.
+    fn feeds_known(&self) -> bool {
+        true
+    }
+    /// Whether site `key` owes a revoke of its feed grant (design 0015,
+    /// D17): its grant on the file is going, not the user's to keep; or
+    /// whether that can't be told (the debts not listed), so a grant on
+    /// there may be the user's own or the one a disconnect still takes
+    /// back. [`FeedDebt::No`] by default.
+    fn feed_debt(&self, _key: &JsString) -> FeedDebt {
+        FeedDebt::No
+    }
+}
+
+/// Whether a site owes a revoke of its feed grant ([`Reads::feed_debt`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedDebt {
+    /// It owes none.
+    No,
+    /// It owes one: its grant on the file is going.
+    Owed,
+    /// The debts can't be listed: it might (Codex's sixth review of #704).
+    Unknown,
+}
+
+/// An enable the world leaves undone ([`World::skipped`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Skip {
+    /// A user's narrowing of the projection came after the decision: in
+    /// the reference's order it comes last, and its detach lets the record
+    /// go of the projection, so the record keeps it.
+    Later,
+    /// It isn't made (its store can't take it, the decision's order isn't
+    /// known, its site waits): the record lets go of it, and the
+    /// capabilities that own it, so a later check asks again.
+    Undone,
 }
 
 /// Where a manifest change's effects go: the store's file, and each
@@ -349,6 +453,62 @@ pub trait World: Reads {
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<Self::Error>>;
     /// Writes the store's file (`saveStore`).
     fn save(&mut self, save: &Save) -> Result<(), Self::Error>;
+    /// The store's journal: decided, read, gone or cut to its narrowings
+    /// ([`Journal`]). The daemon refuses the site's widening changes while
+    /// one waits (design 0015, D17). Nothing by default.
+    fn journal(&mut self, _journal: Journal<'_>) {}
+    /// Whether `error`, an effect's, stops the change's enables: the
+    /// world's store passing its bound, or an enable refused for a reason
+    /// the caller can act on. An enable that meets it is skipped, and so is
+    /// every later enable of the change, its removals all made, and the
+    /// caller hears it. `false` by default.
+    fn full(_error: &Self::Error) -> bool {
+        false
+    }
+    /// Whether `error`, an enable's, leaves it undone and why: the change
+    /// goes on. `None` by default: the reference makes every enable.
+    fn skipped(_error: &Self::Error) -> Option<Skip> {
+        None
+    }
+    /// Whether a connection the change would take away was made after it
+    /// came (design 0015, D17): its journal names no `connection: false`,
+    /// so neither the change nor a replay of its journal after a crash
+    /// takes away a connection the user made since (the loop takes no
+    /// connect of the site once the journal waits). `false` by default.
+    fn reconnected(&self, _key: &JsString) -> bool {
+        false
+    }
+    /// Whether the user widened site `key`'s `projection` after the change
+    /// came (design 0015, D17): its journal names no removal of it, so
+    /// neither the change nor a replay of its journal takes away what the
+    /// user turned on since (Codex's eighth review of #704). `false` by
+    /// default.
+    fn rewidened(&self, _key: &JsString, _projection: Projection) -> bool {
+        false
+    }
+    /// Whether a waiting journal may be replayed: the daemon replays one
+    /// only while it writes every store its projections change (design
+    /// 0015, D17). `true` by default.
+    fn can_replay(&self) -> bool {
+        true
+    }
+}
+
+/// Where the store's journal stands ([`World::journal`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Journal<'a> {
+    /// Decided now for the site, and saved next.
+    Decided(&'a JsString),
+    /// Read from the file for the site.
+    Read(&'a JsString),
+    /// About to be replayed for the site; `own`: this process saved it
+    /// (the daemon turns nothing on for one it didn't, design 0015, D17).
+    Replay { origin: &'a JsString, own: bool },
+    /// None: committed and saved, or the file read holds none.
+    None,
+    /// The site's change, made with an enable its store can't take: that
+    /// one and every later enable dropped, its removals made.
+    Dropped(&'a JsString),
 }
 
 /// One write of the store's file.
@@ -360,6 +520,12 @@ pub struct Save {
     /// first: always, unless the store was read from that backup and
     /// hasn't been written since.
     pub backup: bool,
+    /// The text holds a journal, whose operations are made once it is
+    /// saved: a save of it that lands but may not survive power loss (its
+    /// directory flush failed) fails, so no operation is made on a journal
+    /// a power loss could take away with the manifest's ownership of what
+    /// it made (D17).
+    pub journal: bool,
 }
 
 /// Why a manifest operation failed.
@@ -376,9 +542,37 @@ pub enum ManifestError<E> {
     /// ([`ManifestStore::load`]) from the file.
     #[error("the manifest store is not loaded")]
     NotLoaded,
+    /// A journal waits for the store its projections change to be the
+    /// world's ([`World::can_replay`]): it stays, and nothing else goes on.
+    #[error("the manifest journal waits for its projections' store")]
+    Waits,
+    /// A change of the Swarm grants while the world doesn't write them or
+    /// doesn't know them to be their file's ([`World::can_replay`], design
+    /// 0015, D17): refused before its journal, as what the grants hold
+    /// can't be told from what they don't.
+    #[error("the Swarm grants aren't known to be their file's")]
+    Unread,
+    /// An allow that would turn a feed projection on while what the feed
+    /// store holds of the site can't be told (design 0015, D17; Codex's
+    /// sixth review of #704): the store not known to be its file's, or the
+    /// site's grant on there while the debts can't be listed (it may be
+    /// the user's own, or one a disconnect still takes back). Refused
+    /// before its journal, owning and acknowledging nothing: tried again
+    /// once the store or the debts are read.
+    #[error("the feed store or its debts can't be read yet")]
+    FeedsUnknown(UnknownFeeds),
     /// The world's own failure: a write, or a grant change.
     #[error("the manifest store's world failed")]
     World(E),
+}
+
+/// What a decision can't tell ([`ManifestError::FeedsUnknown`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnknownFeeds {
+    /// The feed store isn't known to be its file's.
+    Store,
+    /// The site's grant is on there, and the debts can't be listed.
+    Debts,
 }
 
 impl<E> From<Thrown> for ManifestError<E> {
@@ -415,8 +609,11 @@ pub enum CheckStep {
     Fetch(ManifestFetch),
 }
 
-/// A check waiting on its manifest: what it read before the fetch, and
-/// where its lookup stands.
+/// A check waiting on its manifest: what it was asked, and where its
+/// lookup stands. The site's record isn't kept: the store may change while
+/// the fetch is out (another site's journal, a user's change that detaches
+/// a projection), so the check reads the record again once it has its
+/// manifest ([`ManifestStore::check_fetched`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManifestFetch {
     pub url: String,
@@ -429,9 +626,8 @@ pub struct ManifestFetch {
     invalid: bool,
     key: JsString,
     committed_url: String,
+    eager: bool,
     owner: Owner,
-    existing: Option<JsValue>,
-    first_contact: bool,
     failures: u32,
 }
 
@@ -574,6 +770,13 @@ pub struct ManifestStore {
     completed: Vec<(String, JsValue)>,
     page_tokens: Vec<(String, Pending)>,
     backoff: Vec<(JsString, Backoff)>,
+    /// The journal this process saved last, while it may still wait: a
+    /// journal read again is replayed whole only if it is this one
+    /// ([`ManifestStore::recover_pending`]).
+    decided: Option<JsValue>,
+    /// The length of the file's text as the core writes it: as read, or as
+    /// last saved ([`Room`]).
+    text_len: usize,
 }
 
 fn empty_doc() -> JsValue {
@@ -586,7 +789,7 @@ fn empty_doc() -> JsValue {
 /// `{ ...emptyStore(), ...JSON.parse(text) }`, within the bound and the
 /// shape the core reads.
 fn read_doc(bytes: &[u8]) -> Option<JsValue> {
-    if bytes.len() > MAX_FILE_BYTES {
+    if bytes.len() > MAX_HELD_BYTES {
         return None;
     }
     let parsed = parse_file(bytes)?;
@@ -700,21 +903,53 @@ impl ManifestStore {
         backup: impl FnOnce() -> Option<Vec<u8>>,
     ) -> Result<(), Unreadable> {
         let Some(bytes) = file else {
-            self.doc = Some(empty_doc());
+            self.loaded(empty_doc());
             return Ok(());
         };
         if let Some(doc) = read_doc(bytes) {
-            self.doc = Some(doc);
+            self.loaded(doc);
             return Ok(());
         }
         match backup().and_then(|bytes| read_doc(&bytes)) {
             Some(doc) => {
-                self.doc = Some(doc);
+                self.loaded(doc);
                 self.loaded_from_backup = true;
                 Ok(())
             }
             None => Err(Unreadable),
         }
+    }
+
+    /// `doc` the store, its text's length as the core writes it kept.
+    fn loaded(&mut self, doc: JsValue) {
+        self.text_len = doc.stringify_pretty().len();
+        self.doc = Some(doc);
+    }
+
+    /// Whether the store would keep its bound with site `origin`'s record
+    /// `record` committed (`None`: removed), the journal gone ([`Room`]).
+    fn fits<E>(
+        &self,
+        origin: &JsString,
+        record: Option<&JsValue>,
+        room: Room,
+    ) -> Result<bool, ManifestError<E>> {
+        let mut doc = self.doc()?.clone();
+        remove(&mut doc, &JsString::from("pending"));
+        if let Some(records) = doc.get_mut("records") {
+            match record {
+                Some(record) => records.set(origin.clone(), record.clone()),
+                None => {
+                    remove(records, origin);
+                }
+            }
+        }
+        Ok(fits_text(
+            doc.stringify_pretty().len(),
+            &doc,
+            self.text_len,
+            room,
+        ))
     }
 
     fn doc<E>(&self) -> Result<&JsValue, ManifestError<E>> {
@@ -744,31 +979,89 @@ impl ManifestStore {
     /// from it. A write that fails, or that would pass the bound, leaves
     /// the store unloaded.
     fn save<W: World>(&mut self, world: &mut W) -> Result<(), ManifestError<W::Error>> {
+        let doc = self.doc()?;
+        let len = doc.stringify_pretty().len();
+        if !fits_text(len, doc, self.text_len, Room::Ordinary) {
+            self.doc = None;
+            return Err(ManifestError::Full);
+        }
+        self.save_within(world, MAX_HELD_BYTES)
+    }
+
+    /// [`ManifestStore::save`] within `bound`: [`MAX_HELD_BYTES`] for a
+    /// change that only takes away.
+    fn save_within<W: World>(
+        &mut self,
+        world: &mut W,
+        bound: usize,
+    ) -> Result<(), ManifestError<W::Error>> {
         let text = self.doc()?.stringify_pretty();
-        if text.len() > MAX_FILE_BYTES {
+        if text.len() > bound {
             self.doc = None;
             return Err(ManifestError::Full);
         }
         let save = Save {
             text,
             backup: !self.loaded_from_backup,
+            journal: self.journal_origin().is_some(),
         };
+        let len = save.text.len();
         if let Err(e) = world.save(&save) {
             self.doc = None;
             return Err(ManifestError::World(e));
         }
         self.loaded_from_backup = false;
+        self.text_len = len;
         Ok(())
     }
 
-    /// `runTransaction(origin, record, operations)`.
+    /// `runTransaction(origin, record, operations)`. A journal still
+    /// waiting is replayed first, never replaced: the store holds one, and
+    /// its effects are owed to the change that wrote it (every operation
+    /// replays it before it decides, so this finds none).
     fn run_transaction<W: World>(
         &mut self,
         world: &mut W,
         origin: &JsString,
         record: Option<JsValue>,
         operations: &[Operation],
+        room: Room,
+        live: Option<JsValue>,
     ) -> Result<(), ManifestError<W::Error>> {
+        self.recover_pending(world)?;
+        // A change of the Swarm grants only where the world knows them:
+        // one that can't tell what they hold infers nothing from them, and
+        // commits no removal it couldn't make (D17).
+        if !world.can_replay() && operations.iter().any(|op| op.projection.in_grants()) {
+            return Err(ManifestError::Unread);
+        }
+        // Its result within its bound before anything is made of it: a
+        // removal uses the room every other change keeps for it.
+        if !self.fits(origin, record.as_ref(), room)? {
+            return Err(ManifestError::Full);
+        }
+        // The site's journal published first (the loop takes no connect of
+        // it from now on), then the connections the loop made since the
+        // change came read under it: one made since stays, in the journal
+        // as in the change, so neither this change nor a replay of its
+        // journal after a crash takes it away (D17).
+        world.journal(Journal::Decided(origin));
+        let reconnected = world.reconnected(origin);
+        let kept: Vec<Operation> = operations
+            .iter()
+            .copied()
+            .filter(|op| {
+                op.enabled
+                    || !((op.projection == Projection::Connection && reconnected)
+                        || world.rewidened(origin, op.projection))
+            })
+            .collect();
+        let operations = &kept[..];
+        // The live record as the journal shows it, only once nothing
+        // refuses the change: a refusal leaves the store as it was.
+        if let Some(live) = live {
+            self.records_mut()?.set(origin.clone(), live);
+        }
         let mut pending = object();
         pending.set("origin", JsValue::String(origin.clone()));
         pending.set("record", record.clone().unwrap_or(JsValue::Null));
@@ -776,13 +1069,32 @@ impl ManifestStore {
             "operations",
             JsValue::Array(operations.iter().map(|op| op.json()).collect()),
         );
-        self.doc_mut()?.set("pending", pending);
-        self.save(world)?;
-        for operation in operations {
-            apply_operation(world, origin, *operation)?;
+        self.doc_mut()?.set("pending", pending.clone());
+        // The journal, its record copied, within the most the file holds.
+        let bound = MAX_HELD_BYTES;
+        // Only a journal that reached the file is this process's: one whose
+        // save failed leaves the file as it was, with none waiting (this
+        // replayed any first), though its `.bak` may hold an older one.
+        self.decided = None;
+        if let Err(error) = self.save_within(world, bound) {
+            world.journal(Journal::None);
+            return Err(error);
         }
+        self.decided = Some(pending);
+        let mut record = record;
+        let full = apply_operations(world, origin, operations, &mut record, false)?;
         self.commit(origin, record)?;
-        self.save(world)
+        self.save_within(world, bound)?;
+        self.decided = None;
+        if full.is_some() {
+            world.journal(Journal::Dropped(origin));
+        }
+        world.journal(Journal::None);
+        // Made but for what its store couldn't take, which the caller hears.
+        match full {
+            Some(error) => Err(ManifestError::World(error)),
+            None => Ok(()),
+        }
     }
 
     /// The record in place of the journal: set, or removed for `None`.
@@ -805,7 +1117,9 @@ impl ManifestStore {
     /// `recoverPending()`: a journal left by a crash or a failed step,
     /// replayed (`replayPending`). The core reads the Swarm grants itself,
     /// so they are always loaded (the reference waits until main has read
-    /// them).
+    /// them). The world hears whether this process saved it
+    /// ([`Journal::Replay`]), and leaves undone the enables it won't make
+    /// ([`World::skipped`], [`World::full`]); every removal is made.
     pub fn recover_pending<W: World>(
         &mut self,
         world: &mut W,
@@ -813,6 +1127,12 @@ impl ManifestStore {
         let Some(pending) = self.doc()?.get("pending").filter(|p| p.truthy()).cloned() else {
             return Ok(());
         };
+        // D17: only the store that owns its projections replays it, so a
+        // removal it can't make (the Swarm grants main still writes) is
+        // never committed away.
+        if !world.can_replay() {
+            return Err(ManifestError::Waits);
+        }
         let origin = match pending.get("origin") {
             Some(JsValue::String(origin)) => origin.clone(),
             _ => return Ok(()),
@@ -837,11 +1157,44 @@ impl ManifestStore {
             }
             operations.retain(|op| !(op.enabled && op.projection.needs_identity()));
         }
-        for operation in operations {
-            apply_operation(world, &origin, operation)?;
+        // What an enable left undone owns is told by what the feed store
+        // holds: while that can't be told, the replay waits, its site's
+        // widenings refused meanwhile (Codex's sixth review of #704).
+        if uninstalled_unknown(&*world, &origin, &operations) {
+            return Err(ManifestError::Waits);
         }
+        // D17: a journal this process didn't save (one from a run that
+        // crashed, or an older one a failed save left on file) can't know
+        // what came after it, so the daemon turns nothing on for it.
+        let own = self.decided.as_ref() == Some(&pending);
+        world.journal(Journal::Replay {
+            origin: &origin,
+            own,
+        });
+        let full = apply_operations(world, &origin, &operations, &mut record, true)?;
         self.commit(&origin, record)?;
-        self.save(world)
+        self.save_within(world, MAX_HELD_BYTES)?;
+        self.decided = None;
+        if full.is_some() {
+            world.journal(Journal::Dropped(&origin));
+        }
+        world.journal(Journal::None);
+        Ok(())
+    }
+
+    /// The site the store's journal is for, once loaded: `None` when it
+    /// holds none.
+    pub fn journal_origin(&self) -> Option<&JsString> {
+        match self
+            .doc
+            .as_ref()?
+            .get("pending")
+            .filter(|p| p.truthy())?
+            .get("origin")
+        {
+            Some(JsValue::String(origin)) => Some(origin),
+            _ => None,
+        }
     }
 
     // --- check ---------------------------------------------------------------
@@ -860,14 +1213,14 @@ impl ManifestStore {
         now_ms: u64,
     ) -> Result<CheckStep, ManifestError<W::Error>> {
         self.recover_pending(world)?;
-        let existing = self.record(key)?.cloned();
-        let first_contact = existing.is_none() && !world.connected(key);
+        let existing = self.record(key)?;
         if existing.is_none() && !eager {
             return Ok(CheckStep::Done(kind("legacy")));
         }
+        let existing = existing.is_some();
         let backoff = self.backoff.iter().find(|(k, _)| k == key).map(|(_, b)| *b);
         if let Some(backoff) = backoff.filter(|b| now_ms < b.retry_at) {
-            let mut out = if existing.is_some() {
+            let mut out = if existing {
                 kind("unresolved")
             } else {
                 let mut out = kind("legacy");
@@ -884,9 +1237,8 @@ impl ManifestStore {
             invalid: false,
             key: key.clone(),
             committed_url: committed_url.to_owned(),
+            eager,
             owner,
-            existing,
-            first_contact,
             failures: backoff.map_or(0, |b| b.failures),
         };
         match manifest_base(committed_url) {
@@ -908,6 +1260,13 @@ impl ManifestStore {
     /// the answer, `legacy` (pruning the site's record if the manifest is
     /// gone or invalid), `unresolved`, `ready`, or a consent with its
     /// token, which `random` makes (24 bytes, `crypto.randomBytes(24)`).
+    ///
+    /// The answer is decided against the store as it stands now, not as it
+    /// stood before the fetch: a journal left meanwhile (another site's
+    /// change whose write failed) is replayed first, and the site's record
+    /// read again, with whatever changed it meanwhile (a user's change that
+    /// detached a projection, a revision moved on). A record gone meanwhile
+    /// answers as a check of a site with none.
     pub fn check_fetched<W: World>(
         &mut self,
         fetch: ManifestFetch,
@@ -933,6 +1292,12 @@ impl ManifestStore {
         random: &mut dyn FnMut() -> [u8; 24],
     ) -> Result<JsValue, ManifestError<W::Error>> {
         let key = &fetch.key;
+        self.recover_pending(world)?;
+        let existing = self.record(key)?.cloned();
+        if existing.is_none() && !fetch.eager {
+            return Ok(kind("legacy"));
+        }
+        let first_contact = existing.is_none() && !world.connected(key);
         if matches!(found, Discovered::Unresolved) {
             let failures = fetch.failures.saturating_add(1);
             let step = usize::try_from(failures - 1)
@@ -944,7 +1309,7 @@ impl ManifestStore {
                 Some((_, b)) => *b = entry,
                 None => self.backoff.push((key.clone(), entry)),
             }
-            let mut out = if fetch.existing.is_some() {
+            let mut out = if existing.is_some() {
                 kind("unresolved")
             } else {
                 let mut out = kind("legacy");
@@ -966,21 +1331,34 @@ impl ManifestStore {
                     Discovered::Absent => "absent",
                     _ => "invalid",
                 };
-                if fetch.existing.is_some() {
+                if existing.is_some() {
                     self.prune_record(world, key)?;
                 }
                 let mut out = kind("legacy");
-                out.set("pruned", JsValue::Bool(fetch.existing.is_some()));
+                out.set("pruned", JsValue::Bool(existing.is_some()));
                 out.set("reason", text(reason));
                 return Ok(out);
             }
         };
-        self.conclude_found(fetch, found, world, now_ms, random)
+        self.conclude_found(
+            &fetch,
+            existing,
+            first_contact,
+            found,
+            world,
+            now_ms,
+            random,
+        )
     }
 
+    /// The check's decision on a valid manifest, against `existing`, the
+    /// site's record as it stands.
+    #[expect(clippy::too_many_arguments, reason = "the check's state, as read")]
     fn conclude_found<W: World>(
         &mut self,
-        fetch: ManifestFetch,
+        fetch: &ManifestFetch,
+        existing: Option<JsValue>,
+        first_contact: bool,
         found: Found,
         world: &mut W,
         now_ms: u64,
@@ -989,25 +1367,36 @@ impl ManifestStore {
         let key = fetch.key.clone();
         let manifest = found.manifest;
         let next: Vec<Capability> = manifest.capabilities.iter().map(|(c, _)| *c).collect();
-        let acknowledged = fetch
-            .existing
+        let acknowledged = existing
             .as_ref()
             .and_then(|e| e.get("acknowledged"))
             .filter(|a| a.truthy())
             .cloned()
             .unwrap_or_else(object);
-        let removed: Vec<Capability> = props(&acknowledged)
+        // A capability the manifest no longer asks for goes, acknowledged or
+        // only owning what an earlier change made (D17: an enable left
+        // undone lets go of its acknowledgement, not of what is on).
+        let mut removed: Vec<Capability> = props(&acknowledged)
             .iter()
             .filter_map(|(c, _)| Capability::from_key(c.as_str()))
             .filter(|c| !next.contains(c))
             .collect();
+        for owner in owners_of(existing.as_ref()) {
+            if !next.contains(&owner) && !removed.contains(&owner) {
+                removed.push(owner);
+            }
+        }
+        let mut record = existing.clone().unwrap_or_else(new_record);
+        let removal_operations = remove_owners(&mut record, &removed);
+        // A capability acknowledged only because its grants were on loses
+        // that acknowledgement when this change takes one of them away
+        // ([`forget_existing_grants`]): the check asks for it again.
+        let stale = forget_existing_grants(&mut record, &removal_operations);
         let additions: Vec<Capability> = next
             .iter()
             .copied()
-            .filter(|c| !truthy(acknowledged.get(c.key())))
+            .filter(|c| !truthy(acknowledged.get(c.key())) || stale.contains(c))
             .collect();
-        let mut record = fetch.existing.clone().unwrap_or_else(new_record);
-        let removal_operations = remove_owners(&mut record, &removed);
         if let Some(acknowledged) = record.get_mut("acknowledged") {
             for capability in &removed {
                 remove(acknowledged, &JsString::from(capability.key()));
@@ -1023,13 +1412,19 @@ impl ManifestStore {
         app.set("name", JsValue::String(manifest.name.clone()));
         app.set("description", JsValue::String(manifest.description.clone()));
         record.set("app", app);
+        // Satisfied by what stays on once this change's own removals are
+        // made: a grant the last owner's removal takes away satisfies
+        // nothing (Codex's eighth review of #704).
         let satisfied: Vec<Capability> = additions
             .iter()
             .copied()
             .filter(|c| {
-                c.projections()
-                    .iter()
-                    .all(|p| current_value(&*world, &key, *p))
+                c.projections().iter().all(|p| {
+                    current_value(&*world, &key, *p)
+                        && !removal_operations
+                            .iter()
+                            .any(|op| !op.enabled && op.projection == *p)
+                })
             })
             .collect();
         for capability in &satisfied {
@@ -1046,11 +1441,18 @@ impl ManifestStore {
             .copied()
             .filter(|c| !satisfied.contains(c))
             .collect();
-        let mut revision = revision_of(fetch.existing.as_ref());
+        let mut revision = revision_of(existing.as_ref());
         if !removal_operations.is_empty() || !removed.is_empty() || !satisfied.is_empty() {
             revision += 1.0;
             record.set("revision", JsValue::Number(revision));
-            self.run_transaction(world, &key, Some(record), &removal_operations)?;
+            self.run_transaction(
+                world,
+                &key,
+                Some(record),
+                &removal_operations,
+                Room::Ordinary,
+                None,
+            )?;
         } else {
             record.set("revision", JsValue::Number(revision));
             self.records_mut()?.set(key.clone(), record);
@@ -1065,14 +1467,14 @@ impl ManifestStore {
             fingerprint: found.fingerprint,
             raw_hash: found.raw_hash,
             base_revision: revision,
-            first_contact: fetch.first_contact,
+            first_contact,
             changed,
             expires_at: now_ms.saturating_add(TOKEN_TTL_MS),
         };
         let model = consent_model(
             &*world,
             &key,
-            fetch.existing.is_some(),
+            existing.is_some(),
             &pending.manifest,
             &pending.changed,
             &removed,
@@ -1145,13 +1547,13 @@ impl ManifestStore {
         world: &mut W,
         key: &JsString,
     ) -> Result<(), ManifestError<W::Error>> {
-        let Some(record) = get_mut(self.records_mut()?, key).filter(|record| record.truthy())
-        else {
+        let Some(mut live) = self.record(key)?.filter(|record| record.truthy()).cloned() else {
             return Ok(());
         };
-        // The live record changes, so the journal shows it so.
-        let operations = remove_owners(record, &Capability::ALL);
-        self.run_transaction(world, key, None, &operations)
+        // The live record changes, so the journal shows it so: once
+        // nothing refuses the change.
+        let operations = remove_owners(&mut live, &Capability::ALL);
+        self.run_transaction(world, key, None, &operations, Room::Removal, Some(live))
     }
 
     // --- decide ----------------------------------------------------------------
@@ -1237,16 +1639,20 @@ impl ManifestStore {
                     acknowledged.set(capability.key(), decision);
                 }
                 if outcome == Outcome::Allow {
-                    operations.extend(add_managed_capability(
+                    let more = add_managed_capability(
                         &*world,
                         &origin,
                         &mut record,
                         *capability,
-                    ));
+                        &operations,
+                    )
+                    .map_err(ManifestError::FeedsUnknown)?;
+                    operations.extend(more);
                 } else {
                     operations.extend(remove_owners(&mut record, &[*capability]));
                 }
             }
+            forget_existing_grants(&mut record, &operations);
             if !truthy(record.get("receipts")) {
                 record.set("receipts", JsValue::Array(Vec::new()));
             }
@@ -1257,9 +1663,16 @@ impl ManifestStore {
                 receipts.drain(..excess);
             }
             record.set("revision", JsValue::Number(pending.base_revision + 1.0));
-            self.run_transaction(world, &origin, Some(record), &operations)?;
+            self.run_transaction(
+                world,
+                &origin,
+                Some(record),
+                &operations,
+                Room::Ordinary,
+                None,
+            )?;
         } else if pending.first_contact {
-            self.run_transaction(world, &origin, None, &[])?;
+            self.run_transaction(world, &origin, None, &[], Room::Removal, None)?;
         }
         let mut result = object();
         result.set("allowed", JsValue::Bool(outcome != Outcome::Deny));
@@ -1306,12 +1719,17 @@ impl ManifestStore {
             .and_then(|a| a.get(capability.key()))
             .filter(|a| a.truthy())
             .cloned();
-        let Some(acknowledged) = acknowledged else {
+        // A capability the record still owns projections of, though no
+        // longer acknowledged (an allow whose later enables were skipped,
+        // design 0015, D17, a record the reference never makes): switched
+        // as an acknowledged one is, so what it made can be released.
+        if acknowledged.is_none() && !owners_of(Some(&record)).contains(&capability) {
             return Ok(false);
-        };
+        }
         detach_connection(&mut record);
         let operations = remove_owners(&mut record, &[capability]);
-        let mut decision = spread(&acknowledged);
+        forget_existing_grants(&mut record, &operations);
+        let mut decision = acknowledged.as_ref().map_or_else(object, spread);
         decision.set("decision", text("individual"));
         decision.set("decidedAt", time(now_ms));
         if let Some(acknowledged) = record.get_mut("acknowledged") {
@@ -1319,7 +1737,7 @@ impl ManifestStore {
         }
         let revision = revision_of(Some(&record)) + 1.0;
         record.set("revision", JsValue::Number(revision));
-        self.run_transaction(world, key, Some(record), &operations)?;
+        self.run_transaction(world, key, Some(record), &operations, Room::Removal, None)?;
         Ok(true)
     }
 
@@ -1345,6 +1763,8 @@ impl ManifestStore {
                     enabled: false,
                 },
             ],
+            Room::Removal,
+            None,
         )?;
         Ok(true)
     }
@@ -1361,8 +1781,17 @@ impl ManifestStore {
 
     /// `detachManaged(key, projection)`: the user changed a projection a
     /// manifest manages (the feed store's and the Swarm grants' reports):
-    /// the record lets go of it and won't take it back. A connection
-    /// changed by hand disconnects.
+    /// the record lets go of it and won't take it back.
+    ///
+    /// A connection the user revoked disconnects as `disconnect(key)` does,
+    /// the record removed and the feed grant revoked, but leaves the
+    /// connection to the user's own revoke, which went first (D17): the
+    /// journal names no `connection: false`, so neither the transaction nor
+    /// a replay of its journal (after a crash between its save and its
+    /// commit, when no order of the event loop's survives) takes back a
+    /// connection the user made after the revoke. A connection a manifest
+    /// made again in between is the daemon's take-back's, made before the
+    /// transaction runs.
     pub fn detach_managed<W: World>(
         &mut self,
         key: &JsString,
@@ -1370,14 +1799,19 @@ impl ManifestStore {
         world: &mut W,
     ) -> Result<(), ManifestError<W::Error>> {
         if projection == Projection::Connection {
-            return self.disconnect(key, world).map(drop);
+            let revoke = Operation {
+                projection: Projection::FeedGrant,
+                enabled: false,
+            };
+            return self.run_transaction(world, key, None, &[revoke], Room::Removal, None);
         }
         self.recover_pending(world)?;
-        let Some(record) = get_mut(self.records_mut()?, key).filter(|record| record.truthy())
-        else {
+        let Some(mut record) = self.record(key)?.filter(|record| record.truthy()).cloned() else {
             return Ok(());
         };
-        // The live record changes before its journal, as the reference's.
+        let record = &mut record;
+        // The live record changes before its journal, as the reference's,
+        // once nothing refuses the change.
         if !truthy(record.get("detached")) {
             record.set("detached", object());
         }
@@ -1392,7 +1826,14 @@ impl ManifestStore {
         let revision = revision_of(Some(record)) + 1.0;
         record.set("revision", JsValue::Number(revision));
         let record = record.clone();
-        self.run_transaction(world, key, Some(record), &[])
+        self.run_transaction(
+            world,
+            key,
+            Some(record.clone()),
+            &[],
+            Room::Removal,
+            Some(record),
+        )
     }
 }
 
@@ -1445,6 +1886,23 @@ fn detach_connection(record: &mut JsValue) {
     }
 }
 
+/// The capabilities that own a projection in `record`'s `managed`.
+fn owners_of(record: Option<&JsValue>) -> Vec<Capability> {
+    let mut owners = Vec::new();
+    let managed = record.and_then(|r| r.get("managed"));
+    for (_, list) in props(managed.unwrap_or(&UNDEFINED)) {
+        for owner in list.as_array().unwrap_or(&[]) {
+            if let JsValue::String(owner) = owner
+                && let Some(capability) = Capability::from_key(owner.as_str())
+                && !owners.contains(&capability)
+            {
+                owners.push(capability);
+            }
+        }
+    }
+    owners
+}
+
 /// `record.managed ||= {}`.
 fn managed_mut(record: &mut JsValue) -> Option<&mut JsValue> {
     if !truthy(record.get("managed")) {
@@ -1495,19 +1953,54 @@ fn remove_owners(record: &mut JsValue, capabilities: &[Capability]) -> Vec<Opera
     rest
 }
 
+/// Each capability acknowledged only because its grants were on
+/// (`existing-grant`) whose grant `operations` take away (the last owner of
+/// a shared grant leaving: a check's removal, an individual choice, "Ask
+/// each time") loses that acknowledgement, so a later check asks for it
+/// again rather than answer ready with the grant gone (Codex's ninth and
+/// eleventh reviews of #704); the ones it forgot. A choice the user made on
+/// a sheet stays.
+fn forget_existing_grants(record: &mut JsValue, operations: &[Operation]) -> Vec<Capability> {
+    let Some(acknowledged) = record.get_mut("acknowledged") else {
+        return Vec::new();
+    };
+    let forgotten: Vec<Capability> = props(acknowledged)
+        .iter()
+        .filter(|(_, decision)| {
+            matches!(decision.get("source"), Some(JsValue::String(s)) if s == "existing-grant")
+        })
+        .filter_map(|(c, _)| Capability::from_key(c.as_str()))
+        .filter(|c| {
+            c.projections().iter().any(|p| {
+                operations
+                    .iter()
+                    .any(|op| !op.enabled && op.projection == *p)
+            })
+        })
+        .collect();
+    for capability in &forgotten {
+        remove(acknowledged, &JsString::from(capability.key()));
+    }
+    forgotten
+}
+
 /// `addManagedCapability(origin, record, capability)`: the capability among
 /// each of its projections' owners; a projection not on yet (and not
-/// detached) owned by it alone, and turned on.
+/// detached) owned by it alone, and turned on. What the feed store holds
+/// of the site, where it can't be told, refuses the decision
+/// ([`planned_made`]). `planned`: what this decision plans already, for
+/// the capabilities it added before this one.
 fn add_managed_capability(
     reads: &impl Reads,
     key: &JsString,
     record: &mut JsValue,
     capability: Capability,
-) -> Vec<Operation> {
+    planned: &[Operation],
+) -> Result<Vec<Operation>, UnknownFeeds> {
     let mut operations = Vec::new();
     let detached = record.get("detached").cloned();
     let Some(managed) = managed_mut(record) else {
-        return operations;
+        return Ok(operations);
     };
     for projection in capability.projections() {
         if detached
@@ -1531,9 +2024,29 @@ fn add_managed_capability(
                 next.push(text(capability.key()));
                 managed.set(projection.key(), JsValue::Array(next));
             }
+            // Owned by an earlier change, what it made may be gone since
+            // (its detach lost to a crash, its revoke owed and paid, a
+            // page's replacement connect): reconciled with what the store
+            // holds, so a capability allowed now never counts on a
+            // projection that isn't made. One missing is planned once, for
+            // the decision (not again where it plans it already); one that
+            // can't be told refuses it (Codex's seventh review of #704).
+            let planned_now = planned
+                .iter()
+                .chain(&operations)
+                .any(|op| op.enabled && op.projection == *projection);
+            if !planned_now && !planned_made(reads, key, *projection)? {
+                operations.push(Operation {
+                    projection: *projection,
+                    enabled: true,
+                });
+            }
             continue;
         }
-        if !current_value(reads, key, *projection) {
+        // What the store holds, whatever a debt withholds for now: a grant
+        // on there is the user's own, and stays so; one the manifest plans
+        // is one it makes (and so knows it made, at a replay).
+        if !planned_made(reads, key, *projection)? {
             managed.set(
                 projection.key(),
                 JsValue::Array(vec![text(capability.key())]),
@@ -1544,13 +2057,15 @@ fn add_managed_capability(
             });
         }
     }
-    operations
+    Ok(operations)
 }
 
 /// `currentProjectionValue(origin, projection)`.
 fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> bool {
     match projection {
         Projection::Connection => reads.connected(key),
+        // In effect: a grant a debt withholds is off (design 0015, D17), so
+        // no decision counts on it ([`take_back`] reads the file's).
         Projection::FeedGrant => reads.feeds().has_feed_grant(key),
         Projection::Identity => reads.feeds().has_identity_mode(key),
         Projection::MessagingGrant => reads.messaging(key),
@@ -1559,12 +2074,81 @@ fn current_value(reads: &impl Reads, key: &JsString, projection: Projection) -> 
     }
 }
 
+/// Whether `projection` is made for site `key` in its store, as a decision
+/// plans: the feed grant's bit as the file holds it, unless the site owes
+/// its revoke (a grant withheld only for now, by another site's debt, is
+/// the user's own, so the manifest neither makes nor owns it), every other
+/// projection as it is in effect. Where that can't be told (Codex's sixth
+/// review of #704), the decision is refused before its journal names an
+/// owner: either feed projection while the feed store isn't known to be
+/// the file's (a grant or identity on there would be the user's own), and
+/// the feed grant on there while the debts can't be listed (the user's
+/// own, or the one the site's disconnect still takes back).
+fn planned_made(
+    reads: &impl Reads,
+    key: &JsString,
+    projection: Projection,
+) -> Result<bool, UnknownFeeds> {
+    match projection {
+        Projection::FeedGrant | Projection::Identity if !reads.feeds_known() => {
+            Err(UnknownFeeds::Store)
+        }
+        Projection::FeedGrant if !reads.feeds().feed_granted_on_file(key) => Ok(false),
+        Projection::FeedGrant => match reads.feed_debt(key) {
+            FeedDebt::No => Ok(true),
+            FeedDebt::Owed => Ok(false),
+            FeedDebt::Unknown => Err(UnknownFeeds::Debts),
+        },
+        other => Ok(current_value(reads, key, other)),
+    }
+}
+
+/// Whether a replay can't tell what the feed store holds of the site for
+/// one of its journal's enables ([`installed`]): either feed projection
+/// while the feed store isn't known to be the file's, and the feed grant
+/// on there while the debts can't be listed. The replay waits until it
+/// can (Codex's sixth review of #704).
+fn uninstalled_unknown(reads: &impl Reads, key: &JsString, operations: &[Operation]) -> bool {
+    operations
+        .iter()
+        .filter(|op| op.enabled)
+        .any(|op| match op.projection {
+            Projection::FeedGrant | Projection::Identity if !reads.feeds_known() => true,
+            Projection::FeedGrant => {
+                reads.feeds().feed_granted_on_file(key) && reads.feed_debt(key) == FeedDebt::Unknown
+            }
+            _ => false,
+        })
+}
+
+/// Whether `projection` is made for site `key` in its store, whatever a
+/// debt withholds for now: the feed grant's bit as the file holds it,
+/// unless the site still owes its revoke (that bit is the one the debt
+/// takes back, which an earlier run never paid, so never made). Ownership
+/// follows what is made, not what a mask lets the site use (design 0015,
+/// D17). A replay reads it only once it can be told
+/// ([`uninstalled_unknown`]).
+fn installed(reads: &impl Reads, key: &JsString, projection: Projection) -> bool {
+    match projection {
+        Projection::FeedGrant => {
+            reads.feeds().feed_granted_on_file(key) && reads.feed_debt(key) == FeedDebt::No
+        }
+        other => current_value(reads, key, other),
+    }
+}
+
 /// What takes `projection` back from site `key`, where it still grants:
 /// the effect of a manifest's own `enabled: false` for it
 /// ([`effect_of`]), none where it grants nothing now. The identity has
 /// none: `enabled: false` makes nothing of it.
 pub fn take_back(reads: &impl Reads, key: &JsString, projection: Projection) -> Option<Effect> {
-    if !current_value(reads, key, projection) {
+    // What the file holds: a take-back revokes a feed grant a debt
+    // withholds too.
+    let on = match projection {
+        Projection::FeedGrant => reads.feeds().feed_granted_on_file(key),
+        other => current_value(reads, key, other),
+    };
+    if !on {
         return None;
     }
     effect_of(
@@ -1622,6 +2206,109 @@ fn apply_operation<W: World>(
     match effect_of(&*world, key, operation) {
         Some(effect) => world.apply(key, effect),
         None => Ok(()),
+    }
+}
+
+/// A change's operations, applied in their order: every removal made, and
+/// an enable the world leaves undone skipped, the record (`record`, the
+/// one the change commits) let go of it unless a later narrowing will
+/// ([`Skip`]). An enable its store can't take ([`World::full`]) skips every
+/// later enable too, and is answered: the error.
+fn apply_operations<W: World>(
+    world: &mut W,
+    key: &JsString,
+    operations: &[Operation],
+    record: &mut Option<JsValue>,
+    replay: bool,
+) -> Result<Option<W::Error>, ManifestError<W::Error>> {
+    let mut full = None;
+    // A connection left undone leaves nothing of the change in effect.
+    let mut void = false;
+    // An enable left undone whose projection is on already was made by an
+    // earlier run of the same change (a journal replayed after a crash):
+    // the manifest keeps owning what it made, so a later removal still
+    // takes it back. One that is off the record lets go of. What is made is
+    // what the stores hold: a feed grant another site's debt withholds for
+    // now is made all the same (a mask never changes who owns a grant),
+    // and the bit of a debt the site still owes never was. A replay runs
+    // only once that can be told ([`uninstalled_unknown`]).
+    // At a change's first run, an enable left undone never ran, so the
+    // record lets go of it whatever the store holds (a grant on there is
+    // the user's own: the decision planned none for it).
+    let undone = |world: &W, record: &mut Option<JsValue>, projection: Projection| {
+        if !replay || !installed(world, key, projection) {
+            let_go(record, projection);
+        }
+    };
+    for operation in operations {
+        if operation.enabled && (full.is_some() || void) {
+            undone(&*world, record, operation.projection);
+            continue;
+        }
+        match apply_operation(world, key, *operation) {
+            Ok(()) => {}
+            Err(ManifestError::World(error)) if operation.enabled && W::full(&error) => {
+                undone(&*world, record, operation.projection);
+                void |= operation.projection == Projection::Connection;
+                full = Some(error);
+            }
+            Err(ManifestError::World(error)) if operation.enabled => match W::skipped(&error) {
+                Some(Skip::Later) => {}
+                Some(Skip::Undone) => {
+                    undone(&*world, record, operation.projection);
+                    void |= operation.projection == Projection::Connection && !world.connected(key);
+                }
+                None => return Err(ManifestError::World(error)),
+            },
+            Err(error) => return Err(error),
+        }
+    }
+    if void && !world.connected(key) {
+        ask_again(record);
+    }
+    Ok(full)
+}
+
+/// A change whose connection was left undone (a first contact's, an
+/// individual decision's) has nothing in effect: the record asks for
+/// every capability again, its connection no longer the user's own.
+fn ask_again(record: &mut Option<JsValue>) {
+    let Some(record) = record.as_mut() else {
+        return;
+    };
+    record.set("acknowledged", object());
+    if let Some(detached) = record.get_mut("detached") {
+        remove(detached, &JsString::from("connection"));
+    }
+}
+
+/// The record lets go of `projection`, an enable left undone: no longer
+/// managed, and the capabilities that owned it no longer acknowledged, so
+/// a later check asks for them again rather than answer the manifest
+/// ready with the grant off.
+fn let_go(record: &mut Option<JsValue>, projection: Projection) {
+    let Some(record) = record.as_mut() else {
+        return;
+    };
+    let key = JsString::from(projection.key());
+    let owners: Vec<JsString> = record
+        .get("managed")
+        .and_then(|managed| get(managed, &key))
+        .and_then(JsValue::as_array)
+        .unwrap_or(&[])
+        .iter()
+        .filter_map(|owner| match owner {
+            JsValue::String(owner) => Some(owner.clone()),
+            _ => None,
+        })
+        .collect();
+    if let Some(managed) = managed_mut(record) {
+        remove(managed, &key);
+    }
+    if let Some(acknowledged) = record.get_mut("acknowledged") {
+        for owner in owners {
+            remove(acknowledged, &owner);
+        }
     }
 }
 
@@ -2470,6 +3157,104 @@ mod tests {
         assert!(!world.files[FILE_NAME].contains("pending"));
     }
 
+    /// D17: the world hears a journal is about to be replayed, and whether
+    /// this process saved it (`Journal::Replay`). One that leaves the
+    /// enables of a journal it didn't save undone (as the daemon does,
+    /// `Skip::Undone`) gets its removals alone made, and the record the
+    /// replay commits lets go of each enable it skipped, and of the
+    /// capability that owned it, so a later check asks for it again.
+    #[test]
+    fn a_journal_whose_enables_the_world_skips_lets_go_of_them() {
+        struct Skipping {
+            world: TestWorld,
+            replays: Vec<bool>,
+        }
+        impl Reads for Skipping {
+            fn connected(&self, key: &JsString) -> bool {
+                self.world.connected(key)
+            }
+            fn messaging(&self, key: &JsString) -> bool {
+                self.world.messaging(key)
+            }
+            fn storage(&self, key: &JsString) -> bool {
+                self.world.storage(key)
+            }
+            fn auto_approve(&self, key: &JsString, capability: Capability) -> bool {
+                self.world.auto_approve(key, capability)
+            }
+            fn feeds(&self) -> &FeedStore {
+                self.world.feeds()
+            }
+        }
+        impl World for Skipping {
+            type Error = &'static str;
+            fn apply(
+                &mut self,
+                key: &JsString,
+                effect: Effect,
+            ) -> Result<(), ManifestError<&'static str>> {
+                let enables = matches!(
+                    effect,
+                    Effect::Connect
+                        | Effect::Flag { enabled: true, .. }
+                        | Effect::Messaging(true)
+                        | Effect::Storage(true)
+                        | Effect::FeedGrant(true)
+                        | Effect::CreateIdentity
+                );
+                if enables && self.replays.last() == Some(&false) {
+                    return Err(ManifestError::World("skipped"));
+                }
+                self.world.apply(key, effect)
+            }
+            fn save(&mut self, save: &Save) -> Result<(), &'static str> {
+                self.world.save(save)
+            }
+            fn journal(&mut self, journal: Journal<'_>) {
+                if let Journal::Replay { own, .. } = journal {
+                    self.replays.push(own);
+                }
+            }
+            fn skipped(error: &&'static str) -> Option<Skip> {
+                (*error == "skipped").then_some(Skip::Undone)
+            }
+        }
+        let mut world = Skipping {
+            world: TestWorld::default(),
+            replays: Vec::new(),
+        };
+        world
+            .world
+            .connected
+            .insert(SITE.to_owned(), (true, vec![Capability::Publish]));
+        world.world.files.insert(
+            FILE_NAME,
+            format!(
+                r#"{{"version":1,"records":{{}},"pending":{{"origin":"{SITE}","record":{{"managed":{{"autoApprove.messaging":["messaging"]}},"acknowledged":{{"messaging":{{"decision":"managed","source":"sheet","decidedAt":1}},"publish":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":2}},"operations":[{{"projection":"autoApprove.messaging","enabled":true}},{{"projection":"messagingGrant","enabled":false}},{{"projection":"autoApprove.publish","enabled":false}}]}}}}"#
+            ),
+        );
+        let mut store = loaded(&world.world);
+        let record = store.get_record(&site(), &mut world).unwrap();
+        assert_eq!(world.replays, [false], "read from the file");
+        assert_eq!(
+            world.world.effects,
+            [
+                Effect::Messaging(false),
+                Effect::Flag {
+                    capability: Capability::Publish,
+                    enabled: false
+                }
+            ],
+            "the rule turned on isn't"
+        );
+        assert_eq!(record.get("revision"), Some(&JsValue::Number(2.0)));
+        assert_eq!(record.get("managed").unwrap().stringify(), "{}");
+        let acknowledged = record.get("acknowledged").unwrap();
+        assert!(acknowledged.get("messaging").is_none(), "asked for again");
+        assert!(acknowledged.get("publish").is_some());
+        assert!(!world.world.files[FILE_NAME].contains("pending"));
+    }
+
     #[test]
     fn a_failed_write_unloads_the_store() {
         let mut world = TestWorld::default();
@@ -2484,18 +3269,206 @@ mod tests {
         );
     }
 
+    /// A file at its bound refuses a change that turns anything on (a
+    /// check's record, its observed manifest), and leaves the store
+    /// unloaded; one that only takes away (a disconnect) uses the room past
+    /// it (Codex's third review of #704: a full file refused the user's
+    /// disconnect), its journal and its commit both written.
     #[test]
-    fn a_write_past_the_bound_is_refused() {
+    fn a_write_past_the_bound_is_refused_unless_it_only_takes_away() {
         let mut world = TestWorld::default();
         let mut big = String::from("{\"version\":1,\"records\":{},\"pad\":\"");
         big.push_str(&"x".repeat(MAX_FILE_BYTES - 64));
         big.push_str("\"}");
+        world.files.insert(FILE_NAME, big.clone());
+        let mut store = loaded(&world);
+        assert_eq!(store.disconnect(&site(), &mut world), Ok(true));
+        assert_eq!(world.saves.len(), 2, "its journal, then its commit");
+        assert!(world.saves[0].text.len() > MAX_FILE_BYTES);
+        assert!(store.is_loaded());
         world.files.insert(FILE_NAME, big);
         let mut store = loaded(&world);
-        let err = store.disconnect(&site(), &mut world).unwrap_err();
+        let CheckStep::Fetch(fetch) = store
+            .check(&site(), URL, true, Owner::Page, &mut world, NOW)
+            .unwrap()
+        else {
+            panic!("a fetch");
+        };
+        let missing = Fetched::Answered {
+            status: 404,
+            body: b"Not Found",
+        };
+        let CheckStep::Fetch(fetch) = store
+            .check_fetched(fetch, missing, &mut world, NOW, || [7; 24])
+            .unwrap()
+        else {
+            panic!("the next file's fetch");
+        };
+        let body = manifest(&["publish"]);
+        let err = store
+            .check_fetched(
+                fetch,
+                Fetched::Answered {
+                    status: 200,
+                    body: body.as_bytes(),
+                },
+                &mut world,
+                NOW,
+                || [7; 24],
+            )
+            .unwrap_err();
         assert_eq!(err, ManifestError::Full);
         assert!(!store.is_loaded());
-        assert!(world.saves.is_empty());
+    }
+
+    /// A check of `caps` for the site, to its end: its answer, or its
+    /// error.
+    fn check_to_end(
+        store: &mut ManifestStore,
+        world: &mut TestWorld,
+        caps: &[&str],
+    ) -> Result<JsValue, ManifestError<&'static str>> {
+        let CheckStep::Fetch(fetch) = store.check(&site(), URL, true, Owner::Page, world, NOW)?
+        else {
+            panic!("a fetch");
+        };
+        let missing = Fetched::Answered {
+            status: 404,
+            body: b"Not Found",
+        };
+        let CheckStep::Fetch(fetch) =
+            store.check_fetched(fetch, missing, world, NOW, || [9; 24])?
+        else {
+            panic!("the next file's fetch");
+        };
+        let body = manifest(caps);
+        match store.check_fetched(
+            fetch,
+            Fetched::Answered {
+                status: 200,
+                body: body.as_bytes(),
+            },
+            world,
+            NOW,
+            || [9; 24],
+        )? {
+            CheckStep::Done(answer) => Ok(answer),
+            CheckStep::Fetch(_) => panic!("an answer"),
+        }
+    }
+
+    /// The store's file: `records` (key, record) and a pad of `pad` bytes.
+    fn file_of(records: &[(&str, JsValue)], pad: usize) -> String {
+        let mut doc = empty_doc();
+        for (key, record) in records {
+            doc.get_mut("records")
+                .unwrap()
+                .set(JsString::from(*key), record.clone());
+        }
+        doc.set("pad", JsValue::String(JsString::from("x".repeat(pad))));
+        doc.stringify_pretty()
+    }
+
+    /// A file of `records` padded so its text and its removals' room are
+    /// `MAX_FILE_BYTES - slack`: the most a change other than a removal
+    /// leaves, but for `slack`.
+    fn file_at_the_room(records: &[(&str, JsValue)], slack: usize) -> String {
+        let probe = file_of(records, 0);
+        let doc = read_doc(probe.as_bytes()).unwrap();
+        let used = probe.len() + removal_room(&doc);
+        let text = file_of(records, MAX_FILE_BYTES - slack - used);
+        let doc = read_doc(text.as_bytes()).unwrap();
+        assert_eq!(text.len() + removal_room(&doc), MAX_FILE_BYTES - slack);
+        text
+    }
+
+    /// Codex's fourth review of #704, removal room: a check whose site
+    /// already has the grants a manifest asks for (its record acknowledging
+    /// them as the user's own, with no projection to make) is no removal:
+    /// in a store near its bound it keeps every record's removals' room, so
+    /// it is refused, `store_full`, and the same check again is refused the
+    /// same way, rather than answer ready once and fill the room.
+    #[test]
+    fn an_existing_grants_check_keeps_the_removals_room() {
+        let mut world = TestWorld::default();
+        world
+            .connected
+            .insert(SITE.to_owned(), (false, vec![Capability::Publish]));
+        let other = fc_json::parse(r#"{"managed":{},"acknowledged":{},"revision":1}"#).unwrap();
+        world.files.insert(
+            FILE_NAME,
+            file_at_the_room(&[("https://other.example", other)], 200),
+        );
+        for attempt in 0..2 {
+            let mut store = loaded(&world);
+            let err = check_to_end(&mut store, &mut world, &["publish"]).unwrap_err();
+            assert_eq!(err, ManifestError::Full, "attempt {attempt}");
+            assert!(world.saves.is_empty(), "nothing written");
+        }
+        // With room, the same check answers ready, its record written.
+        world.files.insert(FILE_NAME, file_of(&[], 0));
+        let mut store = loaded(&world);
+        let answer = check_to_end(&mut store, &mut world, &["publish"]).unwrap();
+        assert_eq!(answer.get("kind").and_then(JsValue::as_str), Some("ready"));
+    }
+
+    /// Codex's fourth review of #704, removal room: the largest store a
+    /// change other than a removal leaves, its biggest record the site's,
+    /// takes the site's detach (its journal copying the record, which grows
+    /// by its `detached` entry) and a disconnect; and a file of 2 MiB takes
+    /// a disconnect too.
+    #[test]
+    fn a_removal_fits_the_largest_store_left() {
+        let big = format!(
+            r#"{{"managed":{{"autoApprove.publish":["publish"]}},"acknowledged":{{"publish":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":1,"app":{{"name":"N","description":"{}"}}}}"#,
+            "d".repeat(MAX_FILE_BYTES / 2)
+        );
+        let record = fc_json::parse(&big).unwrap();
+        let mut world = TestWorld::default();
+        world
+            .connected
+            .insert(SITE.to_owned(), (false, vec![Capability::Publish]));
+        world
+            .files
+            .insert(FILE_NAME, file_at_the_room(&[(SITE, record.clone())], 0));
+        let mut store = loaded(&world);
+        store
+            .detach_managed(
+                &site(),
+                Projection::AutoApprove(Capability::Publish),
+                &mut world,
+            )
+            .unwrap();
+        assert_eq!(world.saves.len(), 2, "its journal, then its commit");
+        assert!(world.saves[0].text.len() > MAX_FILE_BYTES);
+        assert_eq!(store.disconnect(&site(), &mut world), Ok(true));
+        let mut world = TestWorld::default();
+        // A primary of 2 MiB exactly: the journal's envelope fits past it.
+        let held = file_of(&[(SITE, record.clone())], 0);
+        let text = file_of(&[(SITE, record)], 2 * MAX_FILE_BYTES - held.len());
+        assert_eq!(text.len(), 2 * MAX_FILE_BYTES);
+        world.files.insert(FILE_NAME, text);
+        let mut store = loaded(&world);
+        assert_eq!(store.disconnect(&site(), &mut world), Ok(true));
+    }
+
+    /// Codex's fourth review of #704, durability: a save that holds a
+    /// journal says so, which the daemon fails unless it is flushed, and
+    /// the commit that replaces it doesn't.
+    #[test]
+    fn a_journals_save_is_marked_and_its_commit_not() {
+        let mut world = TestWorld::default();
+        let mut store = loaded(&world);
+        let token = consent(&mut store, &mut world, &["publish"], Owner::InProcess, 1);
+        let saves = world.saves.len();
+        store
+            .decide(&token, "allow", Owner::InProcess, &mut world, NOW)
+            .unwrap();
+        let journals: Vec<bool> = world.saves[saves..]
+            .iter()
+            .map(|save| save.journal)
+            .collect();
+        assert_eq!(journals, [true, false]);
     }
 
     #[test]
@@ -2523,15 +3496,31 @@ mod tests {
         );
         assert!(record.get("managed").unwrap().get("feedGrant").is_none());
         assert_eq!(record.get("revision"), Some(&JsValue::Number(2.0)));
-        // The connection changed by hand disconnects.
+        // The connection changed by hand disconnects: the record goes and
+        // the feed grant with it, but the connection is the user's own
+        // revoke's, which comes first, so the journal names none: a replay
+        // of it can't take back a connection the user made since.
+        world.effects.clear();
+        let saves = world.saves.len();
         store
             .detach_managed(&site(), Projection::Connection, &mut world)
             .unwrap();
+        assert_eq!(world.effects, [Effect::FeedGrant(false)]);
+        let journal = fc_json::parse(&world.saves[saves].text).unwrap();
+        assert_eq!(
+            journal
+                .get("pending")
+                .and_then(|p| p.get("operations"))
+                .map(JsValue::stringify)
+                .as_deref(),
+            Some(r#"[{"projection":"feedGrant","enabled":false}]"#)
+        );
         assert_eq!(
             store.get_record(&site(), &mut world).unwrap(),
             JsValue::Null
         );
-        assert!(!world.connected(&site()));
+        assert!(!world.feeds.has_feed_grant(&site()));
+        assert!(world.connected(&site()));
     }
 
     #[test]

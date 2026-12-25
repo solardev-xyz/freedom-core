@@ -23,6 +23,8 @@ mod secrets_tests;
 
 #[derive(Default)]
 struct Fake {
+    /// How many random draws were made.
+    randoms: u8,
     next: u64,
     /// What went to main: its ID, method and params.
     sent: Vec<(u64, &'static str, serde_json::Value, usize)>,
@@ -50,6 +52,13 @@ struct Fake {
     feed_texts: Vec<String>,
     /// Every feed store write fails while set.
     fail_feeds: bool,
+    /// The feed store's writes from this many made on fail, until
+    /// cleared.
+    fail_feeds_from: Option<usize>,
+    /// The feed store's writes land, their directory flush failing.
+    feeds_not_durable: bool,
+    /// What a read of the feed store again finds: known to be the file's.
+    reloads: Option<fc_swarm_provider::stores::feeds::FeedStore>,
     /// The history's statements run, in order.
     statements: Vec<Statement>,
     /// The vault's asks, by tag.
@@ -134,12 +143,25 @@ impl Io for Fake {
     fn mine(&mut self, lane: u64, batch: fc_swarm_provider::mining::Batch) {
         self.batches.push((lane, batch));
     }
-    fn write_feeds(&mut self, text: &str) -> Result<(), JsString> {
-        if self.fail_feeds {
+    fn reload_feeds(&mut self) -> Option<crate::swarm::stores::FeedsRead> {
+        self.reloads
+            .take()
+            .map(|store| crate::swarm::stores::FeedsRead {
+                store,
+                known: true,
+                durable: true,
+            })
+    }
+
+    fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
+        let from = self
+            .fail_feeds_from
+            .is_some_and(|from| self.feed_texts.len() >= from);
+        if self.fail_feeds || from {
             return Err(JsString::from("disk full"));
         }
         self.feed_texts.push(text.to_owned());
-        Ok(())
+        Ok(!self.feeds_not_durable)
     }
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
         use std::sync::atomic::Ordering;
@@ -194,8 +216,10 @@ impl Io for Fake {
     fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
         self.backup.clone().map(String::into_bytes)
     }
+    /// A different 24 bytes each time, so two consents give two tokens.
     fn random(&mut self) -> Option<[u8; 24]> {
-        Some([7; 24])
+        self.randoms = self.randoms.wrapping_add(1);
+        Some([self.randoms.wrapping_add(6); 24])
     }
     fn history_rows(&mut self, statement: &Statement) -> Result<Vec<Row>, JsString> {
         self.statements.push(statement.clone());
@@ -1379,12 +1403,14 @@ impl GrantsWriter for ClaimWriter {
             return GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from("The Swarm grants could not be written")),
+                full: false,
             };
         }
         *store = next;
         GrantWritten {
             effect,
             error: None,
+            full: false,
         }
     }
 }
@@ -1547,10 +1573,12 @@ impl GrantsWriter for FileWriter {
             Ok(written) => GrantWritten {
                 effect: written.effect,
                 error: None,
+                full: false,
             },
             Err(_) => GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from(CLAIM_NOT_WRITTEN)),
+                full: false,
             },
         }
     }

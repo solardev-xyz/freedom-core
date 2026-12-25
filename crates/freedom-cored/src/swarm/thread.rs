@@ -181,6 +181,10 @@ pub enum In {
         caller: CallerKind,
         /// Set by the event loop as it reads main's cancel of the request.
         cancelled: Cancelled,
+        /// A `swarm.manifest` request's number in the ledger, taken as the
+        /// event loop accepted it, before it handled any other write
+        /// (D17, [`Handle::admit`]).
+        admitted: Option<u64>,
     },
     /// A stream's entry of frames, coalesced under the reader's stream cap:
     /// taken here, and charged until handled.
@@ -218,6 +222,9 @@ pub enum In {
     Written(u64),
     /// Room in the writer, a free slot at main, or a hashing result.
     Drained,
+    /// A write of the event loop's left the Swarm grants' file behind
+    /// memory (D17): written again.
+    Settle,
     /// Mining lane thread `lane`'s answer for a batch.
     Mined {
         lane: u64,
@@ -260,6 +267,7 @@ const _: () = assert!(transport::stream_slot_fits(std::mem::size_of::<Mail>()));
 /// references, so dropping this ends the thread.
 pub struct Handle {
     tx: Arc<Sender<Mail>>,
+    ledger: crate::grants::SiteLedger,
 }
 
 impl Handle {
@@ -267,6 +275,28 @@ impl Handle {
     pub fn send(&self, message: In, credit: Option<Credit>) -> bool {
         self.tx.send((message, credit)).is_ok()
     }
+
+    /// The ledger's number for request `method`, taken as the event loop
+    /// accepts it (D17): a `swarm.manifest` request may decide, so each of
+    /// its enables is checked against the user's narrowings numbered after
+    /// this, whatever the event loop writes while it waits in the mailbox.
+    /// Kept until the swarm thread is done with it.
+    pub fn admit(&self, method: &str) -> Option<u64> {
+        admission(&self.ledger, method)
+    }
+}
+
+/// The ledger's number for a request of `method` the event loop accepts
+/// ([`Handle::admit`]): a `swarm.manifest` request's, and a
+/// `swarm.identities` request's (main's direct feed grant among them), so
+/// what either turns on is checked against the user's narrowings the loop
+/// wrote after it came (D17).
+pub fn admission(ledger: &crate::grants::SiteLedger, method: &str) -> Option<u64> {
+    matches!(
+        method,
+        fc_swarm_provider::ops::MANIFEST | fc_swarm_provider::ops::IDENTITIES
+    )
+    .then(|| ledger.admit())
 }
 
 /// What wakes the thread: room in its shares of the writer, a free slot at
@@ -318,6 +348,10 @@ pub struct Spawn {
     /// Where the Swarm stores are, once the hello named `swarm_stores` in
     /// `store_moved` (D3); `None` before.
     pub stores: Option<Place>,
+    /// The ledger of the user's Swarm changes, and the revokes their
+    /// disconnects owe, shared with the event loop (D17).
+    pub ledger: crate::grants::SiteLedger,
+    pub owed: crate::grants::OwedRevokes,
 }
 
 /// Starts the swarm thread. It writes to `out`, sends its requests through
@@ -344,9 +378,12 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
         grants_file,
         bindings,
         stores,
+        ledger,
+        owed,
     } = start;
     let watchdog = Watchdog::new(Arc::clone(&link), stall);
     let grants_moved = grants_file.is_some();
+    let handle_ledger = ledger.clone();
     std::thread::Builder::new()
         .name("swarm".into())
         .spawn(move || {
@@ -376,6 +413,10 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 lane: None,
             };
             let mut shared = Shared::new(grants, bindings);
+            // The ledger and the owed revokes are the loop's (D17), the
+            // grants moved or not.
+            shared.ledger = ledger;
+            shared.owed = owed;
             if let Some(file) = grants_file {
                 shared.connects = file.connects.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
@@ -383,12 +424,21 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             // The stores load as the thread starts (D3), off the event loop.
             if let Some(place) = stores {
                 let loaded = Files::load(place, wire.wall_ms());
-                shared.keeper = fc_swarm_provider::machine::keeper::Keeper::new(loaded.feeds);
+                shared.keeper = fc_swarm_provider::machine::keeper::Keeper::with_evidence(
+                    loaded.feeds,
+                    loaded.feeds_known,
+                );
+                if !loaded.feeds_durable {
+                    shared.keeper.unflushed();
+                }
                 shared.manifests = loaded.manifests;
                 shared.stores_moved = true;
                 wire.files = Some(loaded.files);
             }
-            let thread = Thread {
+            // The site whose journal the manifest store holds takes no
+            // widening change until it is replayed (D17).
+            shared.manifests_read();
+            let mut thread = Thread {
                 engine: Engine::new(
                     crate::testhooks::swarm_bounds(Bounds::default()),
                     shared,
@@ -403,6 +453,11 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 #[cfg(feature = "testhooks")]
                 skew: Skew::default(),
             };
+            // A user's disconnect a crash cut short still owes the site's
+            // feed grant a revoke, and what waits is planned before any
+            // request comes (D17).
+            let now = thread.now();
+            thread.engine.begin(&mut thread.wire, now);
             let event = match run(&rx, thread) {
                 Stop::Protocol(category) => Event::ProtocolError(category),
                 Stop::Writer => Event::WriterFailed,
@@ -415,7 +470,10 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             };
             let _ = events.send(event);
         })?;
-    Ok(Handle { tx })
+    Ok(Handle {
+        tx,
+        ledger: handle_ledger,
+    })
 }
 
 /// Why the thread stopped.
@@ -677,6 +735,7 @@ impl Thread {
                 params,
                 caller,
                 cancelled,
+                admitted,
             } => {
                 let params = params.as_deref().map(RawValue::get);
                 self.wire.changes.ask(id, method, params);
@@ -703,8 +762,15 @@ impl Thread {
                             CallerKind::Chrome => Caller::Chrome,
                             _ => Caller::Shell,
                         };
-                        self.engine
-                            .op(&mut self.wire, now, id, method, params, caller)
+                        self.engine.op_numbered(
+                            &mut self.wire,
+                            now,
+                            id,
+                            method,
+                            params,
+                            caller,
+                            admitted,
+                        )
                     }
                 }
             }
@@ -736,6 +802,7 @@ impl Thread {
                 .chain_read(&mut self.wire, now, tag, &payload, past_due),
             In::Written(id) => self.engine.written(&mut self.wire, now, id),
             In::Drained => self.engine.room(&mut self.wire, now),
+            In::Settle => self.engine.grants_behind(&mut self.wire, now),
             In::Mined { lane, ran } => self.engine.mined(&mut self.wire, now, lane, *ran),
             In::GrantChanged {
                 key,
@@ -976,6 +1043,7 @@ impl Thread {
             let (feeds, manifests) = files.reload(wall);
             shared.keeper = Keeper::new(feeds);
             shared.manifests = manifests;
+            shared.manifests_read();
         }
         // What fell due as the clock moved, before the answer.
         let now = self.now();
@@ -1497,8 +1565,13 @@ impl Io for Wire {
         }
     }
 
-    fn write_feeds(&mut self, text: &str) -> Result<(), fc_json::JsString> {
+    fn write_feeds(&mut self, text: &str) -> Result<bool, fc_json::JsString> {
         self.files_mut()?.write_feeds(text)
+    }
+
+    fn reload_feeds(&mut self) -> Option<crate::swarm::stores::FeedsRead> {
+        let now = self.wall_ms();
+        self.files.as_mut().map(|files| files.reload_feeds(now))
     }
 
     fn save_manifests(
@@ -1603,8 +1676,8 @@ impl Io for Wire {
 /// write from the swarm thread (D2), under the shared store's lock; while
 /// the event loop's failed narrowing left it behind memory, every write
 /// writes it (D17).
-struct GrantsFile {
-    file: crate::grants::SwarmFile,
+pub(crate) struct GrantsFile {
+    pub(crate) file: crate::grants::SwarmFile,
 }
 
 /// What a caller reads when the Swarm grants' write fails: a fixed text,
@@ -1629,17 +1702,30 @@ impl GrantsWriter for GrantsFile {
             Ok(written) => GrantWritten {
                 effect: written.effect,
                 error: None,
+                full: false,
             },
             // A narrowing stands in memory all the same, as the event
             // loop's does.
             Err(WriteFailure::Io { applied }) => GrantWritten {
                 effect: if applied { effect } else { Effect::Unchanged },
                 error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
+                full: false,
             },
-            Err(WriteFailure::Bounds(_) | WriteFailure::NotMoved) => GrantWritten {
+            // Past the file's bound: an enable it never takes (D17).
+            Err(WriteFailure::Bounds(_)) => GrantWritten {
                 effect: Effect::Unchanged,
                 error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
+                full: true,
             },
+            // The thread's own writes are never refused as unsettled; one
+            // over a file the store isn't known to hold is refused.
+            Err(WriteFailure::NotMoved | WriteFailure::Unsettled(_) | WriteFailure::Unread) => {
+                GrantWritten {
+                    effect: Effect::Unchanged,
+                    error: Some(fc_json::JsString::from(GRANTS_WRITE_FAILED)),
+                    full: false,
+                }
+            }
         }
     }
 
@@ -1651,6 +1737,15 @@ impl GrantsWriter for GrantsFile {
 
     fn behind(&self) -> bool {
         self.file.behind()
+    }
+
+    fn known(&self) -> bool {
+        self.file.known()
+    }
+
+    fn reload(&mut self, grants: &Mutex<SwarmStore>, wall_ms: u64) -> bool {
+        let _ = wall_ms;
+        crate::grants::reload_swarm(grants, &self.file)
     }
 }
 

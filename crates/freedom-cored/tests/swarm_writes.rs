@@ -1212,11 +1212,11 @@ fn reason(outcome: &Outcome) -> String {
 type Idle<'a> = Box<dyn FnMut(&mut Main) -> Option<u64> + 'a>;
 
 /// The change waits: with the signature held back, another site's taking
-/// of the index, and a revoke, are deferred, writing nothing; an
-/// allocation takes a fresh index at once. Released, the held changes land
-/// as the signature ends the hold: the signed SOC is uploaded (index), or
-/// refused at the upload's guard (revoke); the site's next raw SOC is
-/// refused `shared_identity`.
+/// of the index is deferred, writing nothing; an allocation takes a fresh
+/// index at once. Released, the held change lands as the signature ends the
+/// hold: the signed SOC is uploaded, and the site's next raw SOC is refused
+/// `shared_identity`. A revoke during the hold isn't deferred: it is made
+/// and written at once, and the upload's guard refuses the signed SOC.
 #[test]
 fn gate_the_change_waits() {
     let mut gate = Gate::new("sign");
@@ -1279,11 +1279,12 @@ fn gate_the_change_waits() {
     assert_eq!(reason(&played.outcome), "shared_identity");
     assert_eq!((gate.signed(), played.soc_posts), (1, 0));
 
-    // A revoke held during the hold makes the upload's guard refuse the
-    // signed SOC.
+    // A revoke during the hold goes on at once, written, and the upload's
+    // guard refuses the signed SOC.
     let (mut script, request) = gate.arm();
     let parked = gate.parked.clone();
     let release = gate.release.clone();
+    let feeds = feeds_file.clone();
     let mut stage = 0;
     let mut revoke = 0;
     let mut idle: Idle<'_> = Box::new(|main: &mut Main| match stage {
@@ -1292,10 +1293,16 @@ fn gate_the_change_waits() {
             revoke = main.send_feed_change(json!({ "op": "revokeFeedAccess", "key": SITE_A }));
             Some(revoke)
         }
-        1 => {
-            assert!(!main.answers.contains_key(&revoke), "deferred");
+        1 if main.answers.contains_key(&revoke) => {
+            let file: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&feeds).unwrap()).unwrap();
+            assert_eq!(file["origins"][SITE_A]["feedGranted"], false, "written");
             std::fs::write(&release, "").unwrap();
             stage = 2;
+            None
+        }
+        1 => {
+            std::thread::sleep(std::time::Duration::from_millis(20));
             None
         }
         _ => None,
