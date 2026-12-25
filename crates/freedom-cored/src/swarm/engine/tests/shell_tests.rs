@@ -3568,6 +3568,75 @@ fn the_loops_reread_brings_an_unread_feed_store_back() {
     assert!(feed_granted(&mut engine));
 }
 
+/// Round 19's sweep, seed 229: `SITE_BZZ` owes a feed revoke (a durable
+/// debt, its write having failed before a restart) and the restarted
+/// thread finds `swarm-feeds.json` unread, its file still granting the
+/// site. When the file reads again (the loop's request, or a store op's
+/// admission, which runs the op at once), the store that goes in withholds
+/// the site's feed access as the debt says, at once rather than at the
+/// turn's end: the revoke never stands undone, even for that op.
+#[test]
+fn a_feed_store_read_again_withholds_what_a_debt_owes() {
+    for through_an_op in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut engine = moved(Bounds::default());
+        // The manifest store loaded, nothing of it due: no turn reads the
+        // feed file before the reread itself.
+        engine
+            .shared_mut()
+            .manifests
+            .load(&FileRead::Missing, || FileRead::Missing)
+            .unwrap();
+        engine.shared().owed.load(dir.path(), true, false);
+        assert!(
+            engine.shared().owed.owe_feed(SITE_BZZ, 1),
+            "the debt on disk"
+        );
+        engine.shared_mut().feeds_unread = true;
+        engine.shared_mut().publish_stores();
+        let mut io = Fake {
+            reread: Some(site_feeds()),
+            ..Fake::default()
+        };
+        if through_an_op {
+            // A store op's admission reads the file again, then runs the
+            // op at once: it reads the site's feed access withheld.
+            engine
+                .op(
+                    &mut io,
+                    0,
+                    1,
+                    ops::IDENTITIES,
+                    Some(&format!(
+                        r#"{{"op":"hasFeedGrant","key":{{"string":"{SITE_BZZ}"}}}}"#
+                    )),
+                    ops::Caller::Shell,
+                )
+                .unwrap();
+            assert_eq!(
+                result_of(io.answer_of(1)),
+                r#"{"result_typed":{"boolean":false}}"#,
+                "the op reads it withheld"
+            );
+        } else {
+            engine.reread_stores(&mut io, 0).unwrap();
+        }
+        assert!(
+            !engine.shared_mut().feeds_unread,
+            "{through_an_op}: read again"
+        );
+        assert!(
+            engine
+                .shared()
+                .keeper
+                .store()
+                .feed_granted_on_file(&JsString::from(SITE_BZZ)),
+            "{through_an_op}: the file still grants it"
+        );
+        assert!(!feed_granted(&mut engine), "{through_an_op}: withheld");
+    }
+}
+
 /// A manifest store that is damaged, not unread (neither its file nor a
 /// backup reads as a store), doesn't hold a user's feed change: the revoke
 /// is made, as on main, its detach failing; the event loop's flag stays

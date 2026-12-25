@@ -3220,19 +3220,30 @@ impl World {
         self.collect_answers();
         let failed_through = self.io.fail_commits == 0;
         self.io.fail_commits = 0;
-        // No enable of the rule left to replay, the journal standing or
-        // committed (#701 saved it without the enable; on #704 the replay
-        // leaves the enable unmade, admitted only before the off).
+        // A standing journal may still hold the rule's enable (#701 saved it
+        // without the enable; #704 leaves the journal as it is): #704's
+        // ledger admits that enable only before the user's later off, so no
+        // replay in this run makes it, and after a restart the journal is
+        // read, not decided, and makes no enable (the checks below).
         if required && failed_through && self.journal_left() {
             let (_, operations) = self.pending_journal();
             let enable =
                 serde_json::json!({ "projection": "autoApprove.publish", "enabled": true });
-            assert!(
-                !operations
-                    .as_array()
-                    .is_some_and(|ops| ops.contains(&enable)),
-                "{site}'s journal holds no enable to replay"
-            );
+            if operations
+                .as_array()
+                .is_some_and(|ops| ops.contains(&enable))
+            {
+                let ledger = &self.engine.shared().ledger;
+                assert_ne!(
+                    ledger.admits(
+                        site,
+                        Projection::AutoApprove(Capability::Publish),
+                        ledger.decided(site)
+                    ),
+                    crate::grants::Admit::Yes,
+                    "{site}'s journal's enable isn't admitted over the later off"
+                );
+            }
         }
         self.reload();
         if required {

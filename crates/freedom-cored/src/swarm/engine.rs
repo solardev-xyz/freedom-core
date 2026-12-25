@@ -3735,6 +3735,10 @@ impl Engine {
         if !read.durable {
             self.shared.keeper.unflushed();
         }
+        // The store that goes in withholds what the owed revokes say at
+        // once (D17), not at the turn's end: a site that owes a revoke has
+        // no feed access in between, for the op this read was for either.
+        self.shared.sync();
         self.shared.feeds_unread = false;
         self.shared.stores_unread.set_feeds(false);
         crate::log::info(
