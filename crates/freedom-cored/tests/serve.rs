@@ -1055,6 +1055,7 @@ fn only_protocol_2_is_spoken() {
         "fragments",
         "myotis_refusal_codes",
         "exclude_sources",
+        "broadcast_exclude_sources",
         "colibri_faults",
         "streams",
     ];

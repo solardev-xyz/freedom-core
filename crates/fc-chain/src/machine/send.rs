@@ -186,12 +186,14 @@ pub(crate) fn ended_from(state: &SendState) -> Option<Ended> {
     }
 }
 
-/// `broadcastRawTransaction(chainId, raw)` with the design's outcomes.
+/// `broadcastRawTransaction(chainId, raw)` with the design's outcomes,
+/// through the chain's broadcasters less the `excluded` ones.
 /// `stop_at` is when attempts stop (10 s before the deadline), `deadline_at`
 /// when reconciliation must be done.
 pub(crate) async fn broadcast(
     req: &Req,
     raw: &str,
+    excluded: &[String],
     state: &RefCell<SendState>,
     stop_at: Ms,
     deadline_at: Ms,
@@ -199,7 +201,7 @@ pub(crate) async fn broadcast(
     state.borrow_mut().hash = transaction_hash(raw).ok();
     let room = stop_at.saturating_sub(req.now());
     let timer = started(req.ctx.rt.sleep(room));
-    let attempts = attempts(req, raw, state);
+    let attempts = attempts(req, raw, excluded, state);
     let sent = match race(attempts, timer).await {
         Either::Left(sent) => sent,
         // Out of time: the attempt in flight is dropped, and counts as
@@ -256,9 +258,19 @@ pub(crate) async fn broadcast(
 }
 
 /// The attempt loop: the source that accepted, or `None`.
-async fn attempts(req: &Req, raw: &str, state: &RefCell<SendState>) -> Option<&'static str> {
+async fn attempts(
+    req: &Req,
+    raw: &str,
+    excluded: &[String],
+    state: &RefCell<SendState>,
+) -> Option<&'static str> {
     let chain = Rc::clone(&req.chain);
     for &source in &chain.broadcast_order {
+        if excluded.iter().any(|name| name == source) {
+            let error = Thrown::unavailable("excluded for this request");
+            state.borrow_mut().failures.push((source, error));
+            continue;
+        }
         let stop = match source {
             "myotis" => myotis(req, raw, state).await,
             "direct" => direct(req, raw, state).await,

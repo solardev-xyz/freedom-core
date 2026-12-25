@@ -491,6 +491,7 @@ fn capabilities(host: methods::Host) -> impl Iterator<Item = &'static &'static s
 ///   only to a core that offers it.
 /// - `exclude_sources`: the core reads `chain.request`'s `exclude_sources`
 ///   (Methods main calls). Main sends it only to a core that offers it.
+/// - `broadcast_exclude_sources`: `chain.broadcast`'s, likewise.
 /// - `colibri_faults`: the core reads Colibri's `fault: true` beside a
 ///   failure or a revert, for its verifier-fault backoff (Colibri). Main
 ///   sends it only to a core that offers it.
@@ -500,6 +501,7 @@ const FEATURES: &[&str] = &[
     "fragments",
     "myotis_refusal_codes",
     "exclude_sources",
+    "broadcast_exclude_sources",
     "colibri_faults",
     "streams",
 ];

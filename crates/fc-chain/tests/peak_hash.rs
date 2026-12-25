@@ -68,6 +68,7 @@ fn an_oversized_hash_is_refused_without_copies() {
         Call::Broadcast {
             chain_id: 1,
             raw: raw.into(),
+            exclude_sources: Vec::new(),
         },
         None,
     );

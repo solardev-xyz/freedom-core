@@ -558,6 +558,7 @@ fn a_broadcast_ended_by_a_change_is_uncertain_once_sent() {
         Call::Broadcast {
             chain_id: 1,
             raw: raw.into(),
+            exclude_sources: Vec::new(),
         },
         None,
     );
@@ -913,9 +914,14 @@ const RAW: &str = "0xf85f8001825208941111111111111111111111111111111111111111018
 const HASH: &str = "0xdff97f6d2d938656e056527357e2ee12f38c03923ab1d11bc556fb5cc123e578";
 
 fn send() -> Call {
+    send_without(&[])
+}
+
+fn send_without(sources: &[&str]) -> Call {
     Call::Broadcast {
         chain_id: 1,
         raw: RAW.into(),
+        exclude_sources: sources.iter().map(|s| (*s).to_owned()).collect(),
     }
 }
 
@@ -955,6 +961,46 @@ fn an_accepted_attempt_is_sent() {
         Ok(Success::Broadcast { hash, .. }) => assert_eq!(hash.as_deref(), Some(HASH)),
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn an_excluded_broadcaster_is_not_asked() {
+    let order = ["myotis", "direct"];
+    let mut world = World::new(Bounds::default(), &[broadcaster(&order, &["a"])]);
+    world.machine.availability(1, true);
+    let id = world.submit(send_without(&["myotis"]), None);
+    let rpcs = world.rpcs();
+    assert_eq!(rpcs[0].3, "eth_sendRawTransaction");
+    world.answer(rpcs[0].0, ok(&format!("\"{HASH}\"")));
+    assert_eq!(
+        outcome(world.reply(id)),
+        (BroadcastOutcome::Sent, Some("direct"))
+    );
+
+    // The same for the servers.
+    let mut world = World::new(
+        Bounds::default(),
+        &[broadcaster(&["direct", "myotis"], &["a"])],
+    );
+    world.machine.availability(1, true);
+    let id = world.submit(send_without(&["direct"]), None);
+    let op = world.requests[0].0;
+    world.answer(op, Answer::Myotis(MyotisReply::NotSent));
+    assert_eq!(outcome(world.reply(id)), (BroadcastOutcome::NotSent, None));
+    assert!(world.rpcs().is_empty());
+
+    // With nobody left it wasn't sent, and the error says why.
+    let id = world.submit(send_without(&["direct", "myotis"]), None);
+    assert_eq!(outcome(world.reply(id)), (BroadcastOutcome::NotSent, None));
+    match &world.reply(id).result {
+        Err(ChainError::Thrown(thrown)) => assert_eq!(
+            thrown.message.to_string_lossy(),
+            "All transaction broadcasters failed (direct: excluded for this request; \
+             myotis: excluded for this request)"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(world.rpcs().is_empty());
 }
 
 #[test]
