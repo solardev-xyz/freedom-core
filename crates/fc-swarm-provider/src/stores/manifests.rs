@@ -79,14 +79,18 @@ pub const MAX_HELD_BYTES: usize = 2 * (MAX_FILE_BYTES + MAX_RELEASE_ROOM) + 64 *
 /// written before the removals' room was kept ([`MAX_RELEASE_BOUND`]).
 pub const MAX_RELEASE_ROOM: usize = 256 * 1024;
 
-/// The most a store and its records' remaining releases may take (design
-/// 0015, Budgets; the twentieth review of #701, A4): [`MAX_HELD_BYTES`]
-/// less the room its journal's envelope and record copy take. A store the
-/// core reads keeps its text and every record's [`release_need`] within it,
-/// at load as on every write, and a release (letting go of what a record
-/// manages) never adds more than its record's need, so a release always
-/// fits, whatever the store a writer without this room left.
-pub const MAX_RELEASE_BOUND: usize = MAX_HELD_BYTES - 64 * 1024;
+/// The most a store, its records' remaining releases and the journal copy
+/// of its largest record may take (design 0015, Budgets; the twentieth and
+/// twenty-first reviews of #701, A4, A4.1): [`MAX_HELD_BYTES`] less the
+/// room a journal's envelope takes. Every committed store the
+/// core writes or reads keeps them within it ([`admissible`]), and a
+/// release (letting go of what a record manages) never adds more than its
+/// record's need, so a release, its journal included, always fits.
+pub const MAX_RELEASE_BOUND: usize = MAX_HELD_BYTES - JOURNAL_ENVELOPE;
+
+/// A journal's envelope past the record it copies: its origin, operations
+/// and keys, and that record's need at the journal's indentation.
+const JOURNAL_ENVELOPE: usize = 4 * 1024;
 
 /// What a record's first release adds past what it lets go of: its
 /// `detached` object named, at the file's indentation.
@@ -111,28 +115,55 @@ pub const RECORD_REMOVAL_ROOM: usize = 512;
 enum Room {
     /// It lets go of what a record manages or takes away (a disconnect, a
     /// prune, the release of an owner, a switch to the user's own grants):
-    /// never refused for the file's size while its result is within
-    /// [`MAX_FILE_BYTES`] or no longer than the file, using the room kept
-    /// for it, and past [`MAX_FILE_BYTES`] while its text and every
-    /// record's [`release_need`] stay within [`MAX_RELEASE_BOUND`], for a
-    /// store written before that room was kept. A detach of a projection a
-    /// record doesn't manage releases nothing, and isn't one.
+    /// never refused for the file's size while its result is
+    /// [`admissible`], which every store the core writes or reads is, past
+    /// [`MAX_FILE_BYTES`] too. A detach of a projection a record doesn't
+    /// manage releases nothing, and isn't one.
     Removal,
     /// Anything else: its result keeps the removals' room within
-    /// [`MAX_FILE_BYTES`], unless it is no longer than the file.
+    /// [`MAX_FILE_BYTES`], unless it is no longer than the file, and is
+    /// [`admissible`] all the same.
     Ordinary,
 }
 
-/// Whether `doc`'s text, `len` bytes, keeps its bound ([`Room`]): no
-/// longer than the file's text (`before`), or within [`MAX_FILE_BYTES`],
-/// with every record's removals' room kept there by a change other than a
-/// removal.
+/// Whether `doc`'s text, `len` bytes, keeps its bound ([`Room`]):
+/// [`admissible`] whatever the change, and for a change other than a
+/// removal, no longer than the file's text (`before`) or within
+/// [`MAX_FILE_BYTES`] with every record's removals' room kept there.
 fn fits_text(len: usize, doc: &JsValue, before: usize, room: Room) -> bool {
-    len <= before
-        || match room {
-            Room::Removal => len <= MAX_FILE_BYTES || len + release_room(doc) <= MAX_RELEASE_BOUND,
-            Room::Ordinary => len + removal_room(doc) <= MAX_FILE_BYTES,
-        }
+    // Every committed shape is admissible, a change no longer than the
+    // file included (the twenty-first review of #701, A4.2): one that adds
+    // an owner at the same length takes the room a release needs.
+    admissible(len, doc)
+        && (len <= before
+            || match room {
+                Room::Removal => true,
+                Room::Ordinary => len + removal_room(doc) <= MAX_FILE_BYTES,
+            })
+}
+
+/// Whether a committed store, `len` bytes, keeps room for every release it
+/// can take: its text, every record's [`release_need`] and the journal a
+/// release of its largest record copies (that record beside the store)
+/// within [`MAX_RELEASE_BOUND`] (the twentieth and twenty-first reviews of
+/// #701, A4, A4.1).
+fn admissible(len: usize, doc: &JsValue) -> bool {
+    len + release_room(doc) + largest_journal_copy(doc) <= MAX_RELEASE_BOUND
+}
+
+/// The most a journal's copy of one of `doc`'s records takes: its text as
+/// the core writes it, indented two levels deeper inside the journal.
+fn largest_journal_copy(doc: &JsValue) -> usize {
+    doc.get("records")
+        .map(props)
+        .unwrap_or_default()
+        .iter()
+        .map(|(key, record)| {
+            let text = record.stringify_pretty();
+            key.len() + text.len() + 4 * (text.matches('\n').count() + 1)
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// What `record`'s remaining releases can add to it, past what they let
@@ -909,9 +940,34 @@ fn read_doc(bytes: &[u8]) -> Option<JsValue> {
     // within their bound, as every write keeps them ([`Room::Removal`]):
     // one past it (only a writer without that room makes one) could refuse
     // a release, so it is read as one past its bound.
-    let releasable = doc.get("pending").is_some_and(JsValue::truthy)
-        || doc.stringify_pretty().len() + release_room(&doc) <= MAX_RELEASE_BOUND;
-    (readable(&doc) && releasable).then_some(doc)
+    // With a journal, the store its replay commits (the twenty-first review
+    // of #701): a journal whose commit couldn't keep that room is read as
+    // past its bound too.
+    if !readable(&doc) {
+        return None;
+    }
+    let committed = committed_shape(&doc);
+    admissible(committed.stringify_pretty().len(), &committed).then_some(doc)
+}
+
+/// `doc` as its pending journal's replay commits it: the journal's record
+/// in place of its site's (`null`: removed), the journal gone.
+fn committed_shape(doc: &JsValue) -> JsValue {
+    let mut committed = doc.clone();
+    let pending = doc.get("pending").filter(|p| p.truthy()).cloned();
+    remove(&mut committed, &JsString::from("pending"));
+    if let Some(pending) = pending
+        && let Some(JsValue::String(origin)) = pending.get("origin")
+        && let Some(records) = committed.get_mut("records")
+    {
+        match pending.get("record").filter(|r| r.truthy()) {
+            Some(record) => records.set(origin.clone(), record.clone()),
+            None => {
+                remove(records, origin);
+            }
+        }
+    }
+    committed
 }
 
 /// The shape the core reads (module docs).
@@ -4008,6 +4064,291 @@ mod tests {
     /// could never be written again); #704 writes such a store as long as a
     /// change leaves it no longer than it is, so neither is stuck. A
     /// journal past the bound whose commit fits reads too.
+    /// The twenty-first review of #701, A4.2: a change no longer than the
+    /// file is still held to the release bound. At the bound, a decision
+    /// that adds an owner at the same length (a shorter receipt for the
+    /// owner's entry) is refused, both for a record gaining its first owner
+    /// and for a managed record adding a decision; the same change one byte
+    /// below the bound's need fits.
+    #[test]
+    fn an_equal_length_change_adding_an_owner_keeps_the_release_bound() {
+        let unowned = r#"{"managed":{},"acknowledged":{"publish":{"decision":"existing-grant","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let owned = r#"{"managed":{"autoApprove.publish":["publish"]},"acknowledged":{"publish":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let two = r#"{"managed":{"autoApprove.publish":["publish"]},"acknowledged":{"publish":{"decision":"managed","source":"sheet","decidedAt":1},"feeds":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let doc = |record: &str, pad: usize| {
+            fc_json::parse(&format!(
+                r#"{{"version":1,"records":{{"{SITE}":{record}}},"pad":"{}"}}"#,
+                "x".repeat(pad)
+            ))
+            .unwrap()
+        };
+        let measure = |d: &JsValue| d.stringify_pretty().len();
+        for (before, after) in [(unowned, owned), (owned, two)] {
+            // `before` exactly at the bound.
+            let base = doc(before, 0);
+            let pad = MAX_RELEASE_BOUND
+                - measure(&base)
+                - release_room(&base)
+                - largest_journal_copy(&base);
+            let at = doc(before, pad);
+            assert!(admissible(measure(&at), &at), "{before}: at the bound");
+            // `after` at the same length: its pad shorter by the record's growth.
+            let grown = measure(&doc(after, 0)) - measure(&base);
+            let same = doc(after, pad - grown);
+            assert_eq!(measure(&same), measure(&at), "the same length");
+            assert!(release_room(&same) > release_room(&at), "it needs more");
+            assert!(
+                !fits_text(measure(&same), &same, measure(&at), Room::Ordinary),
+                "{after}: refused at the same length"
+            );
+            // With the room its need takes, it fits.
+            let extra = release_room(&same) - release_room(&at)
+                + largest_journal_copy(&same).saturating_sub(largest_journal_copy(&at));
+            let room = doc(after, pad - grown - extra);
+            assert!(
+                fits_text(measure(&room), &room, measure(&at), Room::Ordinary),
+                "{after}: fits with room"
+            );
+        }
+    }
+
+    /// The twenty-first review of #701, A4.2, end to end: a record of
+    /// twenty receipts, its oldest padded so a decision's twenty-first
+    /// receipt (the oldest dropped) keeps the store's length while adding
+    /// an owner (an ownerless record's first) or a decision (a managed
+    /// record's second). At the release bound the decision is refused,
+    /// nothing of it saved and the primary reloading as it was, with the
+    /// oldest receipt varied by a byte either way. With room for what it
+    /// adds, it is made and keeps the bound; the store reloads from its
+    /// primary alone after it, its release and its prune.
+    #[test]
+    fn a_twenty_first_receipt_adding_an_owner_keeps_the_release_bound() {
+        let receipt = |pad: usize| {
+            format!(
+                r#"{{"decidedAt":1,"outcome":"managed","originShown":"{SITE}","manifestNameShown":"N","manifestDescriptionShown":"{}","rows":[],"rawHash":"h"}}"#,
+                "y".repeat(pad)
+            )
+        };
+        let record = |owned: bool, oldest: usize| {
+            let receipts: Vec<String> = (0..MAX_RECEIPTS)
+                .map(|i| receipt(if i == 0 { oldest } else { 0 }))
+                .collect();
+            let (managed, acknowledged) = if owned {
+                (
+                    r#"{"autoApprove.publish":["publish"]}"#,
+                    r#"{"publish":{"decision":"managed","source":"sheet","decidedAt":1}}"#,
+                )
+            } else {
+                ("{}", "{}")
+            };
+            fc_json::parse(&format!(
+                r#"{{"managed":{managed},"acknowledged":{acknowledged},"revision":1,"receipts":[{}]}}"#,
+                receipts.join(",")
+            ))
+            .unwrap()
+        };
+        let sum = |text: &str| {
+            let doc = fc_json::parse(text).unwrap();
+            text.len() + release_room(&doc) + largest_journal_copy(&doc)
+        };
+        let world_of = |file: String, owned: bool| {
+            let mut world = TestWorld::default();
+            if owned {
+                world
+                    .connected
+                    .insert(SITE.to_owned(), (false, vec![Capability::Publish]));
+            }
+            world.files.insert(FILE_NAME, file);
+            world
+        };
+        // `record` as a check leaves it (its `observed` and `app`), so the
+        // check before a decision rewrites the same bytes.
+        let checked = |owned: bool, oldest: usize| {
+            let mut world = world_of(file_of(&[(SITE, record(owned, oldest))], 0), owned);
+            let mut store = loaded(&world);
+            let caps: &[&str] = if owned {
+                &["publish", "messaging"]
+            } else {
+                &["publish"]
+            };
+            consent(&mut store, &mut world, caps, Owner::InProcess, 1);
+            fc_json::parse(&world.files[FILE_NAME])
+                .unwrap()
+                .get("records")
+                .and_then(|records| records.get(SITE))
+                .cloned()
+                .unwrap()
+        };
+        // The manifest's allow on a store of `file`: its answer, the world
+        // after and the store.
+        let decide = |file: String, owned: bool| {
+            let mut world = world_of(file, owned);
+            let mut store = loaded(&world);
+            assert!(store.is_loaded());
+            let caps: &[&str] = if owned {
+                &["publish", "messaging"]
+            } else {
+                &["publish"]
+            };
+            let token = consent(&mut store, &mut world, caps, Owner::InProcess, 1);
+            let answer = store
+                .decide(&token, "allow", Owner::InProcess, &mut world, NOW)
+                .err();
+            (answer, world, store)
+        };
+        // Reloaded from the primary alone, as it was saved.
+        let reloads = |world: &TestWorld| {
+            let primary = world.files[FILE_NAME].clone();
+            assert!(sum(&primary) <= MAX_RELEASE_BOUND, "within the bound");
+            let mut alone = TestWorld::default();
+            alone.files.insert(FILE_NAME, primary);
+            assert!(loaded(&alone).is_loaded(), "its primary reads");
+        };
+        for owned in [false, true] {
+            // Where there's room: what the decision adds to the text.
+            let small = file_of(&[(SITE, checked(owned, 0))], 0);
+            let (answer, world, _) = decide(small.clone(), owned);
+            assert_eq!(answer, None);
+            let grown = world.files[FILE_NAME].len() - small.len();
+            // The oldest receipt longer by that: the same length, and more
+            // to release.
+            let same = file_of(&[(SITE, checked(owned, grown))], 0);
+            let (answer, world, _) = decide(same.clone(), owned);
+            assert_eq!(answer, None);
+            assert_eq!(world.files[FILE_NAME].len(), same.len(), "the same length");
+            let added = sum(&world.files[FILE_NAME]) - sum(&same);
+            assert!(added > 0, "it adds to what a release needs");
+            // At the bound: refused, a byte either way too.
+            for oldest in [grown - 1, grown, grown + 1] {
+                let base = file_of(&[(SITE, checked(owned, oldest))], 0);
+                let at = file_of(
+                    &[(SITE, checked(owned, oldest))],
+                    MAX_RELEASE_BOUND - sum(&base),
+                );
+                assert_eq!(sum(&at), MAX_RELEASE_BOUND);
+                let (answer, world, _) = decide(at.clone(), owned);
+                assert_eq!(
+                    answer,
+                    Some(ManifestError::Full),
+                    "owned {owned}, oldest {oldest}"
+                );
+                assert_eq!(world.files[FILE_NAME], at, "nothing of it saved");
+                reloads(&world);
+            }
+            // With room for what it adds: made, at the bound.
+            let room = file_of(
+                &[(SITE, checked(owned, grown))],
+                MAX_RELEASE_BOUND - sum(&same) - added,
+            );
+            let (answer, mut world, mut store) = decide(room, owned);
+            assert_eq!(answer, None, "owned {owned}: made with room");
+            assert_eq!(sum(&world.files[FILE_NAME]), MAX_RELEASE_BOUND);
+            reloads(&world);
+            store
+                .detach_managed(
+                    &site(),
+                    Projection::AutoApprove(Capability::Publish),
+                    &mut world,
+                )
+                .unwrap();
+            assert!(
+                world
+                    .saves
+                    .iter()
+                    .all(|save| save.text.len() <= MAX_HELD_BYTES)
+            );
+            reloads(&world);
+            assert_eq!(store.disconnect(&site(), &mut world), Ok(true));
+            reloads(&world);
+        }
+    }
+
+    /// The twenty-first review of #701, load and replay: a journal that
+    /// fits the file's raw bound but whose commit couldn't keep the room
+    /// its releases need is read as past its bound, as a store with no
+    /// journal is; one just within it is read.
+    #[test]
+    fn a_journal_whose_commit_lacks_release_room_is_past_its_bound() {
+        let owned = r#"{"managed":{"autoApprove.publish":["publish"]},"acknowledged":{"publish":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":1}"#;
+        let file = |pad: usize| {
+            format!(
+                r#"{{"version":1,"records":{{}},"pad":"{}","pending":{{"origin":"{SITE}","record":{owned},"operations":[]}}}}"#,
+                "x".repeat(pad)
+            )
+        };
+        let committed = |pad: usize| committed_shape(&fc_json::parse(&file(pad)).unwrap());
+        let base = committed(0);
+        let at = MAX_RELEASE_BOUND
+            - base.stringify_pretty().len()
+            - release_room(&base)
+            - largest_journal_copy(&base);
+        assert!(file(at + 1).len() <= MAX_HELD_BYTES, "within the raw bound");
+        assert!(read_doc(file(at).as_bytes()).is_some(), "its commit fits");
+        assert!(
+            read_doc(file(at + 1).as_bytes()).is_none(),
+            "its commit doesn't"
+        );
+        // Read again: the same (no backup of it taken for the store).
+        assert!(read_doc(file(at + 1).as_bytes()).is_none());
+    }
+
+    /// The twenty-first review of #701, A4.1: the room a release keeps
+    /// covers the journal's copy of the largest record. A store whose
+    /// large record's journal wouldn't fit beside it is read as past its
+    /// bound; one within it takes that record's release, its journal saved
+    /// within the file's bound.
+    #[test]
+    fn a_large_records_release_journal_fits() {
+        let record = |receipts: usize| {
+            format!(
+                r#"{{"managed":{{"autoApprove.publish":["publish"]}},"acknowledged":{{"publish":{{"decision":"managed","source":"sheet","decidedAt":1}}}},"revision":1,"receipts":[{}]}}"#,
+                vec!["0"; receipts].join(",")
+            )
+        };
+        let text = |receipts: usize, pad: usize| {
+            fc_json::parse(&format!(
+                r#"{{"version":1,"records":{{"{SITE}":{}}},"pad":"{}"}}"#,
+                record(receipts),
+                "x".repeat(pad)
+            ))
+            .unwrap()
+            .stringify_pretty()
+        };
+        let receipts = 60_000;
+        let base = fc_json::parse(&text(receipts, 0)).unwrap();
+        let copy = largest_journal_copy(&base);
+        assert!(copy > 64 * 1024, "a record past the old headroom");
+        let at = MAX_RELEASE_BOUND - text(receipts, 0).len() - release_room(&base) - copy;
+        // Past the bound by its journal's copy: read as past its bound.
+        assert!(read_doc(text(receipts, at + 1).as_bytes()).is_none());
+        // Within it: the release saves its journal within the file's bound.
+        let mut world = TestWorld::default();
+        world.files.insert(FILE_NAME, text(receipts, at));
+        let mut store = loaded(&world);
+        assert!(store.is_loaded());
+        store
+            .detach_managed(
+                &site(),
+                Projection::AutoApprove(Capability::Publish),
+                &mut world,
+            )
+            .unwrap();
+        assert!(
+            world
+                .saves
+                .iter()
+                .all(|save| save.text.len() <= MAX_HELD_BYTES)
+        );
+        let record = store.get_record(&site(), &mut world).unwrap();
+        assert!(
+            record
+                .get("managed")
+                .unwrap()
+                .get("autoApprove.publish")
+                .is_none()
+        );
+    }
+
     /// The twentieth review of #701, A4's invariant: letting go of each
     /// owner of a record that manages the connection, Publish, Messaging and
     /// storage, in turn, never adds more than the need it settles: the
@@ -4062,7 +4403,8 @@ mod tests {
         };
         let need = release_need(&fc_json::parse(target).unwrap());
         assert_eq!(need, DETACHED_ROOM + INDIVIDUAL_ROOM + REVISION_ROOM);
-        let at = MAX_RELEASE_BOUND - need - text(0).len();
+        let copy = largest_journal_copy(&fc_json::parse(&text(0)).unwrap());
+        let at = MAX_RELEASE_BOUND - need - copy - text(0).len();
         assert!(read_doc(text(at).as_bytes()).is_some(), "at the bound");
         assert!(
             read_doc(text(at + 1).as_bytes()).is_none(),
@@ -4081,8 +4423,12 @@ mod tests {
         let doc = parse_file(compact.as_bytes()).unwrap();
         assert!(doc.stringify_pretty().len() > MAX_FILE_BYTES);
         assert!(read_doc(compact.as_bytes()).is_some());
+        // A record its own release's journal can still copy (the
+        // twenty-first review of #701: one past that is read as past its
+        // bound, `a_journal_whose_commit_lacks_release_room_is_past_its_bound`).
+        let receipts = vec!["0"; 50_000].join(",");
         let journal = format!(
-            r#"{{"version":1,"records":{{}},"pending":{{"origin":"{SITE}","record":{{"acknowledged":{{}},"revision":1,"receipts":[{zeros}]}},"operations":[]}}}}"#
+            r#"{{"version":1,"records":{{}},"pending":{{"origin":"{SITE}","record":{{"acknowledged":{{}},"revision":1,"receipts":[{receipts}]}},"operations":[]}}}}"#
         );
         assert!(journal.len() <= MAX_FILE_BYTES);
         let small = r#"{"version":1,"records":{}}"#;
