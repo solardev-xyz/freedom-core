@@ -1858,6 +1858,65 @@ fn a_check_blocked_behind_a_waiting_detach_answers_within_its_budget() {
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
 }
 
+/// D17 and main's hang watchdog: the chrome's `get` (which the browser
+/// awaits inside the site's origin lock) behind a disconnect's detach that
+/// waits for the manifest store to read again is never left unanswered. If
+/// the store reads at the detach's retry, the detach runs and the `get`
+/// answers the record after it; if it never does, the `get` ends `busy` at
+/// `HOLD_WAIT_MS` from its coming, having read nothing, and the detach goes
+/// on. (Found as the explorer's classic seed 2036, whose drain let no time
+/// pass.)
+#[test]
+fn a_get_behind_a_waiting_detach_is_answered_by_its_retry_or_its_bound() {
+    use fc_swarm_provider::stores::manifests::{ManifestStore, Projection};
+    for reads_again in [true, false] {
+        let mut engine = managed();
+        let mut io = Fake {
+            fail_reads: u32::MAX,
+            ..Fake::default()
+        };
+        let shared = engine.shared_mut();
+        shared.manifests = ManifestStore::new();
+        let _ = shared.grants.lock().unwrap().revoke(SITE_BZZ);
+        engine
+            .grant_changed(&mut io, 0, SITE_BZZ, Projection::Connection, 0, true)
+            .unwrap();
+        assert_eq!(engine.detaches.len(), 1, "the detach waits for a read");
+        engine
+            .op(
+                &mut io,
+                0,
+                1,
+                ops::MANIFEST,
+                Some(&get_params(SITE_BZZ)),
+                ops::Caller::Chrome,
+            )
+            .unwrap();
+        assert!(io.answers.is_empty(), "the get waits for the detach");
+        let retry = engine.next_due().expect("the detach's retry is due");
+        assert!(retry < HOLD_WAIT_MS, "{retry}");
+        if reads_again {
+            io.fail_reads = 0;
+            engine.tick(&mut io, retry).unwrap();
+            assert!(engine.detaches.is_empty(), "the detach ran");
+            let text = result_of(io.answer_of(1));
+            assert!(!text.contains("error_typed"), "the record, read: {text}");
+            engine.written(&mut io, retry, 1).unwrap();
+        } else {
+            engine.tick(&mut io, HOLD_WAIT_MS - 1).unwrap();
+            assert!(io.answers.is_empty(), "within its bound");
+            engine.tick(&mut io, HOLD_WAIT_MS).unwrap();
+            assert_eq!(error_of(io.answer_of(1)).code, ErrorCode::Busy);
+            engine.written(&mut io, HOLD_WAIT_MS, 1).unwrap();
+            assert_eq!(engine.detaches.len(), 1, "the detach goes on waiting");
+            io.fail_reads = 0;
+            engine.tick(&mut io, 6 * 60_000).unwrap();
+            assert!(engine.detaches.is_empty());
+        }
+        assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+    }
+}
+
 /// The budget counts a check's own waits, and cuts none of them: a check
 /// that waits 30 s for a place, then 59 s for its fetch, answers.
 #[test]
