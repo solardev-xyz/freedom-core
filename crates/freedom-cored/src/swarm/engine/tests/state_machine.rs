@@ -344,6 +344,13 @@ struct World {
     last_fault: u64,
     /// Whether no fault was pending as the current step began.
     step_quiet: bool,
+    /// How often template 38 reached its journal standing after the failed
+    /// retries (in this world's order, [`World::replay_in_process`]).
+    t38_journal: usize,
+    /// The commits template 38's off's detach meets failing: two (its
+    /// replay and its first try), or a third, so its journal stands after
+    /// the retries.
+    t38_failing_commits: usize,
     /// Whether no fault was pending as each widening's step began: one
     /// pending then (a save armed to fail, a file held) can fire on its
     /// detach after it.
@@ -459,6 +466,8 @@ impl World {
             action_seq: 0,
             last_fault: 0,
             step_quiet: true,
+            t38_journal: 0,
+            t38_failing_commits: 2,
             widened_quiet: BTreeMap::new(),
             widened_at: BTreeMap::new(),
             narrowed_at: BTreeMap::new(),
@@ -3524,8 +3533,9 @@ impl World {
                 "{site}'s off made"
             );
         }
-        // Its detach: the commit failing through the first retry.
-        self.io.fail_commits = 2;
+        // Its detach: the commit failing through the first retry (or the
+        // second, so its journal stands).
+        self.io.fail_commits = self.t38_failing_commits;
         self.deliver(usize::MAX);
         self.engine.tick(&mut self.io, self.now).unwrap();
         self.now += 2_000;
@@ -3546,6 +3556,7 @@ impl World {
         // replay in this run makes it, and after a restart the journal is
         // read, not decided, and makes no enable (the checks below).
         if required && failed_through && self.journal_left() {
+            self.t38_journal += 1;
             let (_, operations) = self.pending_journal();
             let enable =
                 serde_json::json!({ "projection": "autoApprove.publish", "enabled": true });
@@ -4851,6 +4862,30 @@ const PINNED_SAME_TOKENS: &[(u64, usize)] = &[
     // with distinct tokens, as every seed does.
     (4785, 60),
 ];
+
+/// Template 38's two orders, each on fresh worlds of its own (the
+/// twenty-first review of #701): its journal replayed in the process, the
+/// pair checked right after the read; and its journal standing at the
+/// restart. Each order reaches its journal standing after the failed
+/// retries, and holds.
+#[test]
+fn template_38_runs_both_orders_on_fresh_worlds() {
+    for in_process in [false, true] {
+        let mut reached = 0;
+        for seed in 0..40 {
+            let mut world = World::new(true);
+            world.replay_in_process = in_process;
+            world.t38_failing_commits = 3;
+            let mut rng = Rng::new(seed);
+            world.change_while_a_journal_stands(&mut rng);
+            reached += world.t38_journal;
+        }
+        assert!(
+            reached >= 5,
+            "in process {in_process}: its journal standing {reached} times"
+        );
+    }
+}
 
 #[test]
 fn the_pinned_seeds_hold() {
