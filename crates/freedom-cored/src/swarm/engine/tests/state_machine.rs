@@ -276,15 +276,16 @@ impl Access {
 /// Whether site `site`'s own feed-revoke debt is on disk under `root`
 /// (`swarm-feed-revokes/`, each record `{"version":1,"site":…}`).
 fn debt_on_disk(root: &std::path::Path, site: &str) -> bool {
-    let Ok(entries) = std::fs::read_dir(root.join(crate::grants::OWED_REVOKES_DIR)) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        std::fs::read(entry.path())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .is_some_and(|record| record["site"] == site)
-    })
+    // As a restart reads it (`grants/owed.rs`): named by the site's digest,
+    // version 1, naming the site.
+    let digest = fc_swarm_provider::stores::feeds::site_digest(site);
+    let path = root
+        .join(crate::grants::OWED_REVOKES_DIR)
+        .join(format!("{digest}.json"));
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|record| record["version"] == 1 && record["site"] == site)
 }
 
 /// What a worker op does to a site's access if it succeeds.
@@ -339,12 +340,14 @@ struct World {
     /// not read): each op's admission and each successful widening or
     /// narrowing takes the next number.
     action_seq: u64,
+    /// The oracle's number at the last injected fault.
+    last_fault: u64,
     /// When the user last widened, and last narrowed, each site's access,
     /// by [`World::action_seq`].
     widened_at: BTreeMap<(String, Access), u64>,
     narrowed_at: BTreeMap<(String, Access), u64>,
-    /// Template 38's next run replays its journal in the same process
-    /// (else it restarts first): the runs alternate.
+    /// Template 38 replays its journal in the same process in this world
+    /// (else it restarts with it standing): set per seed.
     replay_in_process: bool,
     /// The loop's reports and reread requests not yet with the worker.
     mailbox: VecDeque<Mail>,
@@ -448,6 +451,7 @@ impl World {
             pending_ops: Vec::new(),
             op_seq: BTreeMap::new(),
             action_seq: 0,
+            last_fault: 0,
             widened_at: BTreeMap::new(),
             narrowed_at: BTreeMap::new(),
             replay_in_process: true,
@@ -649,11 +653,62 @@ impl World {
         }
         match &reply {
             Err(error) => {
-                let applied = error
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get("applied"))
-                    .is_some_and(|applied| applied == true);
+                let data = error.data.clone().unwrap_or(serde_json::Value::Null);
+                let applied = data.get("applied") == Some(&serde_json::Value::Bool(true));
+                // A refusal at admission (busy, unread, not moved) made
+                // nothing: it says nothing of `applied`.
+                let admission = matches!(error.code, ErrorCode::Busy | ErrorCode::NotMoved)
+                    || data.get("reason") == Some(&serde_json::json!("unread"));
+                if admission {
+                    assert!(
+                        data.get("applied").is_none(),
+                        "an admission refusal says applied: {error:?}"
+                    );
+                }
+                if applied {
+                    // An applied narrowing (the twenty-first review): the
+                    // Swarm store's storage error; what this call took from
+                    // the entry in memory reported and told once; its
+                    // durability apart (a debt not on disk: the permission
+                    // file written; else the file as it was).
+                    assert!(!widening, "a widening applied: {error:?}");
+                    assert_eq!(error.code, ErrorCode::Storage, "{error:?}");
+                    assert_eq!(data["store"], "swarm", "{error:?}");
+                    let told = events.iter().filter(|key| *key == site).count();
+                    if after[site] != memory[site] {
+                        assert_eq!(told, 1, "an applied narrowing, told: {events:?}");
+                        assert!(
+                            changes
+                                .iter()
+                                .any(|change| change.key == site && change.narrowed),
+                            "an applied narrowing, reported: {changes:?}"
+                        );
+                    } else {
+                        // Taken before (the file behind since), or a rule
+                        // turned off where it was off, which the reference
+                        // tells too: at most once, as a success's notices.
+                        assert!(told <= 1, "nothing taken, told: {events:?}");
+                    }
+                    if data["reason"] == "feed_revoke_owed" {
+                        assert_ne!(
+                            self.permission_bytes(),
+                            bytes,
+                            "a debt not on disk, its revoke unwritten"
+                        );
+                        assert!(
+                            !debt_on_disk(self.dir.path(), site),
+                            "feed_revoke_owed, its debt on disk"
+                        );
+                        self.note("applied: its debt not on disk");
+                    } else {
+                        assert_eq!(
+                            self.permission_bytes(),
+                            bytes,
+                            "applied, and written: {error:?}"
+                        );
+                        self.note("applied: not on disk");
+                    }
+                }
                 if !applied {
                     assert_eq!(
                         (&self.permission_bytes(), &after),
@@ -663,36 +718,31 @@ impl World {
                     assert!(changes.is_empty(), "a refused change reported");
                     assert!(events.is_empty(), "a refused change told {events:?}");
                 }
-                let store = error
-                    .data
-                    .as_ref()
-                    .and_then(|data| data.get("store"))
-                    .and_then(serde_json::Value::as_str);
+                let store = data.get("store").and_then(serde_json::Value::as_str);
                 let file_fault = self.held.is_some() || self.broken.is_some();
+                // Busy first, as the grants check it before the file's read
+                // (the twenty-first review): its exact data on every reply.
                 match refused_for {
-                    Some(expected) => {
-                        self.note("loop refused: store unread");
-                        if !file_fault {
-                            assert_eq!(error.code, ErrorCode::Storage, "{error:?}");
-                            assert_eq!(store, Some(expected), "the refusal's store: {error:?}");
-                        }
-                    }
-                    None if error.code == ErrorCode::Busy => {
+                    _ if error.code == ErrorCode::Busy => {
                         self.note("loop refused: a site unsettled");
-                        let reason = error
-                            .data
-                            .as_ref()
-                            .and_then(|data| data.get("reason"))
-                            .and_then(serde_json::Value::as_str);
                         let expected = match unsettled {
                             Some(crate::grants::Unsettled::Journal) => "manifest_journal",
                             Some(crate::grants::Unsettled::Waits) => "feed_identity",
                             None => panic!("busy for a settled site: {error:?}"),
                         };
                         assert!(widening, "busy for a narrowing: {error:?}");
-                        assert_eq!(store, Some("swarm"), "{error:?}");
-                        assert_eq!(reason, Some(expected), "{error:?}");
-                        assert!(!applied, "busy, and applied: {error:?}");
+                        assert_eq!(
+                            data,
+                            serde_json::json!({ "store": "swarm", "reason": expected }),
+                            "{error:?}"
+                        );
+                    }
+                    Some(expected) => {
+                        self.note("loop refused: store unread");
+                        if !file_fault {
+                            assert_eq!(error.code, ErrorCode::Storage, "{error:?}");
+                            assert_eq!(store, Some(expected), "the refusal's store: {error:?}");
+                        }
                     }
                     None => assert!(
                         !matches!(store, Some("swarm_feeds" | "swarm_manifests")),
@@ -702,6 +752,11 @@ impl World {
             }
             Ok(_) => {
                 let changed = after[site] != memory[site];
+                // A widening of an unsettled site is refused, never made.
+                assert!(
+                    !(widening && changed && unsettled.is_some()),
+                    "a widening made while {site} is unsettled ({unsettled:?})"
+                );
                 if changed {
                     assert!(
                         refused_for.is_none(),
@@ -722,7 +777,9 @@ impl World {
                 );
                 // The user's widening, as it succeeded: the oracle's own
                 // record, which an op that came before it leaves (D17).
-                self.record_widening(site, method, params);
+                if let Ok(result) = &reply {
+                    self.record_widening(site, method, params, result);
+                }
             }
         }
         // What the user's own change took from the site in memory (a
@@ -1575,6 +1632,8 @@ impl World {
     /// One failure, taking effect at the store's next read or write.
     fn fail(&mut self, which: u8) {
         self.log.push(format!("fail {which}"));
+        self.action_seq += 1;
+        self.last_fault = self.action_seq;
         match which {
             // The manifest file's next read fails.
             0 => self.io.os_fails_next_reads += 1,
@@ -1811,6 +1870,13 @@ impl World {
                 .and_then(|data| data.get("applied"))
                 .is_some_and(|applied| applied == true),
         };
+        if made && reply.is_err() {
+            // Applied: the access gone from memory (the twenty-first review).
+            assert!(
+                !self.holds_now(site, access) || access == Access::FeedGrant,
+                "{site}'s {access:?}: applied, and still held in memory"
+            );
+        }
         if made {
             self.took_away(site, access);
             // The user's disconnect owes the site's feed grant a revoke
@@ -1911,15 +1977,31 @@ impl World {
                 continue;
             }
             self.awaiting.remove(&(site, access));
+            // A loss is explained only by a later user action on it or an
+            // observed fault since it was given (the twenty-first review).
+            let widened = self
+                .widened_at
+                .get(&(site.to_owned(), access))
+                .copied()
+                .unwrap_or(0);
+            let explained = self.last_fault > widened
+                || self
+                    .narrowed_at
+                    .get(&(site.to_owned(), access))
+                    .is_some_and(|at| *at > widened);
             if self.holds_now(site, access)
                 && !self.taking_journal
-                && !self.journal_takes()
+                && !self.journal_takes_site(site)
                 && !self.record_manages(site, access)
             {
                 self.on.insert((site, access));
             } else if self.holds_now(site, access) && self.record_manages(site, access) {
                 // Its detach failed and was dropped, best effort, as on main:
                 // the record still manages it, and a prune takes it.
+                assert!(
+                    explained || self.taking_journal,
+                    "{site}'s {access:?}: the record still manages it, with no fault or later change"
+                );
                 self.note("a grant the record still manages");
             } else {
                 self.note("a grant gone before its detach");
@@ -2102,9 +2184,8 @@ impl World {
                 // grant for a site with no feed record grants nothing), and
                 // held unless a narrowing still queued takes it back.
                 Effect::Gives(site, access) if succeeded && self.holds_now(site, access) => {
-                    self.action_seq += 1;
-                    self.widened_at
-                        .insert((site.to_owned(), access), self.action_seq);
+                    // Numbered as the request was admitted (D17).
+                    self.widened_at.insert((site.to_owned(), access), since);
                     self.off.remove(&(site, access));
                     self.given(site, access);
                 }
@@ -2136,10 +2217,10 @@ impl World {
         let reply = self
             .approvals
             .request(1, method, params, context, self.clocks());
-        if reply.is_ok()
-            && let Some(page) = &context.page
-        {
-            self.record_widening(&page.origin.clone(), method, params);
+        if let (Ok(payload), Some(page)) = (&reply, &context.page) {
+            let result =
+                serde_json::from_slice::<serde_json::Value>(payload).unwrap()["result"].clone();
+            self.record_widening(&page.origin.clone(), method, params, &result);
         }
         let _ = self.loop_events();
         let changes = self.approvals.take_swarm_changes();
@@ -2153,8 +2234,15 @@ impl World {
     /// A loop change of `site` that succeeded: where it widened an access
     /// the oracle tracks, the user's widening, numbered by the oracle's own
     /// count ([`World::widened_at`]).
-    fn record_widening(&mut self, site: &str, method: &str, params: &serde_json::Value) {
-        if method != "approval.grant" {
+    fn record_widening(
+        &mut self,
+        site: &str,
+        method: &str,
+        params: &serde_json::Value,
+        result: &serde_json::Value,
+    ) {
+        // The actual effect: `grant: null` (no entry) widens nothing.
+        if method != "approval.grant" || result["grant"].is_null() {
             return;
         }
         let access = match params["change"]["op"].as_str() {
@@ -2171,12 +2259,14 @@ impl World {
 
     /// [`World::loop_plain`]: whether the loop answered a success.
     fn loop_ok(&mut self, method: &str, params: &serde_json::Value, context: &Context) -> bool {
-        let ok = self
+        let reply = self
             .approvals
-            .request(1, method, params, context, self.clocks())
-            .is_ok();
-        if ok && let Some(page) = &context.page {
-            self.record_widening(&page.origin.clone(), method, params);
+            .request(1, method, params, context, self.clocks());
+        let ok = reply.is_ok();
+        if let (Ok(payload), Some(page)) = (&reply, &context.page) {
+            let result =
+                serde_json::from_slice::<serde_json::Value>(payload).unwrap()["result"].clone();
+            self.record_widening(&page.origin.clone(), method, params, &result);
         }
         let _ = self.loop_events();
         let changes = self.approvals.take_swarm_changes();
@@ -3086,13 +3176,11 @@ impl World {
                 (false, false),
                 "{site}'s storage: nothing of the read journal's widening made"
             );
-            if let Some(file) = file {
-                assert_eq!(
-                    file,
-                    (false, false),
-                    "{site}'s storage: nothing of it made on disk either"
-                );
-            }
+            assert_eq!(
+                file,
+                Some((false, false)),
+                "{site}'s storage: nothing of it made on disk either"
+            );
         }
         // Room made, and the grant alone given back.
         self.rewrite_permissions(|sites| {
@@ -3441,11 +3529,15 @@ impl World {
             }
             // Every other run, the journal replayed in this process, its
             // commit working: the replay makes no enable over the off.
-            let in_process = self.replay_in_process;
-            self.replay_in_process = !in_process;
-            if in_process {
+            if self.replay_in_process {
                 self.note("template 38: replayed in the process");
                 self.read_another();
+                if self.quiet_faults() {
+                    assert!(
+                        !self.publish_pair(site).0,
+                        "{site}'s rule off right after the in-process replay"
+                    );
+                }
                 // The off's detach, waiting for its retry, runs before the
                 // restart below (one that came first would drop it: D17's
                 // crash window, which this branch doesn't test).
@@ -4079,6 +4171,21 @@ impl World {
     /// replay, whenever it comes (a detach or an op that failed after
     /// saving it, dropped or answered), takes back what was given since,
     /// as the reference's replay does.
+    /// Whether the journal pending in the file is `site`'s and turns a
+    /// grant off.
+    fn journal_takes_site(&self, site: &str) -> bool {
+        self.io
+            .manifest_saves
+            .last()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+            .is_some_and(|doc| {
+                doc["pending"]["origin"] == site
+                    && doc["pending"]["operations"]
+                        .as_array()
+                        .is_some_and(|ops| ops.iter().any(|op| op["enabled"] == false))
+            })
+    }
+
     fn journal_takes(&self) -> bool {
         self.io
             .manifest_saves
@@ -4103,6 +4210,36 @@ impl World {
     /// report hadn't reached the worker, is lost with the thread, so its
     /// projection isn't held past the restart, either way.
     fn crash_window(&mut self) {
+        // The files as a restart reads them (the twenty-first review): a
+        // removal on disk whose record lets it go stays off across the
+        // restart; one the file still holds (unpersisted) or whose record
+        // still manages it (its ownership update lost with the detach) may
+        // come back.
+        let readable = self.held.is_none() && self.broken.is_none();
+        let file = readable.then(|| self.on_file());
+        let feeds_file: serde_json::Value = self
+            .io
+            .feed_texts
+            .last()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .unwrap_or(serde_json::Value::Null);
+        let on_disk = |world: &World, site: &str, access: Access| -> bool {
+            if access == Access::FeedGrant {
+                return debt_on_disk(world.dir.path(), site)
+                    || (!feeds_file.is_null()
+                        && feeds_file["origins"][site]["feedGranted"] != true);
+            }
+            file.as_ref().is_some_and(|file| {
+                let view = file.view::<SwarmStore>(0);
+                !match access {
+                    Access::Connection => view.entry(site).is_some(),
+                    Access::Publish => view.flag(site, SwarmFlag::Publish),
+                    Access::Messaging => view.has_messaging(site),
+                    Access::Storage => view.has_storage(site),
+                    Access::FeedGrant => unreachable!(),
+                }
+            })
+        };
         let mut lost: Vec<(String, Projection, bool)> = self
             .engine
             .detaches
@@ -4129,7 +4266,11 @@ impl World {
             };
             if narrowed {
                 for taken in access.group() {
-                    self.off.remove(&(site, *taken));
+                    if !on_disk(self, site, *taken) || self.record_manages(site, *taken) {
+                        self.off.remove(&(site, *taken));
+                    } else {
+                        self.note("a removal on disk kept off across the restart");
+                    }
                 }
             } else {
                 self.ungive(site, access);
@@ -4578,6 +4719,9 @@ fn run(seed: u64, steps: usize) -> BTreeMap<&'static str, usize> {
 fn run_with(seed: u64, steps: usize, distinct: bool) -> BTreeMap<&'static str, usize> {
     let mut rng = Rng::new(seed);
     let mut world = World::new(distinct);
+    // Template 38's order, per world: half the seeds replay its journal in
+    // the process, half restart with it standing.
+    world.replay_in_process = seed.is_multiple_of(2);
     let fail = |world: &World, at: String, panic: Box<dyn std::any::Any + Send>| -> ! {
         let message = panic
             .downcast_ref::<String>()
