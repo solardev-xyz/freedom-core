@@ -1920,19 +1920,39 @@ impl World {
             let since = self.op_seq.remove(&id).unwrap_or(u64::MAX);
             match effect {
                 Effect::Takes(site, accesses) if succeeded => {
-                    // D17 (#704): a Disconnect leaves a connection the loop
-                    // made after the op came, taking the rest.
-                    let later_connect = self.engine.shared().connects.after(site, since);
+                    // D17 (#704): an op leaves what the user turned on after
+                    // it came (a connection the loop made, a rule or grant
+                    // given, main's direct feed grant), taking the rest.
+                    let shared = self.engine.shared();
+                    let ledger = shared.ledger.clone();
+                    let connected_later = shared.connects.after(site, since);
+                    let later = |access: Access| match access {
+                        Access::Connection => connected_later,
+                        Access::Publish => ledger.widened_after(
+                            site,
+                            Projection::AutoApprove(Capability::Publish),
+                            since,
+                        ),
+                        Access::Messaging => {
+                            ledger.widened_after(site, Projection::MessagingGrant, since)
+                        }
+                        Access::Storage => {
+                            ledger.widened_after(site, Projection::StorageGrant, since)
+                        }
+                        Access::FeedGrant => {
+                            ledger.widened_after(site, Projection::FeedGrant, since)
+                        }
+                    };
                     for access in accesses {
-                        if access == Access::Connection && later_connect {
-                            for taken in access.group().iter().skip(1) {
+                        for taken in access.group() {
+                            if !later(*taken) {
                                 self.off.insert((site, *taken));
                                 self.ungive(site, *taken);
                             }
-                            self.ungive(site, Access::FeedGrant);
-                            continue;
                         }
-                        self.took_away(site, access);
+                        if access == Access::Connection && !later(Access::FeedGrant) {
+                            self.ungive(site, Access::FeedGrant);
+                        }
                     }
                 }
                 // Given where the store holds it once answered (main's
@@ -4362,6 +4382,13 @@ const PINNED: &[(u64, usize)] = &[
     (22, 60),
     (277, 60),
     (918, 60),
+    // The oracle's, on #704: an op leaves what the user turned on after it
+    // came, as the ledger numbers it (a manifest Disconnect answered after
+    // the user's feed grant, a rule or grant given), not only a later
+    // connect (918).
+    (147, 60),
+    (5080, 60),
+    (8909, 60),
 ];
 
 /// Seeds run with every consent's token the same, each with its steps.
