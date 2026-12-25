@@ -16,6 +16,7 @@ mod stream_tests;
 
 /// Main's own methods' tests (SWM-4 PR 9).
 mod shell_tests;
+mod state_machine;
 
 /// `deriveSharedSecrets`' secrets, from the vault to the frame, and what
 /// they leave behind.
@@ -23,8 +24,6 @@ mod secrets_tests;
 
 #[derive(Default)]
 struct Fake {
-    /// How many random draws were made.
-    randoms: u8,
     next: u64,
     /// What went to main: its ID, method and params.
     sent: Vec<(u64, &'static str, serde_json::Value, usize)>,
@@ -52,6 +51,48 @@ struct Fake {
     feed_texts: Vec<String>,
     /// Every feed store write fails while set.
     fail_feeds: bool,
+    /// The event loop's view of the Swarm stores, a clone of the engine's,
+    /// where a test watches it: its refusal (`Some`) or readiness (`None`)
+    /// recorded at each feed write and at each manifest read's start.
+    status: Option<crate::grants::StoresUnread>,
+    status_at_feed_writes: Vec<Option<serde_json::Value>>,
+    status_at_reads: Vec<Option<serde_json::Value>>,
+    /// The OS fails this many of the next reads of the manifest file.
+    os_fails_next_reads: u32,
+    /// How far the wall clock has moved on from its start.
+    wall_later: u64,
+    /// One-shot failures, each taking effect once per count: the next
+    /// reads of the manifest's backup, the next saves' copy reads, the
+    /// next manifest saves and the next feed writes.
+    os_fails_next_backups: u32,
+    os_fails_next_copies: u32,
+    fail_next_saves: u32,
+    fail_next_feeds: u32,
+    /// Each draw of `random` distinct (a counter in its first bytes) where
+    /// set, as the OS's are; else the same bytes each time.
+    distinct_random: bool,
+    /// Each draw of `random` the same 24 bytes, where set (#701's default
+    /// before #704's distinct draws).
+    same_random: bool,
+    randoms: u64,
+    /// `.bak` holds the previous primary, as each save that copies the
+    /// file first leaves it, where set; else `backup` stays as given.
+    backup_follows: bool,
+    /// The next rereads of `swarm-feeds.json` the OS fails, before
+    /// `reread` gives the file's store.
+    reread_fails: u32,
+    /// `swarm-manifest-grants.json` doesn't parse until a save rewrites
+    /// it, as damage stays.
+    damaged: bool,
+    /// How many times `.bak` was read and found, the store loaded from it.
+    backups_loaded: u32,
+    /// Whether the last read of the manifest store's files (the file, the
+    /// backup it needed, or a save's copy) was one the OS failed.
+    last_manifest_read_failed: bool,
+    /// `swarm-feeds.json` read again where it was unread: `None` while the
+    /// OS still fails the read; how many times it was tried.
+    reread: Option<FeedStore>,
+    rereads: usize,
     /// The feed store's writes from this many made on fail, until
     /// cleared.
     fail_feeds_from: Option<usize>,
@@ -71,6 +112,10 @@ struct Fake {
     fail_manifests: bool,
     /// The saves from this many made on fail, until cleared.
     fail_saves_from: Option<usize>,
+    /// How many saves that hold no pending journal (a transaction's
+    /// commit, a record's own write) from now fail; a journal's save goes
+    /// through.
+    fail_commits: usize,
     /// Set once this many saves are made: the disk is gone from then on,
     /// for the saves after it and whatever else reads the flag.
     dies_after: Option<(usize, Arc<std::sync::atomic::AtomicBool>)>,
@@ -79,6 +124,15 @@ struct Fake {
     /// How many reads of `swarm-manifest-grants.json` from now fail, as an
     /// unreadable file reads (`u32::MAX`: all of them).
     fail_reads: u32,
+    /// The OS fails every read of `swarm-manifest-grants.json`.
+    os_fails_reads: bool,
+    /// How many times `swarm-manifest-grants.json` was read.
+    manifest_reads: usize,
+    /// The OS fails every read of `swarm-manifest-grants.json.bak`.
+    os_fails_backup: bool,
+    /// A save that copies the file to `.bak` first fails as the OS fails
+    /// that read.
+    os_fails_copy: bool,
     /// `swarm-manifest-grants.json` is missing.
     primary_missing: bool,
     /// What `swarm-manifest-grants.json.bak` holds, if there is one.
@@ -117,7 +171,7 @@ impl Io for Fake {
         self.answers.push((id, answer));
     }
     fn wall_ms(&self) -> u64 {
-        1_767_225_600_123
+        1_767_225_600_123 + self.wall_later
     }
     fn replied(&mut self, core: u64, head: Option<Option<u64>>) -> Result<bool, Fault> {
         assert!(self.opens.contains_key(&core), "a reply that opens nothing");
@@ -144,26 +198,43 @@ impl Io for Fake {
         self.batches.push((lane, batch));
     }
     fn reload_feeds(&mut self) -> Option<crate::swarm::stores::FeedsRead> {
-        self.reloads
-            .take()
-            .map(|store| crate::swarm::stores::FeedsRead {
-                store,
-                known: true,
-                durable: true,
-            })
+        let known = |store| crate::swarm::stores::FeedsRead {
+            store,
+            known: true,
+            durable: true,
+        };
+        // A feed file the OS failed to read: read again until it reads.
+        self.rereads += 1;
+        if self.reread_fails > 0 {
+            self.reread_fails -= 1;
+            return None;
+        }
+        if let Some(store) = self.reread.take() {
+            return Some(known(store));
+        }
+        self.reloads.take().map(known)
     }
 
     fn write_feeds(&mut self, text: &str) -> Result<bool, JsString> {
+        if let Some(status) = &self.status {
+            let seen = status.ready().err().and_then(|refused| refused.data);
+            self.status_at_feed_writes.push(seen);
+        }
         let from = self
             .fail_feeds_from
             .is_some_and(|from| self.feed_texts.len() >= from);
         if self.fail_feeds || from {
             return Err(JsString::from("disk full"));
         }
+        if self.fail_next_feeds > 0 {
+            self.fail_next_feeds -= 1;
+            return Err(JsString::from("disk full"));
+        }
         self.feed_texts.push(text.to_owned());
         Ok(!self.feeds_not_durable)
     }
-    fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
+    fn save_manifests(&mut self, save: &Save) -> Result<(), crate::swarm::stores::SaveFailed> {
+        use crate::swarm::stores::SaveFailed;
         use std::sync::atomic::Ordering;
         let dead = self
             .dies_after
@@ -173,8 +244,31 @@ impl Io for Fake {
             .fail_saves_from
             .is_some_and(|from| self.manifest_saves.len() >= from);
         if self.fail_manifests || from || dead {
-            return Err(JsString::from("ENOSPC"));
+            return Err(SaveFailed::Write(JsString::from("ENOSPC")));
         }
+        if save.backup
+            && !self.manifest_saves.is_empty()
+            && (self.os_fails_copy || self.os_fails_next_copies > 0)
+        {
+            self.os_fails_next_copies = self.os_fails_next_copies.saturating_sub(1);
+            self.last_manifest_read_failed = true;
+            return Err(SaveFailed::CopyUnread);
+        }
+        if self.fail_next_saves > 0 {
+            self.fail_next_saves -= 1;
+            return Err(SaveFailed::Write(JsString::from("ENOSPC")));
+        }
+        if self.fail_commits > 0
+            && serde_json::from_str::<serde_json::Value>(&save.text)
+                .is_ok_and(|doc| doc.get("pending").is_none_or(serde_json::Value::is_null))
+        {
+            self.fail_commits -= 1;
+            return Err(SaveFailed::Write(JsString::from("ENOSPC")));
+        }
+        if self.backup_follows && save.backup {
+            self.backup = self.manifest_saves.last().cloned();
+        }
+        self.damaged = false;
         self.manifest_saves.push(save.text.clone());
         if let Some((after, dead)) = &self.dies_after
             && self.manifest_saves.len() == *after
@@ -197,29 +291,69 @@ impl Io for Fake {
     fn chain_read(&mut self, read: crate::phone::ChainRead) {
         self.chain_reads.push(read);
     }
-    fn read_manifests(&mut self) -> Option<Vec<u8>> {
+    fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        use fc_swarm_provider::stores::manifests::FileRead;
+        self.manifest_reads += 1;
+        if let Some(status) = &self.status {
+            let seen = status.ready().err().and_then(|refused| refused.data);
+            self.status_at_reads.push(seen);
+        }
+        if self.os_fails_reads {
+            self.last_manifest_read_failed = true;
+            return FileRead::Failed;
+        }
+        if self.os_fails_next_reads > 0 {
+            self.os_fails_next_reads -= 1;
+            self.last_manifest_read_failed = true;
+            return FileRead::Failed;
+        }
+        self.last_manifest_read_failed = false;
+        if self.damaged {
+            return FileRead::Bytes(Vec::new());
+        }
         if self.fail_reads > 0 {
             if self.fail_reads != u32::MAX {
                 self.fail_reads -= 1;
             }
             // What an unreadable file gives the store, its backup
             // missing: `Unreadable`.
-            return Some(Vec::new());
+            return FileRead::Bytes(Vec::new());
         }
         if self.primary_missing || !self.reads_saves {
-            return None;
+            return FileRead::Missing;
         }
         self.manifest_saves
             .last()
-            .map(|text| text.clone().into_bytes())
+            .map_or(FileRead::Missing, |text| {
+                FileRead::Bytes(text.clone().into_bytes())
+            })
     }
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        self.backup.clone().map(String::into_bytes)
+    fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        use fc_swarm_provider::stores::manifests::FileRead;
+        if self.os_fails_backup || self.os_fails_next_backups > 0 {
+            self.os_fails_next_backups = self.os_fails_next_backups.saturating_sub(1);
+            self.last_manifest_read_failed = true;
+            return FileRead::Failed;
+        }
+        if self.backup.is_some() {
+            self.backups_loaded += 1;
+        }
+        FileRead::found(self.backup.clone().map(String::into_bytes))
     }
     /// A different 24 bytes each time, so two consents give two tokens.
     fn random(&mut self) -> Option<[u8; 24]> {
+        let mut bytes = [7; 24];
+        if self.same_random {
+            return Some(bytes);
+        }
+        if self.distinct_random {
+            self.randoms += 1;
+            bytes[..8].copy_from_slice(&self.randoms.to_le_bytes());
+            return Some(bytes);
+        }
         self.randoms = self.randoms.wrapping_add(1);
-        Some([self.randoms.wrapping_add(6); 24])
+        bytes = [self.randoms.to_le_bytes()[0].wrapping_add(6); 24];
+        Some(bytes)
     }
     fn history_rows(&mut self, statement: &Statement) -> Result<Vec<Row>, JsString> {
         self.statements.push(statement.clone());
@@ -1575,12 +1709,22 @@ impl GrantsWriter for FileWriter {
                 error: None,
                 full: false,
             },
+            // As the thread's writer answers the file's bound.
+            Err(crate::grants::WriteFailure::Bounds(_)) => GrantWritten {
+                effect: GrantEffect::Unchanged,
+                error: Some(JsString::from(CLAIM_NOT_WRITTEN)),
+                full: true,
+            },
             Err(_) => GrantWritten {
                 effect: GrantEffect::Unchanged,
                 error: Some(JsString::from(CLAIM_NOT_WRITTEN)),
                 full: false,
             },
         }
+    }
+
+    fn refresh_claims(&mut self, grants: &Mutex<SwarmStore>) {
+        crate::grants::refresh_swarm_claims(grants, &self.0);
     }
 }
 
@@ -2731,4 +2875,52 @@ fn sixty_four_sign_ins_near_a_frame_never_pass_the_pool() {
     assert_eq!(io.vaults.len(), out);
     assert_eq!(core.memory_used(), running * BASE + fit * room);
     assert!(core.memory.most() <= memory::POOL);
+}
+
+/// A batch claim whose write comes after the hold on `swarm-permissions.json`
+/// ended, with no request in between to read the file again: the claim
+/// reads it first, so it writes on the file's store rather than fail on
+/// the stand-in.
+#[test]
+fn a_claim_after_a_hold_ends_reads_the_grants_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let moved = || {
+        let mut grants = crate::grants::Grants::new();
+        grants.configure(
+            dir.path().to_path_buf(),
+            vec![fc_approval::stores::StoreKind::Swarm],
+            0,
+        );
+        grants
+    };
+    let mut seeded = moved();
+    seeded
+        .write::<SwarmStore, _>(|s| s.connect(SITE, 1))
+        .unwrap();
+    seeded
+        .write::<SwarmStore, _>(|s| s.grant_storage(SITE, 1))
+        .unwrap();
+    let Some(held) =
+        crate::unreadable::Unreadable::make(&dir.path().join("swarm-permissions.json"))
+    else {
+        return;
+    };
+    let grants = moved();
+    assert!(grants.unread(fc_approval::stores::StoreKind::Swarm));
+    let mut shared = Shared::new(grants.swarm_handle(), Bindings::default());
+    shared.grants_writer = Some(Box::new(FileWriter(grants.swarm_file().unwrap())));
+    let mut engine = Engine::new(Bounds::default(), shared, true);
+    drop(held);
+    let claim = fc_swarm_provider::machine::ClaimChange::Record {
+        key: JsString::from(SITE),
+        batch: ADD_BATCH.to_owned(),
+        relay: None,
+        added_at: 2,
+    };
+    assert_eq!(engine.claim(&claim), Ok(true));
+    let origin = grants
+        .view::<SwarmStore>(0)
+        .storage_batch_origin(ADD_BATCH)
+        .map(|key| key.as_str().to_owned());
+    assert_eq!(origin.as_deref(), Some(SITE));
 }

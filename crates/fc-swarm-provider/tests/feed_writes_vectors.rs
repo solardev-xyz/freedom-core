@@ -648,7 +648,6 @@ impl<'k> Thread<'k> {
                         }
                         Event::Written(Ok(()))
                     }
-                    StoreWrite::Manifests(_) => panic!("a manifest write"),
                     StoreWrite::StorageClaim(_) => panic!("a batch claim"),
                 };
                 self.give(ask.id, answer);

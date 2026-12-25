@@ -1320,6 +1320,126 @@ fn gate_the_change_waits() {
     assert!(gate.main.answers[&revoke]["result"].get("value").is_some());
 }
 
+/// Eighth look, at the real signing boundary: `SITE_A`'s app-scoped
+/// identity, its feed grant on, and a page SOC write whose signature is
+/// held back, so SW-1's hold stands on `SITE_A`. A user's change of
+/// `SITE_A`'s identity (the Bee wallet activated) is deferred, and main
+/// cancels it: its change stays in the keeper (#701 deferred the chrome's
+/// feed revoke, which #704 makes through the hold). The manifest store then becomes unread: the OS
+/// holds its file, and another site's Disconnect fails as its save's copy
+/// of the file can't be read. The signature released, the hold ends: the
+/// cancelled change is checked as it would be made and taken back,
+/// nothing written; once the file reads, the feed store is as it was.
+#[test]
+fn gate_a_cancelled_revoke_is_checked_at_the_hold_s_end() {
+    let mut gate = Gate::new("sign");
+    let root = gate.main.core.grant_root.clone();
+    let feeds_file = root.join("swarm-feeds.json");
+    let manifest = root.join(fc_swarm_provider::stores::manifests::FILE_NAME);
+    let record = r#"{"managed":{"connection":["feeds"]},"acknowledged":{"feeds":{"decision":"managed","source":"sheet","decidedAt":1}},"revision":1}"#;
+    std::fs::write(
+        &manifest,
+        format!(r#"{{"version":1,"records":{{"{SITE_B}":{record}}}}}"#),
+    )
+    .unwrap();
+    gate.main.world(json!({ "reload": true }));
+    let (mut script, request) = gate.arm();
+    let before = std::fs::read(&feeds_file).unwrap();
+    let parked = gate.parked.clone();
+    let release = gate.release.clone();
+    let mut held: Option<common::Unreadable> = None;
+    let mut skipped = false;
+    let (mut stage, mut revoke, mut disconnect) = (0, 0, 0);
+    let mut idle: Idle<'_> = Box::new(|main: &mut Main| match stage {
+        0 if parked.exists() => {
+            stage = 1;
+            // A user's identity change, which the hold defers (#704 makes
+            // the chrome's feed revoke, #701's case, through the hold).
+            revoke = main.own_request(
+                "swarm.identities",
+                &json!({
+                    "op": "ensureAntWalletIdentity",
+                    "key": { "string": SITE_A },
+                    "options": { "object": [["activate", { "boolean": true }]] },
+                }),
+                "shell",
+            );
+            Some(revoke)
+        }
+        1 => {
+            assert!(!main.answers.contains_key(&revoke), "deferred");
+            main.core.send(&json!({ "type": "cancel", "id": revoke }));
+            stage = 2;
+            None
+        }
+        2 if main.answers.contains_key(&revoke) => {
+            held = common::Unreadable::make(&manifest);
+            skipped = held.is_none();
+            stage = 3;
+            disconnect = main.own_request(
+                "swarm.manifest",
+                &json!({ "op": "disconnect", "origin": { "string": SITE_B } }),
+                "shell",
+            );
+            Some(disconnect)
+        }
+        3 if main.answers.contains_key(&disconnect) => {
+            std::fs::write(&release, "").unwrap();
+            stage = 4;
+            None
+        }
+        _ => None,
+    });
+    let played = gate
+        .main
+        .play_with(&mut script, &page(SITE_A), &request, &mut *idle);
+    drop(idle);
+    if skipped {
+        return;
+    }
+    assert!(
+        matches!(played.outcome, Outcome::Result(_)),
+        "signed and uploaded, the grant standing: {:?}",
+        played.outcome
+    );
+    assert_eq!(
+        gate.main.answers[&revoke]["error"]["code"], "cancelled",
+        "{}",
+        gate.main.answers[&revoke]
+    );
+    let failed = gate.main.answers[&disconnect].to_string();
+    assert!(failed.contains("could not be read"), "{failed}");
+    // Nothing of the cancelled change written: `SITE_A`'s entry as it was.
+    // (On #704 `SITE_B`'s Disconnect takes its feed grant back though its
+    // save fails, a narrowing standing; #701 left the feed file as it was.)
+    let entry = |bytes: &[u8], site: &str| {
+        serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["origins"][site].clone()
+    };
+    let after = std::fs::read(&feeds_file).unwrap();
+    assert_eq!(
+        entry(&after, SITE_A),
+        entry(&before, SITE_A),
+        "nothing written"
+    );
+    assert_eq!(
+        entry(&after, SITE_B)["feedGranted"],
+        json!(false),
+        "B's revoke stands"
+    );
+    drop(held);
+    let has = gate.main.own_request(
+        "swarm.identities",
+        &json!({ "op": "hasFeedGrant", "key": { "string": SITE_A } }),
+        "shell",
+    );
+    let answer = gate.main.core.response(has);
+    assert_eq!(
+        answer["result"]["result_typed"],
+        json!({ "boolean": true }),
+        "{answer}"
+    );
+}
+
 /// The change wins: paused after the first SW-1 check (the vault's owner
 /// held back), another site takes the index at once; resumed, the re-check
 /// refuses `shared_identity`, with nothing signed or uploaded.

@@ -66,6 +66,7 @@
 //!   it ([`crate::grants::LoopConnects`]).
 
 use super::*;
+use crate::swarm::stores::SaveFailed;
 use fc_swarm_provider::ops::{Caller, Fetch, Op, Refused, Step, Waiting};
 
 /// How long a store op waits at most for SW-1's hold (design 0015, "SW-1
@@ -156,6 +157,24 @@ pub(super) struct Detach {
     unread: bool,
 }
 
+#[cfg(test)]
+impl Detach {
+    /// Its site.
+    pub(super) fn site(&self) -> &JsString {
+        &self.key
+    }
+
+    /// The projection it detaches.
+    pub(super) fn projection(&self) -> Projection {
+        self.projection
+    }
+
+    /// Whether the user's change took access away.
+    pub(super) fn narrowed(&self) -> bool {
+        self.narrowed
+    }
+}
+
 /// The detaches the swarm thread works on in one turn, at most: one site's
 /// transaction and its narrowing's writes each.
 pub(super) const DETACH_STEPS: usize = 16;
@@ -238,15 +257,43 @@ impl Engine {
             io.answer(id, grants_not_moved());
             return Ok(());
         }
-        if !self.shared.stores_moved {
+        // The stores read, the Swarm grants among them: a manifest op plans
+        // or replays a transaction against those, and any op's detach can
+        // replay one ([`Engine::stores_ready`]).
+        if let Err(answer) = self.stores_ready(io) {
             give_back();
-            io.answer(id, stores_not_moved());
+            io.answer(id, answer);
             return Ok(());
         }
         let call = match params.and_then(|text| fc_json::parse(text).ok()) {
             Some(value) => ops::Call::parse(method, &value, caller),
             None => Err(Refused::Invalid("params must be a JSON object".to_owned())),
         };
+        // A user's feed change the manifest store detaches from the site's
+        // record: while the store's read fails (read again first), it is
+        // refused (design 0015), nothing made and no detach owed.
+        if call.as_ref().is_ok_and(ops::Call::detaches)
+            && let Err(answer) = self.detach_ready(io)
+        {
+            give_back();
+            io.answer(id, answer);
+            return Ok(());
+        }
+        // A user's change through the manifest store (a Disconnect, Ask each
+        // time, a live decide) reads the store first: while that read fails,
+        // read again first, it is refused before it could wait behind
+        // anything, nothing made. A read, a release and a decide whose
+        // consent is gone keep their own answers.
+        let wall = io.wall_ms();
+        if call
+            .as_ref()
+            .is_ok_and(|call| call.changes_manifests(&mut self.shared.manifests, wall))
+            && !self.manifests_readable(io)
+        {
+            give_back();
+            io.answer(id, super::manifests_unread());
+            return Ok(());
+        }
         let call = match call {
             Ok(call) => {
                 if call.reads() {
@@ -349,6 +396,16 @@ impl Engine {
     /// Runs the op as far as it goes, once no user's grant change of its
     /// site that came before it waits to detach (D17).
     pub(super) fn op_start(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
+        // A decide whose consent is gone answers so at once, waiting for
+        // nothing and reading no file.
+        let wall = io.wall_ms();
+        let Engine { ops, shared, .. } = &mut *self;
+        if ops
+            .get(&id)
+            .is_some_and(|op| op.op.consent_gone(&mut shared.manifests, wall))
+        {
+            return self.op_run(io, now, id);
+        }
         let blocked = self.ops.get(&id).is_some_and(|op| {
             self.detach_before(op.op.manifest_key(), op.op.ticket().0) || self.check_before(id)
         });
@@ -457,6 +514,7 @@ impl Engine {
                         Answer::Result(wire::thrown_typed(&thrown_value(&thrown)))
                     }
                     ops::Outcome::Cancelled => cancelled(),
+                    ops::Outcome::Refused(unready) => refusal(unready),
                 };
                 self.op_end(io, id, answer);
             }
@@ -803,6 +861,15 @@ impl Engine {
     /// record it read, which then grants nothing). Anything else ends
     /// `busy`, having made nothing.
     fn op_blocked_out(&mut self, io: &mut impl Io, now: Ms, id: u64) -> Result<(), Fault> {
+        // A decide whose consent ran out while it waited answers so.
+        let wall = io.wall_ms();
+        let Engine { ops, shared, .. } = &mut *self;
+        if ops
+            .get(&id)
+            .is_some_and(|op| op.op.consent_gone(&mut shared.manifests, wall))
+        {
+            return self.op_run(io, now, id);
+        }
         if !self.ops.get(&id).is_some_and(|op| op.op.narrows()) {
             self.op_cancel(io, id, protocol_busy());
             return Ok(());
@@ -1193,7 +1260,13 @@ fn with_stores<R>(
         #[cfg(test)]
         before_owes: std::cell::Cell::new(shared.before_owes.take()),
     };
-    let mut files = OpIo { io, inserted };
+    let mut files = OpIo {
+        io,
+        inserted,
+        manifests_read: false,
+        manifests_unread: false,
+        status: shared.stores_unread.clone(),
+    };
     let mut stores = ops::Stores {
         now_ms,
         keeper: &mut shared.keeper,
@@ -1205,6 +1278,19 @@ fn with_stores<R>(
     #[cfg(test)]
     {
         shared.before_owes = grants.before_owes.take();
+    }
+    // A save whose read of the file it copies the OS failed: the store,
+    // unloaded, is unread, as after a failed load.
+    if files.manifests_unread {
+        shared.manifests.mark_read_failed();
+    }
+    // A load tried, or that save: whether the OS failed the manifest
+    // store's read, for the event loop's check before a user's change
+    // ([`Shared::stores_unread`]).
+    if files.manifests_read || files.manifests_unread {
+        shared
+            .stores_unread
+            .set_manifests(shared.manifests.read_failed());
     }
     shared.sync();
     made
@@ -1678,6 +1764,18 @@ fn flag_of(capability: fc_swarm_provider::stores::manifests::Capability) -> Swar
 struct OpIo<'a, I: Io> {
     io: &'a mut I,
     inserted: &'a mut Option<i64>,
+    /// A load of the manifest store read its file.
+    manifests_read: bool,
+    /// A save of the manifest store failed as the OS failed the read of the
+    /// file it copies first ([`SaveFailed::CopyUnread`]).
+    manifests_unread: bool,
+    /// The event loop's view of the Swarm stores, set the moment the OS
+    /// fails a read of the manifest store's (the file, the backup it needs,
+    /// or the file a save copies), before the op does any more work: a
+    /// user's change the loop takes meanwhile is refused. The final
+    /// classification, after the op, clears it again where a later read
+    /// in the same op succeeded.
+    status: crate::grants::StoresUnread,
 }
 
 impl<I: Io> ops::Io for OpIo<'_, I> {
@@ -1685,16 +1783,37 @@ impl<I: Io> ops::Io for OpIo<'_, I> {
         self.io.write_feeds(text)
     }
 
-    fn read_manifests(&mut self) -> Option<Vec<u8>> {
-        self.io.read_manifests()
+    fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        self.manifests_read = true;
+        let read = self.io.read_manifests();
+        if read == fc_swarm_provider::stores::manifests::FileRead::Failed {
+            self.status.set_manifests(true);
+        }
+        read
     }
 
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        self.io.read_manifests_backup()
+    fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        let read = self.io.read_manifests_backup();
+        if read == fc_swarm_provider::stores::manifests::FileRead::Failed {
+            self.status.set_manifests(true);
+        }
+        read
     }
 
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
-        self.io.save_manifests(save)
+        match self.io.save_manifests(save) {
+            Ok(()) => Ok(()),
+            Err(SaveFailed::CopyUnread) => {
+                self.manifests_unread = true;
+                self.status.set_manifests(true);
+                Err(JsString::from(super::super::stores::MANIFESTS_COPY_UNREAD))
+            }
+            Err(SaveFailed::Write(text)) => Err(text),
+        }
+    }
+
+    fn manifests_unread(&mut self) -> bool {
+        self.manifests_unread
     }
 
     fn random(&mut self) -> Option<[u8; 24]> {
@@ -1713,6 +1832,174 @@ impl<I: Io> ops::Io for OpIo<'_, I> {
         let rowid = self.io.history_insert(statement)?;
         *self.inserted = Some(rowid);
         Ok(rowid)
+    }
+}
+
+/// A user's change refused as it would be made ([`ops::Outcome::Refused`]):
+/// `storage` naming the manifest store.
+fn refusal(unready: ops::Unready) -> Answer {
+    match unready {
+        ops::Unready::Unread => super::manifests_unread(),
+    }
+}
+
+impl Engine {
+    /// Before a hold's end makes the changes it deferred (the hold already
+    /// gone): the user's feed changes among them are checked as they would
+    /// be made, whether or not their callers are still there (a cancelled
+    /// op's change stays in the keeper). Their stores read, and an older
+    /// journal a load found since they were deferred replayed and committed
+    /// first ([`ops::settle_deferred`]); else each is taken back, not made,
+    /// and a caller still there refused (design 0015).
+    pub(super) fn refuse_deferred(&mut self, io: &mut impl Io) {
+        if !self.shared.keeper.defers_users() {
+            return;
+        }
+        // The grant changes a replay makes are told after the first live
+        // caller's answer, once, or at once where none waits.
+        let owner = self
+            .shared
+            .keeper
+            .deferred_users()
+            .into_iter()
+            .find_map(|ticket| match self.tickets.get(&ticket) {
+                Some(Asker::Op(id)) => Some(*id),
+                _ => None,
+            });
+        let Err(refused) = self.settle_deferred(io, owner) else {
+            return;
+        };
+        for ticket in self.shared.keeper.take_deferred_users() {
+            match self.tickets.remove(&ticket) {
+                Some(Asker::Op(id)) => self.op_cancel(io, id, refused.clone()),
+                #[cfg(feature = "testhooks")]
+                Some(Asker::Test(id)) => io.answer(id, refused.clone()),
+                // Its caller is gone (cancelled): nothing to answer.
+                _ => {}
+            }
+        }
+    }
+
+    /// [`ops::settle_deferred`] on the stores, its refusal as answered: the
+    /// store named, a failed replay's error, or `busy` while a hold still
+    /// defers the replay. The Swarm grants a replay changes (another site's
+    /// connection, say), whether it then commits or fails, are told once,
+    /// after `owner`'s answer where it is still to come, else at once
+    /// (design 0015, D2).
+    fn settle_deferred(&mut self, io: &mut impl Io, owner: Option<u64>) -> Result<(), Answer> {
+        let mut changed = Vec::new();
+        let settled = with_stores(
+            &mut self.shared,
+            io,
+            &mut changed,
+            &mut None,
+            0,
+            None,
+            ops::settle_deferred,
+        );
+        // The writes a site's one notice covers, for the tests' count.
+        let collapsed = self.tell_changed(io, owner, changed);
+        #[cfg(test)]
+        self.collapsed.extend(collapsed);
+        #[cfg(not(test))]
+        drop(collapsed);
+        settled.map_err(|refused| match refused {
+            Some(ops::Outcome::Refused(unready)) => refusal(unready),
+            Some(ops::Outcome::Thrown(thrown)) => {
+                Answer::Result(wire::thrown_typed(&thrown_value(&thrown)))
+            }
+            Some(ops::Outcome::Result(_) | ops::Outcome::Cancelled) | None => protocol_busy(),
+        })
+    }
+
+    /// The Swarm grants a change outside any op's own run made, one
+    /// `approval.changed` per site whichever way (its keys collapsed first):
+    /// added to op `owner`'s, told after its answer, where that is still to
+    /// come; else told now. The writes so left without a notice of their
+    /// own, by site.
+    fn tell_changed(
+        &mut self,
+        io: &mut impl Io,
+        owner: Option<u64>,
+        mut changed: Vec<JsString>,
+    ) -> Vec<JsString> {
+        let mut seen = Vec::new();
+        let mut collapsed = Vec::new();
+        changed.retain(|key| {
+            let fresh = !seen.contains(key);
+            if fresh {
+                seen.push(key.clone());
+            } else {
+                collapsed.push(key.clone());
+            }
+            fresh
+        });
+        if changed.is_empty() {
+            return collapsed;
+        }
+        match owner
+            .and_then(|id| self.ops.get_mut(&id))
+            .filter(|op| !op.answered)
+        {
+            Some(op) => {
+                for key in changed {
+                    if op.changed.contains(&key) {
+                        collapsed.push(key);
+                    } else {
+                        op.changed.push(key);
+                    }
+                }
+            }
+            None => {
+                for key in changed {
+                    io.changed(key.as_str());
+                }
+            }
+        }
+        collapsed
+    }
+
+    /// Whether the Swarm grants in memory are the file's (D17,
+    /// [`GrantsWriter::known`]), read again first where they aren't and
+    /// haven't changed since ([`GrantsWriter::reload`]).
+    pub(super) fn grants_readable(&mut self, wall_ms: u64) -> bool {
+        let Shared {
+            grants,
+            grants_writer,
+            ..
+        } = &mut self.shared;
+        grants_writer.as_mut().is_none_or(|writer| {
+            let known = writer.known() || writer.reload(grants, wall_ms);
+            writer.refresh_claims(grants);
+            known
+        })
+    }
+
+    /// Whether the manifest store's file reads, read again first where the
+    /// store isn't loaded: loaded, or damaged (which doesn't hold a change,
+    /// as on main), but not a read the OS failed.
+    pub(super) fn manifests_readable(&mut self, io: &mut impl Io) -> bool {
+        self.detach_unready(io) != Err(ops::Unready::Unread)
+    }
+
+    /// Whether a user's change the manifest store detaches could have it
+    /// run now ([`ops::detach_ready`]), the store read again first where
+    /// it is unread: the refusal otherwise, the manifest store named.
+    fn detach_ready(&mut self, io: &mut impl Io) -> Result<(), Answer> {
+        self.detach_unready(io).map_err(refusal)
+    }
+
+    /// [`ops::detach_ready`] on the stores.
+    fn detach_unready(&mut self, io: &mut impl Io) -> Result<(), ops::Unready> {
+        with_stores(
+            &mut self.shared,
+            io,
+            &mut Vec::new(),
+            &mut None,
+            0,
+            None,
+            ops::detach_ready,
+        )
     }
 }
 

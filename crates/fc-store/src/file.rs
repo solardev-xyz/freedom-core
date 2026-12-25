@@ -7,6 +7,10 @@
 //!   means for the store is the caller's. A read the OS failed is
 //!   [`Read::Failed`]: it says nothing about what the file holds, so a
 //!   store whose loss matters leaves the file where it is and tries again.
+//!   A store's load reads it with [`read_file_patiently`], which tries a
+//!   failed read again a few times first: another program's hold on a file
+//!   (a scanner's, a backup's, a sharing violation on Windows) is often
+//!   that short.
 //! - **Writing** ([`write_file`]) is 0001's single-file write
 //!   ([`fsx::replace`]): a temp file of mode `0600`, its fsync, the rename,
 //!   the directory's flush, with a test build's failure at each step.
@@ -20,6 +24,13 @@ use zeroize::Zeroizing;
 
 use crate::Hooks;
 use crate::fsx::{self, Done};
+
+/// The waits between [`read_file_patiently`]'s tries: 175 ms in all.
+pub const PATIENT_WAITS: [std::time::Duration; 3] = [
+    std::time::Duration::from_millis(25),
+    std::time::Duration::from_millis(50),
+    std::time::Duration::from_millis(100),
+];
 
 /// What reading a file found.
 #[derive(Debug, PartialEq, Eq)]
@@ -54,6 +65,31 @@ pub fn read_file(path: &Path, bound: usize) -> Read {
         Ok(None) => Read::Unreadable,
         Err(e) => Read::Failed(e.kind()),
     }
+}
+
+/// [`read_file`], a read the OS failed ([`Read::Failed`]) tried again after
+/// each of [`PATIENT_WAITS`]; anything else is answered at once. For a
+/// store's load, which blocks its thread for 175 ms at most, and only while
+/// the reads fail: the last answer, a failure included, is the caller's.
+pub fn read_file_patiently(path: &Path, bound: usize) -> Read {
+    read_file_patiently_with(path, bound, &mut std::thread::sleep)
+}
+
+/// [`read_file_patiently`], each wait made by `sleep`.
+fn read_file_patiently_with(
+    path: &Path,
+    bound: usize,
+    sleep: &mut dyn FnMut(std::time::Duration),
+) -> Read {
+    let mut read = read_file(path, bound);
+    for wait in PATIENT_WAITS {
+        if !matches!(read, Read::Failed(_)) {
+            break;
+        }
+        sleep(wait);
+        read = read_file(path, bound);
+    }
+    read
 }
 
 /// What [`read_secret_file`] found. No `Debug`: the bytes are secret.

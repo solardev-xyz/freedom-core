@@ -242,6 +242,10 @@ pub enum In {
         /// It took access away.
         narrowed: bool,
     },
+    /// The event loop refused a user's Swarm permission change while the
+    /// feed store or the manifest store couldn't be read (design 0015):
+    /// the unread one is read again.
+    StoresReread,
     /// `test.swarm_world` (D11).
     #[cfg(feature = "testhooks")]
     World {
@@ -383,6 +387,12 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
     } = start;
     let watchdog = Watchdog::new(Arc::clone(&link), stall);
     let grants_moved = grants_file.is_some();
+    // Until the thread's load says how the stores read, a user's Swarm
+    // permission change waits for it (design 0015): set before the thread
+    // starts, so the event loop never reads a flag the load hasn't set.
+    if let (Some(file), true) = (grants_file.as_ref(), stores.is_some()) {
+        file.stores_unread.set_pending();
+    }
     let handle_ledger = ledger.clone();
     std::thread::Builder::new()
         .name("swarm".into())
@@ -419,10 +429,12 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
             shared.owed = owed;
             if let Some(file) = grants_file {
                 shared.connects = file.connects.clone();
+                shared.stores_unread = file.stores_unread.clone();
                 shared.grants_writer = Some(Box::new(GrantsFile { file }));
             }
             // The stores load as the thread starts (D3), off the event loop.
             if let Some(place) = stores {
+                crate::testhooks::swarm_load_hold();
                 let loaded = Files::load(place, wire.wall_ms());
                 shared.keeper = fc_swarm_provider::machine::keeper::Keeper::with_evidence(
                     loaded.feeds,
@@ -431,8 +443,10 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 if !loaded.feeds_durable {
                     shared.keeper.unflushed();
                 }
+                shared.feeds_unread = !loaded.feeds_known;
                 shared.manifests = loaded.manifests;
                 shared.stores_moved = true;
+                shared.publish_stores();
                 wire.files = Some(loaded.files);
             }
             // The site whose journal the manifest store holds takes no
@@ -812,6 +826,7 @@ impl Thread {
             } => self
                 .engine
                 .grant_changed(&mut self.wire, now, &key, projection, since, narrowed),
+            In::StoresReread => self.engine.reread_stores(&mut self.wire, now),
             #[cfg(feature = "testhooks")]
             In::World { id, params } => self.world(id, params.as_deref().map(RawValue::get)),
             #[cfg(feature = "testhooks")]
@@ -1008,13 +1023,15 @@ impl Thread {
         if world.reset {
             shared.budgets = ReadBudgets::new();
             shared.tags = TagOwners::new();
-            shared.keeper = Keeper::new(match self.wire.files.as_mut() {
+            let (feeds, known) = match self.wire.files.as_mut() {
                 Some(files) => {
                     files.reset_history(wall);
                     files.reset_feeds(None, wall)
                 }
-                None => FeedStore::empty(),
-            });
+                None => (FeedStore::empty(), true),
+            };
+            shared.keeper = Keeper::new(feeds);
+            shared.feeds_unread = !known;
         }
         if let Some(grants) = world.grants {
             let mut store = SwarmStore::load(grants.get().as_bytes()).unwrap_or_default();
@@ -1032,19 +1049,30 @@ impl Thread {
             shared.tags.set(uid, fc_json::JsString::from(key));
         }
         if let Some(text) = world.feeds {
-            shared.keeper = Keeper::new(match self.wire.files.as_mut() {
+            let (feeds, known) = match self.wire.files.as_mut() {
                 Some(files) => files.reset_feeds(Some(&text), wall),
-                None => FeedStore::load(Some(text.as_bytes()), 0, |_| false).store,
-            });
+                None => (
+                    FeedStore::load(Some(text.as_bytes()), 0, |_| false).store,
+                    true,
+                ),
+            };
+            shared.keeper = Keeper::new(feeds);
+            shared.feeds_unread = !known;
         }
         if world.reload
             && let Some(files) = self.wire.files.as_mut()
         {
-            let (feeds, manifests) = files.reload(wall);
+            let (feeds, known, manifests) = files.reload(wall);
             shared.keeper = Keeper::new(feeds);
+            shared.feeds_unread = !known;
             shared.manifests = manifests;
             shared.manifests_read();
+            shared.publish_stores();
         }
+        // The feed store's readability as it stands now, for the loop.
+        shared
+            .stores_unread
+            .set_feeds(shared.stores_moved && shared.feeds_unread);
         // What fell due as the clock moved, before the answer.
         let now = self.now();
         if self.engine.next_due().is_some_and(|at| at <= now) {
@@ -1577,8 +1605,10 @@ impl Io for Wire {
     fn save_manifests(
         &mut self,
         save: &fc_swarm_provider::stores::manifests::Save,
-    ) -> Result<(), fc_json::JsString> {
-        self.files_mut()?.save_manifests(save)
+    ) -> Result<(), super::stores::SaveFailed> {
+        self.files_mut()
+            .map_err(super::stores::SaveFailed::Write)?
+            .save_manifests(save)
     }
 
     fn history(
@@ -1611,12 +1641,18 @@ impl Io for Wire {
         let _ = self.events.send(Event::SwarmChain(Box::new(read)));
     }
 
-    fn read_manifests(&mut self) -> Option<Vec<u8>> {
-        self.files.as_mut()?.read_manifests()
+    fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        match self.files.as_mut() {
+            Some(files) => files.read_manifests(),
+            None => fc_swarm_provider::stores::manifests::FileRead::Missing,
+        }
     }
 
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        self.files.as_mut()?.read_manifests_backup()
+    fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead {
+        match self.files.as_mut() {
+            Some(files) => files.read_manifests_backup(),
+            None => fc_swarm_provider::stores::manifests::FileRead::Missing,
+        }
     }
 
     fn random(&mut self) -> Option<[u8; 24]> {
@@ -1746,6 +1782,10 @@ impl GrantsWriter for GrantsFile {
     fn reload(&mut self, grants: &Mutex<SwarmStore>, wall_ms: u64) -> bool {
         let _ = wall_ms;
         crate::grants::reload_swarm(grants, &self.file)
+    }
+
+    fn refresh_claims(&mut self, grants: &Mutex<SwarmStore>) {
+        crate::grants::refresh_swarm_claims(grants, &self.file);
     }
 }
 

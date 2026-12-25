@@ -14,18 +14,38 @@
 //!   (`swarm-feeds.corrupt.json`, the first free `-<n>`), and the empty store
 //!   that replaces it is written at the next change, as the reference does;
 //!   a v1 file is copied aside (`swarm-feeds.v1-backup.json`) and its
-//!   migration written over it, or, where that write fails, kept aside again
-//!   as one that doesn't load. A file `read_file` refuses (not a regular file
-//!   the user owns, or past the bound by more) can't be copied: it is renamed
-//!   aside under that backup name instead. Each change is written by
+//!   migration written over it; one whose migration's text passes the
+//!   bound is left as it is and the store unread, where the reference keeps
+//!   it aside again and starts empty. A
+//!   file `read_file` refuses (not a regular file the user owns, or past
+//!   the bound by more) can't be copied: it is renamed aside under that
+//!   backup name instead. A read the OS fails (no permission, another
+//!   program's hold, a disk error) says nothing about the file, which may
+//!   be whole: the moved feed store is read once at the start (the
+//!   manifest file and a backup it needs patiently), and if the read
+//!   fails, the file is left as it is, never renamed, copied or
+//!   written over, and the store is unread ([`Unread`]): the methods that
+//!   touch the Swarm stores answer `storage` ([`FEEDS_UNREAD`]), each first
+//!   trying the read again ([`Files::reload_feeds`]), and the store is the
+//!   file's once it reads. A failed backup copy is logged and ignored, so a
+//!   v1 migration can still replace the file; a migration's failed write
+//!   can leave copies behind and leaves the file as it is, its store
+//!   unread; the digest is remembered before copying, so unchanged bytes
+//!   aren't copied again in this process; a failed copy of damaged input
+//!   can still leave the empty store known and writable. A v1 file whose
+//!   migration's text would pass the bound stays untouched and unknown.
+//!   Each change is written by
 //!   [`Files::write_feeds`], 0001's durable write (`write_file`) with the
 //!   test hooks' `swarm_feeds:<step>` failures, from SW-1's keeper
 //!   ([`fc_swarm_provider::machine::keeper::Keeper::change`]), which keeps
 //!   the change in memory only once it is on disk (0013).
 //! - **`swarm-manifest-grants.json`** ([`load_manifests`]): read at most
-//!   the 2 MiB and 64 KiB a removal's journal may hold, and a byte, its
-//!   `.bak` read where it isn't readable
-//!   (`loadStore`); saved ([`Files::save_manifests`]) with the file as it
+//!   the bound a removal's journal may hold, and a byte, its `.bak` read
+//!   where it doesn't read as a store (`loadStore`). A read the OS fails
+//!   reads no backup: the file may be whole, and a store loaded from an
+//!   older backup would be saved over it. The store stays unloaded,
+//!   nothing writes the file, and each store op reads it again
+//!   (fc-swarm-provider's `Unreadable::Failed`); saved ([`Files::save_manifests`]) with the file as it
 //!   stands copied to `.bak` first, unless the store was read from that
 //!   backup (the codec's [`Save::backup`]), each durably, under the test
 //!   hooks' `swarm_manifests:<step>`; a journal's save whose directory
@@ -58,11 +78,11 @@
 use std::path::{Path, PathBuf};
 
 use fc_json::JsString;
-use fc_store::file::{Read, read_file, write_file};
+use fc_store::file::{Read, read_file, read_file_patiently, write_file};
 use fc_store::fsx::{self, Done};
 use fc_swarm_provider::stores::feeds::{self, FeedStore, LoadWrite, backup_name};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Row, Statement};
-use fc_swarm_provider::stores::manifests::{self, ManifestStore, Save};
+use fc_swarm_provider::stores::manifests::{self, FileRead, ManifestStore, Save};
 use rusqlite::Connection;
 
 use crate::payments_store::{Import, PUBLISH_HISTORY, drop_stray_of, not_imported_of};
@@ -79,8 +99,25 @@ pub const HISTORY_HOOKS: &str = "swarm_history";
 
 /// What a caller reads when the feed store's write fails.
 pub const FEEDS_WRITE_FAILED: &str = "The Swarm feed store could not be written";
+/// What a caller reads while `swarm-feeds.json` can't be read ([`Unread`]).
+pub const FEEDS_UNREAD: &str = "The Swarm feed store could not be read";
 /// What a caller reads when the manifest store's write fails.
 pub const MANIFESTS_WRITE_FAILED: &str = "The Swarm manifest store could not be written";
+/// What a caller reads when a save of the manifest store fails because the
+/// OS failed the read of the file it copies to `.bak` first: the store is
+/// then unread, not merely unsaved ([`SaveFailed::CopyUnread`]).
+pub const MANIFESTS_COPY_UNREAD: &str = "swarm-manifest-grants.json could not be read";
+
+/// Why a save of the manifest store failed ([`Files::save_manifests`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveFailed {
+    /// The OS failed the read of the file it copies to `.bak` first: the
+    /// store is unread, not merely unsaved.
+    CopyUnread,
+    /// A write failed, or the file to copy isn't one the core can read (not
+    /// a regular file the user owns, past the bound): its text.
+    Write(JsString),
+}
 /// What a caller reads when the publish history can't be opened, read or
 /// written.
 pub const HISTORY_FAILED: &str = "The publish history could not be read or written";
@@ -99,7 +136,8 @@ pub struct Place {
     pub history_import: Import,
 }
 
-/// The stores' files: the Freedom root, and the history's one connection.
+/// The stores' files: the Freedom root, the history's one connection, and
+/// whether `swarm-feeds.json` is unread ([`Unread`]).
 pub struct Files {
     root: PathBuf,
     history: History,
@@ -124,7 +162,8 @@ pub struct FeedsRead {
     pub durable: bool,
 }
 
-/// What [`Files::load`] read.
+/// What [`Files::load`] read. `feeds` is the empty store while the file is
+/// unread ([`Files::feeds_unread`]), and is never written then.
 pub struct Loaded {
     pub feeds: FeedStore,
     /// The feed store is what its file holds ([`FeedsRead::known`]).
@@ -192,15 +231,18 @@ impl Files {
 
     /// `saveStore()`: the file as it stands copied to `.bak` first where
     /// `save` says so (a missing file has nothing to copy), then the text,
-    /// each durably.
-    pub fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
+    /// each durably. The file may hold a journal past the store's bound
+    /// ([`manifests::MAX_HELD_BYTES`]): it is copied whole, as each
+    /// read of the file takes up to that bound, and the store itself refuses
+    /// past [`manifests::MAX_FILE_BYTES`] a document with no journal.
+    pub fn save_manifests(&mut self, save: &Save) -> Result<(), SaveFailed> {
         let hooks = GrantWrite(MANIFESTS_HOOKS);
         let failed = |e: std::io::Error| {
             crate::log::error(
                 "swarm: cannot write swarm-manifest-grants.json",
                 serde_json::json!({ "error": e.kind().to_string() }),
             );
-            JsString::from(MANIFESTS_WRITE_FAILED)
+            SaveFailed::Write(JsString::from(MANIFESTS_WRITE_FAILED))
         };
         let file = self.root.join(manifests::FILE_NAME);
         if save.backup {
@@ -212,8 +254,17 @@ impl Files {
                 }
                 Read::Missing => {}
                 // `fs.copyFileSync` of a file the core can't read throws.
-                Read::Unreadable | Read::Failed(_) => {
+                Read::Unreadable => {
                     return Err(failed(std::io::Error::other("unreadable")));
+                }
+                // A read the OS failed: the file may be whole, and the store
+                // is unread until a load reads it (design 0015).
+                Read::Failed(kind) => {
+                    crate::log::error(
+                        "swarm: swarm-manifest-grants.json can't be read to copy it: the save fails, the store unread",
+                        serde_json::json!({ "kind": kind.to_string() }),
+                    );
+                    return Err(SaveFailed::CopyUnread);
                 }
             }
         }
@@ -260,26 +311,20 @@ impl Files {
     /// `swarm-manifest-grants.json`'s bytes, as a store op loads them while
     /// the store isn't loaded (`loadStore`): a file `read_file` refuses
     /// reads as one that doesn't parse, so its backup is read.
-    pub fn read_manifests(&mut self) -> Option<Vec<u8>> {
-        match read_file(
+    pub fn read_manifests(&mut self) -> FileRead {
+        manifests_read(read_file(
             &self.root.join(manifests::FILE_NAME),
             manifests::MAX_HELD_BYTES + 1,
-        ) {
-            Read::Missing => None,
-            Read::Bytes(bytes) => Some(bytes),
-            Read::Unreadable | Read::Failed(_) => Some(Vec::new()),
-        }
+        ))
     }
 
-    /// Its `.bak` copy's bytes, where the file can't be read.
-    pub fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        match read_file(
+    /// Its `.bak` copy, where the file doesn't read as a store
+    /// ([`backup_read`]).
+    pub fn read_manifests_backup(&mut self) -> FileRead {
+        backup_read(read_file(
             &self.root.join(manifests::BACKUP_NAME),
             manifests::MAX_HELD_BYTES + 1,
-        ) {
-            Read::Bytes(bytes) => Some(bytes),
-            Read::Missing | Read::Unreadable | Read::Failed(_) => None,
-        }
+        ))
     }
 
     /// A query's rows, as SQLite answers them: `swarm.history`'s reads.
@@ -294,18 +339,21 @@ impl Files {
 
     /// The feed store and the manifest store read again from their files,
     /// and the history opened again (its import, sweep and trim), as at a
-    /// start (the test hooks' `test.swarm_world`, D11).
+    /// start (the test hooks' `test.swarm_world`, D11): with whether the
+    /// feed store is the file's (unread where the OS failed its read).
     #[cfg(feature = "testhooks")]
-    pub fn reload(&mut self, now_ms: u64) -> (FeedStore, ManifestStore) {
+    pub fn reload(&mut self, now_ms: u64) -> (FeedStore, bool, ManifestStore) {
         self.history.conn = None;
         let _ = self.history.conn(now_ms);
-        (load_feeds(&self.root, now_ms), load_manifests(&self.root))
+        let (feeds, known) = load_feeds_known(&self.root, now_ms);
+        (feeds, known, load_manifests(&self.root))
     }
 
     /// `swarm-feeds.json` replaced by `text`, or removed (`None`), and read
-    /// back as at a start (the test hooks' `test.swarm_world`, D11).
+    /// back as at a start (the test hooks' `test.swarm_world`, D11): with
+    /// whether the store is the file's.
     #[cfg(feature = "testhooks")]
-    pub fn reset_feeds(&mut self, text: Option<&str>, now_ms: u64) -> FeedStore {
+    pub fn reset_feeds(&mut self, text: Option<&str>, now_ms: u64) -> (FeedStore, bool) {
         let path = self.root.join(feeds::FILE_NAME);
         match text {
             Some(text) => {
@@ -315,7 +363,7 @@ impl Files {
                 let _ = std::fs::remove_file(&path);
             }
         }
-        load_feeds(&self.root, now_ms)
+        load_feeds_known(&self.root, now_ms)
     }
 
     /// A new, empty publish history in place of the database (the test
@@ -500,7 +548,7 @@ fn taken(root: &Path) -> impl Fn(&str) -> bool + '_ {
 }
 
 /// `loadFeeds()` over `root`'s `swarm-feeds.json` ([module docs](self)).
-#[cfg(any(test, feature = "testhooks"))]
+#[cfg(test)]
 pub fn load_feeds(root: &Path, now_ms: u64) -> FeedStore {
     load_feeds_known(root, now_ms).0
 }
@@ -545,10 +593,19 @@ pub fn read_feeds(root: &Path, now_ms: u64, seen: &mut Option<[u8; 32]>) -> Feed
     let bytes = match read_file(&path, feeds::MAX_HELD_BYTES + 1) {
         Read::Missing => return known(FeedStore::empty(), true),
         Read::Bytes(bytes) => bytes,
+        // The OS failed the read: the file may be whole, so it stays where
+        // it is, and nothing writes over it while the store is unread.
+        Read::Failed(kind) => {
+            crate::log::error(
+                "swarm: swarm-feeds.json can't be read: left as it is, the Swarm stores refuse until it reads",
+                serde_json::json!({ "kind": kind.to_string() }),
+            );
+            return known(FeedStore::empty(), false);
+        }
         // Not a regular file the user owns, or past the bound by more than
         // a byte: it can't be copied, so it is renamed aside under the name
         // a file that doesn't parse is kept under.
-        Read::Unreadable | Read::Failed(_) => {
+        Read::Unreadable => {
             let name = backup_name("corrupt", taken(root));
             let aside = root.join(&name);
             let moved = std::fs::rename(&path, &aside)
@@ -565,6 +622,17 @@ pub fn read_feeds(root: &Path, now_ms: u64, seen: &mut Option<[u8; 32]>) -> Feed
     let copies = *seen != Some(digest);
     *seen = Some(digest);
     let loaded = FeedStore::load(Some(&bytes), now_ms, taken(root));
+    // A v1 file whose migration passes the bound is whole, and no store the
+    // core writes can hold it: left as it is, no copy made, the store not
+    // known to be the file's, where the reference keeps it aside twice and
+    // starts empty (design 0015).
+    if loaded.unrepresentable {
+        crate::log::error(
+            "swarm: swarm-feeds.json is a v1 file whose migration passes the bound: left as it is, the Swarm stores refuse",
+            serde_json::json!({}),
+        );
+        return known(FeedStore::empty(), false);
+    }
     let mut read = known(loaded.store, true);
     for write in loaded.writes {
         match write {
@@ -617,28 +685,58 @@ pub fn read_feeds(root: &Path, now_ms: u64, seen: &mut Option<[u8; 32]>) -> Feed
 }
 
 /// `loadStore()` over `root`'s `swarm-manifest-grants.json`, its `.bak` where
-/// it isn't readable. Neither readable: the store stays unloaded, and each
-/// operation fails as the reference's throws (the codec's `Unreadable`).
+/// it isn't readable, each read patiently. Neither readable: the store stays
+/// unloaded, and each operation fails as the reference's throws (the
+/// codec's `Unreadable`). A read the OS failed, of the file or of the backup
+/// it needs, leaves the store unread, read again at each store op.
 pub fn load_manifests(root: &Path) -> ManifestStore {
     let mut store = ManifestStore::new();
     let bound = manifests::MAX_HELD_BYTES + 1;
-    let file = match read_file(&root.join(manifests::FILE_NAME), bound) {
-        Read::Missing => None,
-        Read::Bytes(bytes) => Some(bytes),
-        // As one that doesn't parse: its backup is read.
-        Read::Unreadable | Read::Failed(_) => Some(Vec::new()),
+    let file = manifests_read(read_file_patiently(&root.join(manifests::FILE_NAME), bound));
+    let backup = || {
+        backup_read(read_file_patiently(
+            &root.join(manifests::BACKUP_NAME),
+            bound,
+        ))
     };
-    let backup = || match read_file(&root.join(manifests::BACKUP_NAME), bound) {
-        Read::Bytes(bytes) => Some(bytes),
-        Read::Missing | Read::Unreadable | Read::Failed(_) => None,
-    };
-    if store.load(file.as_deref(), backup).is_err() {
-        crate::log::error(
+    match store.load(&file, backup) {
+        Ok(()) => {}
+        Err(manifests::Unreadable::Failed) => crate::log::error(
+            "swarm: swarm-manifest-grants.json, or the backup it needs, can't be read: left as they are; each store op reads them again",
+            serde_json::json!({}),
+        ),
+        Err(manifests::Unreadable::Damaged) => crate::log::error(
             "swarm: swarm-manifest-grants.json and its backup are unreadable",
             serde_json::json!({}),
-        );
+        ),
     }
     store
+}
+
+/// `swarm-manifest-grants.json.bak` as the store loads it, where the file
+/// doesn't read as a store: one `read_file` refuses (not a regular file the
+/// user owns, past the bound) as one that doesn't parse; a read the OS
+/// failed as that, which leaves the store unread, not damaged: the backup
+/// may hold it.
+fn backup_read(read: Read) -> FileRead {
+    match read {
+        Read::Missing => FileRead::Missing,
+        Read::Bytes(bytes) => FileRead::Bytes(bytes),
+        Read::Unreadable => FileRead::Bytes(Vec::new()),
+        Read::Failed(_) => FileRead::Failed,
+    }
+}
+
+/// `swarm-manifest-grants.json` as the store loads it: a file `read_file`
+/// refuses (not a regular file the user owns, past the bound) as one that
+/// doesn't parse, so its backup is read; a read the OS failed as that.
+fn manifests_read(read: Read) -> FileRead {
+    match read {
+        Read::Missing => FileRead::Missing,
+        Read::Bytes(bytes) => FileRead::Bytes(bytes),
+        Read::Unreadable => FileRead::Bytes(Vec::new()),
+        Read::Failed(_) => FileRead::Failed,
+    }
 }
 
 #[cfg(test)]

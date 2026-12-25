@@ -127,6 +127,30 @@ impl Call {
         }
     }
 
+    /// Whether the call makes a user's change of the feed store, which a
+    /// manifest record lets go of after it (`detachManagedLater`): its
+    /// caller refuses it while the manifest store can't be read (design
+    /// 0015, a user's Swarm permission change).
+    pub fn detaches(&self) -> bool {
+        match self {
+            Call::Identities(op) => op.changes(),
+            Call::History(_) | Call::Manifest(_) => false,
+        }
+    }
+
+    /// Whether the call is a user's change of a site's Swarm permissions
+    /// through the manifest store ([`manifest::Op::user_change`], a
+    /// `decide`'s consent read from `manifests`): its caller refuses it
+    /// while the store can't be read, before it can wait behind anything
+    /// (design 0015).
+    pub fn changes_manifests(&self, manifests: &mut ManifestStore, now_ms: u64) -> bool {
+        match self {
+            Call::Manifest(op) => op
+                .user_change(|token, key| manifests.page_token_is_for(token.as_str(), key, now_ms)),
+            Call::Identities(_) | Call::History(_) => false,
+        }
+    }
+
     /// Whether the call takes a place among the swarm thread's running
     /// requests (design 0015, Budgets): it asks main or the vault.
     pub fn gated(&self) -> bool {
@@ -286,13 +310,23 @@ pub trait Io {
     /// flush that failed leaves the text in place, which may not survive
     /// power loss); its error's text if it wasn't (0013).
     fn write_feeds(&mut self, text: &str) -> Result<bool, JsString>;
-    /// `swarm-manifest-grants.json`'s bytes, `None` when there is none.
-    fn read_manifests(&mut self) -> Option<Vec<u8>>;
-    /// Its `.bak` copy's, read only when the file can't be.
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>>;
+    /// `swarm-manifest-grants.json` as read: its bytes, none there, or a
+    /// read the OS failed, which loads nothing (its backup isn't read).
+    fn read_manifests(&mut self) -> crate::stores::manifests::FileRead;
+    /// Its `.bak` copy as its read found it, read only when the file
+    /// doesn't read as a store: missing, its bytes, or a read the OS
+    /// failed (the store then unread, not damaged).
+    fn read_manifests_backup(&mut self) -> crate::stores::manifests::FileRead;
     /// One write of `swarm-manifest-grants.json` (the `.bak` copy first
     /// where [`Save::backup`] says).
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString>;
+    /// Whether a save of `swarm-manifest-grants.json` failed because the OS
+    /// failed the read of the file it copies to `.bak` first: the store is
+    /// then unread, as after a load whose read failed, not merely unsaved.
+    /// No by default.
+    fn manifests_unread(&mut self) -> bool {
+        false
+    }
     /// `crypto.randomBytes(24)`, for a consent's token: `None` when the
     /// system's randomness fails, which fails the check rather than make a
     /// token anyone could guess.
@@ -368,6 +402,10 @@ pub enum Outcome {
     Thrown(Thrown),
     /// Main cancelled it.
     Cancelled,
+    /// A user's change refused as it would be made, nothing of it made: a
+    /// store it needs can't be read ([`Unready`]; design 0015). The caller
+    /// answers it with its own refusal, the store named.
+    Refused(Unready),
 }
 
 /// What an op waits for.
@@ -427,6 +465,33 @@ impl Op {
     /// Its ticket.
     pub fn ticket(&self) -> Ticket {
         self.ticket
+    }
+
+    /// Whether it is a user's change of the feed store, which a manifest
+    /// record may let go of after it ([`Call::detaches`]).
+    pub fn detaches(&self) -> bool {
+        match &self.run {
+            Run::Identities(run) => run.changes(),
+            Run::Manifest(_) | Run::History(_) => false,
+        }
+    }
+
+    /// Whether it is a `decide` whose consent is gone: it answers "Manifest
+    /// consent expired" without waiting for anything or reading a file.
+    pub fn consent_gone(&self, manifests: &mut ManifestStore, now_ms: u64) -> bool {
+        match &self.run {
+            Run::Manifest(run) => run.consent_gone(manifests, now_ms),
+            Run::Identities(_) | Run::History(_) => false,
+        }
+    }
+
+    /// Whether it is a user's change through the manifest store
+    /// ([`Call::changes_manifests`]), as it was admitted.
+    pub fn changes_manifests(&self) -> bool {
+        match &self.run {
+            Run::Manifest(run) => run.changes_grants(),
+            Run::Identities(_) | Run::History(_) => false,
+        }
     }
 
     /// Whether it only takes access away: the chrome's
@@ -620,6 +685,38 @@ pub fn close(stores: &mut Stores<'_>, key: &JsString, projection: Projection) {
 /// it can't, as a journal replayed later could give back what it took.
 pub fn recover(stores: &mut Stores<'_>) -> bool {
     manifest::recover(stores)
+}
+
+/// Whether a user's change of the feed store could have the manifest store
+/// detach it now ([`Call::detaches`]): the store's file read, read first
+/// where the store isn't loaded, as a store op loads it (a file that, with
+/// its backup, doesn't read as a store is damaged, not unread: the change
+/// goes on, as on main). Every user change checks this immediately before
+/// its write, on every path that makes it.
+pub fn detach_ready(stores: &mut Stores<'_>) -> Result<(), Unready> {
+    manifest::detach_ready(stores)
+}
+
+/// Before the user's feed changes a hold deferred are made: [`detach_ready`],
+/// then an older pending journal (one a load found since they were
+/// deferred) replayed and committed first, so nothing it gives back comes
+/// after them. `Err` refuses them: a store unread, a replay a hold still
+/// defers (`None`), or one that failed (its error).
+pub fn settle_deferred(stores: &mut Stores<'_>) -> Result<(), Option<Outcome>> {
+    detach_ready(stores).map_err(|unready| Some(Outcome::Refused(unready)))?;
+    match manifest::settle(stores) {
+        manifest::Settled::Done => Ok(()),
+        manifest::Settled::Held => Err(None),
+        manifest::Settled::Unread => Err(Some(Outcome::Refused(Unready::Unread))),
+        manifest::Settled::Failed(thrown) => Err(Some(Outcome::Thrown(thrown))),
+    }
+}
+
+/// Why a detach couldn't run now ([`detach_ready`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unready {
+    /// The OS fails the manifest store's read.
+    Unread,
 }
 
 /// The files a failed write left behind memory written: the feed store's

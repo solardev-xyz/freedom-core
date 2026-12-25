@@ -1097,3 +1097,67 @@ pub fn secret_service_count(_item: &str) -> usize {
 pub fn secret_service_remove(_item: &str) {
     unreachable!("no Secret Service here")
 }
+
+/// A file the OS won't let the user read, as another program's hold (a
+/// scanner's, a backup's) or a permission leaves it: on Unix its mode
+/// `000`, on Windows a handle that shares nothing. Readable again once the
+/// guard drops.
+pub struct Unreadable {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    _held: std::fs::File,
+}
+
+impl Unreadable {
+    /// `path` made unreadable; `None` where the user reads it all the same
+    /// (root, on Unix).
+    pub fn make(path: &Path) -> Option<Unreadable> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            if std::fs::read(path).is_ok() {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+                return None;
+            }
+            Some(Unreadable {
+                path: path.to_path_buf(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // A scanner may hold a file just written for a moment (a
+            // sharing violation, as `fc_store::file` waits out on a read):
+            // the open waits for it, a few seconds at most.
+            const ERROR_SHARING_VIOLATION: i32 = 32;
+            let mut tries = 0;
+            let held = loop {
+                match std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(path)
+                {
+                    Ok(held) => break held,
+                    Err(error)
+                        if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) && tries < 50 =>
+                    {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    Err(error) => panic!("{}: {error}", path.display()),
+                }
+            };
+            Some(Unreadable { _held: held })
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o600));
+    }
+}

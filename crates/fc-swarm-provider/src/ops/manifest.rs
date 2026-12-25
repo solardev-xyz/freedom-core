@@ -109,6 +109,23 @@ pub enum Op {
 }
 
 impl Op {
+    /// Whether it is a user's change of a site's Swarm permissions through
+    /// the manifest store, which reads the store first: the chrome's
+    /// `disconnect` and `use-individual` (Ask each time), and a `decide`
+    /// that is live and whose consent `live_token` says still stands. A
+    /// `check`, `get`, `release`, a decide that isn't live, and one whose
+    /// consent is gone aren't: they keep their own answers (the consent
+    /// checks read no file).
+    pub fn user_change(&self, live_token: impl FnOnce(&JsString, &JsString) -> bool) -> bool {
+        match self {
+            Op::Disconnect { .. } | Op::UseIndividual { .. } => true,
+            Op::Decide {
+                key, token, live, ..
+            } => *live && live_token(token, key),
+            Op::Check { .. } | Op::Release { .. } | Op::Get { .. } => false,
+        }
+    }
+
     /// Whether it only reads (freedom-core #697): `get`. A check may
     /// project a manifest's grants; the rest write the manifest store.
     pub fn reads(&self) -> bool {
@@ -308,6 +325,39 @@ impl Run {
         )
     }
 
+    /// Whether it is a `decide` whose consent is gone (expired, released,
+    /// or for another site): it answers "Manifest consent expired", reading
+    /// no file.
+    pub(crate) fn consent_gone(&self, manifests: &mut ManifestStore, now_ms: u64) -> bool {
+        match &self.op {
+            Op::Decide { key, token, .. } => {
+                !manifests.page_token_is_for(token.as_str(), key, now_ms)
+            }
+            _ => false,
+        }
+    }
+
+    /// Its answer where the store can't be loaded: a user's change refused
+    /// while the OS fails the read ([`super::Outcome::Refused`]); else the
+    /// load's failure, thrown.
+    fn unloaded(&self, stores: &Stores<'_>, thrown: Thrown) -> Step {
+        if self.changes_grants() && stores.manifests.read_failed() {
+            return Step::Done(Outcome::Refused(super::Unready::Unread));
+        }
+        Step::Done(Outcome::Thrown(thrown))
+    }
+
+    /// Whether it is the chrome's `disconnect` or `use-individual`, or a
+    /// live `decide`: a user's change of the site's permissions. (A decide
+    /// whose consent is gone ends at its start, reading no file.)
+    pub(crate) fn changes_grants(&self) -> bool {
+        match &self.op {
+            Op::Disconnect { .. } | Op::UseIndividual { .. } => true,
+            Op::Decide { live, .. } => *live,
+            Op::Check { .. } | Op::Release { .. } | Op::Get { .. } => false,
+        }
+    }
+
     /// Whether it is the chrome's `disconnect`, which only takes access
     /// away.
     pub(crate) fn disconnects(&self) -> bool {
@@ -338,8 +388,11 @@ impl Run {
             stores.grants.disconnecting(origin);
             close(stores, origin, Projection::Connection);
         }
+        // A user's change refused, its store named, where the OS fails the
+        // store's read as it would be made; a read throws the failure, as
+        // on main (design 0015).
         if let Err(thrown) = ensure_loaded(stores) {
-            return Step::Done(Outcome::Thrown(thrown));
+            return self.unloaded(stores, thrown);
         }
         let op = &self.op;
         let now_ms = stores.now_ms;
@@ -435,14 +488,65 @@ fn ensure_loaded(stores: &mut Stores<'_>) -> Result<(), Thrown> {
     let io = &mut *stores.io;
     stores
         .manifests
-        .load(file.as_deref(), || io.read_manifests_backup())
-        .map_err(|Unreadable| Thrown::error(Unreadable.to_string()))?;
+        .load(&file, || io.read_manifests_backup())
+        .map_err(|unreadable| Thrown::error(unreadable.to_string()))?;
     stores
         .grants
         .journal(match stores.manifests.journal_origin() {
             Some(origin) => Journal::Read(origin),
             None => Journal::None,
         });
+    Ok(())
+}
+
+/// How an older journal fared before a user's feed change a hold deferred
+/// ([`settle`]).
+pub(crate) enum Settled {
+    /// None pending, or replayed and committed; or the store proven
+    /// damaged (neither file reads as a store), as on main; or its replay
+    /// waits for the grants to be the core's.
+    Done,
+    /// SW-1's hold would defer a feed-store change of its replay.
+    Held,
+    /// The OS failed a read the replay needed (the store's load, or the
+    /// read of the file its commit copies to `.bak`): the change is
+    /// refused, the store unread.
+    Unread,
+    /// Its replay or commit failed otherwise: the change isn't made.
+    Failed(Thrown),
+}
+
+/// A pending manifest journal, replayed and committed before a user's
+/// change of the feed store that a hold deferred ([`Settled`]).
+pub(crate) fn settle(stores: &mut Stores<'_>) -> Settled {
+    if ensure_loaded(stores).is_err() {
+        return match stores.manifests.read_failed() {
+            true => Settled::Unread,
+            false => Settled::Done,
+        };
+    }
+    if stores.manifests.journal_origin().is_none() || !stores.grants.can_replay() {
+        return Settled::Done;
+    }
+    let (store, mut world) = split(stores);
+    match store.recover_pending(&mut world) {
+        Ok(()) => Settled::Done,
+        Err(ManifestError::World(WorldError::Held)) => Settled::Held,
+        Err(_) if stores.io.manifests_unread() => {
+            stores.manifests.mark_read_failed();
+            Settled::Unread
+        }
+        Err(error) => Settled::Failed(thrown(error)),
+    }
+}
+
+/// [`super::detach_ready`]: a file the OS fails to read may be whole, so
+/// nothing goes on without it; one that, with its backup, doesn't read as a
+/// store is damaged, as on main: a change goes on, and its detach fails.
+pub(crate) fn detach_ready(stores: &mut Stores<'_>) -> Result<(), super::Unready> {
+    if ensure_loaded(stores).is_err() && stores.manifests.read_failed() {
+        return Err(super::Unready::Unread);
+    }
     Ok(())
 }
 
@@ -519,7 +623,7 @@ fn thrown(error: ManifestError<WorldError>) -> Thrown {
     match error {
         ManifestError::Thrown(thrown) => thrown,
         ManifestError::Full => Thrown::coded(MANIFESTS_FULL_MESSAGE, STORE_FULL),
-        ManifestError::NotLoaded => Thrown::error(Unreadable.to_string()),
+        ManifestError::NotLoaded => Thrown::error(Unreadable::Damaged.to_string()),
         ManifestError::Waits => Thrown::coded(super::identities::JOURNAL_WAITS, "storage"),
         ManifestError::Unread => Thrown::coded(GRANTS_UNREAD, "storage"),
         ManifestError::FeedsUnknown(manifests::UnknownFeeds::Store) => {

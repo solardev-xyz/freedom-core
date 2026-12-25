@@ -171,7 +171,10 @@ fn engine_over(
     shared.keeper = Keeper::new(feeds);
     shared
         .manifests
-        .load(Some(records.as_bytes()), || None)
+        .load(
+            &fc_swarm_provider::stores::manifests::FileRead::Bytes(records.as_bytes().to_vec()),
+            || fc_swarm_provider::stores::manifests::FileRead::Missing,
+        )
         .unwrap();
     shared.manifests_read();
     Engine::new(Bounds::default(), shared, true)
@@ -2835,7 +2838,10 @@ fn third_4_a_feed_only_start_keeps_a_journals_removals() {
     shared.keeper = Keeper::new(two_granted());
     shared
         .manifests
-        .load(Some(a_journal.as_bytes()), || None)
+        .load(
+            &fc_swarm_provider::stores::manifests::FileRead::Bytes(a_journal.as_bytes().to_vec()),
+            || fc_swarm_provider::stores::manifests::FileRead::Missing,
+        )
         .unwrap();
     shared.manifests_read();
     let mut engine = Engine::new(Bounds::default(), shared, false);

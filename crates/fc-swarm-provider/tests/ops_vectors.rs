@@ -162,6 +162,7 @@ fn outcome_answer(outcome: Outcome) -> Result<JsValue, Thrown> {
         Outcome::Result(value) => Ok(value_js(&value)),
         Outcome::Thrown(thrown) => Err(thrown),
         Outcome::Cancelled => panic!("cancelled"),
+        Outcome::Refused(unready) => panic!("refused: {unready:?}"),
     }
 }
 
@@ -553,16 +554,19 @@ impl Io for Disk {
         Ok(true)
     }
 
-    fn read_manifests(&mut self) -> Option<Vec<u8>> {
-        self.dir
-            .get(manifests::FILE_NAME)
-            .map(|t| t.clone().into_bytes())
+    fn read_manifests(&mut self) -> manifests::FileRead {
+        match self.dir.get(manifests::FILE_NAME) {
+            Some(text) => manifests::FileRead::Bytes(text.clone().into_bytes()),
+            None => manifests::FileRead::Missing,
+        }
     }
 
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
-        self.dir
-            .get(manifests::BACKUP_NAME)
-            .map(|t| t.clone().into_bytes())
+    fn read_manifests_backup(&mut self) -> manifests::FileRead {
+        manifests::FileRead::found(
+            self.dir
+                .get(manifests::BACKUP_NAME)
+                .map(|t| t.clone().into_bytes()),
+        )
     }
 
     fn save_manifests(&mut self, save: &Save) -> Result<(), JsString> {
@@ -3015,10 +3019,10 @@ fn main_s_history_ops_refuse_and_fail() {
         fn write_feeds(&mut self, _: &str) -> Result<bool, JsString> {
             unreachable!()
         }
-        fn read_manifests(&mut self) -> Option<Vec<u8>> {
+        fn read_manifests(&mut self) -> manifests::FileRead {
             unreachable!()
         }
-        fn read_manifests_backup(&mut self) -> Option<Vec<u8>> {
+        fn read_manifests_backup(&mut self) -> manifests::FileRead {
             unreachable!()
         }
         fn save_manifests(&mut self, _: &Save) -> Result<(), JsString> {
@@ -3133,6 +3137,7 @@ fn shell_outcome(outcome: Outcome) -> Result<Value, Value> {
         Outcome::Result(value) => Ok(value),
         Outcome::Thrown(thrown) => Err(thrown_value(&thrown)),
         Outcome::Cancelled => panic!("cancelled"),
+        Outcome::Refused(unready) => panic!("refused: {unready:?}"),
     }
 }
 

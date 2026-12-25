@@ -29,7 +29,7 @@ use fc_profile::forget::{Backend, FORGET_ASIDE, ForgetFile, Item, Record};
 use fc_profile::{Deletion, Store as _, Style};
 use fc_store::anchor::{Dir, Kind, Resolve};
 
-use super::store::DiskStore;
+use super::store::{DiskStore, ReadFailure};
 use super::{Flags, confined_catalog_lock, failed, object, prepare_app_root, print, storage};
 use crate::exit::Exit;
 use crate::log;
@@ -49,19 +49,25 @@ fn forget_path(app_root: &str) -> String {
     Style::native().join(&[app_root, fc_profile::FORGET_FILE])
 }
 
-/// The forget file as a change finds it: missing is empty; one that can't
-/// be read, or is malformed, is renamed aside and the change starts from
-/// empty (`true`: set aside).
+/// The forget file as a change finds it: missing is empty; one the store
+/// won't read for what it is, or malformed, is renamed aside and the change
+/// starts from empty (`true`: set aside). A read the OS failed says nothing
+/// about the file, which may hold items still to forget: the change is
+/// refused (`storage`, `forget_unread`), the file left as it is and
+/// nothing saved over it.
 fn load(
     store: &mut DiskStore<'_>,
     app_root: &str,
     held: &dyn Fn() -> bool,
 ) -> Result<(ForgetFile, bool), Exit> {
     let path = forget_path(app_root);
-    let text = match store.read(&path) {
+    let text = match store.read_checked(&path) {
         Ok(None) => return Ok((ForgetFile::default(), false)),
         Ok(Some(text)) => Some(text),
-        Err(_) => None,
+        Err(ReadFailure::Damaged(_)) => None,
+        Err(ReadFailure::Io(error)) => {
+            return Err(storage("forget_unread", &error.message));
+        }
     };
     if let Some(file) = text.and_then(|text| ForgetFile::parse(&text).ok()) {
         return Ok((file, false));

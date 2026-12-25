@@ -607,6 +607,36 @@ fn callers_and_not_moved() {
     );
 }
 
+/// Before `vault_meta` is moved, the reads still read main's file: one
+/// the OS won't let the core read is no empty account list either, so
+/// `accounts.list` answers `storage`, and the accounts are there again
+/// once it can be read.
+#[cfg(unix)]
+#[test]
+fn a_file_whose_read_fails_before_the_move_is_no_empty_list() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (mut core, _) = start(root.path(), &[], &[], &[]);
+    let mut id = 1;
+    import(root.path(), &mut core, &mut id);
+    write_meta(
+        root.path(),
+        "{\n  \"derivedWallets\": [{ \"index\": 0, \"name\": \"A\" }]\n}",
+    );
+    let listed = call_as(&mut core, &mut id, &shell(), "accounts.list", json!({}));
+    let before = result(&listed).clone();
+    let path = meta_path(root.path());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read(&path).is_ok() {
+        return;
+    }
+    let reply = call_as(&mut core, &mut id, &shell(), "accounts.list", json!({}));
+    assert_eq!(code(&reply), "storage", "{reply}");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let listed = call_as(&mut core, &mut id, &shell(), "accounts.list", json!({}));
+    assert_eq!(result(&listed), &before, "{listed}");
+}
+
 /// A file the OS won't let the core read is no empty account list: every
 /// request answers `storage`, a read's and a write's, the file stays as it
 /// was, and the accounts are there again once it can be read.

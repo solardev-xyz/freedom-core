@@ -2010,7 +2010,12 @@ impl Run {
             shared.keeper = Keeper::with_evidence(feeds.clone(), read_fault != 2);
             shared
                 .manifests
-                .load(Some(manifests.as_bytes()), || None)
+                .load(
+                    &fc_swarm_provider::stores::manifests::FileRead::Bytes(
+                        manifests.as_bytes().to_vec(),
+                    ),
+                    || fc_swarm_provider::stores::manifests::FileRead::Missing,
+                )
                 .unwrap();
             shared.stores_moved = true;
         }

@@ -100,6 +100,48 @@ fn feeds_load_as_load_feeds_reads_them() {
     assert_eq!(names(root), ["swarm-feeds.corrupt.json"]);
 }
 
+/// A read the OS fails (no permission, another program's hold) says
+/// nothing about the file: tried again for a moment, it is then left as it
+/// is, not renamed, copied or written over; the store is unread and its
+/// writes refused; and once the file reads again, the store is the file's.
+#[test]
+fn a_feed_file_the_os_wont_read_is_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(feeds::FILE_NAME);
+    std::fs::write(&file, V2).unwrap();
+    let Some(held) = crate::unreadable::Unreadable::make(&file) else {
+        return;
+    };
+    assert_eq!(load_feeds_known(root, NOW), (FeedStore::empty(), false));
+    let Loaded {
+        feeds,
+        feeds_known,
+        mut files,
+        ..
+    } = Files::load(place(root), NOW);
+    assert_eq!(feeds, FeedStore::empty());
+    assert!(!feeds_known, "the store not known to be the file's");
+    // (#701 refused the write at the file; #704's keeper takes no change
+    // but a revoke while the store isn't known.)
+    assert!(!files.reload_feeds(NOW).known);
+    drop(held);
+    let left: Vec<String> = names(root)
+        .into_iter()
+        .filter(|name| !name.starts_with("publish-history"))
+        .collect();
+    assert_eq!(left, ["swarm-feeds.json"]);
+    assert_eq!(read(&file), V2);
+    let read_again = files.reload_feeds(NOW);
+    assert!(read_again.known);
+    assert!(
+        read_again
+            .store
+            .has_feed_grant(&JsString::from("https://a.example"))
+    );
+    files.write_feeds(V2).unwrap();
+}
+
 #[test]
 fn a_v1_file_is_kept_aside_and_migrated() {
     let dir = tempfile::tempdir().unwrap();
@@ -122,6 +164,61 @@ fn a_v1_file_is_kept_aside_and_migrated() {
     );
 }
 
+/// A v1 file whose migration can't be written is whole still: it is left
+/// as it is and the store isn't known to be the file's, never an empty
+/// store a later write would put over the file. The next read migrates it.
+/// (#701 also took its copy away again, and refused a load whose copy
+/// failed; #704 keeps the copy, and has no failing copy to try.)
+#[test]
+fn a_v1_file_whose_migration_fails_is_left_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(feeds::FILE_NAME);
+    let v1 = r#"{"version":1,"nextPublisherKeyIndex":0,"origins":{"https://a.example":{"identityMode":"bee-wallet","feedGranted":true,"grantedAt":5,"feeds":{"blog":{"topic":"t"}}}}}"#;
+    std::fs::write(&file, v1).unwrap();
+    MIGRATION_FAILS.with(|fails| fails.set(true));
+    let (store, known) = load_feeds_known(root, NOW);
+    MIGRATION_FAILS.with(|fails| fails.set(false));
+    assert!(!known);
+    assert_eq!(store, FeedStore::empty());
+    assert_eq!(read(&file), v1);
+    let (store, known) = load_feeds_known(root, NOW);
+    assert!(known);
+    assert!(store.has_feed_grant(&JsString::from("https://a.example")));
+    assert_eq!(read(&file), store.text().unwrap());
+}
+
+/// A v1 file within the read's bound whose migration's text passes the
+/// store's: whole, and no store the core writes can hold it. It is left as
+/// it is, no copy made, and the store unread, never an empty store a later
+/// write would put over it.
+#[test]
+fn a_v1_file_whose_migration_passes_the_bound_is_left_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(feeds::FILE_NAME);
+    let origins: Vec<String> = (0..60_000)
+        .map(|n| {
+            format!(
+                r#""https://s{n}.example":{{"identityMode":"bee-wallet","feedGranted":true,"grantedAt":5,"feeds":{{}}}}"#
+            )
+        })
+        .collect();
+    let v1 = format!(
+        r#"{{"version":1,"nextPublisherKeyIndex":0,"origins":{{{}}}}}"#,
+        origins.join(",")
+    );
+    assert!(v1.len() <= feeds::MAX_FILE_BYTES, "{}", v1.len());
+    assert!(
+        FeedStore::load(Some(v1.as_bytes()), NOW, |_| false).unrepresentable,
+        "the fixture's migration passes the bound"
+    );
+    std::fs::write(&file, &v1).unwrap();
+    assert!(!load_feeds_known(root, NOW).1, "not known to be the file's");
+    assert_eq!(read(&file), v1);
+    assert_eq!(names(root), ["swarm-feeds.json"]);
+}
+
 #[test]
 fn the_feed_stores_writes_are_durable_and_whole() {
     let dir = tempfile::tempdir().unwrap();
@@ -134,6 +231,86 @@ fn the_feed_stores_writes_are_durable_and_whole() {
         .filter(|name| !name.starts_with("publish-history"))
         .collect();
     assert_eq!(feeds, ["swarm-feeds.json"]);
+}
+
+/// A manifest file the OS won't read isn't one that doesn't parse: its
+/// backup, older, isn't read in its place (a save would write that older
+/// store over a file that may be whole). The store stays unloaded and the
+/// files as they are; once the file reads, the store is the file's.
+#[test]
+fn a_manifest_file_the_os_wont_read_reads_no_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(manifests::FILE_NAME);
+    let bak = root.join(manifests::BACKUP_NAME);
+    let newer = r#"{"version":1,"records":{"https://a.example":{"acknowledged":{},"revision":2}}}"#;
+    let older = r#"{"version":1,"records":{}}"#;
+    std::fs::write(&file, newer).unwrap();
+    std::fs::write(&bak, older).unwrap();
+    let Some(held) = crate::unreadable::Unreadable::make(&file) else {
+        return;
+    };
+    assert!(!load_manifests(root).is_loaded());
+    let Loaded {
+        manifests: store,
+        mut files,
+        ..
+    } = Files::load(place(root), NOW);
+    assert!(!store.is_loaded());
+    assert_eq!(files.read_manifests(), FileRead::Failed);
+    drop(held);
+    assert_eq!(read(&file), newer);
+    assert_eq!(read(&bak), older);
+    assert_eq!(
+        files.read_manifests(),
+        FileRead::Bytes(newer.as_bytes().to_vec())
+    );
+    assert!(load_manifests(root).is_loaded());
+    assert_eq!(read(&bak), older);
+}
+
+/// Seventh look: a primary that doesn't read as a store, and a backup the
+/// OS won't read. The backup may hold the store (a journal its last commit
+/// copied there), so the store is unread, not damaged: nothing loaded, at
+/// the hello's load and at a store op's reads alike, and the files left as
+/// they are. Once the backup reads, the store is the backup's.
+#[test]
+fn a_backup_the_os_wont_read_leaves_the_store_unread() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let file = root.join(manifests::FILE_NAME);
+    let bak = root.join(manifests::BACKUP_NAME);
+    let pending = r#"{"version":1,"records":{},"pending":{"origin":"https://a.example","record":null,"operations":[{"projection":"feedGrant","enabled":true}]}}"#;
+    std::fs::write(&file, "{").unwrap();
+    std::fs::write(&bak, pending).unwrap();
+    let Some(held) = crate::unreadable::Unreadable::make(&bak) else {
+        return;
+    };
+    let store = load_manifests(root);
+    assert!(!store.is_loaded() && store.read_failed());
+    let Loaded {
+        manifests: store,
+        mut files,
+        ..
+    } = Files::load(place(root), NOW);
+    assert!(!store.is_loaded() && store.read_failed());
+    assert_eq!(files.read_manifests_backup(), FileRead::Failed);
+    let mut again = ManifestStore::new();
+    let primary = files.read_manifests();
+    assert_eq!(
+        again.load(&primary, || files.read_manifests_backup()),
+        Err(manifests::Unreadable::Failed)
+    );
+    drop(held);
+    assert_eq!(read(&file), "{");
+    assert_eq!(read(&bak), pending);
+    let mut again = ManifestStore::new();
+    again
+        .load(&primary, || files.read_manifests_backup())
+        .unwrap();
+    assert!(again.pending_journal() && !again.read_failed());
+    let reloaded = load_manifests(root);
+    assert!(reloaded.is_loaded() && reloaded.pending_journal());
 }
 
 #[test]
@@ -187,6 +364,143 @@ fn the_manifest_store_reads_its_backup_and_saves_one() {
     assert_eq!(read(&file), good);
 }
 
+/// A manifest change's world over the real files: the grants and the feed
+/// store make nothing (each site connected), and the saves go to `files`,
+/// the `fail`th failing as a write would.
+struct RealFiles<'a> {
+    files: &'a mut Files,
+    feeds: FeedStore,
+    saves: usize,
+    fail: Option<usize>,
+}
+
+impl manifests::Reads for RealFiles<'_> {
+    fn connected(&self, _: &fc_json::JsString) -> bool {
+        true
+    }
+    fn messaging(&self, _: &fc_json::JsString) -> bool {
+        false
+    }
+    fn storage(&self, _: &fc_json::JsString) -> bool {
+        false
+    }
+    fn auto_approve(&self, _: &fc_json::JsString, _: manifests::Capability) -> bool {
+        false
+    }
+    fn feeds(&self) -> &FeedStore {
+        &self.feeds
+    }
+}
+
+impl manifests::World for RealFiles<'_> {
+    type Error = fc_json::JsString;
+    fn apply(
+        &mut self,
+        _: &fc_json::JsString,
+        _: manifests::Effect,
+    ) -> Result<(), manifests::ManifestError<Self::Error>> {
+        Ok(())
+    }
+    fn save(&mut self, save: &Save) -> Result<(), Self::Error> {
+        self.saves += 1;
+        if self.fail == Some(self.saves) {
+            return Err(fc_json::JsString::from("the test's failed write"));
+        }
+        self.files
+            .save_manifests(save)
+            .map_err(|failed| match failed {
+                SaveFailed::Write(text) => text,
+                SaveFailed::CopyUnread => fc_json::JsString::from(MANIFESTS_COPY_UNREAD),
+            })
+    }
+}
+
+/// A manifest store at its bound, as the real files hold it: a disconnect's
+/// journal takes the file past the bound, and the commit, which first copies
+/// that file to `.bak`, brings it back within it. The file then reloads,
+/// and so does the `.bak` holding the journal, by the hello's loader and by
+/// a store op's reads alike. With the commit's write failing, the file left
+/// holding the journal reloads with it, by both readers, and its replay
+/// commits.
+#[test]
+fn a_journal_past_the_bound_saves_and_reloads_through_the_real_files() {
+    let site = fc_json::JsString::from("https://a.example");
+    let mut big = String::from("{\"version\":1,\"records\":{},\"pad\":\"");
+    big.push_str(&"x".repeat(manifests::MAX_FILE_BYTES - 64));
+    big.push_str("\"}");
+    for fail_commit in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (file, bak) = (
+            root.join(manifests::FILE_NAME),
+            root.join(manifests::BACKUP_NAME),
+        );
+        std::fs::write(&file, &big).unwrap();
+        let mut store = load_manifests(root);
+        assert!(store.is_loaded());
+        let Loaded { mut files, .. } = Files::load(place(root), NOW);
+        let mut world = RealFiles {
+            files: &mut files,
+            feeds: FeedStore::empty(),
+            saves: 0,
+            fail: fail_commit.then_some(2),
+        };
+        let disconnected = store.disconnect(&site, &mut world);
+        assert_eq!(world.saves, 2, "the journal, then the commit");
+        if !fail_commit {
+            assert_eq!(disconnected, Ok(true));
+            let on_disk = read(&file);
+            assert!(on_disk.len() <= manifests::MAX_FILE_BYTES);
+            assert!(!on_disk.contains("\"pending\""));
+            let journal = read(&bak);
+            assert!(
+                journal.len() > manifests::MAX_FILE_BYTES,
+                "the journal copied whole"
+            );
+            assert!(journal.contains("\"pending\""));
+            // The file reloads, by the hello's loader and a store op's read.
+            let reloaded = load_manifests(root);
+            assert!(reloaded.is_loaded() && !reloaded.pending_journal());
+            // The `.bak` holding the journal reloads where the file doesn't
+            // parse, by both.
+            std::fs::write(&file, "{").unwrap();
+            let from_backup = load_manifests(root);
+            assert!(from_backup.is_loaded() && from_backup.pending_journal());
+            let mut again = ManifestStore::new();
+            let read_file = files.read_manifests();
+            again
+                .load(&read_file, || files.read_manifests_backup())
+                .unwrap();
+            assert!(again.pending_journal());
+            continue;
+        }
+        assert!(disconnected.is_err(), "the commit's write failed");
+        let left = read(&file);
+        assert!(left.len() > manifests::MAX_FILE_BYTES && left.contains("\"pending\""));
+        // The file holding the journal reloads with it, by both readers.
+        let mut reloaded = load_manifests(root);
+        assert!(reloaded.is_loaded() && reloaded.pending_journal());
+        let mut again = ManifestStore::new();
+        let read_file = files.read_manifests();
+        again
+            .load(&read_file, || files.read_manifests_backup())
+            .unwrap();
+        assert!(again.pending_journal());
+        // Its replay commits, within the bound.
+        let mut world = RealFiles {
+            files: &mut files,
+            feeds: FeedStore::empty(),
+            saves: 0,
+            fail: None,
+        };
+        reloaded.recover_pending(&mut world).unwrap();
+        let on_disk = read(&file);
+        assert!(on_disk.len() <= manifests::MAX_FILE_BYTES);
+        assert!(!on_disk.contains("\"pending\""));
+        assert!(load_manifests(root).is_loaded());
+    }
+}
+
 /// A manifest file a removal left past the 1 MiB an enable may write,
 /// within the 2 MiB a removal may (D17, found by review of #704): read at
 /// the next start, not set aside for its backup, and copied to `.bak` at
@@ -203,7 +517,10 @@ fn a_manifest_file_a_removal_left_past_the_bound_reads_and_backs_up() {
     std::fs::write(&file, &held).unwrap();
     assert!(load_manifests(root).is_loaded(), "read, with no backup");
     let mut files = Files::load(place(root), NOW).files;
-    assert_eq!(files.read_manifests().as_deref(), Some(held.as_bytes()));
+    assert_eq!(
+        files.read_manifests(),
+        FileRead::Bytes(held.clone().into_bytes())
+    );
     let next = r#"{"version":1,"records":{}}"#;
     files
         .save_manifests(&Save {
@@ -214,8 +531,8 @@ fn a_manifest_file_a_removal_left_past_the_bound_reads_and_backs_up() {
         .unwrap();
     assert_eq!(read(&bak), held);
     assert_eq!(
-        files.read_manifests_backup().as_deref(),
-        Some(held.as_bytes())
+        files.read_manifests_backup(),
+        FileRead::Bytes(held.into_bytes())
     );
 }
 

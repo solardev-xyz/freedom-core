@@ -9,6 +9,8 @@
 //!   strictly (`invalid_argument`); a method that touches the stores
 //!   answers `not_moved` (`data.store: "swarm_stores"`) until `core.hello`
 //!   names `swarm_stores` in `store_moved` ([`Shared::stores_moved`]), and
+//!   `storage` while `swarm-feeds.json` can't be read, each request trying
+//!   the read again first ([`Shared::feeds_unread`]), and
 //!   `swarm_unsubscribe` is `invalid_argument` (main answers it itself)
 //!   ([`Door`]).
 //! - **Admission** (design 0015, "Budgets"): at most
@@ -349,8 +351,8 @@ pub trait Io {
     fn reload_feeds(&mut self) -> Option<crate::swarm::stores::FeedsRead> {
         None
     }
-    /// `swarm-manifest-grants.json`'s save.
-    fn save_manifests(&mut self, save: &Save) -> Result<(), JsString>;
+    /// `swarm-manifest-grants.json`'s save: why it failed, if it did.
+    fn save_manifests(&mut self, save: &Save) -> Result<(), super::stores::SaveFailed>;
     /// `publish-history.sqlite`'s statements, in order.
     fn history(&mut self, statements: &[Statement]) -> Result<(), JsString>;
     /// One `INSERT` into `publish-history.sqlite`: the new row's rowid.
@@ -362,11 +364,12 @@ pub trait Io {
     /// chain thread ([`crate::chain::In::Internal`]): its reply comes to
     /// [`Engine::chain_read`] under its tag. It can't be called back.
     fn chain_read(&mut self, read: crate::phone::ChainRead);
-    /// `swarm-manifest-grants.json`'s bytes, `None` when there is none
-    /// (a store op's load, `loadStore`).
-    fn read_manifests(&mut self) -> Option<Vec<u8>>;
-    /// Its `.bak` copy's, read where the file can't be.
-    fn read_manifests_backup(&mut self) -> Option<Vec<u8>>;
+    /// `swarm-manifest-grants.json` as its read found it (a store op's
+    /// load, `loadStore`).
+    fn read_manifests(&mut self) -> fc_swarm_provider::stores::manifests::FileRead;
+    /// Its `.bak` copy as its read found it, read where the file doesn't
+    /// read as a store.
+    fn read_manifests_backup(&mut self) -> fc_swarm_provider::stores::manifests::FileRead;
     /// `crypto.randomBytes(24)`, for a manifest consent's token: `None`
     /// when the system's randomness fails.
     fn random(&mut self) -> Option<[u8; 24]>;
@@ -413,6 +416,9 @@ pub trait GrantsWriter: Send {
     fn reload(&mut self, _grants: &Mutex<SwarmStore>, _wall_ms: u64) -> bool {
         true
     }
+    /// The parked claims read again where they couldn't be
+    /// ([`crate::grants::refresh_swarm_claims`]). Nothing by default.
+    fn refresh_claims(&mut self, _grants: &Mutex<SwarmStore>) {}
 }
 
 /// A batch claim's answer where the core can't write the Swarm grants:
@@ -606,6 +612,16 @@ pub struct Shared {
     /// `core.hello` named `swarm_stores` in `store_moved` (D3): the stores
     /// are loaded, and the methods that touch them pass the door.
     pub stores_moved: bool,
+    /// `swarm-feeds.json` couldn't be read (the OS failed the read, so the
+    /// file may be whole): the keeper holds the empty store, which nothing
+    /// writes ([`super::stores::Files::write_feeds`]), and the methods that
+    /// touch the stores answer `storage` until a read again gives the
+    /// file's store ([`Engine::stores_ready`]).
+    pub feeds_unread: bool,
+    /// The Swarm stores' readability as the event loop reads it before it
+    /// writes a user's Swarm permission change (design 0015): set while the
+    /// feed store, or the manifest store, couldn't be read.
+    pub stores_unread: crate::grants::StoresUnread,
     pub budgets: ReadBudgets,
     pub tags: TagOwners,
     /// The Swarm grants' writer for a manifest's projections, once they
@@ -654,6 +670,8 @@ impl Shared {
             keeper: Keeper::new(FeedStore::empty()),
             manifests: ManifestStore::new(),
             stores_moved: false,
+            feeds_unread: false,
+            stores_unread: crate::grants::StoresUnread::default(),
             budgets: ReadBudgets::new(),
             tags: TagOwners::new(),
             grants_writer: None,
@@ -800,6 +818,11 @@ impl Shared {
         }
         if let Some(read) = io.reload_feeds().filter(|read| read.known) {
             self.keeper.reloaded(read.store, read.durable);
+            // The file read: unread no more, for the loop's refusal too,
+            // as the loop's reread clears it (the twentieth review of #701,
+            // C5).
+            self.feeds_unread = false;
+            self.stores_unread.set_feeds(false);
         }
     }
 
@@ -1384,6 +1407,11 @@ pub struct Engine {
     /// More detaches can go than one turn works on: the thread comes back
     /// to them at once.
     detach_backlog: bool,
+    /// The sites whose notice a settlement's collapse to one per site left
+    /// out, one entry per write so told (design 0015, D2): for the tests'
+    /// count of notices against writes.
+    #[cfg(test)]
+    collapsed: Vec<JsString>,
     /// A file a failed write left behind memory (the feed store's, the
     /// grants'): when the thread writes it again, and how many times it
     /// has failed (D17).
@@ -1467,6 +1495,8 @@ impl Engine {
             op_ready: VecDeque::new(),
             detaches: VecDeque::new(),
             detach_backlog: false,
+            #[cfg(test)]
+            collapsed: Vec::new(),
             settle_due: None,
             reread: None,
             reread_tries: 0,
@@ -1488,6 +1518,12 @@ impl Engine {
     #[cfg(any(test, feature = "testhooks"))]
     pub fn shared_mut(&mut self) -> &mut Shared {
         &mut self.shared
+    }
+
+    /// The world every request reads, for tests.
+    #[cfg(test)]
+    pub fn shared(&self) -> &Shared {
+        &self.shared
     }
 
     /// What the pool holds.
@@ -1548,6 +1584,12 @@ impl Engine {
             );
             return Ok(());
         }
+        // `swarm-permissions.json` unread is read again at each request, and
+        // its parked claims' file, so the end of another program's hold
+        // alone brings its grants back; while it still can't be read, a
+        // check reads nothing granted (the page is asked, or refused), and
+        // nothing writes it.
+        let _ = self.grants_readable(io.wall_ms());
         let (params, page) = match (params, page) {
             (Ok(params), Some(page)) => (params, page),
             (Err(message), _) => {
@@ -1570,10 +1612,11 @@ impl Engine {
         };
         match Door::of(&params.method) {
             Door::Run => {}
-            Door::NotMoved if self.shared.stores_moved => {}
             Door::NotMoved => {
-                io.answer(id, stores_not_moved());
-                return Ok(());
+                if let Err(answer) = self.stores_ready(io) {
+                    io.answer(id, answer);
+                    return Ok(());
+                }
             }
             Door::Unsubscribe => {
                 io.answer(
@@ -1663,6 +1706,9 @@ impl Engine {
         cancelled: Cancelled,
     ) -> Result<(), Fault> {
         self.deadlines(io, now)?;
+        // The Swarm grants, or their parked claims, unread: read again
+        // first, as at a page's request ([`Engine::request_cancellable`]).
+        let _ = self.grants_readable(io.wall_ms());
         let parsed = params
             .ok_or_else(|| shell::Invalid("params: missing".to_owned()))
             .and_then(|text| {
@@ -1683,9 +1729,9 @@ impl Engine {
             }
         };
         if matches!(&call, ShellCall::Publish(publish) if publish.history.is_some())
-            && !self.shared.stores_moved
+            && let Err(answer) = self.stores_ready(io)
         {
-            io.answer(id, stores_not_moved());
+            io.answer(id, answer);
             return Ok(());
         }
         if self.running >= self.bounds.running && self.admission.len() >= self.bounds.waiting {
@@ -1980,6 +2026,8 @@ impl Engine {
     /// SW-1's hold `hold` ends: the changes it deferred, which no other
     /// hold blocks, apply in their order, and each caller is answered.
     fn release_hold(&mut self, io: &mut impl Io, hold: HoldId) {
+        self.shared.keeper.end_hold(hold);
+        self.refuse_deferred(io);
         let wall = io.wall_ms();
         let mut durable = |text: &str| io.write_feeds(text);
         let answers = self.shared.keeper.release(hold, wall, &mut durable);
@@ -2674,6 +2722,9 @@ impl Engine {
     /// the machine checked it in the step before. While main writes the
     /// grants (not in `grant_moved`) nothing is claimed.
     fn claim(&mut self, change: &ClaimChange) -> Result<bool, JsString> {
+        // An in-flight claim's write comes after its admission: a hold that
+        // ended meanwhile is read past first, as at a request.
+        let _ = self.grants_readable(0);
         let Shared {
             grants,
             grants_writer,
@@ -2778,7 +2829,6 @@ impl Engine {
                     StoreWrite::HistoryInsert(statement) => {
                         Event::Inserted(io.history_insert(&statement))
                     }
-                    StoreWrite::Manifests(save) => Event::Written(io.save_manifests(&save)),
                     StoreWrite::StorageClaim(change) => Event::Claimed(self.claim(&change)),
                 };
                 self.ready.push_back((id, ask_id, event));
@@ -3639,3 +3689,96 @@ fn stages(engine: &Engine, id: u64) -> std::collections::BTreeSet<String> {
 
 #[cfg(test)]
 mod tests;
+
+impl Shared {
+    /// The Swarm stores' readability as their files just read, for the
+    /// event loop ([`Shared::stores_unread`]): after the stores load, or
+    /// load again.
+    pub fn publish_stores(&self) {
+        self.stores_unread
+            .set_feeds(self.stores_moved && self.feeds_unread);
+        self.stores_unread
+            .set_manifests(self.stores_moved && self.manifests.read_failed());
+        self.stores_unread.published();
+    }
+}
+
+impl Engine {
+    /// The event loop refused a user's Swarm permission change while the
+    /// OS failed the feed store's or the manifest store's read (design
+    /// 0015): each unread one is read again now, so a try after the file
+    /// reads again goes through. Nothing is answered.
+    pub fn reread_stores(&mut self, io: &mut impl Io, now: Ms) -> Result<(), Fault> {
+        self.deadlines(io, now)?;
+        if !self.shared.stores_moved {
+            return Ok(());
+        }
+        let _ = self.feeds_readable(io);
+        if !self.shared.manifests.is_loaded() {
+            // The load publishes what it found ([`Shared::stores_unread`]).
+            let _ = self.manifests_readable(io);
+        }
+        Ok(())
+    }
+
+    /// Whether `swarm-feeds.json` is read, read again first where it isn't
+    /// ([`Shared::feeds_unread`]).
+    fn feeds_readable(&mut self, io: &mut impl Io) -> bool {
+        if !self.shared.feeds_unread {
+            return true;
+        }
+        let Some(read) = io.reload_feeds().filter(|read| read.known) else {
+            return false;
+        };
+        self.shared.keeper = Keeper::with_evidence(read.store, true);
+        if !read.durable {
+            self.shared.keeper.unflushed();
+        }
+        // The store that goes in withholds what the owed revokes say at
+        // once (D17), not at the turn's end: a site that owes a revoke has
+        // no feed access in between, for the op this read was for either.
+        self.shared.sync();
+        self.shared.feeds_unread = false;
+        self.shared.stores_unread.set_feeds(false);
+        crate::log::info(
+            "swarm: swarm-feeds.json read again: the Swarm stores are back",
+            serde_json::json!({}),
+        );
+        true
+    }
+
+    /// Whether a store op may run: the stores moved, the Swarm grants the
+    /// file's ([`Engine::grants_readable`]), and `swarm-feeds.json` read,
+    /// tried again first where it was unread. The flags the event loop
+    /// reads before a user's Swarm permission change follow
+    /// ([`Shared::stores_unread`]).
+    pub(crate) fn stores_ready(&mut self, io: &mut impl Io) -> Result<(), Answer> {
+        if !self.shared.stores_moved {
+            return Err(stores_not_moved());
+        }
+        // The Swarm grants not known to be the file's: each op reads them
+        // again first, and refuses what it can't make without them (D17,
+        // #704's `GRANTS_UNREAD`).
+        if !self.feeds_readable(io) {
+            return Err(stores_unread());
+        }
+        Ok(())
+    }
+}
+
+/// `storage` while `swarm-feeds.json` can't be read ([`Shared::feeds_unread`]).
+pub(super) fn stores_unread() -> Answer {
+    Answer::Error(
+        ErrorBody::new(ErrorCode::Storage, super::stores::FEEDS_UNREAD)
+            .with_data(serde_json::json!({ "store": crate::grants::FEEDS_STORE })),
+    )
+}
+
+/// `storage` while `swarm-manifest-grants.json` can't be read: a change the
+/// manifest store must take its detach for (design 0015, Option A).
+pub(super) fn manifests_unread() -> Answer {
+    Answer::Error(
+        ErrorBody::new(ErrorCode::Storage, crate::grants::MANIFESTS_UNREAD)
+            .with_data(serde_json::json!({ "store": crate::grants::MANIFESTS_STORE })),
+    )
+}

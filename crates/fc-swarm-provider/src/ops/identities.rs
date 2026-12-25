@@ -348,7 +348,23 @@ impl Op {
         }
     }
 
-    /// The change it makes, if it makes one.
+    /// Whether it makes a change of the feed store (the user's): the ops
+    /// [`Op::change`] builds one for.
+    pub(crate) fn changes(&self) -> bool {
+        matches!(
+            self,
+            Op::CreateAppScopedIdentity { .. }
+                | Op::EnsureAntWalletIdentity { .. }
+                | Op::ActivateFeedIdentity { .. }
+                | Op::RevokeFeedAccess { .. }
+                | Op::CreateAt { .. }
+                | Op::Ensure { .. }
+                | Op::Activate { .. }
+                | Op::GrantFeedAccess { .. }
+        )
+    }
+
+    /// The change it makes, if it makes one ([`Op::changes`]).
     fn change(&self) -> Option<FeedChange> {
         let user = Source::User;
         Some(match self {
@@ -513,6 +529,11 @@ impl Run {
         }
     }
 
+    /// Whether it makes a user's change of the feed store.
+    pub(crate) fn changes(&self) -> bool {
+        self.op.changes()
+    }
+
     /// Whether it only takes access away: the chrome's `revoke-feed-access`.
     pub(crate) fn narrows(&self) -> bool {
         matches!(self.op, Op::RevokeFeedAccess { .. })
@@ -529,6 +550,11 @@ impl Run {
             });
         }
         if let Some(change) = self.op.change() {
+            // Checked immediately before its write: a store it needs unread
+            // by now refuses it (design 0015).
+            if let Err(unready) = super::detach_ready(stores) {
+                return Step::Done(Outcome::Refused(unready));
+            }
             if let Some(refused) = unsettled(&change, stores) {
                 return Step::Done(Outcome::Thrown(refused));
             }
@@ -843,4 +869,99 @@ fn unsettled(change: &FeedChange, stores: &mut Stores<'_>) -> Option<Thrown> {
         return Some(Thrown::coded(JOURNAL_WAITS, "storage"));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Eighth look: [`Op::changes`] names exactly the ops [`Op::change`]
+    /// builds a feed-store change for, eight of them. The match lists every
+    /// variant without a wildcard, so a new one fails to compile until it is
+    /// classified here and in the list.
+    #[test]
+    fn the_changes_predicate_matches_the_change_builder() {
+        let key = JsString::from("https://a.example");
+        let object = JsValue::Object(Vec::new());
+        let all = [
+            Op::GetAllOrigins,
+            Op::HasFeedIdentity {
+                origin: key.clone(),
+            },
+            Op::GetIdentityMode {
+                origin: key.clone(),
+            },
+            Op::GetOriginIdentities {
+                origin: key.clone(),
+            },
+            Op::CreateAppScopedIdentity {
+                origin: key.clone(),
+                options: object.clone(),
+            },
+            Op::EnsureAntWalletIdentity {
+                origin: key.clone(),
+                options: object.clone(),
+            },
+            Op::ActivateFeedIdentity {
+                origin: key.clone(),
+                identity_id: JsValue::String(JsString::from("bee-wallet")),
+            },
+            Op::SetFeedIdentity,
+            Op::RevokeFeedAccess {
+                origin: key.clone(),
+            },
+            Op::StateWithOwners { key: key.clone() },
+            Op::Preview {
+                key: key.clone(),
+                options: object.clone(),
+            },
+            Op::CreateAt {
+                key: key.clone(),
+                index: JsValue::Number(0.0),
+                options: object.clone(),
+            },
+            Op::Ensure {
+                key: key.clone(),
+                options: object.clone(),
+            },
+            Op::Activate {
+                key: key.clone(),
+                identity_id: JsValue::String(JsString::from("bee-wallet")),
+            },
+            Op::GrantFeedAccess { key: key.clone() },
+            Op::HasFeedGrant { key: key.clone() },
+            Op::AssertFeedGrantable { key: key.clone() },
+            Op::EthereumWalletReferences {
+                wallet_index: JsValue::Number(0.0),
+            },
+        ];
+        for op in &all {
+            match op {
+                Op::GetAllOrigins
+                | Op::HasFeedIdentity { .. }
+                | Op::GetIdentityMode { .. }
+                | Op::GetOriginIdentities { .. }
+                | Op::CreateAppScopedIdentity { .. }
+                | Op::EnsureAntWalletIdentity { .. }
+                | Op::ActivateFeedIdentity { .. }
+                | Op::SetFeedIdentity
+                | Op::RevokeFeedAccess { .. }
+                | Op::StateWithOwners { .. }
+                | Op::Preview { .. }
+                | Op::CreateAt { .. }
+                | Op::Ensure { .. }
+                | Op::Activate { .. }
+                | Op::GrantFeedAccess { .. }
+                | Op::HasFeedGrant { .. }
+                | Op::AssertFeedGrantable { .. }
+                | Op::EthereumWalletReferences { .. } => {}
+            }
+            assert_eq!(op.changes(), op.change().is_some(), "{op:?}");
+            // The keeper's classifier agrees on each change built.
+            if let Some(change) = op.change() {
+                assert!(change.users(), "{op:?}");
+            }
+        }
+        assert_eq!(all.iter().filter(|op| op.changes()).count(), 8);
+    }
 }

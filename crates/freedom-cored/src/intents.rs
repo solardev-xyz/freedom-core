@@ -432,13 +432,21 @@ impl IntentStore {
 
     /// The records as main's file gives them, before the store is moved,
     /// and the file's size: what a load would hold, compaction's fold
-    /// included, with nothing written. Unreadable or damaged: empty.
+    /// included, with nothing written. Damaged: empty, as a load sets a
+    /// damaged file aside. A read the OS failed says nothing about the
+    /// file, so no read answers it as no intents: `storage`
+    /// (`INTENT_STORE_UNAVAILABLE`), as once moved.
     fn read_only(&self) -> Result<(Intents, u64), ErrorBody> {
         let limits = crate::testhooks::intent_limits(LIMITS);
-        let read = self
+        let read = match self
             .path()
-            .and_then(|path| journal::read(&path, limits.read_bytes).ok())
-            .filter(|read| read.parsed.corrupt.is_empty());
+            .map(|path| journal::read(&path, limits.read_bytes))
+        {
+            Some(Err(error @ journal::Error::Io(_))) => return Err(unavailable(&error)),
+            Some(read) => read.ok(),
+            None => None,
+        };
+        let read = read.filter(|read| read.parsed.corrupt.is_empty());
         let size = read.as_ref().map_or(0, |read| read.size);
         match read.and_then(|read| Intents::load(&read.parsed.records, limits).ok()) {
             Some(mut loaded) => {

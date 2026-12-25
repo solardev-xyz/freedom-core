@@ -3798,3 +3798,341 @@ fn a_history_hint_names_the_exact_row() {
         [(A, "completed".to_owned()), (A + 1, "failed".to_owned())]
     );
 }
+
+/// A `swarm-feeds.json` the OS won't read (no permission on Unix, another
+/// program's hold on Windows) isn't an empty store. Read again as at a
+/// start (`test.swarm_world`'s `reload`), it is left as it is: never
+/// renamed, copied or written over. `swarm.identities` answers `storage`,
+/// a change as well as a read, each trying the read again first, and the
+/// event loop refuses a user's Swarm revoke, whose detach would need the
+/// store (design 0015); once the file reads, the store is the file's, and
+/// the change is made on it.
+#[test]
+fn a_feed_file_the_os_wont_read_is_never_an_empty_store() {
+    const APP: &str = "https://app.example";
+    let mut main = swarm_world::main();
+    let root = main.core.grant_root.clone();
+    let file = root.join(feeds::FILE_NAME);
+    let seeded = json!({ "version": 2, "nextPublisherKeyIndex": 1, "origins": { APP: {
+        "activeIdentityId": "app-scoped:0",
+        "identities": { "app-scoped:0": {
+            "id": "app-scoped:0", "mode": "app-scoped", "publisherKeyIndex": 0,
+            "walletIndex": null, "label": "App-scoped identity 1",
+            "createdAt": 1, "lastUsedAt": null,
+        } },
+        "feedGranted": true, "grantedAt": 1, "feeds": { "blog": {
+            "topic": "2d8b6efca0db6410add40ecd6bda25b3ee2d614a8e6c12933931d91cca63c3e4",
+            "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
+            "manifestReference": "cd".repeat(32), "identityId": "app-scoped:0",
+            "createdAt": 1, "lastUpdated": null, "lastReference": null,
+        } },
+    } } });
+    main.world(json!({ "feeds": seeded.to_string() }));
+    // Another site's Swarm permission, so a Disconnect has one to take,
+    // leaving this site's feeds alone.
+    const ELSEWHERE: &str = "https://elsewhere.example";
+    let page = json!({ "caller": "page", "page": swarm_world::page(ELSEWHERE) });
+    approval(
+        &mut main,
+        "approval.grant",
+        json!({ "store": "swarm", "change": { "op": "connect" } }),
+        page,
+    );
+    let bytes = std::fs::read(&file).unwrap();
+    let names = || {
+        let mut names: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("swarm-feeds"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(), ["swarm-feeds.json"]);
+    let Some(held) = common::Unreadable::make(&file) else {
+        return;
+    };
+    main.world(json!({ "reload": true }));
+    let ensure = json!({ "op": "ensureAntWalletIdentity", "key": { "string": APP },
+        "options": { "object": [["activate", { "boolean": true }]] } });
+    let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
+    for params in [&ensure, &op_params("get-all-origins", &[])] {
+        let answer = main.play_own(&mut own, "swarm.identities", params, "shell");
+        assert_eq!(answer["error"]["code"], "storage", "{answer}");
+        assert_eq!(
+            answer["error"]["message"],
+            "The Swarm feed store could not be read"
+        );
+        assert_eq!(answer["error"]["data"], json!({ "store": "swarm_feeds" }));
+    }
+    // The chrome's Disconnect waits for the file too: `storage`, the feed
+    // store named, through the flag the swarm thread set at its read.
+    let id = main.id();
+    main.core.send(&json!({
+        "type": "request", "id": id, "method": "approval.revoke",
+        "params": { "store": "swarm", "key": ELSEWHERE, "what": "grant" },
+        "context": { "caller": "chrome" },
+    }));
+    let reply = main.core.response(id);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(reply["error"]["data"], json!({ "store": "swarm_feeds" }));
+    // Past that refusal's request to read the file again, which fails while
+    // the hold stands (a world call, which reads no store, behind it).
+    main.world(json!({}));
+    drop(held);
+    assert_eq!(names(), ["swarm-feeds.json"]);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    // The hold ended: the flag is still up, so the next Disconnect is
+    // refused too, and its refusal asks the swarm thread to read the file
+    // again. Past that read (a world call, which reads no store, behind
+    // it), the flag is down, and the Disconnect is made: nothing but the
+    // loop's request read the file.
+    let revoke = |main: &mut Main| {
+        let id = main.id();
+        main.core.send(&json!({
+            "type": "request", "id": id, "method": "approval.revoke",
+            "params": { "store": "swarm", "key": ELSEWHERE, "what": "grant" },
+            "context": { "caller": "chrome" },
+        }));
+        main.core.response(id)
+    };
+    let reply = revoke(&mut main);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    main.world(json!({}));
+    let reply = revoke(&mut main);
+    assert_eq!(reply["result"], json!({ "revoked": true }), "{reply}");
+
+    let answer = main.play_own(&mut own, "swarm.identities", &ensure, "shell");
+    let Got::Value(entry) = got(&answer) else {
+        panic!("{answer}");
+    };
+    assert_eq!(
+        entry.get("activeIdentityId"),
+        Some(&JsValue::string("bee-wallet"))
+    );
+    let stored: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let site = &stored["origins"][APP];
+    assert_eq!(site["activeIdentityId"], "bee-wallet", "{stored}");
+    assert_eq!(site["identities"]["app-scoped:0"]["publisherKeyIndex"], 0);
+    assert_eq!(site["feedGranted"], true);
+    assert_eq!(site["grantedAt"], 1);
+    assert_eq!(site["feeds"]["blog"]["identityId"], "app-scoped:0");
+    assert_eq!(names(), ["swarm-feeds.json"]);
+}
+
+/// A `swarm-manifest-grants.json` the OS won't read isn't one that doesn't
+/// parse: its older `.bak` isn't read in its place, as the next save would
+/// write that older store over the file. Read again as at a start,
+/// `swarm.manifest` throws the read's failure, each op reading the file
+/// again, and both files stay as they are; once the file reads, the store
+/// is the file's.
+#[test]
+fn a_manifest_file_the_os_wont_read_never_loads_its_backup() {
+    let mut main = swarm_world::main();
+    let root = main.core.grant_root.clone();
+    let file = root.join(manifests::FILE_NAME);
+    let bak = root.join(manifests::BACKUP_NAME);
+    let newer = format!(r#"{{"version":1,"records":{{"{OTHER}":{OTHER_RECORD}}}}}"#);
+    let older = r#"{"version":1,"records":{}}"#;
+    std::fs::write(&file, &newer).unwrap();
+    std::fs::write(&bak, older).unwrap();
+    let Some(held) = common::Unreadable::make(&file) else {
+        return;
+    };
+    main.world(json!({ "reload": true }));
+    let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
+    let params = op_params("get", &[("origin", JsValue::string(OTHER))]);
+    for _ in 0..2 {
+        let answer = main.play_own(&mut own, "swarm.manifest", &params, "shell");
+        let Got::Thrown(thrown) = got(&answer) else {
+            panic!("{answer}");
+        };
+        assert_eq!(
+            thrown.get("message").and_then(JsValue::as_str),
+            Some("swarm-manifest-grants.json could not be read"),
+            "{answer}"
+        );
+    }
+    drop(held);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), older);
+    assert_eq!(record_of(&mut main, OTHER).stringify(), OTHER_RECORD);
+}
+
+/// `swarm-permissions.json` the OS won't read at the hello (its mode
+/// `000`), `swarm-manifest-grants.json` read: a manifest op answers
+/// `storage` (#704's thrown `GRANTS_UNREAD`, naming the Swarm permissions)
+/// rather than plan or replay a transaction against the empty
+/// store that stands in for the file, whose disconnect would change
+/// nothing and still let the record go. Both files stay as they are. Once
+/// the file reads, the next op reads it again first: a disconnect, or a
+/// pending journal's replay, takes the connection, and a restart finds it
+/// gone. Unix alone: on Windows a hold at the start would keep `serve`'s
+/// walk from the file.
+#[cfg(unix)]
+#[test]
+fn a_manifest_op_waits_for_an_unread_permission_file() {
+    let journal = format!(
+        r#","pending":{{"origin":"{SITE}","record":null,"operations":[{{"projection":"connection","enabled":false}}]}}"#
+    );
+    for (case, pending) in [("disconnect", ""), ("replay", journal.as_str())] {
+        let (dir, data, locks) = common::dirs();
+        let root = common::default_grant_root(&data);
+        std::fs::create_dir_all(&root).unwrap();
+        let permissions = root.join("swarm-permissions.json");
+        let manifests_file = root.join(manifests::FILE_NAME);
+        std::fs::write(&permissions, connected(&[SITE]).stringify_pretty()).unwrap();
+        let manifest_text = format!(r#"{{"version":1,"records":{{"{SITE}":{MANAGED}}}{pending}}}"#);
+        std::fs::write(&manifests_file, &manifest_text).unwrap();
+        let held = common::Unreadable::make(&permissions);
+        let mut main = swarm_world::main_in(dir, data, locks, &["swarm"], &["swarm_stores"], &[]);
+        let Some(held) = held else {
+            return;
+        };
+        let params = if case == "disconnect" {
+            op_params("disconnect", &[("origin", JsValue::string(SITE))])
+        } else {
+            op_params("get", &[("origin", JsValue::string(SITE))])
+        };
+        let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
+        // Refused `storage`, the store named: on #704 the op reads the file
+        // again and throws `GRANTS_UNREAD` (#701's engine refused before the
+        // op, `data.store: "swarm"`).
+        let refused = main.play_own(&mut own, "swarm.manifest", &params, "shell");
+        let text = refused.to_string();
+        // (A pending journal's replay answers that the site's change waits
+        // to be written: the same refusal, its journal left.)
+        assert!(
+            text.contains(r#"["code",{"string":"storage"}]"#)
+                && (text.contains(fc_swarm_provider::ops::manifest::GRANTS_UNREAD)
+                    || text.contains(fc_swarm_provider::ops::identities::JOURNAL_WAITS)),
+            "{case}: {refused}"
+        );
+        drop(held);
+        assert_eq!(
+            std::fs::read_to_string(&manifests_file).unwrap(),
+            manifest_text,
+            "{case}"
+        );
+        let done = main.play_own(&mut own, "swarm.manifest", &params, "shell");
+        assert!(done.get("error").is_none(), "{case}: {done}");
+        assert!(!grants_read(&mut main).contains_key(SITE), "{case}");
+        let mut main = main.restart(&[]);
+        assert!(
+            !grants_read(&mut main).contains_key(SITE),
+            "{case}: after a restart"
+        );
+        assert_eq!(record_of(&mut main, SITE), JsValue::Null, "{case}");
+    }
+}
+
+/// Eighth look, the startup boundary: the swarm thread held before it
+/// loads the Swarm stores while the event loop already serves. A user's
+/// Swarm Disconnect then is refused (`storage`, the stores pending), the
+/// permission file unchanged; once the thread has loaded them, it is made.
+/// A page's connect goes on there (#704; #701 refused it, as the loop
+/// couldn't know whether a manifest journal of the site stood: on #704 a
+/// journal the load finds makes no enable and leaves the loop's connects).
+#[test]
+fn a_swarm_change_before_the_stores_first_load_is_refused() {
+    let hold = tempfile::tempdir().unwrap();
+    let release = hold.path().join("loaded");
+    let mut main = swarm_world::main_with(
+        &["swarm"],
+        &[(
+            "FREEDOM_CORED_TEST_SWARM_LOAD_HOLD",
+            release.to_str().unwrap(),
+        )],
+    );
+    let page = json!({ "caller": "page", "page": swarm_world::page(SITE) });
+    let connect = |main: &mut Main| {
+        let id = main.id();
+        main.core.send(&json!({
+            "type": "request", "id": id, "method": "approval.grant",
+            "params": { "store": "swarm", "change": { "op": "connect" } },
+            "context": page,
+        }));
+        main.core.response(id)
+    };
+    let permissions = main.core.grant_root.join("swarm-permissions.json");
+    // A page's connect goes on before the load (#704: a journal the load
+    // finds was read, not decided by this run, so it makes no enable and
+    // its removals leave the loop's connect; #701 refused it).
+    let reply = connect(&mut main);
+    assert!(reply["result"].is_object(), "the connect: {reply}");
+    let bytes = std::fs::read(&permissions).ok();
+    let revoke = |main: &mut Main| {
+        let id = main.id();
+        main.core.send(&json!({
+            "type": "request", "id": id, "method": "approval.revoke",
+            "params": { "store": "swarm", "key": SITE, "what": "grant" },
+            "context": { "caller": "chrome" },
+        }));
+        main.core.response(id)
+    };
+    let reply = revoke(&mut main);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(
+        reply["error"]["message"],
+        "The Swarm stores aren't read yet"
+    );
+    assert_eq!(reply["error"]["data"], json!({ "store": "swarm_feeds" }));
+    assert_eq!(std::fs::read(&permissions).ok(), bytes);
+    std::fs::write(&release, "").unwrap();
+    // A round trip through the thread, which takes its mailbox only once
+    // the stores are loaded.
+    main.world(json!({}));
+    let reply = connect(&mut main);
+    assert!(
+        reply["result"].is_object(),
+        "the connect once loaded: {reply}"
+    );
+    let reply = revoke(&mut main);
+    assert_eq!(reply["result"], json!({ "revoked": true }), "{reply}");
+}
+
+/// Eighth look, a save's read failure seen by the loop: the manifest
+/// store loaded well, then the OS holds its file. Another site's
+/// Disconnect reaches its first journal save, whose copy of the file fails
+/// its read; then a separate chrome revoke of `SITE`, before any other
+/// load, is refused (`storage`, the manifest store named), the permission
+/// file unchanged.
+#[test]
+fn a_saves_read_failure_refuses_the_loops_next_change() {
+    let mut main = swarm_world::main();
+    let root = main.core.grant_root.clone();
+    let mut dir = Dir::new();
+    dir.insert(
+        manifests::FILE_NAME.to_owned(),
+        format!(r#"{{"version":1,"records":{{"{SITE}":{MANAGED},"{OTHER}":{OTHER_RECORD}}}}}"#),
+    );
+    dir.insert(feeds::FILE_NAME.to_owned(), site_feeds());
+    set_up(&mut main, &dir, &connected(&[SITE, OTHER]), T0);
+    let file = root.join(manifests::FILE_NAME);
+    let permissions = root.join("swarm-permissions.json");
+    let Some(held) = common::Unreadable::make(&file) else {
+        return;
+    };
+    let mut own = OwnMain::new(|call, _| panic!("{call:?}"));
+    let disconnect = op_params("disconnect", &[("origin", JsValue::string(OTHER))]);
+    let answer = main.play_own(&mut own, "swarm.manifest", &disconnect, "shell");
+    assert!(answer.to_string().contains("could not be read"), "{answer}");
+    // The file as the failed Disconnect left it: on #704 its narrowing
+    // stands and is written (#701 left the journal and the grants as they
+    // were).
+    let bytes = std::fs::read(&permissions).ok();
+    let id = main.id();
+    main.core.send(&json!({
+        "type": "request", "id": id, "method": "approval.revoke",
+        "params": { "store": "swarm", "key": SITE, "what": "grant" },
+        "context": { "caller": "chrome" },
+    }));
+    let reply = main.core.response(id);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(
+        reply["error"]["data"],
+        json!({ "store": "swarm_manifests" })
+    );
+    assert_eq!(std::fs::read(&permissions).ok(), bytes);
+    drop(held);
+}

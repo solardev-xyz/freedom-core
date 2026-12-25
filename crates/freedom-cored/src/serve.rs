@@ -2082,6 +2082,13 @@ impl Core {
         if method.starts_with("core.") || ledger::handles(method) || Vault::handles(method) {
             self.changes.ask(id, method, params);
         }
+        // A permission file the OS failed to read is read again before any
+        // request reads its store: a check's first request after the hold
+        // ends reads the file's grants. The swarm thread's methods read
+        // theirs on that thread, once per request.
+        if !method.starts_with("swarm.") {
+            self.vault.recover_grants();
+        }
         let flow = match method {
             "core.hello" => self.hello(id, params),
             "core.shutdown" => {
@@ -2743,6 +2750,15 @@ impl Core {
                             None,
                         ) =>
                     {
+                        Flow::Exit(Exit::Internal)
+                    }
+                    _ => Flow::Continue,
+                },
+                // A user's Swarm permission change refused while a Swarm
+                // store couldn't be read (design 0015): the swarm thread
+                // reads it again, for the next try.
+                Out::SwarmReread => match self.swarm.as_ref() {
+                    Some(thread) if !thread.send(swarm::In::StoresReread, None) => {
                         Flow::Exit(Exit::Internal)
                     }
                     _ => Flow::Continue,

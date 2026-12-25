@@ -153,6 +153,9 @@ pub enum Out {
     /// A user's change of a Swarm grant (design 0015, D17), for the swarm
     /// thread, which detaches what a permission manifest managed of it.
     SwarmChange(crate::approvals::SwarmChange),
+    /// A user's Swarm permission change was refused while a Swarm store
+    /// couldn't be read (design 0015): the swarm thread reads it again.
+    SwarmReread,
     /// A write left the Swarm grants' file behind memory (D17): the swarm
     /// thread writes it again, though no change follows to wake it.
     SwarmSettle,
@@ -1396,6 +1399,12 @@ impl Vault {
         })
     }
 
+    /// Each moved permission store whose file the OS failed to read, read
+    /// again ([`Approvals::recover_grants`]): the loop's, at each request.
+    pub fn recover_grants(&mut self) {
+        self.approvals.recover_grants();
+    }
+
     /// The key's entry in the dApp store, for a page's `eth_accounts`
     /// (design 0012, APR-5b).
     pub fn dapp_entry(&self, key: &str) -> Option<fc_json::JsValue> {
@@ -1683,7 +1692,14 @@ impl Vault {
     /// 0012, APR-5d-2): Q9's limited rule, and its `approval.changed`.
     pub fn eip1193_allow_signing(&mut self, key: &str, account: u32) -> Vec<Out> {
         let wall_ms = self.clocks().wall_ms;
-        self.approvals.page_allow_signing(key, account, wall_ms);
+        // The page's answer, its signature, has gone: a rule that couldn't
+        // be saved is told in the log, as the reference's save logs it.
+        if let Err(reason) = self.approvals.page_allow_signing(key, account, wall_ms) {
+            crate::log::warn(
+                "\"Always allow\" for a page's signature wasn't saved",
+                serde_json::json!({ "reason": reason }),
+            );
+        }
         self.approvals
             .take_events()
             .into_iter()
@@ -2423,6 +2439,9 @@ impl Vault {
                 .into_iter()
                 .map(Out::SwarmChange),
         );
+        if self.approvals.take_swarm_reread() {
+            out.push(Out::SwarmReread);
+        }
         if self.approvals.take_swarm_behind() {
             out.push(Out::SwarmSettle);
         }
