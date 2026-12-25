@@ -342,6 +342,12 @@ struct World {
     action_seq: u64,
     /// The oracle's number at the last injected fault.
     last_fault: u64,
+    /// Whether no fault was pending as the current step began.
+    step_quiet: bool,
+    /// Whether no fault was pending as each widening's step began: one
+    /// pending then (a save armed to fail, a file held) can fire on its
+    /// detach after it.
+    widened_quiet: BTreeMap<(String, Access), bool>,
     /// When the user last widened, and last narrowed, each site's access,
     /// by [`World::action_seq`].
     widened_at: BTreeMap<(String, Access), u64>,
@@ -452,6 +458,8 @@ impl World {
             op_seq: BTreeMap::new(),
             action_seq: 0,
             last_fault: 0,
+            step_quiet: true,
+            widened_quiet: BTreeMap::new(),
             widened_at: BTreeMap::new(),
             narrowed_at: BTreeMap::new(),
             replay_in_process: true,
@@ -911,6 +919,9 @@ impl World {
     /// One random step, and what it says about the invariants.
     #[expect(clippy::too_many_lines, reason = "one arm per kind of step")]
     fn step(&mut self, rng: &mut Rng) {
+        self.step_quiet = self.quiet_faults()
+            && self.io.os_fails_next_backups == 0
+            && self.io.os_fails_next_copies == 0;
         let snapshot_before = snapshot(&self.engine.shared().grants);
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
@@ -1164,7 +1175,7 @@ impl World {
                         .push(format!("decide allow {site}, its commit failing"));
                     self.allowed(site);
                     self.publish();
-                    self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+                    self.fail_saves_from(self.io.manifest_saves.len() + 1);
                     let id = self.worker_op(
                         ops::MANIFEST,
                         &Self::decide_params(site, &token),
@@ -1190,7 +1201,7 @@ impl World {
                     self.loop_change(rng, site, "approval.revoke", &params, &Context::chrome());
                 self.revoked(site, access, &reply);
                 self.publish();
-                self.io.fail_saves_from = Some(self.io.manifest_saves.len());
+                self.fail_saves_from(self.io.manifest_saves.len());
                 self.deliver(usize::MAX);
                 self.io.fail_saves_from = None;
             }
@@ -1212,14 +1223,14 @@ impl World {
                     self.note("motif: rule-offs around a journal");
                     self.allowed(site);
                     self.publish();
-                    self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+                    self.fail_saves_from(self.io.manifest_saves.len() + 1);
                     let id = self.worker_op(
                         ops::MANIFEST,
                         &Self::decide_params(site, &token),
                         ops::Caller::Shell,
                     );
                     self.pending_ops.push((id, Effect::Neither));
-                    self.io.fail_saves_from = Some(self.io.manifest_saves.len());
+                    self.fail_saves_from(self.io.manifest_saves.len());
                     for revoked in [other, site] {
                         let params = serde_json::json!({ "store": "swarm", "key": revoked, "what": { "flag": "publish" } });
                         let reply = self.loop_change(
@@ -1332,14 +1343,14 @@ impl World {
                     self.deliver(usize::MAX);
                     self.allowed(site);
                     self.publish();
-                    self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+                    self.fail_saves_from(self.io.manifest_saves.len() + 1);
                     let id = self.worker_op(
                         ops::MANIFEST,
                         &Self::decide_params(site, &token),
                         ops::Caller::Shell,
                     );
                     self.pending_ops.push((id, Effect::Neither));
-                    self.io.fail_saves_from = Some(self.io.manifest_saves.len());
+                    self.fail_saves_from(self.io.manifest_saves.len());
                     for other in &others {
                         let params = serde_json::json!({ "store": "swarm", "key": other, "what": { "flag": "publish" } });
                         self.loop_plain("approval.revoke", &params, &Context::chrome());
@@ -1630,10 +1641,22 @@ impl World {
     }
 
     /// One failure, taking effect at the store's next read or write.
-    fn fail(&mut self, which: u8) {
-        self.log.push(format!("fail {which}"));
+    /// A fault armed: numbered as the oracle's actions are, so a loss it
+    /// can cause is explained only after it (the twenty-first review).
+    fn faulted(&mut self) {
         self.action_seq += 1;
         self.last_fault = self.action_seq;
+    }
+
+    /// Every manifest save from the `from`th fails until it is cleared.
+    fn fail_saves_from(&mut self, from: usize) {
+        self.io.fail_saves_from = Some(from);
+        self.faulted();
+    }
+
+    fn fail(&mut self, which: u8) {
+        self.log.push(format!("fail {which}"));
+        self.faulted();
         match which {
             // The manifest file's next read fails.
             0 => self.io.os_fails_next_reads += 1,
@@ -1734,6 +1757,7 @@ impl World {
             std::fs::remove_file(&path).unwrap();
             std::fs::create_dir(&path).unwrap();
             self.broken = Some(bytes);
+            self.faulted();
             return true;
         }
         false
@@ -1978,13 +2002,21 @@ impl World {
             }
             self.awaiting.remove(&(site, access));
             // A loss is explained only by a later user action on it or an
-            // observed fault since it was given (the twenty-first review).
+            // observed fault: one injected since it was given, or pending as
+            // its step began, so it can fire after it (the twenty-first
+            // review).
             let widened = self
                 .widened_at
                 .get(&(site.to_owned(), access))
                 .copied()
                 .unwrap_or(0);
+            let pending_fault = !self
+                .widened_quiet
+                .get(&(site.to_owned(), access))
+                .copied()
+                .unwrap_or(true);
             let explained = self.last_fault > widened
+                || pending_fault
                 || self
                     .narrowed_at
                     .get(&(site.to_owned(), access))
@@ -2186,6 +2218,8 @@ impl World {
                 Effect::Gives(site, access) if succeeded && self.holds_now(site, access) => {
                     // Numbered as the request was admitted (D17).
                     self.widened_at.insert((site.to_owned(), access), since);
+                    self.widened_quiet
+                        .insert((site.to_owned(), access), self.step_quiet);
                     self.off.remove(&(site, access));
                     self.given(site, access);
                 }
@@ -2255,6 +2289,8 @@ impl World {
         self.action_seq += 1;
         self.widened_at
             .insert((site.to_owned(), access), self.action_seq);
+        self.widened_quiet
+            .insert((site.to_owned(), access), self.step_quiet);
     }
 
     /// [`World::loop_plain`]: whether the loop answered a success.
@@ -2344,7 +2380,7 @@ impl World {
             return true;
         };
         // The allow: its journal saved, its commit failing.
-        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        self.fail_saves_from(self.io.manifest_saves.len() + 1);
         let id = self.worker_op(
             ops::MANIFEST,
             &Self::decide_params(site, &token),
@@ -2457,7 +2493,7 @@ impl World {
         };
         // The allow: only the rule is the manifest's; its journal saved,
         // the rule made, its commit failing.
-        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        self.fail_saves_from(self.io.manifest_saves.len() + 1);
         let id = self.worker_op(
             ops::MANIFEST,
             &Self::decide_params(site, &token),
@@ -2624,6 +2660,7 @@ impl World {
         }
         self.ungive(site, Access::FeedGrant);
         self.io.fail_next_feeds = 1;
+        self.faulted();
         let params = format!(r#"{{"op":"disconnect","origin":{{"string":"{site}"}}}}"#);
         let id = self.worker_op(ops::MANIFEST, &params, ops::Caller::Shell);
         self.pending_ops.push((
@@ -2920,7 +2957,7 @@ impl World {
         let Some(token) = self.consent_with(FULL_SITE, CHAT_MANIFEST) else {
             return true;
         };
-        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        self.fail_saves_from(self.io.manifest_saves.len() + 1);
         let id = self.worker_op(
             ops::MANIFEST,
             &Self::decide_params(FULL_SITE, &token),
@@ -3059,7 +3096,7 @@ impl World {
         let Some(token) = self.consent_with(site, CHAT_DRIVE_MANIFEST) else {
             return true;
         };
-        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        self.fail_saves_from(self.io.manifest_saves.len() + 1);
         let id = self.worker_op(
             ops::MANIFEST,
             &Self::decide_params(site, &token),
@@ -3617,7 +3654,7 @@ impl World {
         };
         let at = connected_at(self);
         // The cleanup: its journal saved, its commit failing.
-        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        self.fail_saves_from(self.io.manifest_saves.len() + 1);
         self.deliver(usize::MAX);
         self.engine.tick(&mut self.io, self.now).unwrap();
         self.io.fail_saves_from = None;
@@ -3675,7 +3712,7 @@ impl World {
             return true;
         }
         // Ask each time: journaled, its write made, its commit failing.
-        self.io.fail_saves_from = Some(self.io.manifest_saves.len() + 1);
+        self.fail_saves_from(self.io.manifest_saves.len() + 1);
         let individual = format!(
             r#"{{"op":"use-individual","origin":{{"string":"{site}"}},"capability":{{"string":"publish"}}}}"#
         );
@@ -3850,6 +3887,7 @@ impl World {
         }
         self.engine.shared_mut().manifests = ManifestStore::new();
         self.io.os_fails_next_reads = 2;
+        self.faulted();
         let off = serde_json::json!({ "store": "swarm", "key": a, "what": { "flag": "publish" } });
         self.loop_plain("approval.revoke", &off, &Context::chrome());
         self.deliver(usize::MAX);
