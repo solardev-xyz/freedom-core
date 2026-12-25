@@ -2235,8 +2235,9 @@ impl World {
     ///   transaction of a journal left standing as the call began (an
     ///   attempt replays it first).
     /// - Each journal saved during it is the op's whose answer followed it
-    ///   in the call, if that op came before it; a journal of a site whose
-    ///   detach the call could run is that detach's; any other is no op's.
+    ///   in the call, if that op came before it; one keeping the record of
+    ///   a site whose detach the call attempted is that detach's; any other
+    ///   is no op's.
     fn engine_call<R>(
         &mut self,
         reports: &[(&'static str, Access)],
@@ -2291,21 +2292,23 @@ impl World {
             }
         }
         self.faults_seen = now.values().sum();
-        // Its journals' writers.
-        let detach_sites: BTreeSet<&'static str> = before
-            .iter()
-            .map(|((site, _), _)| *site)
-            .chain(reports.iter().map(|(site, _)| *site))
-            .chain(after.iter().map(|((site, _), _)| *site))
-            .collect();
+        // Its journals' writers. A detach attempt keeps its site's record,
+        // so a journal that removes it (a prune's, a disconnect's) is never
+        // a detach's.
+        let detach_sites: BTreeSet<&'static str> =
+            attempted.iter().map(|(site, _)| *site).collect();
         for index in saves..self.io.manifest_saves.len() {
-            let origin = serde_json::from_str::<serde_json::Value>(&self.io.manifest_saves[index])
+            let pending = serde_json::from_str::<serde_json::Value>(&self.io.manifest_saves[index])
                 .ok()
-                .and_then(|doc| doc["pending"]["origin"].as_str().map(str::to_owned));
-            let Some(origin) = origin else {
+                .map(|doc| doc["pending"].clone())
+                .filter(|pending| !pending.is_null());
+            let Some(pending) = pending else {
                 continue;
             };
-            if detach_sites.contains(origin.as_str()) {
+            let Some(origin) = pending["origin"].as_str() else {
+                continue;
+            };
+            if detach_sites.contains(origin) && !pending["record"].is_null() {
                 continue;
             }
             let Some(answered) = self.io.save_answered.get(&index).copied() else {
