@@ -1801,9 +1801,17 @@ impl World {
         access: Access,
         reply: &Result<serde_json::Value, ErrorBody>,
     ) {
-        if let Ok(reply) = reply
-            && reply["revoked"] == true
-        {
+        // Made: revoked, or refused with `applied: true` (the narrowing
+        // stands in memory, its write failed, a disconnect's debt on disk).
+        let made = match reply {
+            Ok(reply) => reply["revoked"] == true,
+            Err(error) => error
+                .data
+                .as_ref()
+                .and_then(|data| data.get("applied"))
+                .is_some_and(|applied| applied == true),
+        };
+        if made {
             self.took_away(site, access);
             // The user's disconnect owes the site's feed grant a revoke
             // (D17): its feed access goes too, withheld at once.
