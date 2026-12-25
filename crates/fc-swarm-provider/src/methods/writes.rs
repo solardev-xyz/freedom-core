@@ -242,8 +242,8 @@ pub(crate) fn feed_rule_covers<W: World>(cx: &Cx<'_, W>, key: SignKey, owner: &[
         FeedRule::Off | FeedRule::Unbound => false,
         FeedRule::Owner(signer) => signer == *owner,
         FeedRule::Legacy => {
-            let bound = cx.world.feeds_known()
-                && cx.world.feeds().active_signer(cx.origin) == Some(key);
+            let bound =
+                cx.world.feeds_known() && cx.world.feeds().active_signer(cx.origin) == Some(key);
             if bound {
                 cx.world.bind_legacy_feed_rule(cx.origin, owner);
             }

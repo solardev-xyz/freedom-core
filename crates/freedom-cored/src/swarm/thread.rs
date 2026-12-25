@@ -641,6 +641,10 @@ impl Thread {
         if self.engine.next_due().is_some_and(|at| at <= now) {
             self.engine.tick(&mut self.wire, now).map_err(fault)?;
         }
+        // What the loop reads of the thread, current before any answer
+        // goes out (the sites' signers: design 0015, "The feed rule's
+        // signer").
+        self.engine.sync();
         self.wire.flush()?;
         let now = Instant::now();
         self.watchdog.waiting(self.wire.frames_waiting(), now);
@@ -853,6 +857,7 @@ impl Thread {
             }
         };
         flow.map_err(fault)?;
+        self.engine.sync();
         self.wire.flush()
     }
 

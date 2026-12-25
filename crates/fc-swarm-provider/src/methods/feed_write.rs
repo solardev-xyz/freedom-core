@@ -41,8 +41,8 @@ use super::body::{BodyWriter, Fault, Piece};
 use super::feed_index::{Next, NextIndex, wrapping_index};
 use super::writes::{
     Ended, Ending, Fail, add_row, batch, bytes_up, bytes_uploaded, closing, feed_not_granted,
-    feed_rule_covers, guard, inserted, owner, row, s, signature, signer_key, soc_up, soc_uploaded, stamps_call,
-    still_here, unavailable, written,
+    feed_rule_covers, guard, inserted, owner, row, s, signature, signer_key, soc_up, soc_uploaded,
+    stamps_call, still_here, unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::single_owner;
@@ -50,8 +50,7 @@ use crate::machine::node::BodyAbort;
 use crate::machine::params::{feed_name, is_hex, require_params};
 use crate::machine::{
     Approval, AskId, Closing, Cx, Effect, Event, Failure, FeedRule, Live, NodeCall, Outcome,
-    Protocol,
-    ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
+    Protocol, ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
 };
 use crate::methods::limits::MAX_DATA_BYTES;
 use crate::stamps::BatchId;

@@ -2345,6 +2345,18 @@ fn a_users_grant_change_detaches_through_the_pipe() {
     dir.insert(feeds::FILE_NAME.to_owned(), site_feeds());
     set_up(&mut main, &dir, &connected(&[SITE, OTHER, LEGACY]), T0);
     let swarm = |key: &str, what: Value| json!({ "store": "swarm", "key": key, "what": what });
+    // The vault unlocked: the feed rule the page turns on below binds to
+    // the owner of its site's key (design 0015, "The feed rule's signer").
+    let id = main.id();
+    let imported = main.core.call(
+        id,
+        "vault.import",
+        json!({
+            "password_b64": "dGVzdHBhc3Mx",
+            "mnemonic_b64": "YWJhbmRvbiBhYmFuZG9uIGFiYW5kb24gYWJhbmRvbiBhYmFuZG9uIGFiYW5kb24gYWJhbmRvbiBhYmFuZG9uIGFiYW5kb24gYWJhbmRvbiBhYmFuZG9uIGFib3V0",
+        }),
+    );
+    assert!(imported["result"].is_object(), "{imported}");
     main.core.events.clear();
     // The chrome turns the publish rule off.
     let revoked = approval(
@@ -2365,7 +2377,14 @@ fn a_users_grant_change_detaches_through_the_pipe() {
     // manage: marked detached all the same, as the reference does.
     let page = json!({ "caller": "page", "page": swarm_world::page(SITE) });
     let grant = json!({ "store": "swarm", "change": { "op": "flag", "flag": "feeds" } });
-    approval(&mut main, "approval.grant", grant, page);
+    let granted = approval(&mut main, "approval.grant", grant, page);
+    assert!(
+        granted["grant"]["feedsSigner"]
+            .as_str()
+            .is_some_and(|signer| signer.starts_with("0x") && signer.len() == 42),
+        "bound to the Bee wallet's owner: {granted}"
+    );
+    assert_eq!(granted["grant"]["feedsSignerMatches"], true, "{granted}");
     let record = record_of(&mut main, SITE);
     assert_eq!(
         field(&record, "detached").stringify(),

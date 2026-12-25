@@ -129,10 +129,10 @@ use fc_swarm_provider::machine::shell::{
 };
 use fc_swarm_provider::machine::{
     AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch, Effect,
-    EthCall, Event, Failed, Failure, FeedRule, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome,
-    Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS,
-    SharedSecrets, SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite, TagOwners,
-    WAITING_REQUESTS, World, whole_charge,
+    EthCall, Event, Failed, Failure, FeedRule, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt,
+    Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request,
+    STREAMING_UPLOADS, SharedSecrets, SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite,
+    TagOwners, WAITING_REQUESTS, World, whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -716,9 +716,14 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.keeper.withhold(self.owed.withheld());
         self.ledger.set_waits(self.keeper.waiting_sites());
-        // The sites' signers, for a feed rule the loop turns on (design
-        // 0015, "The feed rule's signer"): read again only once the store
-        // changed.
+        self.publish_signers();
+    }
+
+    /// The sites' signers, for a feed rule the loop turns on (design 0015,
+    /// "The feed rule's signer"): read again only once the store changed.
+    /// The caller holds the grants' lock (or the loop can't yet read
+    /// them: the stores' first publish).
+    pub fn publish_signers(&self) {
         if self.stores_moved {
             let keeper = &self.keeper;
             self.ledger.publish_signers(
@@ -2361,6 +2366,14 @@ impl Engine {
         }
     }
 
+    /// What the loop reads of the thread made current ([`Shared::sync`]):
+    /// before the thread's answers go out, so a loop that reads one reads
+    /// the state it was made in (the sites' signers: design 0015, "The
+    /// feed rule's signer").
+    pub fn sync(&mut self) {
+        self.shared.sync();
+    }
+
     /// The thread's start, its stores loaded (D17): the revokes the user's
     /// disconnects still owe made, and what waits planned (a journal's
     /// replay, a file's write, a debt's record), before any request comes.
@@ -3779,6 +3792,15 @@ impl Shared {
     /// event loop ([`Shared::stores_unread`]): after the stores load, or
     /// load again.
     pub fn publish_stores(&self) {
+        // The sites' signers first: once the flags say the stores read, a
+        // feed rule the loop turns on reads its site's signer.
+        {
+            let _locked = self
+                .grants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.publish_signers();
+        }
         self.stores_unread
             .set_feeds(self.stores_moved && self.feeds_unread);
         self.stores_unread

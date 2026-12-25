@@ -1663,6 +1663,36 @@ impl Run {
         owned_with_connection(&doc["records"][site])
     }
 
+    /// Design 0015, "The feed rule's signer": in memory and in the file, a
+    /// feed rule that's off names no signer, and one that's on names the
+    /// signer it was turned on for, or none (`null`): every writer of this
+    /// run records it. Only where main writes the feed store (a start that
+    /// moved the grants alone) is one written as the reference writes it,
+    /// with no signer, to bind on first use.
+    fn check_signers(&mut self, file: &SwarmStore) {
+        let memory = self.world.memory();
+        for site in SITES {
+            for (store, read) in [(&memory, "memory"), (file, "the file")] {
+                let named = store
+                    .entry(site)
+                    .is_some_and(|entry| entry.get(fc_approval::stores::FEEDS_SIGNER).is_some());
+                match store.feed_signer(site) {
+                    None if named => self.fail(&format!(
+                        "{site}'s feed rule is off and names a signer, in {read}"
+                    )),
+                    Some(fc_approval::stores::FeedSigner::Legacy)
+                        if self.start != Start::GrantsOnly =>
+                    {
+                        self.fail(&format!(
+                            "{site}'s feed rule is on with no signer recorded, in {read}"
+                        ))
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     /// The invariants every step keeps: ownership, debts withholding,
     /// connections staying, owners leaving with their grants.
     fn check_owned(&mut self) {
@@ -1696,6 +1726,7 @@ impl Run {
                 ));
             }
         }
+        self.check_signers(&file);
         self.check_owners(&file, &owed);
         // What the user turned on stays, until a later change of the
         // user's supersedes it: the page's rules in the file, main's direct

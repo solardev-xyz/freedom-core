@@ -561,7 +561,9 @@ impl SwarmStore {
             return None;
         }
         Some(feed_signer_of(
-            self.entries.get(key).and_then(|entry| entry.get(FEEDS_SIGNER)),
+            self.entries
+                .get(key)
+                .and_then(|entry| entry.get(FEEDS_SIGNER)),
         ))
     }
 
@@ -573,12 +575,7 @@ impl SwarmStore {
         let Some(entry) = self.entries.get_mut(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
-        set_auto_approve(
-            entry,
-            default_auto_approve,
-            SwarmFlag::Feeds.name(),
-            true,
-        );
+        set_auto_approve(entry, default_auto_approve, SwarmFlag::Feeds.name(), true);
         let value = match signer {
             Some(owner) => JsValue::string(feed_signer_text(owner)),
             None => JsValue::Null,
@@ -611,7 +608,11 @@ impl SwarmStore {
         let Some(entry) = self.entries.get_mut(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
-        assign(entry, FEEDS_SIGNER, JsValue::string(feed_signer_text(owner)));
+        assign(
+            entry,
+            FEEDS_SIGNER,
+            JsValue::string(feed_signer_text(owner)),
+        );
         Applied::new(true, Effect::Neutral)
     }
 

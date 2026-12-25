@@ -20,6 +20,7 @@ use fc_swarm_provider::machine::keeper::Keeper;
 use fc_swarm_provider::stores::feeds::FeedStore;
 
 mod explore;
+mod feed_rule;
 use fc_swarm_provider::stores::manifests::Capability;
 
 /// The swarm thread's writer of the Swarm grants over their file, whose
@@ -177,6 +178,9 @@ fn engine_over(
         )
         .unwrap();
     shared.manifests_read();
+    // As the thread's load publishes the stores (and their sites' signers,
+    // design 0015's "The feed rule's signer").
+    shared.publish_stores();
     Engine::new(Bounds::default(), shared, true)
 }
 

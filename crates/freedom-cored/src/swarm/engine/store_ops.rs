@@ -1625,7 +1625,6 @@ impl GrantsWorld<'_> {
             None => Ok(()),
         }
     }
-
 }
 
 impl ops::Grants for GrantsWorld<'_> {

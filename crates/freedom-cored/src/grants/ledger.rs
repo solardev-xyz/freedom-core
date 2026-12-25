@@ -606,6 +606,55 @@ mod tests {
 
     const PUBLISH: Projection = Projection::AutoApprove(Capability::Publish);
 
+    /// Design 0015, "The feed rule's signer": the sites' signers as the
+    /// swarm thread published them. None is known before it does once the
+    /// hello moved the feed store, nor while its store isn't known to be
+    /// the file's; a site with no entry has no signer now, and its own
+    /// first key for a manifest's identity; the store is read again only
+    /// once its version or its knowledge changed.
+    #[test]
+    fn the_sites_signers_are_read_as_published() {
+        use fc_swarm_provider::site_keys::SiteKey;
+        use fc_swarm_provider::stores::feeds::SiteSigners;
+        let ledger = SiteLedger::default();
+        assert_eq!(ledger.signer("a"), SiteSigner::NotMoved);
+        assert_eq!(ledger.manifest_signer("a"), None);
+        ledger.expect_signers();
+        assert_eq!(ledger.signer("a"), SiteSigner::Unknown);
+        let sites = || {
+            vec![
+                SiteSigners {
+                    key: fc_json::JsString::from("a"),
+                    active: Some(SignKey::BeeWallet),
+                    manifest: Some(SignKey::BeeWallet),
+                },
+                SiteSigners {
+                    key: fc_json::JsString::from("b"),
+                    active: None,
+                    manifest: Some(SignKey::Publisher(3)),
+                },
+            ]
+        };
+        ledger.publish_signers(1, false, sites);
+        assert_eq!(ledger.signer("a"), SiteSigner::Unknown, "not the file's");
+        assert_eq!(ledger.manifest_signer("a"), None);
+        ledger.publish_signers(1, true, sites);
+        assert_eq!(ledger.signer("a"), SiteSigner::Key(SignKey::BeeWallet));
+        assert_eq!(ledger.signer("b"), SiteSigner::None);
+        assert_eq!(ledger.signer("c"), SiteSigner::None);
+        assert_eq!(ledger.manifest_signer("b"), Some(SignKey::Publisher(3)));
+        assert_eq!(
+            ledger.manifest_signer("c"),
+            Some(SignKey::SitePublisher(SiteKey::publisher("c", 0.0)))
+        );
+        // The same version: not read again.
+        ledger.publish_signers(1, true, || panic!("read again"));
+        ledger.publish_signers(2, true, Vec::new);
+        assert_eq!(ledger.signer("a"), SiteSigner::None);
+        ledger.unpublish_signers();
+        assert_eq!(ledger.signer("a"), SiteSigner::Unknown, "expected still");
+    }
+
     /// A narrowing that comes after a decision turns its enable of that
     /// projection off, and of no other; one before it doesn't. One whose
     /// detach follows leaves the record's letting go to it (`Later`); one

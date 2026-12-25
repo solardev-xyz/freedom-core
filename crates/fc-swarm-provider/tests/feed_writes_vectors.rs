@@ -52,9 +52,9 @@ use fc_swarm_provider::budgets::ReadBudgets;
 use fc_swarm_provider::machine::keeper::{ChangeAnswer, ChangeError, HoldId, Keeper, Ran, Ticket};
 use fc_swarm_provider::machine::node::{BodyOut, WINDOW};
 use fc_swarm_provider::machine::{
-    Approval, Ask, AskId, Body, Call, Effect, Event, Failed, Failure, Form, Live, Need, NodeCall,
-    Outcome, Reads, ReadyCheck, Reply, Request, SignKey, SignSoc, Signed, StoreWrite, TagOwners,
-    UPLOAD_CHARGE, World, whole_charge,
+    Approval, Ask, AskId, Body, Call, Effect, Event, Failed, Failure, FeedRule, Form, Live, Need,
+    NodeCall, Outcome, Reads, ReadyCheck, Reply, Request, SignKey, SignSoc, Signed, StoreWrite,
+    TagOwners, UPLOAD_CHARGE, World, whole_charge,
 };
 use fc_swarm_provider::stores::feeds::{FeedChange, FeedStore, Source};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Statement};
@@ -123,6 +123,9 @@ struct WriteWorld {
     /// The live facts asked ([`Need::Live`]): one in each effect's guard,
     /// one before each signature, one before a write's record.
     guards: std::cell::Cell<usize>,
+    /// The feed rule's signer, where a test names one; else the flag
+    /// alone, read as a rule with none (the reference's).
+    feed_rule: Option<FeedRule>,
 }
 
 impl Reads for WriteWorld {
@@ -166,6 +169,13 @@ impl World for WriteWorld {
     fn storage_batch_origin(&self, _batch_id: &str) -> Option<JsString> {
         None
     }
+    fn feed_rule(&self, key: &JsString) -> FeedRule {
+        match self.feed_rule {
+            Some(rule) => rule,
+            None if self.auto_approve(key, Capability::Feeds) => FeedRule::Legacy,
+            None => FeedRule::Off,
+        }
+    }
 }
 
 impl WriteWorld {
@@ -191,6 +201,7 @@ impl WriteWorld {
             live: true,
             tags: TagOwners::new(),
             guards: std::cell::Cell::new(0),
+            feed_rule: None,
         }
     }
 
@@ -2869,4 +2880,70 @@ fn write_single_owner_chunk_admits_auto_at_its_guard() {
 #[test]
 fn get_signing_identity_admits_auto_at_its_guard() {
     admits_auto_at_its_guard("swarm_getSigningIdentity");
+}
+
+/// Design 0015, "The feed rule's signer": a feed write a rule approved,
+/// whose rule is on for another signer, or for none, is refused before the
+/// signature (`not_auto_approved`), so nothing is signed for a key the rule
+/// wasn't turned on for; no SOC goes to the node, and the store is as it
+/// was.
+#[test]
+fn a_feed_write_under_a_rule_for_another_signer_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let data = || {
+        Value::Bytes(fc_swarm_provider::value::Bytes {
+            len: 2,
+            kind: fc_swarm_provider::value::BytesKind::Uint8Array,
+            source: fc_swarm_provider::value::Source::Inline(b"hi".to_vec()),
+            data: true,
+        })
+    };
+    let methods: [(&str, Value); 2] = [
+        (
+            "swarm_updateFeed",
+            Value::object([
+                ("feedId", Value::str("blog")),
+                ("reference", Value::str(&"ef".repeat(32))),
+            ]),
+        ),
+        (
+            "swarm_writeFeedEntry",
+            Value::object([("name", Value::str("blog")), ("data", data())]),
+        ),
+    ];
+    for (method, params) in methods {
+        for rule in [FeedRule::Owner([0x99; 20]), FeedRule::Unbound] {
+            let what = format!("{method}, {rule:?}");
+            let (key, mut store) = feed_site();
+            let record = fc_json::parse(&format!(
+                r#"{{"topic":"t","owner":"o","manifestReference":"{}","identityId":"app-scoped:0"}}"#,
+                "cd".repeat(32)
+            ))
+            .unwrap();
+            store
+                .set_feed(&key, &JsString::from("blog"), &record, 1)
+                .unwrap();
+            let mut world = site_world(&key, store.clone());
+            world.rules.insert((key.clone(), "feeds".to_owned()));
+            world.feed_rule = Some(rule);
+            let mut thread = Thread::new(world, &keys, WriteNode::new());
+            thread.node.stamps = Some(STAMPS.to_owned());
+            thread.start(&Call {
+                method: Value::str(method),
+                params: params.clone(),
+                key: key.clone(),
+                approval: Some(Approval::Auto),
+            });
+            assert_eq!(
+                thread.run(),
+                Outcome::Error(Failure::not_authorized("not_auto_approved")),
+                "{what}"
+            );
+            assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+            assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+            assert_eq!(*thread.world.keeper.store(), store, "{what}");
+        }
+    }
 }

@@ -123,8 +123,8 @@ use crate::accounts::{Account, VaultKey};
 use crate::grants::{
     Grants, Narrowing, Reach, SiteSigner, StoreFile, Unsettled, WriteFailure, Written,
 };
-use fc_swarm_provider::machine::SignKey;
 use crate::rng::OsRng;
+use fc_swarm_provider::machine::SignKey;
 use fc_swarm_provider::ops::identities::{JOURNAL_WAITS, SITE_WAITS};
 
 // x402's payments (X402-1): `x402.authorize` and `x402.settle`.
@@ -1844,8 +1844,7 @@ enum FeedBind {
 /// What turning the feed rule on answers while the vault is locked and the
 /// site has a signer: the rule binds to its owner, which only the unlocked
 /// vault names.
-pub const FEED_SIGNER_LOCKED: &str =
-    "Unlock the vault to turn on automatic feed updates: the rule covers the publisher identity's key";
+pub const FEED_SIGNER_LOCKED: &str = "Unlock the vault to turn on automatic feed updates: the rule covers the publisher identity's key";
 
 impl Approvals {
     /// The key's entry in the dApp store (`getPermission`), as its file
@@ -2524,22 +2523,17 @@ impl Approvals {
     }
 
     /// The signer the feed rule site `key` turns on covers ([`FeedBind`]):
-    /// refused, nothing written, while the feed store can't be read
-    /// (`storage`, read again), or while the vault that names the owner of
-    /// the site's key is locked (`vault_locked`).
+    /// none while the feed store can't be read or hasn't been published
+    /// (a user's change is refused then before it gets here, `storage`, as
+    /// every user's Swarm change is: [`Self::swarm_stores_ready`]); refused,
+    /// nothing written, while the vault that names the owner of the site's
+    /// key is locked (`vault_locked`).
     fn feed_bind(&mut self, key: &str, owners: &dyn SignerOwners) -> Result<FeedBind, ErrorBody> {
         let (ledger, _) = self.grants.swarm_shared();
         let read = ledger.signer(key);
         match read {
             SiteSigner::NotMoved => Ok(FeedBind::Legacy),
-            SiteSigner::Unknown => {
-                self.swarm_reread = true;
-                Err(
-                    ErrorBody::new(ErrorCode::Storage, crate::swarm::stores::FEEDS_UNREAD)
-                        .with_data(json!({ "store": crate::grants::FEEDS_STORE })),
-                )
-            }
-            SiteSigner::None => Ok(FeedBind::To(read, None)),
+            SiteSigner::Unknown | SiteSigner::None => Ok(FeedBind::To(read, None)),
             SiteSigner::Key(signer) => match owners.owner(signer)? {
                 Some(owner) => Ok(FeedBind::To(read, Some(owner))),
                 None => Err(ErrorBody::new(ErrorCode::VaultLocked, FEED_SIGNER_LOCKED)
@@ -2562,11 +2556,7 @@ impl Approvals {
         };
         let (ledger, _) = self.grants.swarm_shared();
         match ledger.signer(key) {
-            SiteSigner::Key(signer) => owners
-                .owner(signer)
-                .ok()
-                .flatten()
-                .map(|now| now == owner),
+            SiteSigner::Key(signer) => owners.owner(signer).ok().flatten().map(|now| now == owner),
             SiteSigner::None => Some(false),
             SiteSigner::NotMoved | SiteSigner::Unknown => None,
         }
@@ -3005,15 +2995,14 @@ impl Approvals {
                     _ => None,
                 };
                 let (ledger, _) = self.grants.swarm_shared();
-                let written = self.write_swarm(&key, report, Reach::Widens(report), |store| {
-                    match bind {
+                let written =
+                    self.write_swarm(&key, report, Reach::Widens(report), |store| match bind {
                         None | Some(FeedBind::Legacy) => store.set_flag(&key, flag, true),
                         Some(FeedBind::To(read, owner)) => {
                             let owner = owner.filter(|_| ledger.signer(&key) == read);
                             store.set_feed_rule(&key, owner.as_ref())
                         }
-                    }
-                })?;
+                    })?;
                 (written.value, written.durable)
             }
             (StoreKind::Swarm, "messaging") => {

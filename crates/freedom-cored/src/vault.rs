@@ -5988,12 +5988,18 @@ pub(crate) mod tests {
     /// A vault unlocked now with the test mnemonic, with a 15-minute
     /// auto-lock.
     pub(crate) fn unlocked() -> Vault {
+        unlocked_with(ABANDON)
+    }
+
+    /// A vault unlocked now with `mnemonic`, with a 15-minute auto-lock:
+    /// another seed, as onboarding again gives one.
+    pub(crate) fn unlocked_with(mnemonic: &str) -> Vault {
         let mut vault = Vault::new(
             PathBuf::from("/nonexistent"),
             PathBuf::from("/nonexistent-locks"),
             15 * 60 * 1000,
         );
-        let prepared = Prepared::new(Mnemonic::parse(ABANDON).unwrap());
+        let prepared = Prepared::new(Mnemonic::parse(mnemonic).unwrap());
         let now = vault.now_ms();
         let ticket = vault.state.ticket();
         vault
