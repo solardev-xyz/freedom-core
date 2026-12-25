@@ -185,6 +185,10 @@ pub enum In {
         /// event loop accepted it, before it handled any other write
         /// (D17, [`Handle::admit`]).
         admitted: Option<u64>,
+        /// A `swarm.manifest` decision's signer, as the event loop read it
+        /// from the vault as it accepted it (design 0015, "The feed rule's
+        /// signer"): the feed rule the decision turns on covers it.
+        signer: Option<fc_swarm_provider::ops::manifest::DecideSigner>,
     },
     /// A stream's entry of frames, coalesced under the reader's stream cap:
     /// taken here, and charged until handled.
@@ -750,6 +754,7 @@ impl Thread {
                 caller,
                 cancelled,
                 admitted,
+                signer,
             } => {
                 let params = params.as_deref().map(RawValue::get);
                 self.wire.changes.ask(id, method, params);
@@ -776,7 +781,7 @@ impl Thread {
                             CallerKind::Chrome => Caller::Chrome,
                             _ => Caller::Shell,
                         };
-                        self.engine.op_numbered(
+                        self.engine.op_signed(
                             &mut self.wire,
                             now,
                             id,
@@ -784,6 +789,7 @@ impl Thread {
                             params,
                             caller,
                             admitted,
+                            signer,
                         )
                     }
                 }

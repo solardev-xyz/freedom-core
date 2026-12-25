@@ -30,8 +30,8 @@ use crate::js::{is_integer, strip_bom, to_lower};
 use crate::json::{ReadError, Reader, Token};
 use crate::machine::node::{Failed, JSON_REPLY_CAP, transport_text};
 use crate::machine::{
-    AfterInsert, Approval, AskId, Body, Closing, Cx, Event, Failure, Form, InFlight, Live,
-    NodeCall, Outcome, RowEnd, SignKey, StoreWrite, World,
+    AfterInsert, Approval, AskId, Body, Closing, Cx, Event, Failure, FeedRule, Form, InFlight,
+    Live, NodeCall, Outcome, RowEnd, SignKey, StoreWrite, World,
 };
 use crate::stamps::{BatchId, SelectOptions, read_stamps, select_best_batch};
 use crate::stores::feeds::{
@@ -230,18 +230,44 @@ pub(crate) fn feed_not_granted() -> Failure {
     Failure::not_authorized("feed_not_granted")
 }
 
+/// Whether site's feed rule covers a write that signs with `key`, whose
+/// owner is `owner` (design 0015, "The feed rule's signer"): the rule names
+/// that owner. A rule written with no signer ([`FeedRule::Legacy`]) binds
+/// on its first use, to the site's one active signer: only where the feed
+/// store is read and the write signs with the site's active identity, and
+/// it covers nothing otherwise. A rule on for no signer, or for another,
+/// covers nothing: the write is refused as with the rule off.
+pub(crate) fn feed_rule_covers<W: World>(cx: &Cx<'_, W>, key: SignKey, owner: &[u8; 20]) -> bool {
+    match cx.world.feed_rule(cx.origin) {
+        FeedRule::Off | FeedRule::Unbound => false,
+        FeedRule::Owner(signer) => signer == *owner,
+        FeedRule::Legacy => {
+            let bound = cx.world.feeds_known()
+                && cx.world.feeds().active_signer(cx.origin) == Some(key);
+            if bound {
+                cx.world.bind_legacy_feed_rule(cx.origin, owner);
+            }
+            bound
+        }
+    }
+}
+
 /// The effect's guard (page-swarm.js's `guardEffect`, then the provider's
 /// `whileGranted` with the feed grant), in the step that makes the effect,
 /// once the live facts asked after its last wait answer, in the
 /// reference's order: the page's name still binds its key; for a request
 /// the site's rule approved, the agent doesn't hold its tab and the rule
 /// stands (`AGENT_CUSTODY`, `RULE_OFF`); the document is still under the
-/// key; the site is still connected and still has its feed grant.
+/// key; the site is still connected and still has its feed grant. A feed
+/// write's rule stands only for the key the write signs with (`signer`:
+/// [`feed_rule_covers`]); one that signs nothing (an existing feed's
+/// record) reads the flag alone.
 pub(crate) fn guard<W: World>(
     cx: &Cx<'_, W>,
     live: Live,
     approval: Option<Approval>,
     capability: Capability,
+    signer: Option<(SignKey, &[u8; 20])>,
 ) -> Result<(), Failure> {
     if !live.name {
         return Err(super::no_address());
@@ -250,7 +276,11 @@ pub(crate) fn guard<W: World>(
         if live.agent {
             return Err(Failure::not_authorized("agent_custody"));
         }
-        if !cx.auto_approve(capability) {
+        let ruled = match (capability, signer) {
+            (Capability::Feeds, Some((key, owner))) => feed_rule_covers(cx, key, owner),
+            _ => cx.auto_approve(capability),
+        };
+        if !ruled {
             return Err(Failure::not_authorized("not_auto_approved"));
         }
     }

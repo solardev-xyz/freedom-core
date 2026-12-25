@@ -54,6 +54,7 @@ use super::{
     Cx, Event, Fetch, GrantRefusal, Grants, Io, Members, Need, Outcome, Refused, STORE_FULL, Step,
     Stores, Waiting, invalid,
 };
+use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeError, Keeper, STORE_FULL_MESSAGE};
 use crate::stores::feeds::{FeedChange, FeedStore, Source};
 use crate::stores::manifests::{
@@ -194,6 +195,29 @@ impl Op {
 pub(crate) struct Run {
     op: Op,
     phase: Phase,
+    /// A decision's signer, as the event loop read it before the decision
+    /// (design 0015, "The feed rule's signer"): the feed rule it turns on
+    /// covers it, if the site still signs with that key once the decision
+    /// has given it its identity.
+    signer: Option<Signer>,
+}
+
+/// The key a site signs with once a decision has given it its identity
+/// ([`FeedStore::manifest_signer`]), and its owner, as the event loop,
+/// which holds the vault, read them as it took the decision from main
+/// (design 0015, "The feed rule's signer").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DecideSigner {
+    pub key: SignKey,
+    pub owner: [u8; 20],
+}
+
+/// A decision's signer, for its site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Signer {
+    site: JsString,
+    key: SignKey,
+    owner: [u8; 20],
 }
 
 #[derive(Debug, Clone)]
@@ -219,6 +243,19 @@ impl Run {
         Run {
             op,
             phase: Phase::Start,
+            signer: None,
+        }
+    }
+
+    /// A decision's signer ([`DecideSigner`]), for its own site; nothing
+    /// for another op.
+    pub(crate) fn sign_with(&mut self, signer: DecideSigner) {
+        if let Op::Decide { key, .. } = &self.op {
+            self.signer = Some(Signer {
+                site: key.clone(),
+                key: signer.key,
+                owner: signer.owner,
+            });
         }
     }
 
@@ -397,6 +434,7 @@ impl Run {
         let op = &self.op;
         let now_ms = stores.now_ms;
         let (store, mut world) = split(stores);
+        world.signer = self.signer.as_ref();
         match made(op, store, &mut world, now_ms) {
             Ok(Made::Value(value)) => done(Ok(value)),
             Ok(Made::Fetch(fetch)) => {
@@ -681,6 +719,7 @@ fn split<'s>(stores: &'s mut Stores<'_>) -> (&'s mut ManifestStore, World<'s>) {
             grants: &mut *stores.grants,
             io: &mut *stores.io,
             stands: false,
+            signer: None,
         },
     )
 }
@@ -695,6 +734,8 @@ struct World<'s> {
     /// A narrowing made sure of ([`close`]): its feed-store revoke stands
     /// in memory even if its write fails ([`Keeper::apply_through`]).
     stands: bool,
+    /// The running decision's signer ([`Run`]'s).
+    signer: Option<&'s Signer>,
 }
 
 impl manifests::Reads for World<'_> {
@@ -735,6 +776,32 @@ impl manifests::World for World<'_> {
     type Error = WorldError;
 
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
+        // The feed rule covers the signer the vault named for the decision,
+        // only while the site signs with that key now that the decision
+        // has given it its identity (design 0015, "The feed rule's
+        // signer"): a decision that made no identity, or another, binds it
+        // to none of them.
+        if effect
+            == (Effect::Flag {
+                capability: manifests::Capability::Feeds,
+                enabled: true,
+            })
+        {
+            let signer = self
+                .signer
+                .filter(|signer| {
+                    signer.site == *key
+                        && self.keeper.store().active_signer(key) == Some(signer.key)
+                })
+                .map(|signer| signer.owner);
+            return self.grants.feed_rule(key, signer).map_err(|refusal| {
+                ManifestError::World(match refusal {
+                    GrantRefusal::Write(text) => WorldError::Write(text),
+                    GrantRefusal::Full => WorldError::GrantsFull,
+                    GrantRefusal::Skipped(skip) => WorldError::Skipped(skip),
+                })
+            });
+        }
         let Some(change) = feed_change(key, effect) else {
             return self.grants.apply(key, effect).map_err(|refusal| {
                 ManifestError::World(match refusal {

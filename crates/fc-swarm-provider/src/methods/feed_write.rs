@@ -41,7 +41,7 @@ use super::body::{BodyWriter, Fault, Piece};
 use super::feed_index::{Next, NextIndex, wrapping_index};
 use super::writes::{
     Ended, Ending, Fail, add_row, batch, bytes_up, bytes_uploaded, closing, feed_not_granted,
-    guard, inserted, owner, row, s, signature, signer_key, soc_up, soc_uploaded, stamps_call,
+    feed_rule_covers, guard, inserted, owner, row, s, signature, signer_key, soc_up, soc_uploaded, stamps_call,
     still_here, unavailable, written,
 };
 use super::{live_of, permitted};
@@ -49,7 +49,8 @@ use crate::chunks::single_owner;
 use crate::machine::node::BodyAbort;
 use crate::machine::params::{feed_name, is_hex, require_params};
 use crate::machine::{
-    Approval, AskId, Closing, Cx, Effect, Event, Failure, Live, NodeCall, Outcome, Protocol,
+    Approval, AskId, Closing, Cx, Effect, Event, Failure, FeedRule, Live, NodeCall, Outcome,
+    Protocol,
     ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
 };
 use crate::methods::limits::MAX_DATA_BYTES;
@@ -489,7 +490,8 @@ impl FeedWrite {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds) {
+                let signer = Some((self.key, &self.owner));
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 let (Kind::Entry { data, .. }, Some(batch)) = (&self.kind, &self.batch) else {
@@ -546,7 +548,8 @@ impl FeedWrite {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds) {
+                let signer = Some((self.key, &self.owner));
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 let Some(batch) = &self.batch else {
@@ -699,6 +702,21 @@ impl FeedWrite {
     ) -> Step {
         if let Err(moved) = still_here(live) {
             return self.end(cx, Err(Fail::refused(moved)));
+        }
+        // Nothing signed for a key the site's rule wasn't turned on for
+        // (design 0015, "The feed rule's signer"): a request a rule on for
+        // another signer (or none) approved is refused before the
+        // signature, as at the guard after it. A rule turned off keeps the
+        // reference's order, the signature and then the guard's refusal
+        // (`write-feed-rule-off-before-write`).
+        if self.approval == Some(Approval::Auto)
+            && cx.world.feed_rule(cx.origin) != FeedRule::Off
+            && !feed_rule_covers(cx, self.key, &self.owner)
+        {
+            return self.end(
+                cx,
+                Err(Fail::refused(Failure::not_authorized("not_auto_approved"))),
+            );
         }
         let identifier = feed_update_id(&self.topic, self.index);
         let prepared = match fc_swarm::prepare_soc(&identifier, Some(span), &payload) {

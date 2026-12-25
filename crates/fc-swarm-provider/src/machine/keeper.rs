@@ -144,6 +144,16 @@ pub struct Keeper {
     /// How many times the file has been written: a change of it may have
     /// made room for a revoke the store refused before.
     generation: u64,
+    /// The store held now, by a number no other store any keeper held
+    /// has had ([`Keeper::version`]).
+    version: u64,
+}
+
+/// The versions keepers give their stores, each once.
+static VERSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_version() -> u64 {
+    VERSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Keeper {
@@ -164,7 +174,18 @@ impl Keeper {
             durable: true,
             known,
             generation: 0,
+            version: next_version(),
         }
+    }
+
+    /// The store's version: a number that changes whenever the store does
+    /// (a change made, a narrowing that stands, a read again), and that no
+    /// other store, of this keeper or another, has had. What the swarm
+    /// thread publishes of the store for the event loop (the sites'
+    /// signers, design 0015's "The feed rule's signer") is made again only
+    /// once it changes.
+    pub fn version(&self) -> u64 {
+        self.version
     }
 
     /// How many times the file has been written ([`Keeper::generation`]).
@@ -182,6 +203,7 @@ impl Keeper {
         }
         let withheld = self.store.withheld().clone();
         self.store = store;
+        self.version = next_version();
         self.store.withhold(withheld);
         self.known = true;
         self.behind = false;
@@ -359,6 +381,7 @@ impl Keeper {
             None => Ok(None),
         };
         self.store = next;
+        self.version = next_version();
         match written {
             Ok(durable) => {
                 if let Some(durable) = durable {
@@ -411,6 +434,7 @@ impl Keeper {
             }
         }
         self.store = next;
+        self.version = next_version();
         if let Some(text) = text {
             match write(&text) {
                 Ok(durable) => self.written(durable),
@@ -510,6 +534,7 @@ impl Keeper {
             self.written(durable);
         }
         self.store = next;
+        self.version = next_version();
         Ok(ChangeAnswer {
             value: changed.value,
             detach: changed.detach,

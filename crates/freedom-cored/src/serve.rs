@@ -2196,9 +2196,17 @@ impl Core {
                     // Main's own Swarm methods, and the chrome's (D5). A
                     // manifest request is numbered as it is accepted, before
                     // the loop handles any other write (D17).
+                    // A decision carries its signer, which only this loop's
+                    // vault names (design 0015, "The feed rule's signer").
                     _ => swarm::In::Own {
                         id,
                         method: loggable(method),
+                        signer: (method == "swarm.manifest")
+                            .then(|| {
+                                self.vault
+                                    .decide_signer(params.as_deref().map(RawValue::get))
+                            })
+                            .flatten(),
                         params,
                         caller: context.caller,
                         cancelled: self.swarm_cancellable(id),

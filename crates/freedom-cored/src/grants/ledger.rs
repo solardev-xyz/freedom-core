@@ -20,6 +20,13 @@
 //!   it takes no change of a user's that widens, so nothing that widens
 //!   comes between what waits and its end.
 //!
+//! - **The sites' signers** ([`SiteLedger::signer`]): the key each site's
+//!   feed writes sign with under its active identity, as the swarm thread
+//!   last published its feed store ([`SiteLedger::publish_signers`]),
+//!   under the same lock before any answer of the thread's goes out. The
+//!   loop binds a feed rule it turns on to it (design 0015, "The feed
+//!   rule's signer").
+//!
 //! The narrowings are kept only while a decision admitted before them may
 //! still run ([`SiteLedger::release`]), at most [`MAX_NARROWED_SITES`]
 //! sites: past that, every site counts as narrowed at the latest of the
@@ -31,6 +38,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use fc_swarm_provider::machine::SignKey;
 use fc_swarm_provider::stores::manifests::{Journal, Projection};
 
 /// The most sites whose narrowings are kept at once.
@@ -108,6 +116,43 @@ struct Ledger {
     /// sites; past that the numbers are forgotten, and such a removal goes
     /// on (it fails closed).
     widened: HashMap<String, Vec<(Projection, u64)>>,
+    /// The sites' signers as the swarm thread last published them; `None`
+    /// while it doesn't write the feed store, or hasn't published yet.
+    signers: Option<Signers>,
+    /// The swarm thread writes the feed store (the hello moved it): until
+    /// it publishes, no site's signer is known.
+    signers_expected: bool,
+}
+
+/// The feed store's sites and their signers, as published
+/// ([`SiteLedger::publish_signers`]).
+#[derive(Debug)]
+struct Signers {
+    /// The keeper's store version they were read from.
+    version: u64,
+    /// The store is what its file holds: only then does a site missing
+    /// from it have no signer.
+    known: bool,
+    /// Each site with an entry: the key its active identity signs with
+    /// (`None`: none that can sign), and the key it signs with once a
+    /// manifest has given it an identity.
+    sites: HashMap<String, (Option<SignKey>, Option<SignKey>)>,
+}
+
+/// The key a site's feed writes sign with, as the loop reads it
+/// ([`SiteLedger::signer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SiteSigner {
+    /// The swarm thread doesn't write the feed store (main does): the core
+    /// can't tell.
+    NotMoved,
+    /// The feed store isn't known to be what its file holds (it couldn't
+    /// be read): the core can't tell.
+    Unknown,
+    /// The site has no identity that can sign.
+    None,
+    /// The key its active identity signs with.
+    Key(SignKey),
 }
 
 #[derive(Debug)]
@@ -300,6 +345,8 @@ impl Default for Ledger {
             pending: None,
             waits: BTreeSet::new(),
             widened: HashMap::new(),
+            signers: None,
+            signers_expected: false,
         }
     }
 }
@@ -417,6 +464,81 @@ impl SiteLedger {
     /// the keeper holds them now. Under the Swarm store's lock.
     pub fn set_waits(&self, sites: impl IntoIterator<Item = String>) {
         self.lock().waits = sites.into_iter().collect();
+    }
+
+    /// The feed store's sites' signers, as the keeper holds them now
+    /// (version `version`, `known` to be the file's): read again from the
+    /// store only once either changed. Under the Swarm store's lock, before
+    /// any answer of the swarm thread's goes out, so a loop that read an
+    /// identity change's answer reads its signer too.
+    pub fn publish_signers(
+        &self,
+        version: u64,
+        known: bool,
+        read: impl FnOnce() -> Vec<fc_swarm_provider::stores::feeds::SiteSigners>,
+    ) {
+        let mut ledger = self.lock();
+        if ledger
+            .signers
+            .as_ref()
+            .is_some_and(|signers| signers.version == version && signers.known == known)
+        {
+            return;
+        }
+        let sites = read()
+            .into_iter()
+            .map(|site| (site.key.as_str().to_owned(), (site.active, site.manifest)))
+            .collect();
+        ledger.signers = Some(Signers {
+            version,
+            known,
+            sites,
+        });
+    }
+
+    /// The swarm thread doesn't write the feed store: no signer is known.
+    pub fn unpublish_signers(&self) {
+        self.lock().signers = None;
+    }
+
+    /// The hello moved the feed store to the swarm thread: until it
+    /// publishes the sites' signers, none is known ([`SiteSigner::Unknown`]).
+    pub fn expect_signers(&self) {
+        self.lock().signers_expected = true;
+    }
+
+    /// The key site `key`'s feed writes sign with, as last published
+    /// ([`SiteSigner`]). Under the Swarm store's lock.
+    pub fn signer(&self, key: &str) -> SiteSigner {
+        let ledger = self.lock();
+        let Some(signers) = &ledger.signers else {
+            return match ledger.signers_expected {
+                true => SiteSigner::Unknown,
+                false => SiteSigner::NotMoved,
+            };
+        };
+        if !signers.known {
+            return SiteSigner::Unknown;
+        }
+        match signers.sites.get(key) {
+            Some((Some(signer), _)) => SiteSigner::Key(*signer),
+            Some((None, _)) | None => SiteSigner::None,
+        }
+    }
+
+    /// The key site `key` signs with once a manifest's decision has given
+    /// it an identity, as last published: its active one's, else its next
+    /// own key (design 0015, "The feed rule's signer"). `None` where the
+    /// core can't tell (the swarm thread doesn't write the feed store, or
+    /// it isn't known to be the file's) or the site's identity can't sign.
+    /// Under the Swarm store's lock.
+    pub fn manifest_signer(&self, key: &str) -> Option<SignKey> {
+        let ledger = self.lock();
+        let signers = ledger.signers.as_ref().filter(|signers| signers.known)?;
+        match signers.sites.get(key) {
+            Some((_, manifest)) => *manifest,
+            None => Some(fc_swarm_provider::stores::feeds::site_signer(key)),
+        }
     }
 
     /// How many admissions are held.

@@ -111,7 +111,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use fc_approval::stores::{Applied, Effect as GrantEffect, SwarmFlag, SwarmStore};
+use fc_approval::stores::{Applied, Effect as GrantEffect, FeedSigner, SwarmFlag, SwarmStore};
 use fc_eip1193::names::{Binding, Document};
 use fc_json::JsString;
 use fc_protocol::error::{ErrorBody, ErrorCode};
@@ -129,7 +129,7 @@ use fc_swarm_provider::machine::shell::{
 };
 use fc_swarm_provider::machine::{
     AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch, Effect,
-    EthCall, Event, Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome,
+    EthCall, Event, Failed, Failure, FeedRule, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome,
     Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS,
     SharedSecrets, SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite, TagOwners,
     WAITING_REQUESTS, World, whole_charge,
@@ -707,8 +707,8 @@ impl Shared {
 
     /// What the loop reads of the thread, and the thread of the loop, made
     /// current under the grants' lock (D17): the feed access the owed
-    /// revokes withhold, and the sites a change of whose feed identity
-    /// waits for a hold.
+    /// revokes withhold, the sites a change of whose feed identity waits
+    /// for a hold, and each site's signer.
     pub fn sync(&mut self) {
         let _locked = self
             .grants
@@ -716,6 +716,19 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.keeper.withhold(self.owed.withheld());
         self.ledger.set_waits(self.keeper.waiting_sites());
+        // The sites' signers, for a feed rule the loop turns on (design
+        // 0015, "The feed rule's signer"): read again only once the store
+        // changed.
+        if self.stores_moved {
+            let keeper = &self.keeper;
+            self.ledger.publish_signers(
+                keeper.version(),
+                keeper.known() && !self.feeds_unread,
+                || keeper.store().signers(),
+            );
+        } else {
+            self.ledger.unpublish_signers();
+        }
     }
 
     /// The revokes the user's disconnects owe made, and the debts paid
@@ -863,9 +876,15 @@ impl Shared {
 struct StepWorld<'a> {
     grants: MutexGuard<'a, SwarmStore>,
     feeds: &'a FeedStore,
+    /// The feed store is the thread's, and known to be what its file holds.
+    feeds_known: bool,
     budgets: &'a mut ReadBudgets,
     tags: &'a mut TagOwners,
     now: u64,
+    /// Legacy feed rules bound on their first use in the step (design 0015,
+    /// "The feed rule's signer"), written once the step's lock is gone
+    /// ([`Engine::bind_legacy`]).
+    binds: std::cell::RefCell<Vec<(JsString, [u8; 20])>>,
 }
 
 impl<'a> StepWorld<'a> {
@@ -878,13 +897,21 @@ impl<'a> StepWorld<'a> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         shared.keeper.withhold(shared.owed.withheld());
+        let feeds_known = shared.stores_moved && shared.keeper.known() && !shared.feeds_unread;
         StepWorld {
             grants,
             feeds: shared.keeper.store(),
+            feeds_known,
             budgets: &mut shared.budgets,
             tags: &mut shared.tags,
             now,
+            binds: std::cell::RefCell::new(Vec::new()),
         }
+    }
+
+    /// The legacy feed rules the step bound, for their write.
+    fn take_binds(&self) -> Vec<(JsString, [u8; 20])> {
+        self.binds.take()
     }
 }
 
@@ -913,6 +940,9 @@ impl Reads for StepWorld<'_> {
     }
     fn feeds(&self) -> &FeedStore {
         self.feeds
+    }
+    fn feeds_known(&self) -> bool {
+        self.feeds_known
     }
 }
 
@@ -948,6 +978,17 @@ impl World for StepWorld<'_> {
     }
     fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
         self.grants.storage_batch_origin(batch_id).cloned()
+    }
+    fn feed_rule(&self, key: &JsString) -> FeedRule {
+        match self.grants.feed_signer(key.as_str()) {
+            None => FeedRule::Off,
+            Some(FeedSigner::Legacy) => FeedRule::Legacy,
+            Some(FeedSigner::Unbound) => FeedRule::Unbound,
+            Some(FeedSigner::Owner(owner)) => FeedRule::Owner(owner),
+        }
+    }
+    fn bind_legacy_feed_rule(&self, key: &JsString, owner: &[u8; 20]) {
+        self.binds.borrow_mut().push((key.clone(), *owner));
     }
 }
 
@@ -2581,8 +2622,10 @@ impl Engine {
             Start::Shell(call) => {
                 let mut world = StepWorld::new(&mut self.shared, io.wall_ms());
                 let shell = Shell::start(*call, &mut world);
+                let binds = world.take_binds();
                 drop(world);
                 slot.phase = Phase::Running(Machine::Shell(Box::new(shell)));
+                self.bind_legacy(binds);
                 return self.settle(io, now, id);
             }
         };
@@ -2599,10 +2642,12 @@ impl Engine {
         } else {
             Request::start(&call, &mut world)
         };
+        let binds = world.take_binds();
         drop(world);
         match started {
             Ok(request) => {
                 slot.phase = Phase::Running(Machine::Page(Box::new(request)));
+                self.bind_legacy(binds);
                 self.settle(io, now, id)
             }
             Err(NotBuilt(_)) => {
@@ -2637,7 +2682,46 @@ impl Engine {
         };
         let mut world = StepWorld::new(&mut self.shared, io.wall_ms());
         machine.answer(&mut world, ask, event);
+        let binds = world.take_binds();
+        drop(world);
+        self.bind_legacy(binds);
         Ok(())
+    }
+
+    /// Legacy feed rules a step bound on their first use (design 0015, "The
+    /// feed rule's signer"), each written to the site's owner while it is
+    /// still one: on, with no signer. The step's write went on under the
+    /// rule as it stood; a binding whose write fails stands in memory (it
+    /// widens nothing), its file written again with the next write, and
+    /// one the thread can't write (main writes the grants) waits for the
+    /// next use.
+    fn bind_legacy(&mut self, binds: Vec<(JsString, [u8; 20])>) {
+        if binds.is_empty() {
+            return;
+        }
+        let Shared {
+            grants,
+            grants_writer,
+            ..
+        } = &mut self.shared;
+        let Some(writer) = grants_writer.as_deref_mut() else {
+            return;
+        };
+        for (key, owner) in binds {
+            let written = writer.write(grants, &mut |store| {
+                let applied = store.bind_legacy_feed_rule(key.as_str(), &owner);
+                Applied {
+                    value: (),
+                    effect: applied.effect,
+                }
+            });
+            if let Some(error) = written.error {
+                crate::log::warn(
+                    "swarm: a legacy feed rule's signer wasn't written",
+                    serde_json::json!({ "error": error.as_str() }),
+                );
+            }
+        }
     }
 
     /// Takes the request's effects until it has none, then answers it once

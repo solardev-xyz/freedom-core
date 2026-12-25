@@ -184,6 +184,37 @@ pub trait World: Reads {
     /// batch (64 lowercase hex), live or parked, a revoked grant's
     /// included.
     fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString>;
+    /// Site `key`'s feed rule (`autoApprove.feeds`) and the signer it
+    /// covers (design 0015, "The feed rule's signer"). By default the flag
+    /// alone, read as a rule written with no signer ([`FeedRule::Legacy`]).
+    fn feed_rule(&self, key: &JsString) -> FeedRule {
+        if self.auto_approve(key, Capability::Feeds) {
+            FeedRule::Legacy
+        } else {
+            FeedRule::Off
+        }
+    }
+    /// Site `key`'s legacy feed rule bound to `owner`, on its first use
+    /// (design 0015, "The feed rule's signer"): written after the step,
+    /// once its write can take the grants' lock. Nothing by default.
+    fn bind_legacy_feed_rule(&self, _key: &JsString, _owner: &[u8; 20]) {}
+}
+
+/// A site's feed rule as the Swarm grants hold it (design 0015, "The feed
+/// rule's signer"; 0012's `feedsSigner`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedRule {
+    /// Off.
+    Off,
+    /// On, written with no signer (before the core recorded one, or by a
+    /// reference writer): it binds on first use to the site's one active
+    /// signer, while the feed store is read, and covers nothing otherwise.
+    Legacy,
+    /// On for no signer: it covers nothing.
+    Unbound,
+    /// On for this owner address: it covers a write that signs with that
+    /// key, and no other.
+    Owner([u8; 20]),
 }
 
 pub use methods::storage::ClaimedBatch;

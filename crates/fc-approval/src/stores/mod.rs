@@ -50,8 +50,8 @@ pub use dapp::{DappStore, LIMITED_FIELD, RULE_TTL_MS, SigningRule, TransactionRu
 pub use fc_json::{JsString, JsValue, ToPrimitiveError};
 pub use radicle::{RadicleFlag, RadicleStore};
 pub use swarm::{
-    ClaimsWrite, ENTRY_NARROWING_ROOM, MAX_HELD_SWARM_BYTES, NARROWING_ROOM, StorageBatch,
-    SwarmFlag, SwarmStore, act_publisher,
+    ClaimsWrite, ENTRY_NARROWING_ROOM, FEEDS_SIGNER, FeedSigner, MAX_HELD_SWARM_BYTES,
+    NARROWING_ROOM, StorageBatch, SwarmFlag, SwarmStore, act_publisher, feed_signer_text,
 };
 
 use crate::js;

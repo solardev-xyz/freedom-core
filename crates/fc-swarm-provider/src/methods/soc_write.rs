@@ -246,7 +246,7 @@ impl SocWrite {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Signing) {
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Signing, None) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 let call = soc_up(

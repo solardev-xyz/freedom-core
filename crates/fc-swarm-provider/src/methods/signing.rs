@@ -70,7 +70,7 @@ impl Signing {
                 let Some(live) = live_of(&event) else {
                     return fail(Failure::internal_error());
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Signing) {
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Signing, None) {
                     return fail(refused);
                 }
                 done(Value::object([

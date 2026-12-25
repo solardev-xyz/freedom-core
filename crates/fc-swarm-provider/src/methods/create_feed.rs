@@ -37,6 +37,8 @@ pub(crate) struct CreateFeed {
     /// The active identity, read before the waits, as the reference reads
     /// it once.
     identity: Option<JsValue>,
+    /// The key the manifest's owner is, once the vault named its owner.
+    key: Option<SignKey>,
     owner: [u8; 20],
     row: Option<i64>,
     /// The row's last update is asked.
@@ -127,6 +129,7 @@ impl CreateFeed {
                 name,
                 topic,
                 identity: None,
+                key: None,
                 owner: [0; 20],
                 row: None,
                 closed: false,
@@ -144,6 +147,7 @@ impl CreateFeed {
             name,
             topic,
             identity,
+            key: None,
             owner: [0; 20],
             row: None,
             closed: false,
@@ -159,7 +163,7 @@ impl CreateFeed {
                 let Some(live) = live_of(&event) else {
                     return fail(Failure::internal_error());
                 };
-                match guard(cx, live, self.approval, Capability::Feeds) {
+                match guard(cx, live, self.approval, Capability::Feeds, None) {
                     Ok(()) => Step::Done(Outcome::Result(result)),
                     Err(refused) => fail(refused),
                 }
@@ -183,6 +187,7 @@ impl CreateFeed {
                     Ok(owner) => owner,
                     Err(failure) => return fail(failure),
                 };
+                self.key = Some(key);
                 let entry = fields(&[
                     ("type", s("feed-create")),
                     ("name", JsValue::String(self.name.clone())),
@@ -227,7 +232,8 @@ impl CreateFeed {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds) {
+                let signer = self.key.map(|key| (key, &self.owner));
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 self.stage =

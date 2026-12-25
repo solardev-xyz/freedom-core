@@ -215,7 +215,7 @@ impl Engine {
     /// `swarm.history` or `swarm.manifest`) from `caller`, its params as
     /// main sent them ([module docs](self)), numbered in the ledger now
     /// (the tests'; the thread's are numbered as the event loop accepts
-    /// them, [`Engine::op_numbered`]).
+    /// them, [`Engine::op_signed`]).
     #[cfg(test)]
     pub fn op(
         &mut self,
@@ -231,8 +231,8 @@ impl Engine {
     }
 
     /// [`Engine::op`], a manifest request numbered in the ledger as the
-    /// event loop accepted it (`admitted`, D17): it keeps the number until
-    /// it has run, and one refused before it runs gives it back.
+    /// event loop accepted it (`admitted`, D17), with no signer.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn op_numbered(
         &mut self,
@@ -243,6 +243,28 @@ impl Engine {
         params: Option<&str>,
         caller: Caller,
         admitted: Option<u64>,
+    ) -> Result<(), Fault> {
+        self.op_signed(io, now, id, method, params, caller, admitted, None)
+    }
+
+    /// Store op request `id`, a manifest request numbered in the ledger as
+    /// the event loop accepted it (`admitted`, D17): it keeps the number
+    /// until it has run, and one refused before it runs gives it back. A
+    /// manifest decision carries the signer the event loop read for it
+    /// (design 0015, "The feed rule's signer"): the feed rule it turns on
+    /// covers that signer. Without one, the rule it turns on covers nothing
+    /// (one already on keeps its own).
+    #[allow(clippy::too_many_arguments)]
+    pub fn op_signed(
+        &mut self,
+        io: &mut impl Io,
+        now: Ms,
+        id: u64,
+        method: &'static str,
+        params: Option<&str>,
+        caller: Caller,
+        admitted: Option<u64>,
+        signer: Option<fc_swarm_provider::ops::manifest::DecideSigner>,
     ) -> Result<(), Fault> {
         // Given back wherever the request ends before it runs.
         let ledger = self.shared.ledger.clone();
@@ -336,7 +358,10 @@ impl Engine {
         }
         self.next_ticket += 1;
         let ticket = Ticket(self.next_ticket);
-        let op = Op::new(call, ticket);
+        let mut op = Op::new(call, ticket);
+        if let Some(signer) = signer {
+            op.sign_with(signer);
+        }
         // A manifest op keeps its number while it runs: a decision's
         // enables, and any op's disconnect of a connection the loop made
         // after it came, are checked against it.
@@ -1457,35 +1482,15 @@ fn enabled(effect: Projected) -> Option<Projection> {
     }
 }
 
-impl ops::Grants for GrantsWorld<'_> {
-    fn connected(&self, key: &JsString) -> bool {
-        self.store().entry(key.as_str()).is_some()
-    }
-
-    fn messaging(&self, key: &JsString) -> bool {
-        self.store().has_messaging(key.as_str())
-    }
-
-    fn storage(&self, key: &JsString) -> bool {
-        self.store().has_storage(key.as_str())
-    }
-
-    fn auto_approve(
-        &self,
+impl GrantsWorld<'_> {
+    /// [`ops::Grants::apply`]; `feed`, for the feed rule turned on, the
+    /// signer it covers ([`ops::Grants::feed_rule`]).
+    fn apply_with(
+        &mut self,
         key: &JsString,
-        capability: fc_swarm_provider::stores::manifests::Capability,
-    ) -> bool {
-        self.store().flag(key.as_str(), flag_of(capability))
-    }
-
-    /// `swarm-permissions.js`'s change with `source: 'manifest'`, written
-    /// as main's own (design 0012): a connection for a site without one,
-    /// a disconnect, a rule, the messaging grant, the storage grant (its
-    /// batch claims kept either way). An enable is checked against the
-    /// ledger in the same step as its write, under the store's lock
-    /// (D17): left undone where a user's narrowing of it came after the
-    /// decision, the decision's order isn't known, or the site waits.
-    fn apply(&mut self, key: &JsString, effect: Projected) -> Result<(), GrantRefusal> {
+        effect: Projected,
+        feed: Option<Option<[u8; 20]>>,
+    ) -> Result<(), GrantRefusal> {
         let Some(writer) = self.writer.as_deref_mut() else {
             // The door lets no manifest op in before the grants move.
             return Err(GrantRefusal::Write(JsString::from("Internal error")));
@@ -1521,6 +1526,15 @@ impl ops::Grants for GrantsWorld<'_> {
                     }
                     applied.effect
                 }
+                // The feed rule bound to its signer (design 0015, "The
+                // feed rule's signer").
+                Projected::Flag {
+                    capability: fc_swarm_provider::stores::manifests::Capability::Feeds,
+                    enabled: true,
+                } if feed.is_some() => match feed.flatten() {
+                    Some(owner) => store.set_feed_rule(site, Some(&owner)).effect,
+                    None => store.keep_feed_rule(site).effect,
+                },
                 Projected::Flag {
                     capability,
                     enabled,
@@ -1610,6 +1624,52 @@ impl ops::Grants for GrantsWorld<'_> {
             Some(text) => Err(GrantRefusal::Write(text)),
             None => Ok(()),
         }
+    }
+
+}
+
+impl ops::Grants for GrantsWorld<'_> {
+    fn connected(&self, key: &JsString) -> bool {
+        self.store().entry(key.as_str()).is_some()
+    }
+
+    fn messaging(&self, key: &JsString) -> bool {
+        self.store().has_messaging(key.as_str())
+    }
+
+    fn storage(&self, key: &JsString) -> bool {
+        self.store().has_storage(key.as_str())
+    }
+
+    fn auto_approve(
+        &self,
+        key: &JsString,
+        capability: fc_swarm_provider::stores::manifests::Capability,
+    ) -> bool {
+        self.store().flag(key.as_str(), flag_of(capability))
+    }
+
+    /// `swarm-permissions.js`'s change with `source: 'manifest'`, written
+    /// as main's own (design 0012): a connection for a site without one,
+    /// a disconnect, a rule, the messaging grant, the storage grant (its
+    /// batch claims kept either way). An enable is checked against the
+    /// ledger in the same step as its write, under the store's lock
+    /// (D17): left undone where a user's narrowing of it came after the
+    /// decision, the decision's order isn't known, or the site waits.
+    fn apply(&mut self, key: &JsString, effect: Projected) -> Result<(), GrantRefusal> {
+        self.apply_with(key, effect, None)
+    }
+
+    /// The feed rule turned on as [`Self::apply`] turns a rule on, bound to
+    /// `signer` where the op named it, else as a rule already on keeps its
+    /// signer, and one that was off covers nothing (design 0015, "The feed
+    /// rule's signer").
+    fn feed_rule(&mut self, key: &JsString, signer: Option<[u8; 20]>) -> Result<(), GrantRefusal> {
+        let effect = Projected::Flag {
+            capability: fc_swarm_provider::stores::manifests::Capability::Feeds,
+            enabled: true,
+        };
+        self.apply_with(key, effect, Some(signer))
     }
 
     fn settle(&mut self) -> Result<(), JsString> {

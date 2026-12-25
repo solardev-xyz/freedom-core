@@ -754,6 +754,24 @@ struct Running {
     answered: bool,
 }
 
+/// The vault's owners of chunk keys, for the signer a feed rule covers
+/// (design 0015, "The feed rule's signer"): each key derived for its
+/// address alone, and wiped; `None` while the vault is locked.
+struct VaultOwners<'a>(&'a VaultState);
+
+impl crate::approvals::SignerOwners for VaultOwners<'_> {
+    fn owner(
+        &self,
+        key: fc_swarm_provider::machine::SignKey,
+    ) -> Result<Option<[u8; 20]>, ErrorBody> {
+        match crate::signing::chunk_owner(self.0, key) {
+            Ok(owner) => Ok(Some(owner)),
+            Err(body) if body.code == ErrorCode::VaultLocked => Ok(None),
+            Err(body) => Err(body),
+        }
+    }
+}
+
 pub struct Vault {
     dir: PathBuf,
     /// The lock directory main and the service processes share: Radicle
@@ -2033,6 +2051,29 @@ impl Vault {
         }
     }
 
+    /// A `swarm.manifest` decision's signer, read as the event loop takes
+    /// the request from main (design 0015, "The feed rule's signer"): for
+    /// an `allow` of a site, the key the site signs with once the decision
+    /// has given it an identity, as the swarm thread last published the
+    /// feed store, and that key's owner while the vault is unlocked. None
+    /// for any other op, a site whose signer the core can't tell, or a
+    /// locked vault: the feed rule the decision turns on then covers
+    /// nothing (one already on keeps its own).
+    pub fn decide_signer(
+        &self,
+        params: Option<&str>,
+    ) -> Option<fc_swarm_provider::ops::manifest::DecideSigner> {
+        let params: serde_json::Value = serde_json::from_str(params?).ok()?;
+        let typed = |field: &str| params.get(field)?.get("string")?.as_str();
+        if params.get("op")?.as_str()? != "decide" || typed("outcome")? != "allow" {
+            return None;
+        }
+        let (ledger, _) = self.approvals.swarm_shared();
+        let key = ledger.manifest_signer(typed("key")?)?;
+        let owner = self.swarm_owner(key).ok()??;
+        Some(fc_swarm_provider::ops::manifest::DecideSigner { key, owner })
+    }
+
     /// Whether one of Freedom's own keys signs as `owner`, for a page's
     /// own SOC (`publishSingleOwnerChunk`'s check: freedom-browser #1181,
     /// [`crate::accounts::signing_addresses`]): the Bee wallet's address
@@ -2382,9 +2423,15 @@ impl Vault {
             }
             _ if Approvals::handles(method) => {
                 let clocks = self.clocks();
+                // The vault names the owner of the key a feed rule covers
+                // (design 0015, "The feed rule's signer").
+                let owners = VaultOwners(&self.state);
                 fc_evm::parse_json(raw.unwrap_or("{}"))
                     .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
-                    .and_then(|params| self.approvals.request(id, method, &params, context, clocks))
+                    .and_then(|params| {
+                        self.approvals
+                            .request_with(id, method, &params, context, clocks, &owners)
+                    })
                     .map(Some)
             }
             // Design 0016, SAFE-2: the Safe methods that read the chain or
