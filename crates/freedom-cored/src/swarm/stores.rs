@@ -21,15 +21,19 @@
 //!   the bound by more) can't be copied: it is renamed aside under that
 //!   backup name instead. A read the OS fails (no permission, another
 //!   program's hold, a disk error) says nothing about the file, which may
-//!   be whole: it is tried again for a moment (`read_file_patiently`), and
-//!   if it still fails, the file is left as it is, never renamed, copied or
+//!   be whole: the moved feed store is read once at the start (the
+//!   manifest file and a backup it needs patiently), and if the read
+//!   fails, the file is left as it is, never renamed, copied or
 //!   written over, and the store is unread ([`Unread`]): the methods that
 //!   touch the Swarm stores answer `storage` ([`FEEDS_UNREAD`]), each first
 //!   trying the read again ([`Files::reload_feeds`]), and the store is the
-//!   file's once it reads. A copy, or a v1 migration's write, the OS fails
-//!   leaves the file so too, unread, where the reference starts an empty
-//!   store a later write puts over it: the copies that load made are taken
-//!   away again, and the next read tries once more.
+//!   file's once it reads. A failed backup copy is logged and ignored, so a
+//!   v1 migration can still replace the file; a migration's failed write
+//!   can leave copies behind and leaves the file as it is, its store
+//!   unread; the digest is remembered before copying, so unchanged bytes
+//!   aren't copied again in this process; a failed copy of damaged input
+//!   can still leave the empty store known and writable. A v1 file whose
+//!   migration's text would pass the bound stays untouched and unknown.
 //!   Each change is written by
 //!   [`Files::write_feeds`], 0001's durable write (`write_file`) with the
 //!   test hooks' `swarm_feeds:<step>` failures, from SW-1's keeper
