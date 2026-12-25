@@ -228,8 +228,14 @@ impl GrantsWriter for CountingWriter {
         self.file.refresh_claims(grants);
     }
 
+    /// The settlement of a file left behind (a detach makes it before its
+    /// journal): a failed write as any.
     fn settle(&mut self, grants: &Mutex<SwarmStore>) -> Option<JsString> {
-        self.file.settle(grants)
+        let failed = self.file.settle(grants);
+        if failed.is_some() {
+            self.faults.lock().unwrap().met(None);
+        }
+        failed
     }
 
     fn behind(&self) -> bool {
@@ -387,6 +393,21 @@ struct World {
     giving: Option<Access>,
     /// The debts' writes fail ([`World::fail`] 8) until mended.
     debts_failing: bool,
+    /// The sites whose Disconnect answered `feed_revoke_owed`: its debt
+    /// owed in memory only, lost at a restart unless written since (design
+    /// 0015, known limits: a narrowing not on disk when the process ends).
+    unpersisted_debts: BTreeSet<&'static str>,
+    /// The user's detaches that may have run this step: queued as it began
+    /// or since, or widened in it. A failed write met in the step (the
+    /// settlement a detach makes before its journal, another site's journal
+    /// it replays first) is also charged to those whose record still
+    /// manages their projection: that detach didn't commit.
+    step_detaches: BTreeSet<(&'static str, Access)>,
+    /// The failed writes (the fake's, all sites) charged so far.
+    faults_seen: u64,
+    /// The failed writes charged to a site's detach that may have met them,
+    /// beside its transactions' own.
+    charged: BTreeMap<&'static str, u64>,
     /// The latest admission number of a check whose journal turned each
     /// site's access off (a prune's, a removal's): a later op that took it
     /// (D17), by the removal it made (#752).
@@ -526,6 +547,10 @@ impl World {
             feed_record_at: BTreeMap::new(),
             giving: None,
             debts_failing: false,
+            unpersisted_debts: BTreeSet::new(),
+            step_detaches: BTreeSet::new(),
+            faults_seen: 0,
+            charged: BTreeMap::new(),
             pruned_at: BTreeMap::new(),
             op_saves: BTreeMap::new(),
             deferred_losses: Vec::new(),
@@ -811,6 +836,7 @@ impl World {
                             "feed_revoke_owed, its debt on disk"
                         );
                         self.note("applied: its debt not on disk");
+                        self.unpersisted_debts.insert(site);
                     } else {
                         assert_eq!(
                             self.permission_bytes(),
@@ -1056,6 +1082,9 @@ impl World {
     /// One random step, and what it says about the invariants.
     #[expect(clippy::too_many_lines, reason = "one arm per kind of step")]
     fn step(&mut self, rng: &mut Rng) {
+        self.charge_unattributed();
+        self.step_detaches.clear();
+        self.note_detaches();
         let snapshot_before = snapshot(&self.engine.shared().grants);
         // Weighted towards what makes journals and waiting narrowings: checks
         // answered with the manifest, decisions, failed saves.
@@ -2092,6 +2121,7 @@ impl World {
     /// The grants awaited whose widening has detached (or was dropped):
     /// held from now where they still stand.
     fn settle_given(&mut self) {
+        self.charge_unattributed();
         let awaited: Vec<(&'static str, Access)> = self.awaiting.iter().copied().collect();
         for (site, access) in awaited {
             // Its widening's detach still queued, or its report still on its
@@ -2164,10 +2194,64 @@ impl World {
         }
     }
 
+    /// The user's detaches that can run now, among this step's: queued, a
+    /// report still on its way to the worker, or a grant whose detach
+    /// hasn't settled.
+    fn note_detaches(&mut self) {
+        let site_of = |key: &str| SITES.iter().copied().find(|s| *s == key);
+        let mut can_run: Vec<(&'static str, Access)> = self
+            .engine
+            .detaches
+            .iter()
+            .filter_map(|detach| {
+                Some((
+                    site_of(detach.site().as_str())?,
+                    Access::of(detach.projection())?,
+                ))
+            })
+            .collect();
+        can_run.extend(self.mailbox.iter().filter_map(|mail| match mail {
+            Mail::Change(change) => Some((site_of(&change.key)?, Access::of(change.projection)?)),
+            Mail::Reread => None,
+        }));
+        can_run.extend(self.awaiting.iter().copied());
+        self.step_detaches.extend(can_run);
+    }
+
+    /// The failed writes since the last charge, charged also to each site
+    /// whose detach may have run this step and whose record still manages
+    /// its projection (that detach didn't commit): its attempt includes the
+    /// settlement it makes before its journal and another site's journal it
+    /// replays first (#752). A detach that committed met nothing, so a write
+    /// that fails after it never counts against it.
+    fn charge_unattributed(&mut self) {
+        self.note_detaches();
+        let now: u64 = self.io.write_faults.lock().unwrap().by_site.values().sum();
+        if now > self.faults_seen {
+            let delta = now - self.faults_seen;
+            let sites: BTreeSet<&'static str> = self
+                .step_detaches
+                .iter()
+                .filter(|(site, access)| self.record_manages(site, *access))
+                .map(|(site, _)| *site)
+                .collect();
+            for site in sites {
+                *self.charged.entry(site).or_default() += delta;
+            }
+        }
+        self.faults_seen = now;
+    }
+
     /// The writes `site`'s transactions met so far (the fake's
     /// `WriteFaults`).
     fn faults_now(&self, site: &str) -> u64 {
         self.io.write_faults.lock().unwrap().of(site)
+            + SITES
+                .iter()
+                .find(|s| **s == site)
+                .and_then(|s| self.charged.get(s))
+                .copied()
+                .unwrap_or(0)
     }
 
     /// Whether a loss of `site`'s `access`, given at the oracle's number
@@ -2215,6 +2299,7 @@ impl World {
         faults: u64,
         what: &'static str,
     ) {
+        self.charge_unattributed();
         if self.loss_explained(site, access, widened, faults) {
             return;
         }
@@ -2233,6 +2318,7 @@ impl World {
     /// run fails. One that answered `storage` or took nothing explains
     /// nothing (#752).
     fn resolve_losses(&mut self, id: u64) {
+        self.charge_unattributed();
         let mut ready = Vec::new();
         self.deferred_losses
             .retain_mut(|(ops, site, access, widened, faults, what)| {
@@ -2526,6 +2612,7 @@ impl World {
                         |by_site| by_site.get(site).copied().unwrap_or(0),
                     );
                     self.widened_faults.insert(key, faults);
+                    self.step_detaches.insert((site, access));
                     self.off.remove(&(site, access));
                     if self.holds_now(site, access) {
                         self.given(site, access);
@@ -2611,6 +2698,9 @@ impl World {
         let faults = self.faults_now(site);
         self.widened_faults
             .insert((site.to_owned(), access), faults);
+        if let Some(site) = SITES.iter().copied().find(|s| *s == site) {
+            self.step_detaches.insert((site, access));
+        }
     }
 
     /// [`World::loop_plain`]: whether the loop answered a success.
@@ -4609,6 +4699,24 @@ impl World {
     /// report hadn't reached the worker, is lost with the thread, so its
     /// projection isn't held past the restart, either way.
     fn crash_window(&mut self) {
+        // A Disconnect answered `feed_revoke_owed` whose debt still isn't on
+        // disk: its feed revoke, owed in memory only, is lost with the
+        // process where the feed file still grants (design 0015, known
+        // limits). Any other feed grant back on still fails.
+        let feeds: serde_json::Value = self
+            .io
+            .feed_texts
+            .last()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .unwrap_or(serde_json::Value::Null);
+        for site in std::mem::take(&mut self.unpersisted_debts) {
+            if !debt_on_disk(self.dir.path(), site)
+                && feeds["origins"][site]["feedGranted"] == true
+                && self.off.remove(&(site, Access::FeedGrant))
+            {
+                self.note("an unpersisted debt's feed revoke lost at the restart");
+            }
+        }
         // The files as a restart reads them (the twenty-first review): a
         // removal on disk whose record lets it go stays off across the
         // restart; one the file still holds (unpersisted) or whose record
