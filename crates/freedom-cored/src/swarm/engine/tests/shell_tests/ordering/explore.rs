@@ -2499,19 +2499,28 @@ impl Run {
                 self.answer_fetch();
                 self.check_owned();
             }
-            // A check that started behind another op sent its fetch later,
-            // where the classic draw doesn't follow it: answered now, past
-            // the draws the pinned seeds were found with.
+            // Past the draws the pinned seeds were found with: a check that
+            // started behind another op sent its fetch later, where the
+            // classic draw doesn't follow it, answered now; and time passes
+            // to what is due, as the steered drain lets it. A request
+            // waiting behind a detach that waits for its retry (a store's
+            // write failed under an armed fault) is answered once the retry
+            // runs, or at its own bound: classic seed 2036's `get`.
             for _ in 0..8 {
                 let lost = self.lost_fetches();
-                if lost.is_empty() {
+                if !lost.is_empty() {
+                    self.fetches.extend(lost);
+                    while !self.fetches.is_empty() {
+                        self.answer_fetch();
+                        self.check_owned();
+                    }
+                    continue;
+                }
+                let Some(due) = self.world.engine.next_due() else {
                     break;
-                }
-                self.fetches.extend(lost);
-                while !self.fetches.is_empty() {
-                    self.answer_fetch();
-                    self.check_owned();
-                }
+                };
+                self.pass_to(due.max(self.now));
+                self.check_owned();
             }
             self.finished();
             return;
@@ -2703,7 +2712,11 @@ fn explore_all(seeds: &[u64], steps: usize, probe_every: u64, mode: Mode) {
 /// 5040, 5514, 7150: an identity change replayed another change's journal,
 /// then made its own feed grant in that journal's later order, over the
 /// user's disconnect (`explored_a_replay_never_lends_its_order_to_the_change_that_ran_it`).
-const PINNED: &[u64] = &[5040, 5514, 7150];
+/// 2036: the classic drain let no time pass, so a `get` waiting behind a
+/// disconnect's detach, itself waiting a second for its retry after a feed
+/// store write failed, was left unanswered at the drain's bounds: the
+/// harness's, not the engine's (`a_get_behind_a_waiting_detach_is_answered_by_its_retry_or_its_bound`).
+const PINNED: &[u64] = &[2036, 5040, 5514, 7150];
 
 /// The seeds run with the tests: the pinned ones, a classic sweep, a
 /// steered sweep, and the templates.
