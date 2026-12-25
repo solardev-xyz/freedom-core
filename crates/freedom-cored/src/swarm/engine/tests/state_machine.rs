@@ -172,14 +172,20 @@ impl Rng {
 /// (`GrantsFile`), noting each write that took effect, by the site whose
 /// entry it changed (`None`: it changed none, a rule turned off where it
 /// was off).
+/// A loss waiting on later ops ([`World::judge_loss`]): their ids, the
+/// site, the access, its widening's number, the writes its site's
+/// transactions had met then, and what was found.
+type DeferredLoss = (Vec<u64>, &'static str, Access, u64, u64, &'static str);
+
 /// The sites each permission write changed (`None`: none of [`SITES`]).
 type Writes = Arc<Mutex<Vec<Option<&'static str>>>>;
 
 struct CountingWriter {
     file: crate::swarm::thread::GrantsFile,
     writes: Arc<Mutex<Vec<Option<&'static str>>>>,
-    /// The permission writes that failed: what can make a detach drop.
-    failed: Arc<std::sync::atomic::AtomicU64>,
+    /// The writes that failed, by the transaction that met them (shared
+    /// with the fake): a permission write is charged as its saves are.
+    faults: Arc<Mutex<super::WriteFaults>>,
 }
 
 impl GrantsWriter for CountingWriter {
@@ -191,8 +197,7 @@ impl GrantsWriter for CountingWriter {
         let before = snapshot(grants);
         let written = self.file.write(grants, change);
         if written.error.is_some() {
-            self.failed
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.faults.lock().unwrap().met(None);
         }
         if written.effect != GrantEffect::Unchanged {
             let after = snapshot(grants);
@@ -367,23 +372,33 @@ struct World {
     /// not read): each op's admission and each successful widening or
     /// narrowing takes the next number.
     action_seq: u64,
-    /// The permission writes that failed ([`CountingWriter`]).
-    perm_faults: Arc<std::sync::atomic::AtomicU64>,
-    /// The failed writes as each widening came: its site's (the fake's
-    /// `write_faults`) and the permission file's. A loss is explained by a
-    /// write that failed since (the twenty-second review: only what can
-    /// make its detach drop, not every fault armed).
-    widened_faults: BTreeMap<(String, Access), (u64, u64)>,
-    /// The failed writes as each worker op came, by site, for main's direct
-    /// feed grant, whose detach can run inline.
-    op_faults: BTreeMap<u64, (BTreeMap<String, u64>, u64)>,
+    /// The writes its site's transactions met as each widening came (the
+    /// fake's `WriteFaults`): a loss is explained by one met since (#752:
+    /// only what its detach's attempt met, not every fault armed).
+    widened_faults: BTreeMap<(String, Access), u64>,
+    /// The writes each site's transactions met as each worker op came, for
+    /// main's direct feed grant, whose detach can run inline.
+    op_faults: BTreeMap<u64, BTreeMap<String, u64>>,
     /// A survivor's check waiting on later takes still out: their ids, the
     /// site, the access and its widening's number (the twenty-second
     /// review: kept, and resolved on those takes' outcome).
     deferred_survivors: Vec<(Vec<u64>, &'static str, Access, u64)>,
-    /// The latest admission number of a check that pruned each site: a
-    /// later op that took the record's grants with it (D17).
-    pruned_at: BTreeMap<&'static str, u64>,
+    /// The access the next loop change gives ([`World::loop_grant`]).
+    giving: Option<Access>,
+    /// The debts' writes fail ([`World::fail`] 8) until mended.
+    debts_failing: bool,
+    /// The latest admission number of a check whose journal turned each
+    /// site's access off (a prune's, a removal's): a later op that took it
+    /// (D17), by the removal it made (#752).
+    pruned_at: BTreeMap<(&'static str, Access), u64>,
+    /// The manifest saves made before each worker op came: its own journals
+    /// are those after.
+    op_saves: BTreeMap<u64, usize>,
+    /// Losses (or ownership kept) that only a later op still out can
+    /// explain: those ops, the site, the access, its widening's number, the
+    /// writes met then, and what was found. Judged again once they reply
+    /// (#752: a pending op explains nothing for good).
+    deferred_losses: Vec<DeferredLoss>,
     /// Whether the site of main's direct feed grant (by op) had a feed
     /// record in memory as it came: a success then grants.
     feed_record_at: BTreeMap<u64, bool>,
@@ -409,7 +424,9 @@ struct World {
     /// replayed: one a rollback to the manifest file's backup brought back,
     /// or one a Disconnect left when its answer failed (it completes at its
     /// replay, as the reference's does).
-    taking_journal: bool,
+    /// The journal a rollback to the backup restored, while it stands: it
+    /// may replay over what the user gave since.
+    rollback_journal: Option<serde_json::Value>,
     /// Whether the last loop change changed its site's entry.
     changed_entry: bool,
     /// Whether the seed ran its turn's-share template.
@@ -480,7 +497,6 @@ impl World {
         // store and pays the debts (D17), as the vault sets it.
         approvals.configure_feed_owner();
         let writes = Arc::new(Mutex::new(Vec::new()));
-        let perm_faults = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let mut io = Fake {
             reads_saves: true,
             manifest_saves: vec![r#"{"version":1,"records":{}}"#.to_owned()],
@@ -489,14 +505,7 @@ impl World {
             backup_follows: true,
             ..Fake::default()
         };
-        let engine = Self::engine(
-            &mut approvals,
-            &mut io,
-            (&writes, &perm_faults),
-            None,
-            true,
-            None,
-        );
+        let engine = Self::engine(&mut approvals, &mut io, &writes, None, true, None);
         World {
             dir,
             approvals,
@@ -511,12 +520,15 @@ impl World {
             pending_ops: Vec::new(),
             op_seq: BTreeMap::new(),
             action_seq: 0,
-            perm_faults,
             widened_faults: BTreeMap::new(),
             op_faults: BTreeMap::new(),
             deferred_survivors: Vec::new(),
             feed_record_at: BTreeMap::new(),
+            giving: None,
+            debts_failing: false,
             pruned_at: BTreeMap::new(),
+            op_saves: BTreeMap::new(),
+            deferred_losses: Vec::new(),
             t38_journal: 0,
             t38_failing_commits: 2,
             widened_at: BTreeMap::new(),
@@ -524,7 +536,7 @@ impl World {
             replay_in_process: true,
             mailbox: VecDeque::new(),
             unpublished: false,
-            taking_journal: false,
+            rollback_journal: None,
             changed_entry: false,
             starved: false,
             alone: false,
@@ -566,7 +578,7 @@ impl World {
     fn engine(
         approvals: &mut Approvals,
         io: &mut Fake,
-        (writes, failed): (&Writes, &Arc<std::sync::atomic::AtomicU64>),
+        writes: &Writes,
         feeds_unread: Option<u32>,
         publish: bool,
         connect: Option<(&'static str, Clocks)>,
@@ -583,7 +595,7 @@ impl World {
         shared.grants_writer = Some(Box::new(CountingWriter {
             file: crate::swarm::thread::GrantsFile { file },
             writes: Arc::clone(writes),
-            failed: Arc::clone(failed),
+            faults: Arc::clone(&io.write_faults),
         }));
         let text = io.feed_texts.last().cloned().unwrap_or_else(feeds_text);
         let store = FeedStore::load(Some(text.as_bytes()), 0, |_| false).store;
@@ -608,10 +620,17 @@ impl World {
         shared.manifests = manifests;
         shared.stores_moved = true;
         // The stores published, then a journal the file holds told to the
-        // ledger, as the thread's start orders them.
-        if publish {
-            shared.publish_stores();
+        // ledger and what waits planned, as the thread's start orders them;
+        // while publication waits, so do they (#752, item 1:
+        // [`World::publish`]).
+        if !publish {
+            assert!(
+                connect.is_none(),
+                "a connect between publication and registration"
+            );
+            return Engine::new(Bounds::default(), shared, true);
         }
+        shared.publish_stores();
         if let Some((site, clocks)) = connect {
             let params = serde_json::json!({ "store": "swarm", "change": { "op": "connect" } });
             assert!(
@@ -666,11 +685,15 @@ impl World {
         std::fs::read(self.dir.path().join("swarm-permissions.json")).ok()
     }
 
-    /// The thread's first load says how the stores read.
+    /// The thread's first load says how the stores read, then tells the
+    /// ledger the journal it found and plans what waits, as the thread's
+    /// start does (#752, item 1).
     fn publish(&mut self) {
         if std::mem::take(&mut self.unpublished) {
             self.log.push("stores published".to_owned());
             self.engine.shared().publish_stores();
+            self.engine.shared_mut().manifests_read();
+            self.engine.begin(&mut self.io, self.now);
         }
     }
 
@@ -718,6 +741,10 @@ impl World {
         // `busy` with the reason that names which; a narrowing never is.
         let unsettled = self.engine.shared().ledger.unsettled(site);
         let widening = method == "approval.grant";
+        // A user's grant this change gives ([`World::loop_grant`]): tracked
+        // before any delivery below can take it (#752, item 2).
+        let giving = self.giving.take();
+        let had = giving.map(|access| self.holds_now(site, access));
         let reply = self
             .approvals
             .request(1, method, params, context, self.clocks())
@@ -839,19 +866,18 @@ impl World {
             }
             Ok(result) => {
                 let changed = after[site] != memory[site];
-                // A widening of an unsettled site is refused, never made,
-                // changed or not (the twenty-second review): only one that
-                // found no entry (`grant: null`) answers.
+                // A widening of an unsettled site is refused before its
+                // entry is looked up, changed or not, `grant: null` included
+                // (#752, item 3); and any change, changed or not, while a
+                // store it needs is unread.
                 assert!(
-                    !(widening && unsettled.is_some() && !result["grant"].is_null()),
+                    !(widening && unsettled.is_some()),
                     "a widening answered while {site} is unsettled ({unsettled:?}): {result}"
                 );
-                if changed {
-                    assert!(
-                        refused_for.is_none(),
-                        "a change taken while {refused_for:?} is unread"
-                    );
-                }
+                assert!(
+                    refused_for.is_none(),
+                    "a change answered while {refused_for:?} is unread: {result}"
+                );
                 // Once for a change of the entry; at most once for a write
                 // that changed none (a rule turned off where it was off,
                 // which the reference tells too).
@@ -868,6 +894,19 @@ impl World {
                 // record, which an op that came before it leaves (D17).
                 if let Ok(result) = &reply {
                     self.record_widening(site, method, params, result);
+                }
+                // Given where the grant gave it (its report detaching it from
+                // a record that managed it), before any delivery; `grant:
+                // null` (no entry) gave nothing, and leaves an off as it
+                // stands; one that found it granted (a decision's) reports
+                // nothing, and the record still manages it.
+                if let (Some(access), Some(had)) = (giving, had) {
+                    if !result["grant"].is_null() {
+                        self.off.remove(&(site, access));
+                    }
+                    if !had && changed && self.holds_now(site, access) {
+                        self.given(site, access);
+                    }
                 }
             }
         }
@@ -891,6 +930,20 @@ impl World {
             self.deliver(usize::MAX);
         }
         reply
+    }
+
+    /// A user's grant of `site`'s `access` on the loop (`params`, from its
+    /// page): [`World::loop_change`], the grant tracked before any delivery
+    /// can take it (#752, item 2).
+    fn loop_grant(
+        &mut self,
+        rng: &mut Rng,
+        site: &'static str,
+        access: Access,
+        params: &serde_json::Value,
+    ) -> Result<serde_json::Value, ErrorBody> {
+        self.giving = Some(access);
+        self.loop_change(rng, site, "approval.grant", params, &Self::page(site))
     }
 
     /// The `approval.changed` keys the loop sent since the last call.
@@ -945,13 +998,9 @@ impl World {
     fn worker_op(&mut self, method: &'static str, params: &str, caller: ops::Caller) -> u64 {
         self.publish();
         let id = self.id();
-        self.op_faults.insert(
-            id,
-            (
-                self.io.write_faults.clone(),
-                self.perm_faults.load(std::sync::atomic::Ordering::SeqCst),
-            ),
-        );
+        let by_site = self.io.write_faults.lock().unwrap().by_site.clone();
+        self.op_faults.insert(id, by_site);
+        self.op_saves.insert(id, self.io.manifest_saves.len());
         self.engine
             .op(&mut self.io, self.now, id, method, Some(params), caller)
             .unwrap();
@@ -1090,20 +1139,7 @@ impl World {
                 // from a record that managed it; one that found it granted
                 // (a decision's) reports nothing, and the record still
                 // manages it.
-                let had = self.holds_now(site, access);
-                if let Ok(result) =
-                    self.loop_change(rng, site, "approval.grant", &params, &Self::page(site))
-                {
-                    // The user gave it back, whatever it found; `grant: null`
-                    // (no entry) gave nothing, and leaves an off as it stands
-                    // (the twenty-second review).
-                    if !result["grant"].is_null() {
-                        self.off.remove(&(site, access));
-                    }
-                    if !had && self.changed_entry && self.holds_now(site, access) {
-                        self.given(site, access);
-                    }
-                }
+                let _ = self.loop_grant(rng, site, access, &params);
             }
             // The chrome revokes a site's feed access on the worker.
             6 => {
@@ -1237,7 +1273,7 @@ impl World {
                 }
             }
             // One-shot failures.
-            14 => self.fail(rng.pick(&[0, 1, 2, 2, 3, 3, 3, 4, 5, 6, 7])),
+            14 => self.fail(rng.pick(&[0, 1, 2, 2, 3, 3, 3, 4, 5, 6, 7, 8])),
             // Time passes: retries, bounds, consents' expiry.
             15..=17 => {
                 self.publish();
@@ -1354,17 +1390,8 @@ impl World {
                     let reply =
                         self.loop_change(rng, site, "approval.revoke", &params, &Context::chrome());
                     self.revoked(site, Access::Publish, &reply);
-                    let had = self.holds_now(site, Access::Publish);
                     let params = serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": "publish" } });
-                    if self
-                        .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
-                        .is_ok()
-                    {
-                        self.off.remove(&(site, Access::Publish));
-                        if !had && self.changed_entry && self.holds_now(site, Access::Publish) {
-                            self.given(site, Access::Publish);
-                        }
-                    }
+                    let _ = self.loop_grant(rng, site, Access::Publish, &params);
                     self.deliver(usize::MAX);
                     let params = format!(
                         r#"{{"op":"check","key":{{"string":"{site}"}},"url":{{"string":"{site}/index.html"}},"eager":{{"boolean":true}}}}"#
@@ -1380,17 +1407,8 @@ impl World {
                 self.log
                     .push(format!("motif: {site} connected, then its allow"));
                 self.note("motif: connected, then its allow");
-                let had = self.holds_now(site, Access::Connection);
                 let params = serde_json::json!({ "store": "swarm", "change": { "op": "connect" } });
-                if self
-                    .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
-                    .is_ok()
-                {
-                    self.off.remove(&(site, Access::Connection));
-                    if !had && self.changed_entry && self.holds_now(site, Access::Connection) {
-                        self.given(site, Access::Connection);
-                    }
-                }
+                let _ = self.loop_grant(rng, site, Access::Connection, &params);
                 self.deliver(usize::MAX);
                 if let Some(token) = self.consent(site) {
                     self.allowed(site);
@@ -1475,16 +1493,7 @@ impl World {
                         } else {
                             Access::Publish
                         };
-                        let had = self.holds_now(site, access);
-                        if self
-                            .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
-                            .is_ok()
-                        {
-                            self.off.remove(&(site, access));
-                            if !had && self.changed_entry && self.holds_now(site, access) {
-                                self.given(site, access);
-                            }
-                        }
+                        let _ = self.loop_grant(rng, site, access, &params);
                     }
                     self.deliver(usize::MAX);
                     if self.holds_now(site, Access::Publish) && self.quiet(site) {
@@ -1524,14 +1533,8 @@ impl World {
                             self.deliver(usize::MAX);
                         }
                         let params = serde_json::json!({ "store": "swarm", "change": { "op": "flag", "flag": "publish" } });
-                        let granted = self
-                            .loop_change(rng, site, "approval.grant", &params, &Self::page(site))
-                            .is_ok()
+                        let granted = self.loop_grant(rng, site, Access::Publish, &params).is_ok()
                             && self.holds_now(site, Access::Publish);
-                        if granted {
-                            self.off.remove(&(site, Access::Publish));
-                            self.given(site, Access::Publish);
-                        }
                         self.deliver(usize::MAX);
                         if let Some(call) = fetch {
                             let manifest = serde_json::json!({
@@ -1711,10 +1714,16 @@ impl World {
             self.off.clear();
             self.on.clear();
             self.awaiting.clear();
-            self.taking_journal = true;
+            self.rollback_journal = self
+                .io
+                .backup
+                .as_deref()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
+                .map(|doc| doc["pending"].clone())
+                .filter(|pending| !pending.is_null());
         }
         if !self.journal_left() {
-            self.taking_journal = false;
+            self.rollback_journal = None;
         }
         // A restart reads the grants afresh from the file (one a failed
         // narrowing's write left behind memory gives that grant back, as
@@ -1765,6 +1774,12 @@ impl World {
             // put back.
             6 => {
                 let _ = self.break_file();
+            }
+            // The debts' writes fail until mended: a disconnect's debt owed
+            // in memory only (`feed_revoke_owed`, #752 item 6).
+            8 => {
+                self.engine.shared().owed.fail(true, false, false);
+                self.debts_failing = true;
             }
             // The manifest file doesn't parse until a save rewrites it: its
             // backup, the previous primary, loads.
@@ -1853,6 +1868,10 @@ impl World {
     }
 
     fn mend(&mut self) {
+        if std::mem::take(&mut self.debts_failing) {
+            self.engine.shared().owed.fail(false, false, false);
+            self.log.push("debts writable".to_owned());
+        }
         if let Some(bytes) = self.broken.take() {
             let path = self.dir.path().join("swarm-permissions.json");
             std::fs::remove_dir_all(&path).unwrap();
@@ -2009,7 +2028,7 @@ impl World {
             // The entry it lives in may be a manifest's connection, which
             // a prune takes with all it holds.
             self.note("a grant in a connection the user didn't give");
-        } else if self.taking_journal || self.journal_takes_access(site, access) {
+        } else if self.journal_takes_access(site, access) {
             // Its site's journal that takes it may replay over the grant.
             self.note("a grant under a journal that takes it");
         } else {
@@ -2083,10 +2102,9 @@ impl World {
             self.awaiting.remove(&(site, access));
             let key = (site.to_owned(), access);
             let widened = self.widened_at.get(&key).copied().unwrap_or(0);
-            let faults = self.widened_faults.get(&key).copied().unwrap_or((0, 0));
-            let explained = self.loss_explained(site, access, widened, faults);
+            let faults = self.widened_faults.get(&key).copied().unwrap_or(0);
             let held = self.holds_now(site, access);
-            let journal = self.taking_journal || self.journal_takes_access(site, access);
+            let journal = self.journal_takes_access(site, access);
             if held && !journal && !self.record_manages(site, access) {
                 self.on.insert((site, access));
             } else if held && journal {
@@ -2095,20 +2113,14 @@ impl World {
             } else if held {
                 // Its detach failed and was dropped, best effort, as on main:
                 // the record still manages it, and a prune takes it. Only a
-                // write its detach can have met, or a later change of it,
-                // explains that (the twenty-second review).
-                assert!(
-                    explained,
-                    "{site}'s {access:?}: the record still manages it, with no failed write or later change"
-                );
+                // write its detach's attempt met, or a later change of it,
+                // explains that.
                 self.note("a grant the record still manages");
+                self.judge_loss(site, access, widened, faults, "the record still manages it");
             } else {
                 // Gone before its detach settled: as explained, or a loss.
-                assert!(
-                    explained,
-                    "{site}'s {access:?}: given, and lost with no failed write or later change"
-                );
                 self.note("a grant gone before its detach");
+                self.judge_loss(site, access, widened, faults, "given, and lost");
             }
         }
     }
@@ -2118,23 +2130,25 @@ impl World {
     /// failed without a journal left to complete it took nothing, and once
     /// no later take is out, each survives unless the user changed it since.
     fn resolve_survivors(&mut self, id: u64, succeeded: bool) {
-        let journal = self.taking_journal || self.journal_left();
         let mut ready = Vec::new();
-        self.deferred_survivors
-            .retain_mut(|(ops, site, access, widened)| {
-                let Some(at) = ops.iter().position(|op| *op == id) else {
-                    return true;
-                };
-                ops.remove(at);
-                if succeeded || journal {
-                    return false;
-                }
-                if ops.is_empty() {
-                    ready.push((*site, *access, *widened));
-                    return false;
-                }
-                true
-            });
+        let mut survivors = std::mem::take(&mut self.deferred_survivors);
+        survivors.retain_mut(|(ops, site, access, widened)| {
+            let Some(at) = ops.iter().position(|op| *op == id) else {
+                return true;
+            };
+            ops.remove(at);
+            // Its journal left to complete it: the site's, turning this
+            // access off (#752), not any journal.
+            if succeeded || self.journal_takes_access(site, *access) {
+                return false;
+            }
+            if ops.is_empty() {
+                ready.push((*site, *access, *widened));
+                return false;
+            }
+            true
+        });
+        self.deferred_survivors = survivors;
         for (site, access, widened) in ready {
             let changed = self
                 .narrowed_at
@@ -2150,35 +2164,104 @@ impl World {
         }
     }
 
-    /// The failed writes now: `site`'s (the fake's `write_faults`) and the
-    /// permission file's.
-    fn faults_now(&self, site: &str) -> (u64, u64) {
-        (
-            self.io.write_faults.get(site).copied().unwrap_or(0),
-            self.perm_faults.load(std::sync::atomic::Ordering::SeqCst),
-        )
+    /// The writes `site`'s transactions met so far (the fake's
+    /// `WriteFaults`).
+    fn faults_now(&self, site: &str) -> u64 {
+        self.io.write_faults.lock().unwrap().of(site)
     }
 
     /// Whether a loss of `site`'s `access`, given at the oracle's number
-    /// `widened` with the failed writes then `faults`, is explained: a
-    /// write that failed since (its site's, the permission file's), a later
-    /// change of it by the user or an op that took it, a later take of it
-    /// still out, or a later check of its site that pruned or is still out
-    /// (the twenty-second review: only failures its detach can have met,
-    /// not every fault armed).
-    fn loss_explained(&self, site: &str, access: Access, widened: u64, faults: (u64, u64)) -> bool {
-        let (site_faults, perm_faults) = self.faults_now(site);
-        site_faults > faults.0
-            || perm_faults > faults.1
-            || self
-                .narrowed_at
-                .get(&(site.to_owned(), access))
-                .is_some_and(|at| *at > widened)
-            || !self.later_takes_out(site, access, widened).is_empty()
-            || self.pruned_at.get(site).is_some_and(|at| *at > widened)
-            || self.checks.iter().any(|(check, s)| {
-                *s == site && self.op_seq.get(check).is_some_and(|at| *at > widened)
+    /// `widened` with its site's transactions having met `faults` writes
+    /// then, is explained now: a write such a transaction met since, a
+    /// later change of it by the user or by an op that took it, a later
+    /// check whose journal turned it off, or its site's journal standing to
+    /// turn it off (#752: only what its detach's attempt met, and only a
+    /// matching removal).
+    fn loss_explained(&self, site: &str, access: Access, widened: u64, faults: u64) -> bool {
+        let key = (site.to_owned(), access);
+        self.faults_now(site) > faults
+            || self.narrowed_at.get(&key).is_some_and(|at| *at > widened)
+            || SITES.iter().find(|s| **s == site).is_some_and(|s| {
+                self.pruned_at
+                    .get(&(*s, access))
+                    .is_some_and(|at| *at > widened)
             })
+            || self.journal_takes_access(site, access)
+    }
+
+    /// The later ops still out that may yet explain a loss: takes of it and
+    /// checks of its site, admitted after `widened`.
+    fn later_ops_out(&self, site: &str, access: Access, widened: u64) -> Vec<u64> {
+        let mut ops = self.later_takes_out(site, access, widened);
+        ops.extend(
+            self.checks
+                .iter()
+                .filter(|(check, s)| {
+                    *s == site && self.op_seq.get(check).is_some_and(|at| *at > widened)
+                })
+                .map(|(check, _)| *check),
+        );
+        ops
+    }
+
+    /// A loss (or ownership kept) found: explained now, or waiting on the
+    /// later ops still out that may explain it, judged again once they
+    /// reply; with neither, the run fails.
+    fn judge_loss(
+        &mut self,
+        site: &'static str,
+        access: Access,
+        widened: u64,
+        faults: u64,
+        what: &'static str,
+    ) {
+        if self.loss_explained(site, access, widened, faults) {
+            return;
+        }
+        let ops = self.later_ops_out(site, access, widened);
+        assert!(
+            !ops.is_empty(),
+            "{site}'s {access:?}: {what}, with no failed write or later change"
+        );
+        self.note("a loss waiting on a later op");
+        self.deferred_losses
+            .push((ops, site, access, widened, faults, what));
+    }
+
+    /// Op `id` replied (or was lost): the losses waiting on it, once no
+    /// later op is left out for them, explained by what was done or the
+    /// run fails. One that answered `storage` or took nothing explains
+    /// nothing (#752).
+    fn resolve_losses(&mut self, id: u64) {
+        let mut ready = Vec::new();
+        self.deferred_losses
+            .retain_mut(|(ops, site, access, widened, faults, what)| {
+                let Some(at) = ops.iter().position(|op| *op == id) else {
+                    return true;
+                };
+                ops.remove(at);
+                if ops.is_empty() {
+                    ready.push((*site, *access, *widened, *faults, *what));
+                    return false;
+                }
+                true
+            });
+        for (site, access, widened, faults, what) in ready {
+            assert!(
+                self.loss_explained(site, access, widened, faults),
+                "{site}'s {access:?}: {what}; the later ops it waited on took nothing"
+            );
+            self.note("a deferred loss explained");
+        }
+    }
+
+    /// What `site`'s journals among the saves from the `from`th turned off,
+    /// as a later op admitted at `admitted` made it.
+    fn record_removals(&mut self, site: &'static str, from: usize, admitted: u64) {
+        for access in self.journal_removals(site, from) {
+            let at = self.pruned_at.entry((site, access)).or_default();
+            *at = (*at).max(admitted);
+        }
     }
 
     /// The takes of `site`'s `access` still out that came after `widened`.
@@ -2216,6 +2299,53 @@ impl World {
         if access == Access::Connection {
             self.ungive(site, Access::FeedGrant);
         }
+    }
+
+    /// The ops out lost at a restart: what each did before it, read from
+    /// its journals (a feed revoke's from the feed file), then the losses
+    /// that waited on them judged.
+    fn lost_with_the_thread(&mut self) {
+        let checks: Vec<(u64, &'static str)> = self.checks.clone();
+        let takes: Vec<(u64, &'static str, Vec<Access>)> = self
+            .pending_ops
+            .iter()
+            .filter_map(|(op, effect)| match effect {
+                Effect::Takes(site, taken) => Some((*op, *site, taken.clone())),
+                Effect::Individual(site) => Some((*op, *site, vec![Access::Publish])),
+                _ => None,
+            })
+            .collect();
+        let feeds_file: serde_json::Value = self
+            .io
+            .feed_texts
+            .last()
+            .map(|text| serde_json::from_str(text).unwrap())
+            .unwrap_or(serde_json::Value::Null);
+        let mut lost = Vec::new();
+        for (op, site) in checks {
+            if let (Some(from), Some(admitted)) = (self.op_saves.get(&op), self.op_seq.get(&op)) {
+                self.record_removals(site, *from, *admitted);
+            }
+            lost.push(op);
+        }
+        for (op, site, taken) in takes {
+            if let (Some(from), Some(admitted)) = (self.op_saves.get(&op), self.op_seq.get(&op)) {
+                let (from, admitted) = (*from, *admitted);
+                self.record_removals(site, from, admitted);
+                if taken.contains(&Access::FeedGrant)
+                    && !feeds_file.is_null()
+                    && feeds_file["origins"][site]["feedGranted"] != true
+                {
+                    let at = self.pruned_at.entry((site, Access::FeedGrant)).or_default();
+                    *at = (*at).max(admitted);
+                }
+            }
+            lost.push(op);
+        }
+        for op in lost {
+            self.resolve_losses(op);
+        }
+        self.op_saves.clear();
     }
 
     /// The worker's answers, each acknowledged as main writes it: what a
@@ -2264,14 +2394,17 @@ impl World {
         let had_record = self.feed_record_at.remove(&id).unwrap_or(false);
         if let Some(at) = self.checks.iter().position(|(check, _)| *check == id) {
             let (_, site) = self.checks.remove(at);
-            // A check that pruned its site's record: a later op for what the
-            // user gave before it came (the twenty-second review's sweep).
-            if let (Answer::Result(text), Some(admitted)) = (answer, self.op_seq.remove(&id))
-                && text.contains(r#"["pruned",{"boolean":true}]"#)
+            // What a check's own journals turned off (a prune's, a removal's):
+            // a later op for what the user gave before it came, by the
+            // removal it made (#752).
+            let saves = self.op_saves.remove(&id);
+            if let (Answer::Result(text), Some(admitted), Some(from)) =
+                (answer, self.op_seq.remove(&id), saves)
+                && !text.contains("error_typed")
             {
-                let at = self.pruned_at.entry(site).or_default();
-                *at = (*at).max(admitted);
+                self.record_removals(site, from, admitted);
             }
+            self.resolve_losses(id);
             if let Answer::Result(text) = answer
                 && text.contains(r#"["kind",{"string":"consent"}]"#)
                 && let Some(token) = text
@@ -2286,15 +2419,8 @@ impl World {
         if let Some(at) = self.pending_ops.iter().position(|(op, _)| *op == id) {
             let (_, effect) = self.pending_ops.remove(at);
             let succeeded = matches!(answer, Answer::Result(text) if !text.contains("error_typed"));
-            // A Disconnect that failed after saving its journal completes at
-            // the journal's replay.
-            if matches!(effect, Effect::Takes(_, ref taken) if taken.contains(&Access::Connection))
-                && !succeeded
-                && self.journal_left()
-            {
-                self.taking_journal = true;
-            }
             let since = self.op_seq.remove(&id).unwrap_or(u64::MAX);
+            self.op_saves.remove(&id);
             self.resolve_survivors(id, succeeded);
             match effect {
                 Effect::Takes(site, accesses) if succeeded => {
@@ -2397,18 +2523,21 @@ impl World {
                     self.widened_at.insert(key.clone(), since);
                     let faults = op_faults.map_or_else(
                         || self.faults_now(site),
-                        |(by_site, perm)| (by_site.get(site).copied().unwrap_or(0), perm),
+                        |by_site| by_site.get(site).copied().unwrap_or(0),
                     );
                     self.widened_faults.insert(key, faults);
                     self.off.remove(&(site, access));
                     if self.holds_now(site, access) {
                         self.given(site, access);
                     } else {
-                        assert!(
-                            self.loss_explained(site, access, since, faults),
-                            "{site}'s {access:?}: granted, and gone by its answer with no failed write or later change"
-                        );
                         self.note("a feed grant gone by its answer");
+                        self.judge_loss(
+                            site,
+                            access,
+                            since,
+                            faults,
+                            "granted, and gone by its answer",
+                        );
                     }
                 }
                 // Ask each time turned the rule off where the record
@@ -2423,6 +2552,8 @@ impl World {
                 Effect::Takes(..) | Effect::Gives(..) | Effect::Individual(_) | Effect::Neither => {
                 }
             }
+            // Losses that waited on this op, judged with what it did.
+            self.resolve_losses(id);
         }
     }
 
@@ -2780,15 +2911,7 @@ impl World {
             if !self.holds_now(s, Access::Connection) {
                 let connect =
                     serde_json::json!({ "store": "swarm", "change": { "op": "connect" } });
-                if self
-                    .loop_change(rng, s, "approval.grant", &connect, &Self::page(s))
-                    .is_ok()
-                {
-                    self.off.remove(&(s, Access::Connection));
-                    if self.changed_entry && self.holds_now(s, Access::Connection) {
-                        self.given(s, Access::Connection);
-                    }
-                }
+                let _ = self.loop_grant(rng, s, Access::Connection, &connect);
                 self.deliver(usize::MAX);
             }
             if !self.holds_now(s, Access::FeedGrant) {
@@ -4418,21 +4541,57 @@ impl World {
             Access::Storage => "storageGrant",
             Access::FeedGrant => "feedGrant",
         };
+        let takes = |pending: &serde_json::Value| {
+            pending["origin"] == site
+                && pending["operations"].as_array().is_some_and(|ops| {
+                    ops.iter().any(|op| {
+                        op["enabled"] == false
+                            && (op["projection"] == projection
+                                || (op["projection"] == "connection"
+                                    && access != Access::FeedGrant))
+                    })
+                })
+        };
         self.io
             .manifest_saves
             .last()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok())
-            .is_some_and(|doc| {
-                doc["pending"]["origin"] == site
-                    && doc["pending"]["operations"].as_array().is_some_and(|ops| {
-                        ops.iter().any(|op| {
-                            op["enabled"] == false
-                                && (op["projection"] == projection
-                                    || (op["projection"] == "connection"
-                                        && access != Access::FeedGrant))
-                        })
-                    })
-            })
+            .is_some_and(|doc| takes(&doc["pending"]))
+            || self.rollback_journal.as_ref().is_some_and(takes)
+    }
+
+    /// The accesses `site`'s journals among the manifest saves from the
+    /// `from`th turned off: a connection takes the entry's rules and grants
+    /// with it.
+    fn journal_removals(&self, site: &str, from: usize) -> Vec<Access> {
+        let mut removed = Vec::new();
+        for text in self.io.manifest_saves.iter().skip(from) {
+            let Ok(doc) = serde_json::from_str::<serde_json::Value>(text) else {
+                continue;
+            };
+            if doc["pending"]["origin"] != site {
+                continue;
+            }
+            for op in doc["pending"]["operations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if op["enabled"] != false {
+                    continue;
+                }
+                let accesses: &[Access] = match op["projection"].as_str() {
+                    Some("connection") => Access::Connection.group(),
+                    Some("autoApprove.publish") => &[Access::Publish],
+                    Some("messagingGrant") => &[Access::Messaging],
+                    Some("storageGrant") => &[Access::Storage],
+                    Some("feedGrant") => &[Access::FeedGrant],
+                    _ => &[],
+                };
+                removed.extend_from_slice(accesses);
+            }
+        }
+        removed
     }
 
     /// Whether a journal is pending, in memory or in the file.
@@ -4579,7 +4738,10 @@ impl World {
         self.io.sent.clear();
         self.io.answers.clear();
         // The ops out are gone with the thread, and their notices: main
-        // reads the grants afresh at a restart.
+        // reads the grants afresh at a restart. What they did before it is
+        // in their journals (or, for a feed revoke, the feed file): the
+        // losses waiting on them are judged by that.
+        self.lost_with_the_thread();
         self.checks.clear();
         self.tokens.clear();
         self.pending_ops.clear();
@@ -4596,10 +4758,12 @@ impl World {
             self.log.push("feed file unread".to_owned());
         }
         let clocks = self.clocks();
+        // The thread's transaction in progress is gone with it.
+        self.io.write_faults.lock().unwrap().transaction = None;
         self.engine = Self::engine(
             &mut self.approvals,
             &mut self.io,
-            (&self.writes, &self.perm_faults),
+            &self.writes,
             feeds_unread,
             publish,
             connect.map(|site| (site, clocks)),
@@ -4647,6 +4811,11 @@ impl World {
                     .is_some_and(|b| b.contains("\"pending\"")),
             );
         }
+        // As a store op reads the feed store: what the owed revokes withhold
+        // withheld first (`Shared::sync`), so the keeper's own view is
+        // checked, not `owes`, which an unknown or stale debt also answers
+        // (#752, item 6).
+        self.engine.shared_mut().sync();
         let shared = self.engine.shared();
         // Revoke and grant: what a user took away stays off, what a user
         // gave stays on, in memory and in the files. The permission file as
@@ -4686,11 +4855,9 @@ impl World {
                 ),
                 Access::Messaging => (memory.has_messaging(site), on_disk.has_messaging(site)),
                 Access::Storage => (memory.has_storage(site), on_disk.has_storage(site)),
-                // As a store op reads it: what the owed revokes withhold is
-                // withheld before it runs (`Shared::sync`).
+                // The keeper's view after the sync above.
                 Access::FeedGrant => (
-                    shared.keeper.store().has_feed_grant(&JsString::from(site))
-                        && !shared.owed.owes(site),
+                    shared.keeper.store().has_feed_grant(&JsString::from(site)),
                     feeds_file["origins"][site]["feedGranted"] == true,
                 ),
             }
@@ -4705,11 +4872,17 @@ impl World {
             // debt's schedule (as #704's explorer holds it). Not an unknown
             // debts directory, a stale paid marker or a debt whose own
             // write failed: none of those is the site's debt on disk.
-            // Or owed in memory, its record's write failed (`feed_revoke_owed`):
-            // withheld, the feed file written on the debt's schedule (the
-            // twenty-second review), not at once.
-            let owed = *access == Access::FeedGrant
-                && (debt_on_disk(self.dir.path(), site) || shared.owed.owes(site));
+            // Or a live debt of the site in memory, its record's write failed
+            // (`feed_revoke_owed`): withheld, the feed file written on the
+            // debt's schedule, not at once. An unknown or stale debt defers
+            // nothing (#752, item 6).
+            let live = shared
+                .owed
+                .owed()
+                .iter()
+                .any(|debt| debt.site.as_deref() == Some(*site));
+            let owed =
+                *access == Access::FeedGrant && (debt_on_disk(self.dir.path(), site) || live);
             if (*access == Access::FeedGrant && !owed)
                 || (*access != Access::FeedGrant && readable && !behind)
             {

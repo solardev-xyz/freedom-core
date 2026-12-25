@@ -22,6 +22,35 @@ mod state_machine;
 /// they leave behind.
 mod secrets_tests;
 
+/// The writes that failed (a manifest save, a feed write, a permission
+/// write), by the site whose transaction met them: a save's journal origin,
+/// else the transaction in progress, from its journal's save until its
+/// commit or its first failure (`""`: none). What can make a detach drop,
+/// charged to that detach's attempt alone.
+#[derive(Default)]
+struct WriteFaults {
+    by_site: BTreeMap<String, u64>,
+    /// The origin of the journal whose transaction is in progress.
+    transaction: Option<String>,
+}
+
+impl WriteFaults {
+    /// A write failed: charged to `origin`, else to the transaction in
+    /// progress, which it ends.
+    fn met(&mut self, origin: Option<String>) {
+        let site = origin
+            .or_else(|| self.transaction.take())
+            .unwrap_or_default();
+        self.transaction = None;
+        *self.by_site.entry(site).or_default() += 1;
+    }
+
+    /// The writes `site`'s transactions met.
+    fn of(&self, site: &str) -> u64 {
+        self.by_site.get(site).copied().unwrap_or(0)
+    }
+}
+
 #[derive(Default)]
 struct Fake {
     next: u64,
@@ -124,12 +153,9 @@ struct Fake {
     /// How many reads of `swarm-manifest-grants.json` from now fail, as an
     /// unreadable file reads (`u32::MAX`: all of them).
     fail_reads: u32,
-    /// The writes that failed (a manifest save, a feed write), by the site
-    /// whose transaction met them: a save's journal origin, else the last
-    /// journal saved (`""` before any). What can make a detach drop.
-    write_faults: BTreeMap<String, u64>,
-    /// The origin of the last journal saved.
-    journal_origin: String,
+    /// The writes that failed, by the transaction that met them
+    /// ([`WriteFaults`]), shared with the state machine's permission writer.
+    write_faults: std::sync::Arc<std::sync::Mutex<WriteFaults>>,
     /// The OS fails every read of `swarm-manifest-grants.json`.
     os_fails_reads: bool,
     /// How many times `swarm-manifest-grants.json` was read.
@@ -284,9 +310,9 @@ impl Io for Fake {
             self.backup = self.manifest_saves.last().cloned();
         }
         self.damaged = false;
-        if let Some(origin) = origin {
-            self.journal_origin = origin;
-        }
+        // A journal saved starts its transaction; a save without one (its
+        // commit) ends it.
+        self.write_faults.lock().unwrap().transaction = origin;
         self.manifest_saves.push(save.text.clone());
         if let Some((after, dead)) = &self.dies_after
             && self.manifest_saves.len() == *after
@@ -388,10 +414,9 @@ impl Io for Fake {
 
 impl Fake {
     /// A write failed, met by `origin`'s transaction (a save's journal
-    /// origin), else by the last journal's.
+    /// origin), else by the one in progress.
     fn write_fault(&mut self, origin: Option<String>) {
-        let site = origin.unwrap_or_else(|| self.journal_origin.clone());
-        *self.write_faults.entry(site).or_default() += 1;
+        self.write_faults.lock().unwrap().met(origin);
     }
 
     /// The last thing sent: its ID, method and params.

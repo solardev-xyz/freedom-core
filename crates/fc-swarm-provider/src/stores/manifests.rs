@@ -2037,8 +2037,8 @@ impl ManifestStore {
         };
         let record = &mut record;
         // A projection the record manages: its owners let go of, a release,
-        // which fits but at the release bound exactly ([`Room::Removal`]).
-        // One it doesn't manage
+        // which fits unless the result exceeds the release bound
+        // ([`Room::Removal`]). One it doesn't manage
         // releases nothing: it is only named in `detached` (a later
         // decision leaves it to the user, as the reference's), a change
         // that keeps the room every record's releases need, and where that
