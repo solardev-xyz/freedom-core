@@ -783,3 +783,60 @@ fn a_primary_name_on_another_chain_names_the_reverse_it_used() {
     assert_eq!(result["record"], "ethereum", "{reply}");
     assert_eq!(result["trust"]["method"], "myotis");
 }
+
+/// Endpoints that name different hashes for one block: `resolution_failed`
+/// says so beside its message (design 0004, The anchor), and a page's error
+/// plan has it beside it.
+#[test]
+fn a_disagreement_about_the_block_is_named() {
+    let (_root, data, locks) = dirs();
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    core.call(2, "naming.configure", snapshot());
+    core.send(&request(
+        3,
+        "naming.resolve_content",
+        json!({ "name": "vitalik.eth", "private": false }),
+    ));
+    core.send(&shell_request(
+        4,
+        "dweb.open",
+        json!({
+            "url": "ipfs://vitalik.eth/", "method": "GET", "headers": [], "private": false,
+            "backend": { "ipfs": "native", "up": true }, "deadline_ms": 120_000,
+        }),
+    ));
+    let recorded = recorded();
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let mut replies = BTreeMap::new();
+    while replies.len() < 2 {
+        let message = core.recv();
+        if message["type"] == "response" {
+            replies.insert(message["id"].as_u64().unwrap(), message);
+            continue;
+        }
+        let params = &message["params"];
+        let body: Value = serde_json::from_str(params["body"].as_str().unwrap()).unwrap();
+        let mut block: Value =
+            serde_json::from_str(&recorded[body["method"].as_str().unwrap()]).unwrap();
+        // Two endpoints on another branch than the other two.
+        if block["result"]["hash"].is_string()
+            && ["e1", "e2"].contains(&params["endpoint"].as_str().unwrap())
+        {
+            block["result"]["hash"] = json!(format!("0x{}", "ab".repeat(32)));
+        }
+        answer(
+            &mut core,
+            &message,
+            json!({ "status": 200, "body": base64.encode(block.to_string()) }),
+        );
+    }
+    let split = json!({ "largest": 2, "answered": 4, "needed": 3 });
+    let failed = &replies[&3]["error"];
+    assert_eq!(failed["code"], "resolution_failed", "{failed}");
+    assert_eq!(failed["data"]["block_disagreement"], split, "{failed}");
+    let page = &replies[&4]["result"];
+    assert!(page.is_object(), "{}", replies[&4]);
+    assert_eq!(page["plan"]["error"]["status"], 502, "{page}");
+    assert_eq!(page["block_disagreement"], split, "{page}");
+}
