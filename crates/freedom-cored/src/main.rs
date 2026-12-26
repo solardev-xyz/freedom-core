@@ -87,6 +87,8 @@ mod testjournal;
 #[cfg(feature = "testhooks")]
 mod testpayments;
 mod transport;
+#[cfg(test)]
+mod unreadable;
 mod vault;
 mod vault_meta_journal;
 mod worker;

@@ -2014,10 +2014,6 @@ impl Gate {
         std::fs::read_to_string(self.rig.main.core.grant_root.join("swarm-feeds.json")).unwrap()
     }
 
-    fn grants_file(&self) -> Option<String> {
-        std::fs::read_to_string(self.rig.main.core.grant_root.join("swarm-permissions.json")).ok()
-    }
-
     fn signed(&self) -> usize {
         lines(&self.marker)
     }
@@ -2137,12 +2133,13 @@ fn gate_the_change_wins_through_swarm_identities_and_swarm_manifest() {
 }
 
 /// The change waits: the raw SOC paused with its signature parked, the
-/// chrome's switch of the site's identity to the shared Bee wallet, or a
-/// manifest's disconnect, waits: no answer, and nothing written. Released,
-/// the change lands as the signature ends the hold, before the SOC's batch
-/// and upload: the switch leaves the signed SOC to be uploaded and refuses
-/// the site's next one `shared_identity`; the disconnect makes the
-/// upload's guard refuse the signed SOC, as it refuses one signed just
+/// chrome's switch of the site's identity to the shared Bee wallet waits:
+/// no answer, and nothing written. Released, the switch lands as the
+/// signature ends the hold, before the SOC's batch and upload, leaving the
+/// signed SOC to be uploaded and refusing the site's next one
+/// `shared_identity`. A manifest's disconnect doesn't wait: no hold defers
+/// its feed grant's revoke, so it is made and answered at once, and the
+/// upload's guard refuses the signed SOC, as it refuses one signed just
 /// before a revoke.
 #[test]
 fn gate_the_change_waits_through_swarm_identities_and_swarm_manifest() {
@@ -2182,18 +2179,11 @@ fn gate_the_change_waits_through_swarm_identities_and_swarm_manifest() {
     assert_eq!((gate.signed(), posts), (1, 0));
     gate.rig.settled();
 
-    // The disconnect.
+    // The disconnect goes on, the hold or not.
     gate.arm();
-    let feeds = gate.feeds();
-    let grants = gate.grants_file();
     let signed = gate.signed();
     let soc = gate.soc_parked();
-    let (disconnect, answered) = gate.op_waits("swarm.manifest", disconnect(), "shell");
-    assert!(!answered, "the disconnect waits for the hold");
-    assert_eq!(gate.feeds(), feeds, "and writes no feed store");
-    assert_eq!(gate.grants_file(), grants, "nor the grants");
-    gate.release();
-    let (reason, posts) = gate.outcome(soc);
+    let (disconnect, _) = gate.op_waits("swarm.manifest", disconnect(), "shell");
     gate.rig
         .until(Duration::from_secs(10), "the disconnect's answer", |rig| {
             rig.answered(disconnect)
@@ -2206,11 +2196,14 @@ fn gate_the_change_waits_through_swarm_identities_and_swarm_manifest() {
     );
     assert!(
         gate.feeds().contains("\"feedGranted\": false"),
-        "{}",
+        "written during the hold: {}",
         gate.feeds()
     );
+    assert!(gate.parked.exists(), "the signature still parked");
+    gate.release();
+    let (reason, posts) = gate.outcome(soc);
     eprintln!(
-        "[gate] the change waits, a manifest's disconnect: the SOC {reason}, {} signed, {posts} uploaded",
+        "[gate] a manifest's disconnect during the hold: the SOC {reason}, {} signed, {posts} uploaded",
         gate.signed() - signed
     );
     // The guard reads the site's rule before its connection (the

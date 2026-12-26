@@ -582,8 +582,13 @@ fn raw(text: String) -> Result<Box<serde_json::value::RawValue>, ErrorBody> {
 }
 
 /// A token's payment, once signed: the charge it took (and whether its
-/// write was flushed), the grant's reply, and whether every write was.
-type TokenPaid = (Option<(Held, bool)>, Option<Value>, bool);
+/// write was flushed), the grant's reply, whether every write was, and
+/// whether the caps' file couldn't be read, so no cap could be charged
+/// though one may cover the payment.
+type TokenPaid = (Option<(Held, bool)>, Option<Value>, bool, bool);
+
+/// What a charge reads while `x402-permissions.json` can't be read.
+const CAPS_UNREAD: &str = "The x402 caps could not be read";
 
 impl Approvals {
     /// `x402.authorize`, `x402.settle` and `x402.update`. A presented token
@@ -598,6 +603,9 @@ impl Approvals {
         params: &Value,
         clocks: Clocks,
     ) -> Result<X402Reply, ErrorBody> {
+        // Caps the OS failed to read at the hello are read again first, so
+        // a cap that covers a payment is there to be charged.
+        self.reread::<CapStore>();
         match method {
             "x402.authorize" => {
                 let presented = super::presented_token(params, true);
@@ -945,11 +953,14 @@ impl Approvals {
         let payload = built.payload(&signature);
         let mut durable = held.as_ref().is_none_or(|held| held.1);
         let mut grant_reply = None;
+        let mut caps_unread = false;
         if let Authority::Token(_) = authority {
-            let (charged, reply, flushed) = self.token_paid(&origin, tuple.as_ref(), grant, wall_s);
+            let (charged, reply, flushed, unread) =
+                self.token_paid(&origin, tuple.as_ref(), grant, wall_s);
             held = charged;
             grant_reply = reply;
             durable &= flushed;
+            caps_unread = unread;
         }
         let charged = held.is_some();
         let reservation = self.x402.reserve(Reservation {
@@ -970,6 +981,9 @@ impl Approvals {
         if !durable {
             reply["durable"] = json!(false);
         }
+        if caps_unread {
+            reply["caps_unread"] = json!(true);
+        }
         secret_reply(id, &reply, 0)
     }
 
@@ -984,7 +998,7 @@ impl Approvals {
         wall_s: u64,
     ) -> TokenPaid {
         let Some(tuple) = tuple else {
-            return (None, None, true);
+            return (None, None, true, false);
         };
         let mut durable = true;
         let mut grant_reply = None;
@@ -993,19 +1007,22 @@ impl Approvals {
             durable &= flushed;
             grant_reply = Some(reply);
         }
+        let mut unread = false;
         let held = match self.charge(origin, tuple, wall_s, false) {
             Ok(charged) => charged,
             // A narrowing that wasn't saved stands in memory; the
-            // reservation can't give it back.
+            // reservation can't give it back. Or the caps couldn't be read:
+            // said so, as no cap found isn't.
             Err(_) => {
                 durable = false;
+                unread = self.grants.unread(StoreKind::X402);
                 None
             }
         };
         if let Some(held) = &held {
             durable &= held.1;
         }
-        (held, grant_reply, durable)
+        (held, grant_reply, durable, unread)
     }
 
     /// Charges the cap covering `tuple`'s amount. `before_signing`: the
@@ -1019,6 +1036,12 @@ impl Approvals {
         wall_s: u64,
         before_signing: bool,
     ) -> Result<Option<(Held, bool)>, ErrorBody> {
+        // The caps read again where the OS failed their read, before no
+        // generation is taken for no cap; still unread, the charge fails.
+        self.reread::<CapStore>();
+        if self.grants.unread(StoreKind::X402) {
+            return Err(ErrorBody::new(ErrorCode::Storage, CAPS_UNREAD));
+        }
         let key = tuple.key();
         let Some(generation) = self.x402.generation(origin, &key) else {
             return Ok(None);
@@ -1327,8 +1350,9 @@ impl Approvals {
         let payload = device.built.payload_with(&text);
         let mut durable = true;
         let mut grant_reply = None;
+        let mut caps_unread = false;
         if let Some(grant) = &device.token_grant {
-            let (held, reply, flushed) = self.token_paid(
+            let (held, reply, flushed, unread) = self.token_paid(
                 &device.origin,
                 device.tuple.as_ref(),
                 grant.as_ref(),
@@ -1336,6 +1360,7 @@ impl Approvals {
             );
             durable &= flushed;
             grant_reply = reply;
+            caps_unread = unread;
             if let Some((_, reservation)) = self.x402.reservations.get_mut(at) {
                 reservation.held = held.map(|(held, _)| held);
             }
@@ -1351,6 +1376,9 @@ impl Approvals {
         }
         if !durable {
             reply["durable"] = json!(false);
+        }
+        if caps_unread {
+            reply["caps_unread"] = json!(true);
         }
         secret_reply(id, &reply, 0)
     }
@@ -1423,6 +1451,7 @@ impl Approvals {
         ended: Result<fc_ledger::Signed, ErrorBody>,
         clocks: Clocks,
     ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
+        self.reread::<CapStore>();
         let Settling {
             id: kept,
             mut reservation,
@@ -1450,8 +1479,9 @@ impl Approvals {
         let mut durable = true;
         let payload = device.built.payload(&signature);
         let mut grant_reply = None;
+        let mut caps_unread = false;
         if let Some(grant) = &device.token_grant {
-            let (held, reply, flushed) = self.token_paid(
+            let (held, reply, flushed, unread) = self.token_paid(
                 &device.origin,
                 device.tuple.as_ref(),
                 grant.as_ref(),
@@ -1459,6 +1489,7 @@ impl Approvals {
             );
             durable &= flushed;
             grant_reply = reply;
+            caps_unread = unread;
             reservation.held = held.map(|(held, _)| held);
         }
         let charged = reservation.held.is_some();
@@ -1469,6 +1500,9 @@ impl Approvals {
         }
         if !durable {
             reply["durable"] = json!(false);
+        }
+        if caps_unread {
+            reply["caps_unread"] = json!(true);
         }
         secret_reply(id, &reply, 0)
     }

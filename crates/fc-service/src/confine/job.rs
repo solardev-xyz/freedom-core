@@ -271,6 +271,7 @@ mod tests {
     fn the_restricted_token_s_report_names_its_gaps_and_the_walk() {
         let walked = Walked {
             changed: 3,
+            ready: true,
             finished: true,
             ..Walked::default()
         };
@@ -300,6 +301,8 @@ mod tests {
         assert_eq!(json["reasons"]["network"], NO_NETWORK_RULE);
         assert_eq!(json["memory_cap"], json!(2_147_483_648_u64));
         assert_eq!(json["walk"]["changed"], 3);
+        // What the launch went by, apart from what the walk finished.
+        assert_eq!(json["walk"]["ready"], true);
         assert_eq!(json["walk"]["finished"], true);
         assert_eq!(json["mitigations"]["image_load"], "set");
         // Its job refused: no `job` in the mechanism, `exec` blocked.

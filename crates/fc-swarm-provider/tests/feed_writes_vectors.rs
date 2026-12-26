@@ -401,13 +401,13 @@ impl<'k> Thread<'k> {
         self.uploads.clear();
     }
 
-    fn write_store(fail: bool) -> impl FnMut(&str) -> Result<(), JsString> {
+    fn write_store(fail: bool) -> impl FnMut(&str) -> Result<bool, JsString> {
         move |text: &str| {
-            assert!(text.len() <= fc_swarm_provider::stores::feeds::MAX_FILE_BYTES);
+            assert!(text.len() <= fc_swarm_provider::stores::feeds::MAX_HELD_BYTES);
             if fail {
                 Err(JsString::from("EIO: the write failed"))
             } else {
-                Ok(())
+                Ok(true)
             }
         }
     }
@@ -648,7 +648,6 @@ impl<'k> Thread<'k> {
                         }
                         Event::Written(Ok(()))
                     }
-                    StoreWrite::Manifests(_) => panic!("a manifest write"),
                     StoreWrite::StorageClaim(_) => panic!("a batch claim"),
                 };
                 self.give(ask.id, answer);
@@ -1893,7 +1892,7 @@ fn gate_the_change_waits() {
     let text = text_of("keys.json");
     let index = Index::new(&text).unwrap();
     let keys = keys(&index);
-    for change in [take_index(), switch_to_shared(), revoke()] {
+    for change in [take_index(), switch_to_shared()] {
         let mut thread = gate_thread(&keys);
         raw_soc(&mut thread);
         let sign = thread.run_until(is_sign).expect("paused at the signature");
@@ -1906,15 +1905,20 @@ fn gate_the_change_waits() {
             thread.world.now,
             &mut |_: &str| {
                 wrote = true;
-                Ok(())
+                Ok(true)
             },
         );
         assert_eq!(ran, Ran::Deferred, "{change:?}");
         assert!(!wrote, "{change:?}: nothing written");
         assert_eq!(*thread.world.keeper.store(), before, "{change:?}");
-        // Other store writes go on.
+        // Another site's store writes go on.
+        let other = if change.key().map(JsString::as_str) == Some(B) {
+            A
+        } else {
+            B
+        };
         let other = FeedChange::GrantFeedAccess {
-            key: JsString::from(B),
+            key: JsString::from(other),
             source: Source::User,
         };
         assert!(matches!(thread.change(other), Ran::Applied(Ok(_))));
@@ -1925,32 +1929,54 @@ fn gate_the_change_waits() {
             "{change:?}: the change's caller answered"
         );
         let outcome = thread.run();
-        let uploaded = matches!(outcome, Outcome::Result(_));
+        assert!(
+            matches!(outcome, Outcome::Result(_)),
+            "{change:?}: {outcome:?}"
+        );
         assert_eq!(thread.vault.signed.len(), 1, "{change:?}");
-        if change == revoke() {
-            // The signature exists; the upload's guard reads the grant
-            // revoked, as one made just before the change would.
-            assert_eq!(
-                outcome,
-                Outcome::Error(Failure::not_authorized("feed_not_granted")),
-                "{change:?}"
-            );
-            assert_eq!(thread.node.soc_posts, 0, "{change:?}");
-        } else {
-            assert!(uploaded, "{change:?}: {outcome:?}");
-            assert_eq!(thread.node.soc_posts, 1, "{change:?}");
-        }
+        assert_eq!(thread.node.soc_posts, 1, "{change:?}");
         // The site's next raw SOC is refused at today's check.
         raw_soc(&mut thread);
-        let next = thread.run();
-        let want = if change == revoke() {
-            Outcome::Error(Failure::not_authorized("feed_not_granted"))
-        } else {
-            shared_identity()
-        };
-        assert_eq!(next, want, "{change:?}");
+        assert_eq!(thread.run(), shared_identity(), "{change:?}");
         assert!(thread.vault.signed.is_empty() && thread.node.soc_posts == 0);
     }
+}
+
+/// A revoke during the hold goes on at once, written: it changes no
+/// identity or index, so SW-1's answer holds. The vault's signature, asked
+/// before it, may come; the upload's guard reads the grant revoked and
+/// refuses the SOC, as it refuses one signed just before a revoke; the
+/// site's next raw SOC is refused at today's check.
+#[test]
+fn gate_a_revoke_goes_on_through_the_hold() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let mut thread = gate_thread(&keys);
+    raw_soc(&mut thread);
+    let sign = thread.run_until(is_sign).expect("paused at the signature");
+    assert!(matches!(thread.change(revoke()), Ran::Applied(Ok(_))));
+    assert_eq!(thread.world.keeper.deferred(), 0);
+    assert!(
+        !thread
+            .world
+            .keeper
+            .store()
+            .has_feed_grant(&JsString::from(A))
+    );
+    thread.answer(sign);
+    assert!(thread.answers.is_empty(), "nothing waited");
+    assert_eq!(
+        thread.run(),
+        Outcome::Error(Failure::not_authorized("feed_not_granted"))
+    );
+    assert_eq!(thread.vault.signed.len(), 1);
+    assert_eq!(thread.node.soc_posts, 0, "nothing uploaded");
+    raw_soc(&mut thread);
+    assert_eq!(
+        thread.run(),
+        Outcome::Error(Failure::not_authorized("feed_not_granted"))
+    );
 }
 
 /// Cancel during the hold, and the deadline passing during it: the
