@@ -13116,6 +13116,302 @@
       }
     },
     {
+      "id": "typed-type-name-colon",
+      "family": "typed-data",
+      "operation": "sign.typed_data",
+      "request": {
+        "typed_data": {
+          "domain": {
+            "name": "HyperliquidSignTransaction",
+            "version": "1",
+            "chainId": 42161,
+            "verifyingContract": "0x0000000000000000000000000000000000000000"
+          },
+          "types": {
+            "HyperliquidTransaction:Withdraw": [
+              {
+                "name": "hyperliquidChain",
+                "type": "string"
+              },
+              {
+                "name": "destination",
+                "type": "string"
+              },
+              {
+                "name": "amount",
+                "type": "string"
+              },
+              {
+                "name": "time",
+                "type": "uint64"
+              }
+            ]
+          },
+          "message": {
+            "hyperliquidChain": "Mainnet",
+            "destination": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+            "amount": "12.5",
+            "time": 1767225600000
+          }
+        },
+        "expected_hash": "0x170005a04f4e74f3e6429cc93103ef4580565114182413206df022bd0483cb6c"
+      },
+      "record": {
+        "path": "44'/60'/0'/0/0",
+        "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+      },
+      "device": {
+        "app": {
+          "name": "Ethereum",
+          "version": "1.13.0"
+        }
+      },
+      "exchanges": [
+        {
+          "apdu": "e002000015058000002c8000003c800000000000000000000000",
+          "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+        },
+        {
+          "apdu": "b001000000",
+          "answer": "0108457468657265756d06312e31332e3001009000"
+        },
+        {
+          "apdu": "e01a00000c454950373132446f6d61696e",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff0605046e616d65",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff09050776657273696f6e",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff0a422007636861696e4964",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff130311766572696679696e67436f6e7472616374",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00001f48797065726c69717569645472616e73616374696f6e3a5769746864726177",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff12051068797065726c6971756964436861696e",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff0d050b64657374696e6174696f6e",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff080506616d6f756e74",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff0742080474696d65",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00000c454950373132446f6d61696e",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff1c001a48797065726c69717569645369676e5472616e73616374696f6e",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff03000131",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff040002a4b1",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff1600140000000000000000000000000000000000000000",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00001f48797065726c69717569645472616e73616374696f6e3a5769746864726177",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff0900074d61696e6e6574",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff2c002a307838626131663130393535316264343332383033303132363435616331333664646436346462613732",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff06000431322e35",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff080006019b76daa800",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e00c000115058000002c8000003c800000000000000000000000",
+          "answer": "1b4e40fcc86d8d48dfbe26b0f2f2716c6da6b8c1ea19c1f1909b2813c237632da04f2b14cae5aab1f217a16a76d55e9abe937b71702e07bb8143cb994c451ff6799000"
+        }
+      ],
+      "transport": {
+        "opened": 1,
+        "closed": 1
+      },
+      "events": [
+        {
+          "address_check": true
+        }
+      ],
+      "result": {
+        "status": "success",
+        "signature": "0x4e40fcc86d8d48dfbe26b0f2f2716c6da6b8c1ea19c1f1909b2813c237632da04f2b14cae5aab1f217a16a76d55e9abe937b71702e07bb8143cb994c451ff6791b"
+      }
+    },
+    {
+      "id": "typed-type-name-colon-referenced",
+      "family": "typed-data",
+      "operation": "sign.typed_data",
+      "request": {
+        "typed_data": {
+          "domain": {
+            "name": "C"
+          },
+          "types": {
+            "M:Root": [
+              {
+                "name": "one",
+                "type": "P:Item"
+              },
+              {
+                "name": "many",
+                "type": "P:Item[2]"
+              }
+            ],
+            "P:Item": [
+              {
+                "name": "id",
+                "type": "uint32"
+              }
+            ]
+          },
+          "message": {
+            "one": {
+              "id": 1
+            },
+            "many": [
+              {
+                "id": 2
+              },
+              {
+                "id": 3
+              }
+            ]
+          }
+        },
+        "expected_hash": "0xb9f528bc34a5f0450522f9d705b15875cc9ed74a6301678237f9fb94bc030d32"
+      },
+      "record": {
+        "path": "44'/60'/0'/0/0",
+        "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+      },
+      "device": {
+        "app": {
+          "name": "Ethereum",
+          "version": "1.13.0"
+        }
+      },
+      "exchanges": [
+        {
+          "apdu": "e002000015058000002c8000003c800000000000000000000000",
+          "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+        },
+        {
+          "apdu": "b001000000",
+          "answer": "0108457468657265756d06312e31332e3001009000"
+        },
+        {
+          "apdu": "e01a00000c454950373132446f6d61696e",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff0605046e616d65",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a0000064d3a526f6f74",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff0c0006503a4974656d036f6e65",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff108006503a4974656d010102046d616e79",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a000006503a4974656d",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01a00ff054204026964",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00000c454950373132446f6d61696e",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff03000143",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c0000064d3a526f6f74",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff03000101",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c000f0102",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff03000102",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e01c00ff03000103",
+          "answer": "9000"
+        },
+        {
+          "apdu": "e00c000115058000002c8000003c800000000000000000000000",
+          "answer": "1c8bba66ce26c88865064e69c5539eee2a6decac269b84e5538dc256c6bb86c3aa03e8a953dc622e74ee395d7069783ac2cc282a909de818e7eed3109182cebb1d9000"
+        }
+      ],
+      "transport": {
+        "opened": 1,
+        "closed": 1
+      },
+      "events": [
+        {
+          "address_check": true
+        }
+      ],
+      "result": {
+        "status": "success",
+        "signature": "0x8bba66ce26c88865064e69c5539eee2a6decac269b84e5538dc256c6bb86c3aa03e8a953dc622e74ee395d7069783ac2cc282a909de818e7eed3109182cebb1d1c"
+      }
+    },
+    {
       "id": "typed-uint-int-aliases",
       "family": "typed-data",
       "operation": "sign.typed_data",
