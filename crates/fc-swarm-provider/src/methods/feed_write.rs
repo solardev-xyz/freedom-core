@@ -357,7 +357,7 @@ impl FeedWrite {
             topic,
             identity,
             key: SignKey::BeeWallet,
-            recorded: recorded_owner(&feed),
+            recorded: recorded_owner(feed),
             owner: [0; 20],
             admitted,
             approved,

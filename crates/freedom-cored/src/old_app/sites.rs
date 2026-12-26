@@ -26,6 +26,7 @@ use serde_json::value::RawValue;
 
 use super::{histories, write};
 use crate::accounts::account_index;
+use crate::grants::LOST_CLAIMS_FILE;
 use crate::secrets::io_kind;
 use crate::swarm::stores::MANIFESTS_HOOKS;
 use crate::vault::{OpError, invalid_parameters};
@@ -404,14 +405,15 @@ pub fn files() -> [&'static str; 5] {
 }
 
 /// Whether a file that claims may have been in was set aside, by any start
-/// ([`crate::grants::Grants::configure`]). A copy that nobody can list may be
-/// there.
+/// ([`crate::grants::Grants::configure`]), or some were lost since. A copy that
+/// nobody can list may be there.
 pub(super) fn lost_claims(root: &Path) -> bool {
     let is_aside = |entry: std::fs::DirEntry| {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         let is_time = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
-        set_aside_names(SWARM.file_name()).any(|aside| aside == name)
+        name == LOST_CLAIMS_FILE
+            || set_aside_names(SWARM.file_name()).any(|aside| aside == name)
             || name
                 .strip_prefix(STORAGE_CLAIMS_FILE)
                 .and_then(|rest| rest.strip_prefix(".corrupt-"))

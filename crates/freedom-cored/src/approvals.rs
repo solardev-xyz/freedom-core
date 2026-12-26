@@ -1889,6 +1889,11 @@ impl Approvals {
         self.grants.lose_swarm_claims();
     }
 
+    /// [`Grants::remember_lost_claims`].
+    pub fn remember_lost_claims(&mut self) {
+        self.grants.remember_lost_claims();
+    }
+
     /// [`Grants::claims_unread`].
     pub fn swarm_claims_unread(&self) -> bool {
         self.grants.claims_unread()

@@ -370,6 +370,75 @@ fn claims_that_no_longer_read_are_not_forgotten() {
     }
 }
 
+/// A site is disconnected while the file for its claims can't be read. Its
+/// batch isn't anybody's then, and the phone says so also once the file reads.
+#[cfg(unix)]
+#[test]
+fn a_claim_that_could_not_be_kept_is_not_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = over(root.path(), &keys, true);
+    shell.hello();
+    let claim = |batch: &str, origin| json!({ "claim": { "batch": batch, "origin": origin, "relay": null, "added_at_ms": 1 } });
+    let parked = "2b".repeat(32);
+    let rows = [
+        json!({ "site": site("a.eth", 1) }),
+        claim(BATCH, "a.eth"),
+        claim(&parked, "b.eth"),
+    ];
+    shell.chrome("old_app.take", takes("swarm", &rows));
+    finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+    assert_eq!(shell.close(), End::Closed);
+    // The start that reads back what was taken.
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    assert_eq!(shell.close(), End::Closed);
+    let warns = |shell: &mut Shell| {
+        let status = shell.chrome("old_app.status", json!({}));
+        !status["result"]["taken"]["swarm"]["left"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    };
+    let file = root.path().join("userData/swarm-storage-claims.json");
+    let allow = |mode| {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for disconnected in [false, true] {
+        allow(0o000);
+        if std::fs::read(&file).is_ok() {
+            return;
+        }
+        let mut shell = over(root.path(), &keys, true);
+        assert_eq!(state(&shell.hello()), "done");
+        assert!(warns(&mut shell));
+        if disconnected {
+            let what = json!({ "store": "swarm", "key": "a.eth", "what": "grant" });
+            // Refused until the Swarm thread has read its stores.
+            let ends = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let answer = shell.chrome("approval.revoke", what.clone());
+                if answer["result"]["revoked"] == true {
+                    break;
+                }
+                assert_eq!(answer["error"]["code"], "storage", "{answer}");
+                assert!(std::time::Instant::now() < ends, "{answer}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        allow(0o600);
+        assert_eq!(shell.close(), End::Closed);
+        let mut shell = over(root.path(), &keys, true);
+        assert_eq!(state(&shell.hello()), "done");
+        assert_eq!(warns(&mut shell), disconnected);
+        assert_eq!(shell.close(), End::Closed);
+        let claims = root_file(root.path(), "swarm-storage-claims.json").unwrap();
+        assert!(claims.to_string().contains(&parked), "{claims}");
+    }
+}
+
 /// Nor is one a reason to be stuck, whenever the old app says it was made.
 #[test]
 fn a_claim_has_any_time() {

@@ -1730,6 +1730,7 @@ impl Vault {
         self.phone.configure(root.clone());
         self.approvals.configure_grants(root, moved, wall_ms);
         if self.host == Host::App {
+            self.approvals.remember_lost_claims();
             if self.approvals.swarm_claims_unread() || old_app::claims_lost(&self.old_place) {
                 self.approvals.lose_swarm_claims();
             }

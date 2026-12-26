@@ -130,6 +130,11 @@ pub trait StoreFile: Clone + Default {
     /// A claims write that failed: the copy's parked claims put back as
     /// `slot` has them.
     fn keep_claims(_next: &mut Self, _slot: &Self) {}
+    /// Whether claims were lost with the change, which the writer then says
+    /// for good ([`SwarmStore::take_lost`]).
+    fn take_lost(_next: &mut Self, _unkept: bool) -> bool {
+        false
+    }
     /// Before a change: parked claims that couldn't be read, read again
     /// (main's `loadStorageClaims` tries at each use).
     fn refresh_claims(_slot: &mut Self, _dir: &Path) {}
@@ -178,6 +183,9 @@ impl StoreFile for SwarmStore {
     }
     fn keep_claims(next: &mut Self, slot: &Self) {
         next.keep_parked_of(slot);
+    }
+    fn take_lost(next: &mut Self, unkept: bool) -> bool {
+        next.take_lost(unkept)
     }
     fn refresh_claims(slot: &mut Self, dir: &Path) {
         if *slot.parked() == Parked::Unreadable {
@@ -289,6 +297,9 @@ fn load_file<S: StoreFile>(
     }
     taken(root, found, first)
 }
+
+/// An empty file beside the claims': on a phone, claims were lost since.
+pub const LOST_CLAIMS_FILE: &str = "swarm-storage-claims.json.lost";
 
 /// The wall clock in seconds (a test build's, where it sets one): x402's
 /// caps expire on it as a reread loads them.
@@ -691,6 +702,12 @@ impl Grants {
     /// There may be claims nobody knows of ([`SwarmStore::lose_claims`]).
     pub fn lose_swarm_claims(&mut self) {
         self.swarm().lose_claims();
+    }
+
+    /// On a phone: claims that a disconnect can't keep are said to be lost,
+    /// also after the next start ([`LOST_CLAIMS_FILE`]).
+    pub fn remember_lost_claims(&mut self) {
+        self.swarm().remember_lost();
     }
 
     /// Whether a file that claims may be in can't be read so far. One that
@@ -1235,6 +1252,7 @@ fn write_slot<S: StoreFile, T>(
     // rename (on Windows it flushes that file alone), and a flush that
     // failed isn't tried again.
     let mut claims_done = Done::Durable;
+    let mut unkept = false;
     match &claims {
         // A parked claim removed: the claims file alone, a widening.
         Some((ClaimsWrite::Alone, text)) => {
@@ -1261,9 +1279,20 @@ fn write_slot<S: StoreFile, T>(
             Err(kind) => {
                 claims_failed(kind);
                 S::keep_claims(&mut next, slot);
+                unkept = true;
             }
         },
         Some((ClaimsWrite::After, _)) | None => {}
+    }
+    // Before the entry goes, which is all that still names them.
+    if S::take_lost(&mut next, unkept) {
+        let note = path.with_file_name(LOST_CLAIMS_FILE);
+        if let Err(e) = write_file(&note, b"", &GrantWrite("lost_claims")) {
+            crate::log::error(
+                "cannot write down that storage claims are lost",
+                serde_json::json!({ "kind": e.kind().to_string() }),
+            );
+        }
     }
     if applied.effect == Effect::Unchanged && !behind {
         let written = Written {
@@ -1969,6 +1998,36 @@ mod tests {
         assert!(store.storage_batch_origin(&batch).is_some());
         assert!(!store.may_be_claimed(&batch));
         assert!(store.may_be_claimed(&"2b".repeat(32)));
+    }
+
+    /// A disconnect whose claims can't be written goes on without them. Only
+    /// where somebody asked for it (a phone) are they said to be lost, before
+    /// the entry goes.
+    #[test]
+    fn a_claim_that_can_not_be_written_is_lost_for_good() {
+        let batch = "1a".repeat(32);
+        for remembers in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut grants = swarm_grants(dir.path());
+            if remembers {
+                grants.remember_lost_claims();
+            }
+            claimed(&mut grants, &batch);
+            let note = dir.path().join(LOST_CLAIMS_FILE);
+            // One that is kept leaves no note.
+            grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
+            grants
+                .write::<SwarmStore, _>(|s| s.connect(SITE, 1))
+                .unwrap();
+            assert!(!note.exists());
+            let claims = dir.path().join(STORAGE_CLAIMS_FILE);
+            std::fs::remove_file(&claims).unwrap();
+            std::fs::create_dir(&claims).unwrap();
+            grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
+            assert_eq!(note.exists(), remembers);
+            let handle = grants.swarm_handle();
+            assert_eq!(handle.lock().unwrap().may_be_claimed(&batch), remembers);
+        }
     }
 
     /// The files in `dir`, sorted.

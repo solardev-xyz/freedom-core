@@ -354,6 +354,12 @@ pub struct SwarmStore {
     /// There may be claims nobody knows of: a phone's old app had them, and
     /// they didn't read (design 0021, "`swarm`"). In neither file.
     claims_lost: bool,
+    /// On a phone: claims that go without being kept are lost, and its writer
+    /// says so for good.
+    remembers_lost: bool,
+    /// The last change let claims go that nothing keeps, until the writer
+    /// takes it.
+    claims_dropped: bool,
 }
 
 impl Default for SwarmStore {
@@ -363,6 +369,8 @@ impl Default for SwarmStore {
             parked: Parked::default(),
             claims_write: None,
             claims_lost: false,
+            remembers_lost: false,
+            claims_dropped: false,
         }
     }
 }
@@ -412,6 +420,21 @@ impl SwarmStore {
         self.claims_lost = true;
     }
 
+    /// From now on [`SwarmStore::take_lost`] answers.
+    pub fn remember_lost(&mut self) {
+        self.remembers_lost = true;
+    }
+
+    /// Whether claims were lost with the last change: it dropped some, or
+    /// the writer couldn't keep them (`unkept`). Taken once, and always
+    /// `false` where nobody asked to remember that.
+    pub fn take_lost(&mut self, unkept: bool) -> bool {
+        let dropped = std::mem::take(&mut self.claims_dropped) || unkept;
+        let is_lost = dropped && self.remembers_lost;
+        self.claims_lost |= is_lost;
+        is_lost
+    }
+
     /// Whether a site may have added `batch_id`, and no claim says so.
     pub fn may_be_claimed(&self, batch_id: &str) -> bool {
         self.claims_lost && self.storage_batch_origin(batch_id).is_none()
@@ -422,6 +445,7 @@ impl SwarmStore {
     pub fn keep_parked_of(&mut self, from: &SwarmStore) {
         self.parked = from.parked.clone();
         self.claims_lost |= from.claims_lost;
+        self.remembers_lost |= from.remembers_lost;
     }
 
     /// Whether the last change wrote the parked claims, and in which order;
@@ -522,17 +546,23 @@ impl SwarmStore {
     /// A disconnect (`revokePermission`): whether the key had an entry. Its
     /// batch claims are parked first ([`ClaimsWrite::Before`]): merged into
     /// its parked entry, as `{ batches: { ...parked, ...live } }`. While the
-    /// claims file can't be read they are dropped, which fails closed.
+    /// claims file can't be read they are dropped, which fails closed
+    /// ([`SwarmStore::take_lost`]).
     pub fn revoke(&mut self, key: &str) -> Applied<bool> {
         let Some(entry) = self.entries.get(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
         let batches = batches_of(Some(entry));
         if has_batches(batches)
-            && let (Some(batches), Parked::Claims(claims)) = (batches.cloned(), &mut self.parked)
+            && let Some(batches) = batches.cloned()
         {
-            claims.park(key, &batches);
-            self.claims_write = Some(ClaimsWrite::Before);
+            match &mut self.parked {
+                Parked::Claims(claims) => {
+                    claims.park(key, &batches);
+                    self.claims_write = Some(ClaimsWrite::Before);
+                }
+                Parked::Unreadable => self.claims_dropped = true,
+            }
         }
         remove(&mut self.entries, key);
         Applied::new(true, Effect::Narrowing)
