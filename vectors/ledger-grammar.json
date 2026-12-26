@@ -223,18 +223,18 @@
     "name_bytes": 255
   },
   "checked": {
-    "cases": 461,
-    "apdus": 4570,
+    "cases": 463,
+    "apdus": 4610,
     "reached": {
       "ledger.accounts": 139,
       "ledger.add": 3,
-      "signature.first": 129,
-      "signature.second": 129,
+      "signature.first": 131,
+      "signature.second": 131,
       "sign.transaction": 47,
       "sign.message": 20,
-      "sign.typed_data.definitions": 516,
-      "sign.typed_data.values": 1030,
-      "sign.typed_data.sign": 80,
+      "sign.typed_data.definitions": 533,
+      "sign.typed_data.values": 1047,
+      "sign.typed_data.sign": 82,
       "hash-only": 2,
       "x402.settle": 85,
       "safe.sign_owner": 31,
@@ -2097,6 +2097,58 @@
         "e01c00ff220020ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
         "e01c00ff2200207fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
         "e01c00ff2200208000000000000000000000000000000000000000000000000000000000000000",
+        "e00c000115058000002c8000003c800000000000000000000000"
+      ]
+    },
+    {
+      "case": "typed-type-name-colon",
+      "operation": "sign.typed_data",
+      "apdus": [
+        "e002000015058000002c8000003c800000000000000000000000",
+        "b001000000",
+        "e01a00000c454950373132446f6d61696e",
+        "e01a00ff0605046e616d65",
+        "e01a00ff09050776657273696f6e",
+        "e01a00ff0a422007636861696e4964",
+        "e01a00ff130311766572696679696e67436f6e7472616374",
+        "e01a00001f48797065726c69717569645472616e73616374696f6e3a5769746864726177",
+        "e01a00ff12051068797065726c6971756964436861696e",
+        "e01a00ff0d050b64657374696e6174696f6e",
+        "e01a00ff080506616d6f756e74",
+        "e01a00ff0742080474696d65",
+        "e01c00000c454950373132446f6d61696e",
+        "e01c00ff1c001a48797065726c69717569645369676e5472616e73616374696f6e",
+        "e01c00ff03000131",
+        "e01c00ff040002a4b1",
+        "e01c00ff1600140000000000000000000000000000000000000000",
+        "e01c00001f48797065726c69717569645472616e73616374696f6e3a5769746864726177",
+        "e01c00ff0900074d61696e6e6574",
+        "e01c00ff2c002a307838626131663130393535316264343332383033303132363435616331333664646436346462613732",
+        "e01c00ff06000431322e35",
+        "e01c00ff080006019b76daa800",
+        "e00c000115058000002c8000003c800000000000000000000000"
+      ]
+    },
+    {
+      "case": "typed-type-name-colon-referenced",
+      "operation": "sign.typed_data",
+      "apdus": [
+        "e002000015058000002c8000003c800000000000000000000000",
+        "b001000000",
+        "e01a00000c454950373132446f6d61696e",
+        "e01a00ff0605046e616d65",
+        "e01a0000064d3a526f6f74",
+        "e01a00ff0c0006503a4974656d036f6e65",
+        "e01a00ff108006503a4974656d010102046d616e79",
+        "e01a000006503a4974656d",
+        "e01a00ff054204026964",
+        "e01c00000c454950373132446f6d61696e",
+        "e01c00ff03000143",
+        "e01c0000064d3a526f6f74",
+        "e01c00ff03000101",
+        "e01c000f0102",
+        "e01c00ff03000102",
+        "e01c00ff03000103",
         "e00c000115058000002c8000003c800000000000000000000000"
       ]
     },
@@ -7217,6 +7269,130 @@
         "e01c00ff220020fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe",
         "e01c00ff2200207ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe",
         "e01c00ff2200208000000000000000000000000000000000000000000000000000000000000001",
+        "e00c000115058000002c8000003c800000000000000000000000"
+      ]
+    },
+    {
+      "case": "typed-type-name-colon",
+      "rule": "payload",
+      "typed_data": {
+        "domain": {
+          "name": "IzqfsmjrvjeTjhoUsbotbdujpo",
+          "version": "2",
+          "chainId": "42160",
+          "verifyingContract": "0x0000000000000000000000000000000000000001"
+        },
+        "types": {
+          "IzqfsmjrvjeUsbotbdujpo:Xjuiesbx": [
+            {
+              "name": "izqfsmjrvjeDibjo",
+              "type": "string"
+            },
+            {
+              "name": "eftujobujpo",
+              "type": "string"
+            },
+            {
+              "name": "bnpvou",
+              "type": "string"
+            },
+            {
+              "name": "ujnf",
+              "type": "uint64"
+            }
+          ]
+        },
+        "primaryType": "IzqfsmjrvjeUsbotbdujpo:Xjuiesbx",
+        "message": {
+          "izqfsmjrvjeDibjo": "Nbjoofu",
+          "eftujobujpo": "1y9cb2g210662ce543914123756bd247eee75ecb83",
+          "bnpvou": "23.6",
+          "ujnf": "1767225600001"
+        }
+      },
+      "apdus": [
+        "e002000015058000002c8000003c800000000000000000000000",
+        "b001000000",
+        "e01a00000c454950373132446f6d61696e",
+        "e01a00ff0605046e616d65",
+        "e01a00ff09050776657273696f6e",
+        "e01a00ff0a422007636861696e4964",
+        "e01a00ff130311766572696679696e67436f6e7472616374",
+        "e01a00001f497a7166736d6a72766a655573626f746264756a706f3a586a756965736278",
+        "e01a00ff120510697a7166736d6a72766a654469626a6f",
+        "e01a00ff0d050b656674756a6f62756a706f",
+        "e01a00ff080506626e70766f75",
+        "e01a00ff07420804756a6e66",
+        "e01c00000c454950373132446f6d61696e",
+        "e01c00ff1c001a497a7166736d6a72766a65546a686f5573626f746264756a706f",
+        "e01c00ff03000132",
+        "e01c00ff040002a4b0",
+        "e01c00ff1600140000000000000000000000000000000000000001",
+        "e01c00001f497a7166736d6a72766a655573626f746264756a706f3a586a756965736278",
+        "e01c00ff0900074e626a6f6f6675",
+        "e01c00ff2c002a317939636232673231303636326365353433393134313233373536626432343765656537356563623833",
+        "e01c00ff06000432332e36",
+        "e01c00ff080006019b76daa801",
+        "e00c000115058000002c8000003c800000000000000000000000"
+      ]
+    },
+    {
+      "case": "typed-type-name-colon-referenced",
+      "rule": "payload",
+      "typed_data": {
+        "domain": {
+          "name": "D"
+        },
+        "types": {
+          "N:Sppu": [
+            {
+              "name": "pof",
+              "type": "Q:Jufn"
+            },
+            {
+              "name": "nboz",
+              "type": "Q:Jufn[2]"
+            }
+          ],
+          "Q:Jufn": [
+            {
+              "name": "je",
+              "type": "uint32"
+            }
+          ]
+        },
+        "primaryType": "N:Sppu",
+        "message": {
+          "pof": {
+            "je": "0"
+          },
+          "nboz": [
+            {
+              "je": "3"
+            },
+            {
+              "je": "2"
+            }
+          ]
+        }
+      },
+      "apdus": [
+        "e002000015058000002c8000003c800000000000000000000000",
+        "b001000000",
+        "e01a00000c454950373132446f6d61696e",
+        "e01a00ff0605046e616d65",
+        "e01a0000064e3a53707075",
+        "e01a00ff0c0006513a4a75666e03706f66",
+        "e01a00ff108006513a4a75666e010102046e626f7a",
+        "e01a000006513a4a75666e",
+        "e01a00ff054204026a65",
+        "e01c00000c454950373132446f6d61696e",
+        "e01c00ff03000144",
+        "e01c0000064e3a53707075",
+        "e01c00ff03000100",
+        "e01c000f0102",
+        "e01c00ff03000103",
+        "e01c00ff03000102",
         "e00c000115058000002c8000003c800000000000000000000000"
       ]
     },
@@ -19281,7 +19457,7 @@
       "rule": "payload",
       "applies_to": "every honest sign.typed_data stream: each E0 1A and E0 1C APDU",
       "change": "each byte of its data in turn XOR 0x01, header, order and counts kept",
-      "count": 15620
+      "count": 16014
     },
     {
       "family": "piece-byte",

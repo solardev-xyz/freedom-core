@@ -193,8 +193,15 @@ const TYPED_DATA = [
   { id: 'deviation-quantity-plus', deviation: 'quantity-strict', typed_data: { domain: { name: 'D' }, types: ONE('uint256'), message: { v: '+5' } } },
   { id: 'deviation-quantity-binary', deviation: 'quantity-strict', typed_data: { domain: { name: 'D' }, types: ONE('uint256'), message: { v: '0b101' } } },
   { id: 'deviation-quantity-octal', deviation: 'quantity-strict', typed_data: { domain: { name: 'D' }, types: ONE('uint256'), message: { v: '0o17' } } },
+  // A type's name with a ':', as Hyperliquid's user-signed actions have it
+  // (design 0002, "A ':' in a type's name"); referenced, too, and in an array.
+  { id: 'type-name-colon', typed_data: { domain: { name: 'HyperliquidSignTransaction', version: '1', chainId: 42161, verifyingContract: '0x' + '00'.repeat(20) }, types: { 'HyperliquidTransaction:Withdraw': [{ name: 'hyperliquidChain', type: 'string' }, { name: 'destination', type: 'string' }, { name: 'amount', type: 'string' }, { name: 'time', type: 'uint64' }] }, message: { hyperliquidChain: 'Mainnet', destination: ADDRESS.toLowerCase(), amount: '12.5', time: 1767225600000 } } },
+  { id: 'type-name-colon-referenced', typed_data: { domain: { name: 'C' }, types: { 'M:Root': [{ name: 'one', type: 'P:Item' }, { name: 'many', type: 'P:Item[2]' }], 'P:Item': [{ name: 'id', type: 'uint32' }] }, message: { one: { id: 1 }, many: [{ id: 2 }, { id: 3 }] } } },
   // ethers takes any string as a type or field name; the core takes
-  // identifiers only, so encodeType strings can't be forged (design 0002).
+  // identifiers only, but for a type's ':', so encodeType strings can't be
+  // forged (design 0002).
+  { id: 'deviation-field-name-colon', deviation: 'names-identifiers', typed_data: { domain: { name: 'D' }, types: { M: [{ name: 'a:b', type: 'uint8' }] }, message: { 'a:b': 1 } } },
+  { id: 'deviation-type-name-colon-first', deviation: 'names-identifiers', typed_data: { domain: { name: 'D' }, types: { ':M': [{ name: 'a', type: 'uint8' }] }, message: { a: 1 } } },
   { id: 'deviation-field-name-not-identifier', deviation: 'names-identifiers', typed_data: { domain: { name: 'D' }, types: { M: [{ name: 'a,uint8 b', type: 'uint8' }] }, message: { 'a,uint8 b': 1 } } },
   { id: 'deviation-type-name-not-identifier', deviation: 'names-identifiers', typed_data: { domain: { name: 'D' }, types: { 'Mail Box': [{ name: 'a', type: 'uint8' }] }, message: { a: 1 } } },
   // ethers has no limits; the core does (design 0002, "Limits").

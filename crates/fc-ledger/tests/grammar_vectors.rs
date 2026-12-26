@@ -292,7 +292,7 @@ fn typed_stream(id: &str, typed: &Value) -> Vec<String> {
 #[test]
 fn another_schema_of_the_same_shape_is_the_cores_own_stream() {
     let entries = grammar()["same_shape"].as_array().unwrap();
-    assert_eq!(entries.len(), 76);
+    assert_eq!(entries.len(), 78);
     for entry in entries {
         let id = entry["case"].as_str().unwrap();
         let ours = typed_stream(id, &entry["typed_data"]);
