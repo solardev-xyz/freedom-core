@@ -9,7 +9,7 @@
 //! `keccak256(topic ‖ index as 8 bytes, big-endian)`.
 //!
 //! A feed whose record names another owner than the key's address isn't
-//! written (deviation `feed-owner`): after a change of the wallet the same
+//! written (deviation `feed-other-owner`): after a change of the wallet the same
 //! identity is another key, and nobody who reads the feed would look where
 //! its update went.
 //!
@@ -210,6 +210,16 @@ fn invalid(message: &str, reason: &str) -> Outcome {
     Failure::invalid_params(message, reason).into()
 }
 
+/// Whose `feed` is by its record, taken as a read takes it: without its
+/// `0x`, too, and in any case. `None` where it names nobody.
+pub(crate) fn recorded_owner(feed: &JsValue) -> Option<[u8; 20]> {
+    let Some(JsValue::String(owner)) = feed.get("owner") else {
+        return None;
+    };
+    let digits = strip_0x(owner).as_str().to_ascii_lowercase();
+    fc_evm::parse_address(&format!("0x{digits}")).ok()
+}
+
 impl FeedWrite {
     /// `handleUpdateFeed`'s checks.
     pub(crate) fn update<W: World>(
@@ -347,14 +357,7 @@ impl FeedWrite {
             topic,
             identity,
             key: SignKey::BeeWallet,
-            recorded: match feed.get("owner") {
-                // As a read takes it: without its `0x`, too, and in any case.
-                Some(JsValue::String(owner)) => {
-                    let digits = strip_0x(owner).as_str().to_ascii_lowercase();
-                    fc_evm::parse_address(&format!("0x{digits}")).ok()
-                }
-                _ => None,
-            },
+            recorded: recorded_owner(&feed),
             owner: [0; 20],
             admitted,
             approved,

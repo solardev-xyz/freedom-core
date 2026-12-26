@@ -3491,11 +3491,13 @@ fn a_feeds_signing_identity_is_read_as_its_writes_resolve_it() {
         )
     };
     let text = format!(
-        r#"{{"version":2,"nextPublisherKeyIndex":2,"origins":{{"a":{{"activeIdentityId":"app-scoped:0","identities":{{"app-scoped:0":{{"id":"app-scoped:0","mode":"app-scoped","publisherKeyIndex":0,"walletIndex":null,"label":"A","createdAt":1,"lastUsedAt":null}},"app-scoped:1":{{"id":"app-scoped:1","mode":"app-scoped","publisherKeyIndex":1,"walletIndex":null,"label":"B","createdAt":2,"lastUsedAt":null}},"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":3,"lastUsedAt":null}},"ethereum-wallet:0":{{"id":"ethereum-wallet:0","mode":"ethereum-wallet","publisherKeyIndex":null,"walletIndex":0,"label":"Ethereum wallet","createdAt":4,"lastUsedAt":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{"coherent":{},"mixed":{},"ethereum":{},"gone":{}}}}}}}}}"#,
+        r#"{{"version":2,"nextPublisherKeyIndex":2,"origins":{{"a":{{"activeIdentityId":"app-scoped:0","identities":{{"app-scoped:0":{{"id":"app-scoped:0","mode":"app-scoped","publisherKeyIndex":0,"walletIndex":null,"label":"A","createdAt":1,"lastUsedAt":null}},"app-scoped:1":{{"id":"app-scoped:1","mode":"app-scoped","publisherKeyIndex":1,"walletIndex":null,"label":"B","createdAt":2,"lastUsedAt":null}},"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":3,"lastUsedAt":null}},"ethereum-wallet:0":{{"id":"ethereum-wallet:0","mode":"ethereum-wallet","publisherKeyIndex":null,"walletIndex":0,"label":"Ethereum wallet","createdAt":4,"lastUsedAt":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{"coherent":{},"mixed":{},"ethereum":{},"gone":{},"unnamed":{}}}}}}}}}"#,
         feed(&one, "app-scoped:1"),
         feed(&bee, "app-scoped:0"),
         feed(&bee, "ethereum-wallet:0"),
-        feed(&one, "app-scoped:9"),
+        // As an old version wrote it.
+        feed(&one[2..].to_ascii_lowercase(), "app-scoped:9"),
+        feed("", "app-scoped:1"),
     );
     let mut world = feeds_world(&text, "{}", None);
     let mut read = |name: &str, vault: Vault<'_>, caller| {
@@ -3505,35 +3507,41 @@ fn a_feeds_signing_identity_is_read_as_its_writes_resolve_it() {
         );
         outcome_answer(world.play(ops::IDENTITIES, &params, caller, vault, no_fetch))
     };
-    let answer = |id: &str, owner: Option<&str>| {
+    let answer = |id: &str, owner: Option<&str>, stored: Option<&str>| {
         let mut answer = JsValue::Object(Vec::new());
         answer.set("identityId", s(id));
         answer.set("owner", owner.map_or(JsValue::Null, s));
+        answer.set("storedOwner", stored.map_or(JsValue::Null, s));
         Ok(answer)
     };
     assert_eq!(
         read("coherent", unlocked, Caller::Shell),
-        answer("app-scoped:1", Some(&one))
+        answer("app-scoped:1", Some(&one), Some(&one))
     );
     assert_eq!(
         read("mixed", unlocked, Caller::Shell),
-        answer("app-scoped:0", Some(&zero)),
+        answer("app-scoped:0", Some(&zero), Some(&bee)),
         "the identity's owner, not the stored one"
     );
     assert_eq!(
         read("ethereum", unlocked, Caller::Shell),
-        answer("ethereum-wallet:0", None),
+        answer("ethereum-wallet:0", None, Some(&bee)),
         "an identity that can't sign"
     );
     assert_eq!(
         read("gone", unlocked, Caller::Shell),
-        answer("app-scoped:0", Some(&zero)),
+        answer("app-scoped:0", Some(&zero), Some(&one)),
         "the active identity, as the write falls back to it"
+    );
+    assert_eq!(
+        read("unnamed", unlocked, Caller::Shell),
+        answer("app-scoped:1", Some(&one), None),
+        "a record that names nobody"
     );
     assert_eq!(read("none", unlocked, Caller::Shell), Ok(JsValue::Null));
     assert_eq!(
         read("coherent", locked, Caller::Shell),
-        answer("app-scoped:1", None),
+        answer("app-scoped:1", None, Some(&one)),
         "a locked vault gives no owner"
     );
     let chrome = Call::parse(
