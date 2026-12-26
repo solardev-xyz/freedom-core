@@ -7,9 +7,11 @@
 //!   (including `"false"` and `"0"`), and a missing bool field as false.
 //! - Quantity strings are `[-]digits` or `[-]0x hex` (see `parse_signed`).
 //! - Type and field names are identifiers, so `encodeType` strings can't be
-//!   made ambiguous by names containing `(`, `,` or spaces; and a type may
-//!   not be named like a primitive (`bool`, `uint256`, `uint7`), which ethers
-//!   would encode with the primitive's encoder.
+//!   made ambiguous by names containing `(`, `,` or spaces; a type's name may
+//!   also hold `:` after its first character, as Hyperliquid's
+//!   `HyperliquidTransaction:Withdraw` does; and a type may not be named like
+//!   a primitive (`bool`, `uint256`, `uint7`), which ethers would encode with
+//!   the primitive's encoder.
 //! - A struct value must be a JSON object, even for a struct with no fields
 //!   (ethers then reads nothing, so it accepts null, a string or no value).
 //! - Limits: 256 types, 256 fields per type, 1024 fields in total, names of
@@ -122,6 +124,14 @@ fn is_identifier(name: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_' || c == '$')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+}
+
+/// A type's name: an identifier that may also hold `:` after its first
+/// character. `encodeType` delimits names with `(`, `)`, `,` and a space, and
+/// a field's type ends at its first `[`, so a `:` can't make two sets of
+/// types print the same (design 0002, "A `:` in a type's name").
+fn is_type_name(name: &str) -> bool {
+    !name.starts_with(':') && name.len() <= MAX_NAME && is_identifier(&name.replace(':', "_"))
 }
 
 /// ethers' `splitArray`: the base (up to the first `[`) and, if the rest is
@@ -246,7 +256,7 @@ impl Types {
             if name == PROTO_NAME {
                 return Err(err("a type may not be named __proto__"));
             }
-            if !is_identifier(name) {
+            if !is_type_name(name) {
                 return Err(err(format!(
                     "type name {} is not an identifier",
                     quoted(name)
@@ -1974,6 +1984,36 @@ mod tests {
         assert!(Types::parse(&json!({ "M": many }), None).is_err());
         assert!(!is_identifier(&"n".repeat(257)));
         assert!(is_identifier(&"n".repeat(256)));
+        assert!(!is_type_name(&format!("n{}", ":".repeat(256))));
+        assert!(is_type_name(&format!("n{}", ":".repeat(255))));
+    }
+
+    /// A type's name may hold `:` after its first character; a field's may
+    /// not, and nothing `encodeType` delimits with may stand in either.
+    #[test]
+    fn a_type_name_may_hold_a_colon() {
+        for name in [
+            "A:B",
+            "A:",
+            "a::b",
+            "$:_",
+            "HyperliquidTransaction:Withdraw",
+        ] {
+            assert!(is_type_name(name), "{name}");
+            assert!(!is_identifier(name), "{name}");
+        }
+        for name in [
+            "", ":", ":A", "1:A", "A:B C", "A:B(", "A:B)", "A:B,", "A:B[", "A:B]", "A:é", "A;B",
+            "A.B", "A-B", "A/B",
+        ] {
+            assert!(!is_type_name(name), "{name}");
+        }
+        let field = |name: &str| json!({ "M": [{ "name": name, "type": "uint8" }] });
+        assert!(Types::parse(&field("a"), None).is_ok());
+        assert!(Types::parse(&field("a:b"), None).is_err());
+        // An alias and a primitive stay what they are beside such a name.
+        assert!(Types::parse(&json!({ "uint7:x": [] }), None).is_ok());
+        assert!(Types::parse(&json!({ "M": [{ "name": "v", "type": "uint:8" }] }), None).is_err());
     }
 
     /// The decimal digits of 5^n.

@@ -485,6 +485,7 @@ fn access_and_reads() {
                 params: params.clone(),
                 key: key.clone(),
                 approval: approval_of(*step),
+                approved_owner: None,
             };
             let ran = if method_name.as_deref() == Some("swarm_getCapabilities") {
                 run_with_readiness(&mut world, &node, &call, case)
@@ -623,6 +624,7 @@ fn describes_what_a_prompt_shows() {
                 params: typed(get(step, "params")),
                 key: origin.clone(),
                 approval: None,
+                approved_owner: None,
             };
             let prompt = step
                 .get("events")
@@ -931,6 +933,7 @@ fn read_data_walks() {
             params: params.clone(),
             key: key.clone(),
             approval: None,
+            approved_owner: None,
         };
         let ran = run(&mut world, &node, &call);
         let view = StepView {
