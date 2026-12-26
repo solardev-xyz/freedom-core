@@ -1,5 +1,7 @@
-//! Verified methods: whole Myotis operations through main's adapter (design
-//! 0004, Verified operations). Colibri runs none (main's #1076): Colibri
+//! Verified methods: ENS lookups and NameNFT calls over Myotis' proven calls
+//! (design 0004, Verified operations). Main proves one call at a time; the
+//! Universal Resolver, CCIP-Read and what the answers mean are the quorum
+//! legs' own code (`leg.rs`). Colibri runs none (main's #1076): Colibri
 //! 3.0.3 runs a lookup's `eth_call` on contract code from a public RPC,
 //! unchecked against the proven code hash, so its answer can't be verified.
 
@@ -12,24 +14,53 @@ pub(crate) async fn verified(ctx: &Ctx, op: VerifiedOp) -> Verified {
     }
 }
 
-/// `buildMyotisTrust`.
-pub(crate) fn myotis_trust(finalized: bool, block: JsValue, system: &str) -> JsValue {
+/// One proven call of a lookup that began in `epoch`: its result, or the
+/// revert it proves, as a leg's call has them. An availability change
+/// before or while it runs fails it, and the lookup with it.
+pub(crate) async fn myotis_raw_call(
+    ctx: &Ctx,
+    epoch: u64,
+    to: [u8; 20],
+    data: &[u8],
+) -> Result<JsValue, CallError> {
+    let changed = || CallError::Verifier("lifecycle".into());
+    if myotis_epoch(ctx) != (true, epoch) {
+        return Err(changed());
+    }
+    let op = VerifiedOp::MyotisCall {
+        to,
+        data: data.to_vec(),
+    };
+    let outcome = verified(ctx, op).await;
+    if myotis_epoch(ctx) != (true, epoch) {
+        return Err(changed());
+    }
+    match outcome {
+        Verified::Result(result) => result
+            .get("resultHex")
+            .cloned()
+            .ok_or_else(|| CallError::Verifier("error".into())),
+        Verified::Revert(data) => Err(CallError::Rpc(RpcError::CallException {
+            data: Some(data),
+            node: None,
+        })),
+        Verified::Failure(class) => Err(CallError::Verifier(class)),
+    }
+}
+
+/// `buildMyotisTrust`. Every call runs at the optimistic head, so no answer
+/// is finalized. A lookup through the Universal Resolver names no block:
+/// each of its calls ran at the head of its own moment.
+pub(crate) fn myotis_trust(block: JsValue, system: &str) -> JsValue {
     let p2p = JsValue::Array(vec![s("myotis-p2p")]);
     obj(vec![
         ("level", s("verified")),
         ("system", s(system)),
         ("method", s("myotis")),
-        (
-            "finality",
-            s(if finalized { "finalized" } else { "optimistic" }),
-        ),
+        ("finality", s("optimistic")),
         (
             "proof",
-            s(if finalized {
-                "P2P light client (beacon-finalized, sync-committee proof)"
-            } else {
-                "P2P light client (optimistic beacon root — attested, not finalized)"
-            }),
+            s("P2P light client (optimistic beacon root — attested, not finalized)"),
         ),
         ("block", block),
         ("agreed", p2p.clone()),
@@ -46,16 +77,19 @@ pub(crate) fn myotis_trust(finalized: bool, block: JsValue, system: &str) -> JsV
     ])
 }
 
-/// The error of an operation through `universalResolverCall`: for a name
-/// `dnsEncode(name, 255)` refuses, an `invalid_argument` failure (ethers'
-/// own argument check, which main reports without text) is that refusal,
-/// whose message the reference keeps.
-fn ur_error(outcome: &Verified, name: &str) -> Thrown {
-    match (outcome, super::leg::label_too_long(name)) {
-        (Verified::Failure(class), Some(message)) if class == "invalid_argument" => {
-            Thrown::new(message)
+/// A lookup's failure as its method's error: ethers' own message for a name
+/// `dnsEncode(name, 255)` refuses, which the reference keeps, a revert that
+/// Myotis proves, and for anything else the verifier's class.
+fn lookup_error(error: &CallError) -> Thrown {
+    match error {
+        CallError::Invalid(message) if message.starts_with("label ") => {
+            Thrown::new(message.clone())
         }
-        _ => verifier_error(outcome),
+        CallError::Verifier(_) => Thrown::new(error.short_message()),
+        CallError::Rpc(RpcError::CallException {
+            data: Some(revert), ..
+        }) => verifier_error(&Verified::Revert(revert.clone())),
+        _ => Thrown::new("verified call failed: error"),
     }
 }
 
@@ -73,6 +107,28 @@ pub(crate) fn myotis_epoch(ctx: &Ctx) -> (bool, u64) {
     (state.myotis_ready, state.myotis_epoch)
 }
 
+/// Runs one of a lookup's Myotis reads in what is left of the time Myotis
+/// may take in the lookup (`myotis_timeout_ms`). Once that is gone, each
+/// further read fails at once, and the order goes on. A read without a limit
+/// counts too: main can set one before the next.
+async fn in_time<T>(ctx: &Ctx, read: impl Future<Output = Result<T, Thrown>>) -> Result<T, Thrown> {
+    let limit = ctx.state.borrow().config.myotis_timeout_ms;
+    let session = ctx.session.get();
+    let spent = ctx.myotis_spent.borrow().get(&session).copied();
+    let started = ctx.rt.now();
+    let outcome = match limit.map(|limit| limit.saturating_sub(spent.unwrap_or(0))) {
+        None => Some(read.await),
+        Some(0) => None,
+        Some(left) => match race(read, ctx.rt.sleep(left)).await {
+            Either::Left(outcome) => Some(outcome),
+            Either::Right(()) => None,
+        },
+    };
+    let took = ctx.rt.now().saturating_sub(started);
+    *ctx.myotis_spent.borrow_mut().entry(session).or_default() += took;
+    outcome.unwrap_or_else(|| Err(verifier_error(&Verified::Failure("timeout".into()))))
+}
+
 /// `tryMyotisPath` behind `resolveWithMethod('myotis')`: `Ok(None)` when
 /// Myotis is disabled or not ready.
 pub(crate) async fn myotis(ctx: &Ctx, lookup: &Lookup<'_>) -> Result<Option<Consensus>, Thrown> {
@@ -84,18 +140,21 @@ pub(crate) async fn myotis(ctx: &Ctx, lookup: &Lookup<'_>) -> Result<Option<Cons
         return Ok(None);
     }
     let system = NameSystem::for_name(lookup.name);
-    let result = match lookup.resolver {
-        Resolver::NameNft(system) | Resolver::NameNftReverse(system) => {
-            myotis_contract(ctx, lookup.call_data, system)
-                .await?
-                .map(|(data, trust)| Consensus::Data {
-                    resolved: data,
-                    trust,
-                })
-        }
-        Resolver::Ur => myotis_ens(ctx, lookup, system).await?,
-        Resolver::UrReverse { .. } => None,
+    let read = async {
+        Ok(match lookup.resolver {
+            Resolver::NameNft(system) | Resolver::NameNftReverse(system) => {
+                myotis_contract(ctx, lookup.call_data, system)
+                    .await?
+                    .map(|(data, trust)| Consensus::Data {
+                        resolved: data,
+                        trust,
+                    })
+            }
+            Resolver::Ur => myotis_ens(ctx, epoch, lookup, system).await?,
+            Resolver::UrReverse { .. } => None,
+        })
     };
+    let result = in_time(ctx, read).await?;
     if myotis_epoch(ctx) != (true, epoch) {
         return Err(Thrown::lifecycle(
             "Myotis availability changed during verified read",
@@ -133,122 +192,90 @@ pub(crate) async fn myotis_contract(
         .get("optimisticBlockNumber")
         .cloned()
         .unwrap_or(JsValue::Null);
-    Ok(Some((data, myotis_trust(false, block, system.id()))))
+    Ok(Some((data, myotis_trust(block, system.id()))))
 }
 
 /// `tryMyotisEnsPath`: `Ok(None)` for a selector outside content and
 /// address.
 pub(crate) async fn myotis_ens(
     ctx: &Ctx,
+    epoch: u64,
     lookup: &Lookup<'_>,
     system: NameSystem,
 ) -> Result<Option<Consensus>, Thrown> {
     let selector = lookup.call_data.get(..4).unwrap_or(&[]);
+    let content = selector == ur::CONTENTHASH;
     let multicoin = selector == ur::ADDR_MULTICOIN;
-    let method = if selector == ur::CONTENTHASH {
-        "contenthash"
-    } else if selector == ur::ADDR || multicoin {
-        "addr"
-    } else {
+    if !content && !multicoin && selector != ur::ADDR {
         return Ok(None);
-    };
-    let coin_type = if multicoin {
-        lookup.call_data.get(36..68).map_or(60, |word| {
-            word[24..]
-                .iter()
-                .fold(0u64, |acc, b| (acc << 8) | u64::from(*b))
-        })
-    } else {
-        60
-    };
-    let op = VerifiedOp::MyotisRecord {
-        method,
-        name: Some(lookup.name.to_owned()),
-        address: None,
-        coin_type,
-    };
-    let outcome = verified(ctx, op).await;
-    // A resolver from before multicoin records: the chain's or the default
-    // record is no record, as the quorum reads it (design 0004, Address on
-    // any EVM chain).
-    if let Verified::Revert(data) = &outcome
-        && multicoin
-        && ur::lacks_multicoin(data)
-    {
-        return Ok(Some(Consensus::Data {
-            resolved: crate::abi::encode(&[crate::abi::Token::Dynamic(&[])]),
-            trust: myotis_trust(false, JsValue::Null, system.id()),
-        }));
     }
-    let Verified::Result(record) = &outcome else {
-        return Err(ur_error(&outcome, lookup.name));
-    };
-    let finalized = record.get("verified") == Some(&JsValue::Bool(true));
-    let block = record.get("blockNumber").cloned().unwrap_or(JsValue::Null);
-    let trust = myotis_trust(finalized, block, system.id());
-    let status = record.get("status").and_then(JsValue::as_str);
-    let encode = |value: &[u8], dynamic: bool| {
-        if dynamic {
+    let trust = myotis_trust(JsValue::Null, system.id());
+    // What the callers decode: bytes, or an address in its word.
+    let data = |value: &[u8]| {
+        let resolved = if content || multicoin {
             crate::abi::encode(&[crate::abi::Token::Dynamic(value)])
         } else {
-            let mut word = [0u8; 20];
-            if value.len() == 20 {
-                word.copy_from_slice(value);
-            }
+            let address = <[u8; 20]>::try_from(value).unwrap_or_default();
             crate::abi::encode(&[crate::abi::Token::Word(crate::abi::word_from_address(
-                &word,
+                &address,
             ))])
+        };
+        Consensus::Data {
+            resolved,
+            trust: trust.clone(),
         }
     };
-    let dynamic = method == "contenthash" || multicoin;
-    // A name with no resolver, which main's adapter tells apart for an
-    // address record: no record of any kind, as the quorum's NO_RESOLVER,
-    // so an address lookup stops at once (design 0004, Address on any EVM
-    // chain).
-    if status == Some("noResolver") && method == "addr" {
-        return Ok(Some(Consensus::NotFound {
-            reason: "NO_RESOLVER",
-            error: None,
-            errors: vec![None],
-            trust,
-        }));
-    }
-    if status == Some("noRecord") {
-        return Ok(Some(Consensus::Data {
-            resolved: encode(&[], dynamic),
-            trust,
-        }));
-    }
-    if status != Some("ok") {
-        return Err(Thrown::new(format!("unexpected {method} record shape")));
-    }
-    let field = if method == "contenthash" {
-        "dataHex"
-    } else {
-        "addressHex"
+    let mut source = Source::Myotis(epoch);
+    let used_gateway = RefCell::new(false);
+    let resolved = match ur_resolve(
+        ctx,
+        &mut source,
+        lookup.name,
+        lookup.call_data,
+        &used_gateway,
+    )
+    .await
+    {
+        Ok(resolved) => resolved,
+        // A name with no resolver has no record of any kind. An address
+        // lookup stops at once on that, as on the quorum's NO_RESOLVER
+        // (design 0004, Address on any EVM chain); content reads it as no
+        // record, as the reference does through Myotis.
+        Err(error) if error.resolver_not_found() => {
+            return Ok(Some(if content {
+                data(&[])
+            } else {
+                Consensus::NotFound {
+                    reason: "NO_RESOLVER",
+                    error: None,
+                    errors: vec![None],
+                    trust,
+                }
+            }));
+        }
+        // A resolver from before multicoin records: the chain's or the
+        // default record is no record, as the quorum reads it (design 0004,
+        // Address on any EVM chain).
+        Err(CallError::Rpc(RpcError::CallException {
+            data: Some(revert), ..
+        })) if multicoin && ur::lacks_multicoin(&revert) => return Ok(Some(data(&[]))),
+        Err(error) => return Err(lookup_error(&error)),
     };
-    let value = record
-        .get(field)
-        .and_then(JsValue::as_str)
-        .filter(|v| !v.is_empty())
-        .and_then(rpc::hex_string)
-        .ok_or_else(|| Thrown::new(format!("missing {method} value")))?;
-    Ok(Some(Consensus::Data {
-        resolved: encode(&value, dynamic),
-        trust,
-    }))
-}
-
-/// A proven revert's selector, or an `Error(string)` reason naming it.
-pub(crate) fn revert_names(data: &[u8], selectors: &[&str], reasons: &[&str]) -> bool {
-    let error = CallError::Rpc(RpcError::CallException {
-        data: Some(data.to_vec()),
-        node: None,
-    });
-    error
-        .selector()
-        .is_some_and(|sel| selectors.contains(&sel.as_str()))
-        || error.reason_names(reasons)
+    let kind = if content || multicoin {
+        Kind::Bytes
+    } else {
+        Kind::Address
+    };
+    let value = match ur::decode_result(&[kind], &resolved)
+        .ok()
+        .and_then(|fields| fields.into_iter().next())
+    {
+        Some(Ok(Value::Bytes(value))) => value,
+        Some(Ok(Value::Address(value))) => value.to_vec(),
+        _ => return Err(Thrown::new("verified call failed: error")),
+    };
+    // Empty bytes and the zero address are no record.
+    Ok(Some(data(if value == [0; 20] { &[] } else { &value })))
 }
 
 /// `tryMyotisReverse` (`readMyotisReverse` inside the epoch guard).
@@ -265,7 +292,8 @@ pub(crate) async fn myotis_reverse(
     if !ready {
         return Ok(None);
     }
-    let result = read_myotis_reverse(ctx, address, coin_type, name_nft).await?;
+    let read = read_myotis_reverse(ctx, epoch, address, coin_type, name_nft);
+    let result = in_time(ctx, read).await?;
     if myotis_epoch(ctx) != (true, epoch) {
         return Err(Thrown::lifecycle(
             "Myotis availability changed during verified reverse read",
@@ -279,56 +307,39 @@ pub(crate) async fn myotis_reverse(
 /// asks ENS alone, design 0004, Reverse on any EVM chain).
 pub(crate) async fn read_myotis_reverse(
     ctx: &Ctx,
+    epoch: u64,
     address: &str,
     coin_type: u64,
     name_nft: bool,
 ) -> Result<JsValue, Thrown> {
-    let op = VerifiedOp::MyotisRecord {
-        method: "reverse",
-        name: None,
-        address: Some(address.to_owned()),
-        coin_type,
+    let Some(bytes) = rpc::hex_string(address).and_then(|b| <[u8; 20]>::try_from(b).ok()) else {
+        return Err(Thrown::new("verified call failed: invalid_argument"));
     };
-    let record = match verified(ctx, op).await {
-        Verified::Result(record) => record,
-        Verified::Revert(data)
-            if revert_names(&data, &["0xef9c03ce"], &["reverseaddressmismatch"]) =>
-        {
-            let claimed = ur::reverse_mismatch_claimed_name(&data);
+    let ens_trust = myotis_trust(JsValue::Null, "ens");
+    let mut source = Source::Myotis(epoch);
+    let used_gateway = RefCell::new(false);
+    match ur_reverse(ctx, &mut source, &bytes, coin_type, &used_gateway).await {
+        Ok(Some(name)) if !name.is_empty() => {
+            return Ok(ens_primary_name(address, &name, ens_trust));
+        }
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(Thrown::new("verified call failed: error")),
+        Err(failure) if failure.error.resolver_not_found() => {}
+        Err(failure) if failure.error.reverse_mismatch() => {
+            let claimed = failure.error.mismatched_name();
             return Ok(unverified_reverse(
                 address,
                 NameSystem::Ens,
                 claimed.as_deref(),
                 None,
-                Some(myotis_trust(false, JsValue::Null, "ens")),
+                Some(ens_trust),
             ));
         }
-        other => return Err(verifier_error(&other)),
-    };
-    let ens_trust = myotis_trust(
-        record.get("verified") == Some(&JsValue::Bool(true)),
-        record.get("blockNumber").cloned().unwrap_or(JsValue::Null),
-        "ens",
-    );
-    let status = record.get("status").and_then(JsValue::as_str);
-    if let (Some("ok"), Some(name)) = (
-        status,
-        record
-            .get("name")
-            .and_then(JsValue::as_str)
-            .filter(|n| !n.is_empty()),
-    ) {
-        return Ok(ens_primary_name(address, name, ens_trust));
-    }
-    if status != Some("noRecord") {
-        return Err(Thrown::new("unexpected reverse record shape"));
+        Err(failure) => return Err(lookup_error(&failure.error)),
     }
     if coin_type != 60 || !name_nft {
         return Ok(no_reverse(address, Some(ens_trust)));
     }
-    let Some(bytes) = rpc::hex_string(address).and_then(|b| <[u8; 20]>::try_from(b).ok()) else {
-        return Ok(no_reverse(address, Some(ens_trust)));
-    };
     let mut first_unverified: Option<JsValue> = None;
     let mut last_trust = ens_trust;
     for system in [NameSystem::Wns, NameSystem::Gns] {

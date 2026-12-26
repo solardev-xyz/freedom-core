@@ -3,8 +3,7 @@
 //! reverse (ENSIP-19), then the Ethereum reverse, the first that names
 //! someone; a claim is shown only if the address lookup for the chain
 //! gives this address. Driven through Myotis, so each reverse and each
-//! forward read is one record operation whose method and coin type the
-//! test sees. The replay vectors (`deviation-evm-reverse-*`) hold the same
+//! forward read is one proven call whose kind and coin type the test sees. The replay vectors (`deviation-evm-reverse-*`) hold the same
 //! rule against the patched reference, through the quorum, Myotis and
 //! Direct.
 
@@ -16,6 +15,9 @@ use fc_naming::session::ens::{Answer, Config, Request, Thrown, Verified, Verifie
 use fc_naming::session::exec::Effect;
 use fc_naming::session::machine::Machine;
 use fc_naming::session::random::Mulberry32;
+
+mod universal;
+use universal::Asked as Call;
 
 const GNOSIS: f64 = 100.0;
 const CHAIN: u64 = 0x8000_0000 + 100;
@@ -35,6 +37,7 @@ fn machine() -> Machine {
         providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: true,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: Vec::new(),
         bounds: fc_naming::session::bounds::Bounds::default(),
@@ -44,47 +47,30 @@ fn machine() -> Machine {
     machine
 }
 
-/// What a world says to one operation.
+/// What a world says to one call.
 #[derive(Clone)]
 enum Says {
-    /// A reverse record operation that finds this name (`ok`), or an
-    /// address record operation that finds this address.
+    /// A reverse that finds this name, or an address read that finds this
+    /// address.
     Found(&'static str),
     /// `ReverseAddressMismatch(name, 0x)`, the proven revert.
     Mismatch(&'static str),
-    /// A failed operation.
+    /// A failed call.
     Fails,
 }
 
-/// One operation the machine asked: `reverse`, `addr` or `call` (a NameNFT
+/// One call the machine asked: `reverse`, `addr` or `call` (a NameNFT
 /// contract call), and its coin type (0 for a call).
 type Asked = (&'static str, u64);
 
-fn record(status: &str, member: Option<(&str, &str)>, block: f64) -> JsValue {
-    let mut fields = vec![
-        ("verified".into(), JsValue::Bool(false)),
-        ("blockNumber".into(), JsValue::Number(block)),
-        ("status".into(), JsValue::string(status)),
-    ];
-    if let Some((key, value)) = member {
-        fields.push((key.into(), JsValue::string(value)));
-    }
-    JsValue::Object(fields)
+fn result(data: &[u8]) -> Verified {
+    let hex = JsValue::string(format!("0x{}", hex::encode(data)));
+    Verified::Result(JsValue::Object(vec![("resultHex".into(), hex)]))
 }
 
-fn mismatch(name: &str) -> Vec<u8> {
-    let mut data = vec![0xef, 0x9c, 0x03, 0xce];
-    data.extend(abi::encode(&[
-        Token::Dynamic(name.as_bytes()),
-        Token::Dynamic(&[]),
-    ]));
-    data
-}
-
-/// Answers `machine`'s operations from `reverses` and `forwards` (by coin
-/// type; absent: no record) until `caller` is answered. Each answer's
-/// `blockNumber` counts the operations so far, so a result's trust names
-/// the read it came from. NameNFT calls get an empty string.
+/// Answers `machine`'s calls from `reverses` and `forwards` (by coin type;
+/// absent: no record) until `caller` is answered. NameNFT calls get an
+/// empty string.
 fn drive(
     machine: &mut Machine,
     caller: u64,
@@ -103,44 +89,45 @@ fn drive(
             else {
                 continue;
             };
-            #[allow(clippy::cast_precision_loss)]
-            let block = asked.len() as f64 + 1.0;
-            let answer = match op {
-                VerifiedOp::MyotisRecord {
-                    method, coin_type, ..
-                } => {
-                    let table = if method == "reverse" {
-                        asked.push(("reverse", coin_type));
-                        reverses
-                    } else {
-                        asked.push(("addr", coin_type));
-                        forwards
-                    };
-                    let key = if method == "reverse" {
-                        "name"
-                    } else {
-                        "addressHex"
-                    };
-                    match table.iter().find(|(coin, _)| *coin == coin_type) {
-                        Some((_, Says::Found(value))) => {
-                            Verified::Result(record("ok", Some((key, value)), block))
-                        }
-                        Some((_, Says::Mismatch(name))) => Verified::Revert(mismatch(name)),
-                        Some((_, Says::Fails)) => Verified::Failure("unavailable".into()),
-                        None => Verified::Result(record("noRecord", None, block)),
+            let VerifiedOp::MyotisCall { to, data } = op;
+            let find = |table: &[(u64, Says)], coin: u64| {
+                table
+                    .iter()
+                    .find(|(c, _)| *c == coin)
+                    .map(|(_, s)| s.clone())
+            };
+            let answer = match universal::asked(&to, &data) {
+                Call::Reverse(_, coin) => {
+                    asked.push(("reverse", coin));
+                    match find(reverses, coin) {
+                        Some(Says::Found(name)) => result(&universal::primary_name(name)),
+                        Some(Says::Mismatch(name)) => Verified::Revert(universal::mismatch(name)),
+                        Some(Says::Fails) => Verified::Failure("unavailable".into()),
+                        None => result(&universal::primary_name("")),
                     }
                 }
-                VerifiedOp::MyotisCall { .. } => {
-                    asked.push(("call", 0));
-                    let empty = abi::encode(&[Token::Dynamic(&[])]);
-                    Verified::Result(JsValue::Object(vec![
-                        (
-                            "resultHex".into(),
-                            JsValue::string(format!("0x{}", hex::encode(empty))),
-                        ),
-                        ("optimisticBlockNumber".into(), JsValue::Number(block)),
-                    ]))
+                Call::Addr(_, coin) => {
+                    asked.push(("addr", coin));
+                    let address = match find(forwards, coin) {
+                        Some(Says::Found(address)) => address,
+                        Some(Says::Mismatch(_)) => panic!("no such answer to an address read"),
+                        Some(Says::Fails) => {
+                            machine.complete(
+                                id,
+                                Answer::Verified(Verified::Failure("unavailable".into())),
+                            );
+                            continue;
+                        }
+                        None => "0x",
+                    };
+                    let address = hex::decode(address.trim_start_matches("0x")).unwrap();
+                    result(&universal::address_record(coin, &address))
                 }
+                Call::NameNft => {
+                    asked.push(("call", 0));
+                    result(&abi::encode(&[Token::Dynamic(&[])]))
+                }
+                Call::Contenthash(name) => panic!("a content lookup of {name}"),
             };
             machine.complete(id, Answer::Verified(answer));
         }
@@ -185,14 +172,6 @@ fn field<'a>(value: &'a JsValue, key: &str) -> Option<&'a str> {
     value.get(key).and_then(JsValue::as_str)
 }
 
-/// The block of the read whose trust a result carries.
-fn trust_block(value: &JsValue) -> Option<f64> {
-    match value.get("trust").and_then(|t| t.get("block")) {
-        Some(JsValue::Number(block)) => Some(*block),
-        _ => None,
-    }
-}
-
 fn reverse(coin: u64) -> Asked {
     ("reverse", coin)
 }
@@ -230,8 +209,6 @@ fn a_mainnet_primary_name_resolves_back_on_another_chain() {
     assert_eq!(field(&result, "name"), Some("vitalik.eth"));
     assert_eq!(field(&result, "address"), Some(ACCOUNT));
     assert_eq!(field(&result, "record"), Some("ethereum"));
-    // The last read's trust (every read is verified): the forward check's.
-    assert_eq!(trust_block(&result), Some(6.0));
     let keys: Vec<&str> = match &result {
         JsValue::Object(members) => members.iter().map(|(k, _)| k.as_str()).collect(),
         _ => Vec::new(),
@@ -259,7 +236,6 @@ fn the_chains_own_reverse_is_shown_in_one_read() {
     let result = settled(outcome);
     assert_eq!(field(&result, "name"), Some("vitalik.eth"));
     assert_eq!(field(&result, "record"), Some("chain"));
-    assert_eq!(trust_block(&result), Some(1.0));
 }
 
 /// The default reverse's name, whose chain record is empty and whose
@@ -283,7 +259,6 @@ fn the_default_reverse_is_checked_by_the_address_lookup() {
     );
     let result = settled(outcome);
     assert_eq!(field(&result, "record"), Some("default"));
-    assert_eq!(trust_block(&result), Some(4.0));
 }
 
 /// Mainnet's name sets another address for Gnosis, where a send to it goes:
@@ -383,7 +358,6 @@ fn nothing_set_is_no_reverse_after_three_reverses() {
     );
     let result = settled(outcome);
     assert_eq!(field(&result, "reason"), Some("NO_REVERSE"));
-    assert_eq!(trust_block(&result), Some(3.0));
 }
 
 /// Chain 1 is unchanged: one reverse, then WNS and GNS, and no `record`.

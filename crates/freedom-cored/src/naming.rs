@@ -182,6 +182,7 @@ fn empty_config() -> Config {
         providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: false,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: Vec::new(),
         bounds: Bounds::default(),
@@ -1044,18 +1045,6 @@ fn hex(bytes: &[u8]) -> String {
 /// A verified operation as design 0004's table writes it.
 fn verified_params(op: &VerifiedOp) -> serde_json::Value {
     match op {
-        VerifiedOp::MyotisRecord {
-            method,
-            name,
-            address,
-            coin_type,
-        } => serde_json::json!({
-            "myotis": "record",
-            "method": method,
-            "name": name,
-            "address": address,
-            "coin_type": coin_type,
-        }),
         VerifiedOp::MyotisCall { to, data } => {
             serde_json::json!({ "myotis": "call", "to": hex(to), "data": hex(data) })
         }
@@ -1144,13 +1133,8 @@ fn adapter_keys(value: &JsValue) -> JsValue {
             .iter()
             .map(|(key, value)| {
                 let key = match key.as_str() {
-                    "data_hex" => "dataHex",
-                    "address_hex" => "addressHex",
-                    "block_number" => "blockNumber",
                     "result_hex" => "resultHex",
                     "optimistic_block_number" => "optimisticBlockNumber",
-                    "resolved_data" => "resolvedData",
-                    "resolver_address" => "resolverAddress",
                     other => other,
                 };
                 (key.into(), value.clone())
@@ -1322,6 +1306,10 @@ struct Snapshot {
     /// coercions and clamps where today's code reads them.
     quorum: Option<serde_json::Map<String, serde_json::Value>>,
     myotis_enabled: bool,
+    /// How long Myotis may take in one lookup; absent: as long as the
+    /// lookup may.
+    #[serde(default)]
+    myotis_timeout_ms: Option<std::num::NonZeroU64>,
     tezos: Vec<String>,
 }
 
@@ -1402,6 +1390,7 @@ impl Snapshot {
             prefer_verified: self.policy.prefer_verified,
             quorum,
             myotis_enabled: self.myotis_enabled,
+            myotis_timeout_ms: self.myotis_timeout_ms.map(Into::into),
             prover: self.prover.as_ref().map(|p| (p.endpoint.clone(), p.zk)),
             tezos: self.tezos.clone(),
             bounds: Bounds::default(),
@@ -1624,6 +1613,16 @@ mod tests {
         assert!(naming.advance(0).is_ok());
     }
 
+    /// Whether a verified operation asks about `<label>.eth`.
+    fn asks(op: &serde_json::Value, label: &str) -> bool {
+        let dns = fc_naming::dns_encode(&format!("{label}.eth"), 255).unwrap();
+        let dns = hex(&dns);
+        op["params"]["data"]
+            .as_str()
+            .unwrap()
+            .contains(dns.trim_start_matches("0x"))
+    }
+
     fn verified(frames: &[serde_json::Value]) -> Vec<&serde_json::Value> {
         frames
             .iter()
@@ -1649,7 +1648,7 @@ mod tests {
         let frames = written(&rx);
         let ops = verified(&frames);
         assert_eq!(ops.len(), 1, "{frames:?}");
-        assert_eq!(ops[0]["params"]["name"], "a.eth");
+        assert!(asks(ops[0], "a"));
         assert_eq!(ops[0]["params"]["serves"], serde_json::json!([10]));
         let a = ops[0]["id"].as_u64().unwrap();
         // b.eth's and c.eth's wait for the slot. Lookups 13 and 14 join
@@ -1677,7 +1676,7 @@ mod tests {
         let frames = written(&rx);
         let ops = verified(&frames);
         assert_eq!(ops.len(), 1, "{frames:?}");
-        assert_eq!(ops[0]["params"]["name"], "b.eth");
+        assert!(asks(ops[0], "b"));
         assert_eq!(ops[0]["params"]["serves"], serde_json::json!([13, 14]));
         let b = ops[0]["id"].as_u64().unwrap();
         assert!(respond(&mut naming, b, Ok(failed())).is_ok());
@@ -1685,7 +1684,7 @@ mod tests {
         let frames = written(&rx);
         let ops = verified(&frames);
         assert_eq!(ops.len(), 1, "{frames:?}");
-        assert_eq!(ops[0]["params"]["name"], "c.eth");
+        assert!(asks(ops[0], "c"));
         assert_eq!(ops[0]["params"]["serves"], serde_json::json!([]));
         // Every lookup that waited on b.eth's session has its reply.
         for id in [13, 14] {
@@ -1963,6 +1962,23 @@ mod tests {
             config.quorum.stringify(),
             r#"{"k":3,"m":2,"timeoutMs":5000,"anchor":"latest","anchorTtlMs":30000}"#
         );
+    }
+
+    #[test]
+    fn snapshots_can_limit_myotis_time() {
+        let limit = |member: &str| {
+            let snapshot = SNAPSHOT.replace(
+                r#""myotis_enabled":false"#,
+                &format!(r#""myotis_enabled":true{member}"#),
+            );
+            let snapshot: Snapshot = serde_json::from_str(&snapshot).ok()?;
+            Some(snapshot.config()?.myotis_timeout_ms)
+        };
+        assert_eq!(limit(""), Some(None));
+        assert_eq!(limit(r#","myotis_timeout_ms":5000"#), Some(Some(5000)));
+        for bad in ["0", "-1", "1.5", r#""5000""#] {
+            assert_eq!(limit(&format!(r#","myotis_timeout_ms":{bad}"#)), None);
+        }
     }
 
     #[test]

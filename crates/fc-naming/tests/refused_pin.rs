@@ -50,6 +50,7 @@ fn machine() -> Machine {
             ("anchorTtlMs".into(), number(30000.0)),
         ]),
         myotis_enabled: false,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: Vec::new(),
         bounds: fc_naming::session::bounds::Bounds::default(),
