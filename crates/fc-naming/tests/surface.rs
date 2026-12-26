@@ -69,6 +69,7 @@ fn config() -> Config {
         )
         .unwrap(),
         myotis_enabled: false,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: vec!["https://t1.tez.example".into()],
         bounds: Bounds::default(),

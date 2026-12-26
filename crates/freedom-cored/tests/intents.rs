@@ -917,6 +917,29 @@ fn a_replacement_too_large_to_answer_is_answered_state_unknown() {
     assert_eq!(view["intent"]["hashes"].as_array().unwrap().len(), 4);
 }
 
+/// Before `intents` is moved, the core reads main's file for the reads:
+/// a read the OS fails (its mode `000` on Unix, a handle that shares
+/// nothing on Windows) isn't an empty file, so `intents.held` answers
+/// `storage` (`INTENT_STORE_UNAVAILABLE`) rather than no intents; once
+/// the file reads, the read answers it.
+#[test]
+fn a_read_before_the_move_says_when_main_s_file_cant_be_read() {
+    let mut main = Main::new(&[]);
+    main.start();
+    std::fs::write(main.path(FILE), b"").unwrap();
+    let Some(held) = common::Unreadable::make(&main.path(FILE)) else {
+        return;
+    };
+    let refused = main.call("intents.held", "{}");
+    assert_eq!(refused["error"]["code"], "storage", "{refused}");
+    assert_eq!(
+        refused["error"]["data"]["code"], "INTENT_STORE_UNAVAILABLE",
+        "{refused}"
+    );
+    drop(held);
+    assert_eq!(main.result("intents.held", "{}"), json!({ "intents": [] }));
+}
+
 const HELD_RUN: &str = "00000000-0000-4000-8000-000000000700";
 
 /// A signer the paging tests commit as, `seed` its key's bytes.
