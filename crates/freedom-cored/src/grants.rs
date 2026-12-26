@@ -130,11 +130,14 @@ pub trait StoreFile: Clone + Default {
     /// A claims write that failed: the copy's parked claims put back as
     /// `slot` has them.
     fn keep_claims(_next: &mut Self, _slot: &Self) {}
-    /// Whether claims were lost with the change, which the writer then says
-    /// for good ([`SwarmStore::take_lost`]).
-    fn take_lost(_next: &mut Self, _unkept: bool) -> bool {
+    /// Claims that couldn't be kept are lost ([`SwarmStore::drop_claims`]).
+    fn drop_claims(_next: &mut Self) {}
+    /// Whether that is still to be written down, beside the store's file.
+    fn owes_note(_next: &Self) -> bool {
         false
     }
+    /// It is written down.
+    fn note_written(_next: &mut Self) {}
     /// Before a change: parked claims that couldn't be read, read again
     /// (main's `loadStorageClaims` tries at each use).
     fn refresh_claims(_slot: &mut Self, _dir: &Path) {}
@@ -184,8 +187,14 @@ impl StoreFile for SwarmStore {
     fn keep_claims(next: &mut Self, slot: &Self) {
         next.keep_parked_of(slot);
     }
-    fn take_lost(next: &mut Self, unkept: bool) -> bool {
-        next.take_lost(unkept)
+    fn drop_claims(next: &mut Self) {
+        next.drop_claims();
+    }
+    fn owes_note(next: &Self) -> bool {
+        next.owes_note()
+    }
+    fn note_written(next: &mut Self) {
+        next.note_written();
     }
     fn refresh_claims(slot: &mut Self, dir: &Path) {
         if *slot.parked() == Parked::Unreadable {
@@ -1252,7 +1261,6 @@ fn write_slot<S: StoreFile, T>(
     // rename (on Windows it flushes that file alone), and a flush that
     // failed isn't tried again.
     let mut claims_done = Done::Durable;
-    let mut unkept = false;
     match &claims {
         // A parked claim removed: the claims file alone, a widening.
         Some((ClaimsWrite::Alone, text)) => {
@@ -1279,20 +1287,10 @@ fn write_slot<S: StoreFile, T>(
             Err(kind) => {
                 claims_failed(kind);
                 S::keep_claims(&mut next, slot);
-                unkept = true;
+                S::drop_claims(&mut next);
             }
         },
         Some((ClaimsWrite::After, _)) | None => {}
-    }
-    // Before the entry goes, which is all that still names them.
-    if S::take_lost(&mut next, unkept) {
-        let note = path.with_file_name(LOST_CLAIMS_FILE);
-        if let Err(e) = write_file(&note, b"", &GrantWrite("lost_claims")) {
-            crate::log::error(
-                "cannot write down that storage claims are lost",
-                serde_json::json!({ "kind": e.kind().to_string() }),
-            );
-        }
     }
     if applied.effect == Effect::Unchanged && !behind {
         let written = Written {
@@ -1306,9 +1304,23 @@ fn write_slot<S: StoreFile, T>(
         Ok(text) => text,
         Err(refused) => return (Err(WriteFailure::Bounds(refused)), File::Unchanged),
     };
-    match write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name())) {
-        Ok(done) => {
-            let done = flushed(done);
+    // That claims are lost is written down first: until then the entry on disk
+    // is all that names them. If it can't be, the file isn't written either,
+    // and the next write tries both again.
+    let mut note_done = Ok(Done::Durable);
+    if S::owes_note(&next) {
+        let note = path.with_file_name(LOST_CLAIMS_FILE);
+        note_done = write_file(&note, b"", &GrantWrite("lost_claims")).map(flushed);
+        if let Ok(Done::Durable) = note_done {
+            S::note_written(&mut next);
+        }
+    }
+    let written = note_done.and_then(|note| {
+        let done = write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name()))?;
+        Ok((flushed(done), note))
+    });
+    match written {
+        Ok((done, note)) => {
             // A connect's parked entry goes once its entry is written; if
             // that fails, it stays, in both files.
             if let Some((ClaimsWrite::After, text)) = &claims {
@@ -1324,7 +1336,9 @@ fn write_slot<S: StoreFile, T>(
             let written = Written {
                 value: applied.value,
                 effect: applied.effect,
-                durable: done == Done::Durable && claims_done == Done::Durable,
+                durable: [done, claims_done, note]
+                    .iter()
+                    .all(|done| *done == Done::Durable),
             };
             (Ok(written), File::Current)
         }
@@ -2027,6 +2041,49 @@ mod tests {
             assert_eq!(note.exists(), remembers);
             let handle = grants.swarm_handle();
             assert_eq!(handle.lock().unwrap().may_be_claimed(&batch), remembers);
+        }
+    }
+
+    /// A phone that is full: neither the claims, nor the note, nor the file
+    /// without the site can be written. The site is disconnected, but its entry
+    /// stays on disk until the note is there, whoever writes next.
+    #[test]
+    fn an_entry_with_a_claim_stays_on_disk_until_the_note_is_there() {
+        let batch = "1a".repeat(32);
+        for by_the_thread in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut grants = swarm_grants(dir.path());
+            grants.remember_lost_claims();
+            claimed(&mut grants, &batch);
+            let [claims, note, file] = [
+                STORAGE_CLAIMS_FILE,
+                LOST_CLAIMS_FILE,
+                "swarm-permissions.json",
+            ]
+            .map(|name| dir.path().join(name));
+            let on_disk = || std::fs::read_to_string(&file).unwrap().contains(&batch);
+            let _ = std::fs::remove_file(&claims);
+            for blocked in [&claims, &note] {
+                std::fs::create_dir(blocked).unwrap();
+            }
+            let (handle, swarm) = (grants.swarm_handle(), grants.swarm_file().unwrap());
+            let next = |grants: &mut Grants| match by_the_thread {
+                true => settle_swarm(&handle, &swarm).is_ok(),
+                false => grants
+                    .write::<SwarmStore, _>(|s| s.connect("https://b.example", 1))
+                    .is_ok(),
+            };
+            let revoked = grants.write::<SwarmStore, _>(|s| s.revoke(SITE));
+            assert!(matches!(revoked, Err(WriteFailure::Io { applied: true })));
+            assert!(!next(&mut grants));
+            let gone =
+                |store: &SwarmStore| store.entry(SITE).is_none() && store.may_be_claimed(&batch);
+            assert!(gone(&handle.lock().unwrap()));
+            assert!(on_disk() && swarm.behind());
+            std::fs::remove_dir(&note).unwrap();
+            assert!(next(&mut grants));
+            assert!(note.is_file() && !on_disk() && !swarm.behind());
+            assert!(!handle.lock().unwrap().owes_note());
         }
     }
 

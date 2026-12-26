@@ -354,12 +354,11 @@ pub struct SwarmStore {
     /// There may be claims nobody knows of: a phone's old app had them, and
     /// they didn't read (design 0021, "`swarm`"). In neither file.
     claims_lost: bool,
-    /// On a phone: claims that go without being kept are lost, and its writer
-    /// says so for good.
+    /// On a phone: claims that go without being kept are said to be lost, for
+    /// good.
     remembers_lost: bool,
-    /// The last change let claims go that nothing keeps, until the writer
-    /// takes it.
-    claims_dropped: bool,
+    /// Some went, and the writer hasn't written that down yet.
+    owes_note: bool,
 }
 
 impl Default for SwarmStore {
@@ -370,7 +369,7 @@ impl Default for SwarmStore {
             claims_write: None,
             claims_lost: false,
             remembers_lost: false,
-            claims_dropped: false,
+            owes_note: false,
         }
     }
 }
@@ -420,19 +419,27 @@ impl SwarmStore {
         self.claims_lost = true;
     }
 
-    /// From now on [`SwarmStore::take_lost`] answers.
+    /// From now on [`SwarmStore::drop_claims`] is remembered.
     pub fn remember_lost(&mut self) {
         self.remembers_lost = true;
     }
 
-    /// Whether claims were lost with the last change: it dropped some, or
-    /// the writer couldn't keep them (`unkept`). Taken once, and always
-    /// `false` where nobody asked to remember that.
-    pub fn take_lost(&mut self, unkept: bool) -> bool {
-        let dropped = std::mem::take(&mut self.claims_dropped) || unkept;
-        let is_lost = dropped && self.remembers_lost;
-        self.claims_lost |= is_lost;
-        is_lost
+    /// Claims go that nothing keeps. Where that is to be remembered, the
+    /// writer owes a note of it.
+    pub fn drop_claims(&mut self) {
+        self.claims_lost |= self.remembers_lost;
+        self.owes_note |= self.remembers_lost;
+    }
+
+    /// Whether a note that claims are lost is still to be written: before the
+    /// file that may still have them is, at each try.
+    pub fn owes_note(&self) -> bool {
+        self.owes_note
+    }
+
+    /// The note is there for good.
+    pub fn note_written(&mut self) {
+        self.owes_note = false;
     }
 
     /// Whether a site may have added `batch_id`, and no claim says so.
@@ -446,6 +453,7 @@ impl SwarmStore {
         self.parked = from.parked.clone();
         self.claims_lost |= from.claims_lost;
         self.remembers_lost |= from.remembers_lost;
+        self.owes_note |= from.owes_note;
     }
 
     /// Whether the last change wrote the parked claims, and in which order;
@@ -547,7 +555,7 @@ impl SwarmStore {
     /// batch claims are parked first ([`ClaimsWrite::Before`]): merged into
     /// its parked entry, as `{ batches: { ...parked, ...live } }`. While the
     /// claims file can't be read they are dropped, which fails closed
-    /// ([`SwarmStore::take_lost`]).
+    /// ([`SwarmStore::drop_claims`]).
     pub fn revoke(&mut self, key: &str) -> Applied<bool> {
         let Some(entry) = self.entries.get(key) else {
             return Applied::new(false, Effect::Unchanged);
@@ -561,7 +569,7 @@ impl SwarmStore {
                     claims.park(key, &batches);
                     self.claims_write = Some(ClaimsWrite::Before);
                 }
-                Parked::Unreadable => self.claims_dropped = true,
+                Parked::Unreadable => self.drop_claims(),
             }
         }
         remove(&mut self.entries, key);
