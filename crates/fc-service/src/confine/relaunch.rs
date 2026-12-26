@@ -122,7 +122,9 @@
 //! entry on the runners (a first walk of 100,000 entries took 11.7–22.7 s),
 //! so a start walks 26,000–52,000 entries, and a 100,000-entry grant (a
 //! Radicle home) finishes on the second to fourth start, each serving on
-//! step 1 meanwhile. What follows the budget (the child's exit, the broker's
+//! step 1 meanwhile. Each later start verifies the marked grant for a
+//! second at most, within the budget, and finishes whether or not it read
+//! all of it. What follows the budget (the child's exit, the broker's
 //! fallback, the gate taken again, setup, `hello`) takes well under a second
 //! (a probe's first line came 18–25 ms after its creation), which leaves the
 //! other ~3 s for a runner or a desktop twice as slow, or busy.
@@ -537,7 +539,7 @@ fn fallback_for(code: u32) -> Option<String> {
         _ => "it stopped",
     };
     Some(format!(
-        "the ACL walk of the read-write grants stopped unfinished: {why}, after writing {} entries; the next start resumes it; served on step 1",
+        "the ACL walk of the read-write grants stopped unfinished: {why}, after writing {} entries; the next start walks again; served on step 1",
         code & WALK_CHANGED
     ))
 }

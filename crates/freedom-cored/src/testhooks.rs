@@ -13,6 +13,11 @@
 //!   its commit point, before the rename or unlink.
 //! - `FREEDOM_CORED_TEST_COMMIT_MARKER` names a file created the moment a job
 //!   claims its commit point (before that stall), so tests can wait for it.
+//! - `FREEDOM_CORED_TEST_SWARM_LOAD_HOLD` names a file: the swarm thread
+//!   waits before it loads the Swarm stores until the file exists (at most
+//!   120 s, or the exit), while the event loop serves, so a test reaches the
+//!   time before the thread's first load says how the stores read (design
+//!   0015: a user's Swarm permission change is refused then).
 //! - `FREEDOM_CORED_TEST_COMMIT_HOLD` names a file: after that stall, a job
 //!   waits until the file exists or the core begins to exit (at most 120 s).
 //!   So a test holds a committed job as long as it needs, or until the
@@ -384,7 +389,8 @@
 //!   `STEP_HOLD`, `DWEB_WRITER_MARKER`, `NAMING_MARKER`, `X402_SIGN_MARKER`,
 //!   `EIP1193_RETAINED_MARKER`, `SWARM_SIGN_MARKER`, `GRANT_WRITE_FAIL`,
 //!   `INTENT_IDS`, `INTENT_LIMITS`, `APPROVAL_CLOCK`, `WALL_CLOCK`,
-//!   `SWARM_MINE_BLOCK`, `SWARM_HOLD`'s marker and release, and `SWAP`'s
+//!   `SWARM_MINE_BLOCK`, `SWARM_LOAD_HOLD`, `SWARM_HOLD`'s marker and
+//!   release, and `SWAP`'s
 //!   replacement), and with `SWAP` renames across directories (`refer`),
 //!   since its replacement is renamed in from elsewhere. So every hook
 //!   works confined; without these variables, nothing is added. On
@@ -496,6 +502,15 @@ pub fn job_delay() {
 pub fn refused_claim_hold() {
     if let Some(release) = std::env::var_os("FREEDOM_CORED_TEST_REFUSED_CLAIM_HOLD") {
         hold(&release, || false);
+    }
+}
+
+#[cfg(feature = "testhooks")]
+pub fn swarm_load_hold() {
+    if let Some(release) = std::env::var_os("FREEDOM_CORED_TEST_SWARM_LOAD_HOLD") {
+        hold(&release, || {
+            EXITING.load(std::sync::atomic::Ordering::SeqCst)
+        });
     }
 }
 
@@ -1281,6 +1296,7 @@ const CORE_HOOK_FILES: &[&str] = &[
     "FREEDOM_CORED_TEST_APPROVAL_CLOCK",
     "FREEDOM_CORED_TEST_WALL_CLOCK",
     "FREEDOM_CORED_TEST_SWARM_MINE_BLOCK",
+    "FREEDOM_CORED_TEST_SWARM_LOAD_HOLD",
 ];
 
 /// What a confined `serve`, `hold-lock` or `recover` adds to its grant so
@@ -1455,6 +1471,9 @@ pub fn job_delay() {}
 
 #[cfg(not(feature = "testhooks"))]
 pub fn commit_delay() {}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn swarm_load_hold() {}
 
 #[cfg(not(feature = "testhooks"))]
 pub fn refused_claim_hold() {}
