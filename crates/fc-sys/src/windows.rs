@@ -861,6 +861,34 @@ pub fn open_at(parent: BorrowedHandle<'_>, name: &OsStr, how: OpenAt) -> io::Res
     nt_create(parent, &mut wide, how, SHARE_ALL)
 }
 
+/// Opens the named data stream `stream` of the file or directory `owner`
+/// is open on, as `how` says (`NtCreateFile` relative to `owner`, the name
+/// `:<stream>`): the stream of that object itself, wherever it now is,
+/// never by a path. `stream` must be a plain name (no separator, `:` or
+/// NUL): `InvalidInput` otherwise. A stream is no entry of a directory's
+/// listing.
+pub fn open_stream_at(
+    owner: BorrowedHandle<'_>,
+    stream: &OsStr,
+    how: OpenAt,
+) -> io::Result<OwnedHandle> {
+    let name: Vec<u16> = stream.encode_wide().collect();
+    if name.is_empty()
+        || name
+            .iter()
+            .any(|unit| matches!(*unit, 0x00 | 0x2f | 0x3a | 0x5c))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a plain stream name",
+        ));
+    }
+    let mut wide = Vec::with_capacity(name.len() + 1);
+    wide.push(0x3a);
+    wide.extend(name);
+    nt_create(owner, &mut wide, how, SHARE_ALL)
+}
+
 /// [`open_at`], sharing reading and writing but not deletion (no
 /// `FILE_SHARE_DELETE`): while the handle is open, no other open may ask for
 /// `DELETE`, which a rename, a move and a deletion all need, so what it is
@@ -911,6 +939,11 @@ pub struct Attributes {
     pub bits: u32,
     /// A reparse point's tag (`IO_REPARSE_TAG_*`); 0 for anything else.
     pub reparse_tag: u32,
+    /// Its file ID as its directory lists it (`FileId`), the 64-bit file
+    /// reference on NTFS: two listings of one directory that give a name the
+    /// same nonzero ID name the same file. 0 where the file system gives
+    /// none, and from [`attribute_tag`], which reads no ID.
+    pub file_id: u64,
 }
 
 impl Attributes {
@@ -953,6 +986,7 @@ pub fn attribute_tag(file: BorrowedHandle<'_>) -> io::Result<Attributes> {
     Ok(Attributes {
         bits: info.FileAttributes,
         reparse_tag: info.ReparseTag,
+        file_id: 0,
     })
 }
 
@@ -1293,6 +1327,12 @@ fn entries_in(bytes: &[u8], names: &mut Vec<(OsString, Attributes)>) -> io::Resu
         // A reparse point's tag is in EaSize.
         let ea = field(offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize))?;
         let length = field(offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength))? as usize;
+        let id_at = offset_of!(FILE_ID_BOTH_DIR_INFO, FileId);
+        let file_id = entry
+            .get(id_at..id_at.checked_add(8).ok_or_else(malformed)?)
+            .and_then(|bytes| <[u8; 8]>::try_from(bytes).ok())
+            .map(u64::from_ne_bytes)
+            .ok_or_else(malformed)?;
         let name_at = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
         let name = entry
             .get(name_at..name_at.checked_add(length).ok_or_else(malformed)?)
@@ -1310,7 +1350,14 @@ fn entries_in(bytes: &[u8], names: &mut Vec<(OsString, Attributes)>) -> io::Resu
             } else {
                 0
             };
-            names.push((name, Attributes { bits, reparse_tag }));
+            names.push((
+                name,
+                Attributes {
+                    bits,
+                    reparse_tag,
+                    file_id,
+                },
+            ));
         }
         if next == 0 {
             return Ok(());

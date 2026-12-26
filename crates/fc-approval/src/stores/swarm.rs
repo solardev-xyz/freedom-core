@@ -27,13 +27,40 @@
 //! where main's answers true and holds it, for an array, only as a named
 //! property of its live cache, which the file never gets. It fails closed,
 //! and only a damaged or hand-edited file has that shape.
+//!
+//! `feedsSigner` and `signingSigner` are the core's own (design 0015,
+//! "The rule's signer"): the owner address of the publisher identity the
+//! site's feed rule (`autoApprove.feeds`), or its signing rule
+//! (`autoApprove.signing`), was turned on for, `null` for one turned on
+//! while the site had no signer the core could name. A write the rule
+//! approves signs only with that key ([`RuleSigner`]); a rule with none,
+//! whether the field is absent (the reference never writes it, and its
+//! `setAutoApprove`, [`SwarmStore::set_flag`], leaves it alone) or `null`,
+//! covers nothing. Turning the rule off takes it away.
 
 use super::claims::Parked;
 use super::{
-    Applied, Effect, JsString, JsValue, Refused, ToPrimitiveError, Unreadable, assign, number,
-    object, parse_sites, props, records_by_last_used, remove, set_auto_approve, text_of, truthy,
+    Applied, Effect, JsString, JsValue, MAX_FILE_BYTES, MAX_KEYS, Refused, ToPrimitiveError,
+    Unreadable, assign, number, object, parse_sites_within, props, records_by_last_used, remove,
+    set_auto_approve, text_of, text_within, truthy,
 };
 use crate::js;
+
+/// The most any narrowings can add to one site's entry in the file
+/// (design 0015, Budgets): they only turn its rules off, and remove its
+/// grants or its entry, so at most they fill its `autoApprove` with every
+/// rule's `false` (the whole default object where it has none). A test
+/// holds the largest such growth under this.
+pub const ENTRY_NARROWING_ROOM: usize = 160;
+
+/// The room `swarm-permissions.json` keeps past [`MAX_FILE_BYTES`] for
+/// narrowings, every site's at most: a narrowing is never refused for size
+/// (design 0015, D17), so a user can always take access away.
+pub const NARROWING_ROOM: usize = MAX_KEYS * ENTRY_NARROWING_ROOM;
+
+/// The most `swarm-permissions.json` may hold: [`MAX_FILE_BYTES`] for every
+/// change but a narrowing, and [`NARROWING_ROOM`] more for those.
+pub const MAX_HELD_SWARM_BYTES: usize = MAX_FILE_BYTES + NARROWING_ROOM;
 
 /// A Swarm rule ("Always allow" for one kind of request).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -71,6 +98,82 @@ impl SwarmFlag {
     pub fn from_name(name: &str) -> Option<SwarmFlag> {
         SwarmFlag::ALL.into_iter().find(|flag| flag.name() == name)
     }
+}
+
+/// The entry's field naming the signer its feed rule covers.
+pub const FEEDS_SIGNER: &str = "feedsSigner";
+
+/// The entry's field naming the signer its signing rule covers.
+pub const SIGNING_SIGNER: &str = "signingSigner";
+
+/// The field naming the signer `flag`'s rule covers: the feed rule's and
+/// the signing rule's; none for another rule, which no signer binds.
+pub fn signer_field(flag: SwarmFlag) -> Option<&'static str> {
+    match flag {
+        SwarmFlag::Feeds => Some(FEEDS_SIGNER),
+        SwarmFlag::Signing => Some(SIGNING_SIGNER),
+        SwarmFlag::Publish | SwarmFlag::Messaging | SwarmFlag::Storage => None,
+    }
+}
+
+/// The signer a site's feed or signing rule covers (design 0015, "The
+/// rule's signer"), while the rule is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSigner {
+    /// No signer recorded: the field is absent (a rule written before the
+    /// core recorded signers, or by a reference writer), `null` (turned on
+    /// while the site had no signer the core could name), or anything but
+    /// an address as the core writes it. It covers nothing: a write it
+    /// would approve asks, until the user's "Always allow" records one.
+    Unbound,
+    /// The owner address of the identity it was turned on for: it covers a
+    /// write that signs with that key, and no other.
+    Owner([u8; 20]),
+}
+
+impl RuleSigner {
+    /// Whether it covers a write that signs as `owner`.
+    pub fn covers(self, owner: &[u8; 20]) -> bool {
+        self == RuleSigner::Owner(*owner)
+    }
+}
+
+/// An address as a signer field holds it: `0x` and 40 lowercase hex
+/// digits.
+pub fn signer_text(owner: &[u8; 20]) -> String {
+    let mut text = String::with_capacity(42);
+    text.push_str("0x");
+    for byte in owner {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
+/// A signer field's value read back: an address only in the form
+/// [`signer_text`] writes; anything else, or none, covers nothing.
+fn signer_of(value: Option<&JsValue>) -> RuleSigner {
+    let Some(text) = value.and_then(JsValue::as_str) else {
+        return RuleSigner::Unbound;
+    };
+    let Some(hex) = text.strip_prefix("0x").filter(|hex| {
+        hex.len() == 40
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }) else {
+        return RuleSigner::Unbound;
+    };
+    let mut owner = [0u8; 20];
+    for (at, byte) in owner.iter_mut().enumerate() {
+        match hex
+            .get(at * 2..at * 2 + 2)
+            .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+        {
+            Some(value) => *byte = value,
+            None => return RuleSigner::Unbound,
+        }
+    }
+    RuleSigner::Owner(owner)
 }
 
 /// An ACT publisher's key as main's `normalizeActPublisher` (#1187,
@@ -200,6 +303,45 @@ fn default_auto_approve() -> JsValue {
     rules
 }
 
+/// The room every site's later narrowings can take in the file
+/// ([`entry_room`]).
+fn narrowing_room(entries: &JsValue) -> usize {
+    props(entries)
+        .iter()
+        .map(|(_, entry)| entry_room(entry))
+        .sum()
+}
+
+/// The most narrowings can add to `entry`'s text in the file: its
+/// `autoApprove` with every rule turned off that grows by it (the default
+/// object where it has none that is truthy, as `setAutoApprove` puts it),
+/// against the entry as it is. A narrowing's other changes only remove (a
+/// grant, an ACT share, the entry), and a storage revoke's `{ batches }`
+/// is no longer than the `{ grantedAt, batches }` it replaces. Each line of
+/// an entry sits two spaces deeper in the file than in its own text.
+fn entry_room(entry: &JsValue) -> usize {
+    let mut most = entry.clone();
+    if !truthy(entry.get("autoApprove")) {
+        assign(&mut most, "autoApprove", default_auto_approve());
+    } else if let Some(rules) = most.get_mut("autoApprove") {
+        for flag in SwarmFlag::ALL {
+            let mut off = rules.clone();
+            off.set(flag.name(), JsValue::Bool(false));
+            if in_file_len(&off) > in_file_len(rules) {
+                *rules = off;
+            }
+        }
+    }
+    in_file_len(&most).saturating_sub(in_file_len(entry))
+}
+
+/// A value's length as the file holds it at an entry's depth: its own
+/// pretty text, and two spaces for each line after the first.
+fn in_file_len(value: &JsValue) -> usize {
+    let text = value.stringify_pretty();
+    text.len() + 2 * text.matches('\n').count()
+}
+
 /// The Swarm store: `swarm-permissions.json`'s entries, and the parked
 /// claims of `swarm-storage-claims.json`.
 #[derive(Debug, Clone)]
@@ -239,10 +381,18 @@ impl SwarmStore {
     }
 
     /// The entries from `swarm-permissions.json`'s bytes, with no parked
-    /// claims ([`SwarmStore::set_parked`] gives them).
+    /// claims ([`SwarmStore::set_parked`] gives them). The file may hold up
+    /// to [`MAX_HELD_SWARM_BYTES`], as narrowings leave it, but only while
+    /// its text as the core writes it, and the room every later narrowing
+    /// can take, fit that: past it, a narrowing could be refused, so the
+    /// file is read as one past the bound ([`Unreadable::TooLarge`]).
     pub fn load(bytes: &[u8]) -> Result<Self, Unreadable> {
+        let entries = parse_sites_within(bytes, MAX_HELD_SWARM_BYTES)?;
+        if entries.stringify_pretty().len() + narrowing_room(&entries) > MAX_HELD_SWARM_BYTES {
+            return Err(Unreadable::TooLarge);
+        }
         Ok(SwarmStore {
-            entries: parse_sites(bytes)?,
+            entries,
             ..SwarmStore::default()
         })
     }
@@ -286,6 +436,33 @@ impl SwarmStore {
 
     pub fn text(&self) -> Result<String, Refused> {
         text_of(&self.entries)
+    }
+
+    /// The file's text after a change that had `effect` (design 0015,
+    /// D17): within [`MAX_FILE_BYTES`] for a widening; within
+    /// [`MAX_HELD_SWARM_BYTES`] for a narrowing, which is never refused for
+    /// size, as every store within the bounds keeps the room every
+    /// narrowing can take, and for memory written again as it stands; and
+    /// for a neutral change (a last use) within the first, or within the
+    /// second with that room.
+    pub fn text_after(&self, effect: Effect) -> Result<String, Refused> {
+        match effect {
+            Effect::Widening => text_of(&self.entries),
+            // Memory as it stands, written again where an earlier write
+            // failed: within the bounds already.
+            Effect::Narrowing | Effect::Unchanged => {
+                text_within(&self.entries, MAX_HELD_SWARM_BYTES)
+            }
+            Effect::Neutral => {
+                let text = text_within(&self.entries, MAX_HELD_SWARM_BYTES)?;
+                if text.len() > MAX_FILE_BYTES
+                    && text.len() + narrowing_room(&self.entries) > MAX_HELD_SWARM_BYTES
+                {
+                    return Err(Refused::TooLarge);
+                }
+                Ok(text)
+            }
+        }
     }
 
     /// The key's entry (`getPermission`): the site is connected.
@@ -379,18 +556,83 @@ impl SwarmStore {
     }
 
     /// A flag turned on or off (`setAutoApprove`). Whether the key has an
-    /// entry.
+    /// entry. The feed or signing rule turned off loses its signer
+    /// ([`signer_field`]); turned on here, as the reference turns it on, it
+    /// keeps what it had (none for a rule that was off). The core's own
+    /// writers turn those two on with [`Self::set_signed_rule`] and
+    /// [`Self::manifest_rule`].
     pub fn set_flag(&mut self, key: &str, flag: SwarmFlag, enabled: bool) -> Applied<bool> {
         let Some(entry) = self.entries.get_mut(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
         set_auto_approve(entry, default_auto_approve, flag.name(), enabled);
+        if let Some(field) = signer_field(flag).filter(|_| !enabled) {
+            remove(entry, field);
+        }
         let effect = if enabled {
             Effect::Widening
         } else {
             Effect::Narrowing
         };
         Applied::new(true, effect)
+    }
+
+    /// The signer `flag`'s rule covers while it is on (design 0015, "The
+    /// rule's signer"); `None` while it is off, or for a rule no signer
+    /// binds.
+    pub fn rule_signer(&self, key: &str, flag: SwarmFlag) -> Option<RuleSigner> {
+        let field = signer_field(flag)?;
+        if !self.flag(key, flag) {
+            return None;
+        }
+        Some(signer_of(
+            self.entries.get(key).and_then(|entry| entry.get(field)),
+        ))
+    }
+
+    /// `flag`'s rule (the feed rule or the signing rule) turned on for
+    /// `signer`, the owner address of the site's active identity as the
+    /// core reads it, or for none (`null`, covering nothing) where the site
+    /// has no signer the core can name: a user's grant. A rule already on
+    /// is bound again. Whether the key has an entry; nothing for another
+    /// rule.
+    pub fn set_signed_rule(
+        &mut self,
+        key: &str,
+        flag: SwarmFlag,
+        signer: Option<&[u8; 20]>,
+    ) -> Applied<bool> {
+        let Some(field) = signer_field(flag) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        let Some(entry) = self.entries.get_mut(key) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
+        set_auto_approve(entry, default_auto_approve, flag.name(), true);
+        let value = match signer {
+            Some(owner) => JsValue::string(signer_text(owner)),
+            None => JsValue::Null,
+        };
+        assign(entry, field, value);
+        Applied::new(true, Effect::Widening)
+    }
+
+    /// `flag`'s rule turned on as a manifest's projection: a rule already
+    /// on keeps the signer it has, the user's own binding (one the user
+    /// turned on since the decision planned its enable included); one that
+    /// was off is bound to `signer`, the signer the decision gives the site,
+    /// or covers nothing (`null`) where it named none. Whether the key has
+    /// an entry.
+    pub fn manifest_rule(
+        &mut self,
+        key: &str,
+        flag: SwarmFlag,
+        signer: Option<&[u8; 20]>,
+    ) -> Applied<bool> {
+        if self.flag(key, flag) {
+            return self.set_flag(key, flag, true);
+        }
+        self.set_signed_rule(key, flag, signer)
     }
 
     /// Whether the key holds the messaging grant (`hasMessagingGrant`:
@@ -687,5 +929,295 @@ impl SwarmStore {
             assign(rules, SwarmFlag::Messaging.name(), JsValue::Bool(false));
         }
         Applied::new(true, Effect::Narrowing)
+    }
+}
+
+#[cfg(test)]
+mod narrowing_room_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    /// A store of one site, `entry`'s text as its entry, whatever its size.
+    fn store_of(entry: &str) -> SwarmStore {
+        SwarmStore {
+            entries: parse_sites_within(
+                format!(r#"{{"https://a.example":{entry}}}"#).as_bytes(),
+                usize::MAX,
+            )
+            .unwrap(),
+            ..SwarmStore::default()
+        }
+    }
+
+    const KEY: &str = "https://a.example";
+
+    /// Every narrowing of the site, one after another.
+    fn narrow_all(store: &mut SwarmStore) {
+        for flag in SwarmFlag::ALL {
+            store.set_flag(KEY, flag, false);
+        }
+        store.revoke_messaging(KEY);
+        store.revoke_storage(KEY);
+    }
+
+    /// Design 0015, D17 (Codex's second review of #704): the room an entry
+    /// keeps covers whatever narrowings make of it, for the shapes that
+    /// grow most (no rules at all, a falsy `autoApprove`, an empty one,
+    /// one-character values), and stays under [`ENTRY_NARROWING_ROOM`];
+    /// each narrowing's growth comes out of the room, so the text and the
+    /// room together never grow.
+    #[test]
+    fn the_narrowing_room_covers_every_entry_s_narrowings() {
+        let entries = [
+            r#"{"origin":"https://a.example","connectedAt":1,"lastUsed":1}"#,
+            r#"{"origin":"https://a.example","autoApprove":0}"#,
+            r#"{"origin":"https://a.example","autoApprove":{}}"#,
+            r#"{"autoApprove":{"publish":1,"feeds":0,"signing":true}}"#,
+            r#"{"autoApprove":{"publish":true},"messaging":1,"storage":{"grantedAt":1}}"#,
+            r#"{"autoApprove":{"publish":"on"},"messaging":{"grantedAt":1}}"#,
+            r#"{"autoApprove":{"feeds":true},"feedsSigner":"0x2222222222222222222222222222222222222222"}"#,
+            r#"{"autoApprove":0,"feedsSigner":null}"#,
+        ];
+        for entry in entries {
+            let mut store = store_of(entry);
+            let room = narrowing_room(&store.entries);
+            assert!(room <= ENTRY_NARROWING_ROOM, "{entry}: {room}");
+            let before = store.text_after(Effect::Narrowing).unwrap().len();
+            let mut steps = store.clone();
+            for flag in SwarmFlag::ALL {
+                steps.set_flag(KEY, flag, false);
+                let text = steps.text_after(Effect::Narrowing).unwrap().len();
+                assert!(text <= before + room, "{entry}");
+                assert!(
+                    text + narrowing_room(&steps.entries) <= before + room,
+                    "{entry}: the text and the room never grow"
+                );
+            }
+            narrow_all(&mut store);
+            let after = store.text_after(Effect::Narrowing).unwrap().len();
+            assert!(
+                after <= before + room,
+                "{entry}: {before} + {room} < {after}"
+            );
+        }
+    }
+
+    /// A store whose text is `MAX_FILE_BYTES - short` bytes, its rules on.
+    fn padded(short: usize) -> SwarmStore {
+        let entry = |pad: usize| {
+            format!(
+                r#"{{"origin":"https://a.example","autoApprove":{{"publish":true,"feeds":true,"signing":true,"messaging":true,"storage":true}},"pad":"{}"}}"#,
+                "x".repeat(pad)
+            )
+        };
+        let probe = store_of(&entry(0)).text().unwrap().len();
+        let store = store_of(&entry(MAX_FILE_BYTES - short - probe));
+        assert_eq!(store.text().unwrap().len(), MAX_FILE_BYTES - short);
+        store
+    }
+
+    /// Codex's second review of #704, finding 7: a file of exactly
+    /// `MAX_FILE_BYTES`, a rule on. Turning it off adds a byte, which used
+    /// to be refused, leaving the rule on; a narrowing is written now, and
+    /// the file it leaves loads again. A widening at the bound is still
+    /// refused.
+    #[test]
+    fn a_rule_off_at_the_bound_is_written() {
+        let mut store = padded(0);
+        let changed = store.set_flag(KEY, SwarmFlag::Publish, false);
+        assert_eq!(changed.effect, Effect::Narrowing);
+        let text = store.text_after(Effect::Narrowing).unwrap();
+        assert_eq!(text.len(), MAX_FILE_BYTES + 1);
+        assert!(store.text_after(Effect::Widening).is_err());
+        let loaded = SwarmStore::load(text.as_bytes()).unwrap();
+        assert!(!loaded.flag(KEY, SwarmFlag::Publish));
+        assert!(loaded.flag(KEY, SwarmFlag::Signing));
+        // Every other rule off, one by one, each written and loaded again.
+        let mut store = loaded;
+        for flag in SwarmFlag::ALL {
+            store.set_flag(KEY, flag, false);
+            let text = store.text_after(Effect::Narrowing).unwrap();
+            assert!(SwarmStore::load(text.as_bytes()).is_ok(), "{flag:?}");
+        }
+    }
+
+    /// A file past `MAX_FILE_BYTES` loads while its text and its room fit
+    /// `MAX_HELD_SWARM_BYTES`, and is read as one past the bound when they
+    /// don't; one past that bound never loads.
+    #[test]
+    fn a_file_past_the_bound_loads_while_its_room_fits() {
+        let entry = |pad: usize| {
+            format!(
+                r#"{{"autoApprove":{{"publish":false}},"pad":"{}"}}"#,
+                "x".repeat(pad)
+            )
+        };
+        let probe = store_of(&entry(0));
+        let room = narrowing_room(&probe.entries);
+        assert!(room > 0);
+        let base = probe.text().unwrap().len();
+        let fits = store_of(&entry(MAX_HELD_SWARM_BYTES - room - base))
+            .text_after(Effect::Narrowing)
+            .unwrap();
+        assert_eq!(fits.len() + room, MAX_HELD_SWARM_BYTES);
+        assert!(SwarmStore::load(fits.as_bytes()).is_ok());
+        let over = store_of(&entry(MAX_HELD_SWARM_BYTES - room - base + 1))
+            .text_after(Effect::Narrowing)
+            .unwrap();
+        assert!(matches!(
+            SwarmStore::load(over.as_bytes()),
+            Err(Unreadable::TooLarge)
+        ));
+        let past = vec![b' '; MAX_HELD_SWARM_BYTES + 1];
+        assert!(matches!(SwarmStore::load(&past), Err(Unreadable::TooLarge)));
+    }
+}
+
+#[cfg(test)]
+mod signer_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const KEY: &str = "https://a.example";
+    const A: [u8; 20] = [0xaa; 20];
+    const B: [u8; 20] = [0xbb; 20];
+
+    fn connected() -> SwarmStore {
+        let mut store = SwarmStore::new();
+        store.connect(KEY, 1);
+        store
+    }
+
+    /// Design 0015, "The rule's signer": a rule the core turns on names its
+    /// signer, and covers only that key; one turned on with none covers
+    /// nothing; off, it has none, and its signer goes with it. The feed rule
+    /// and the signing rule each have their own.
+    #[test]
+    fn each_rule_covers_only_its_signer() {
+        for (flag, field) in [
+            (SwarmFlag::Feeds, FEEDS_SIGNER),
+            (SwarmFlag::Signing, SIGNING_SIGNER),
+        ] {
+            let mut store = connected();
+            assert_eq!(store.rule_signer(KEY, flag), None);
+            let on = store.set_signed_rule(KEY, flag, Some(&A));
+            assert_eq!((on.value, on.effect), (true, Effect::Widening));
+            assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Owner(A)));
+            assert!(store.rule_signer(KEY, flag).unwrap().covers(&A));
+            assert!(!store.rule_signer(KEY, flag).unwrap().covers(&B));
+            let text = store.text().unwrap();
+            assert!(text.contains(&format!(
+                r#""{field}": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#
+            )));
+            let loaded = SwarmStore::load(text.as_bytes()).unwrap();
+            assert_eq!(loaded.rule_signer(KEY, flag), Some(RuleSigner::Owner(A)));
+            // The other rule is off, and names no signer.
+            let other = if flag == SwarmFlag::Feeds {
+                SwarmFlag::Signing
+            } else {
+                SwarmFlag::Feeds
+            };
+            assert_eq!(store.rule_signer(KEY, other), None);
+            let off = store.set_flag(KEY, flag, false);
+            assert_eq!(off.effect, Effect::Narrowing);
+            assert_eq!(store.rule_signer(KEY, flag), None);
+            assert!(!store.text().unwrap().contains(field));
+            store.set_signed_rule(KEY, flag, None);
+            assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Unbound));
+            assert!(!store.rule_signer(KEY, flag).unwrap().covers(&A));
+            // Granted again for another signer: bound again.
+            store.set_signed_rule(KEY, flag, Some(&B));
+            assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Owner(B)));
+            assert!(
+                !store
+                    .set_signed_rule("https://b.example", flag, Some(&A))
+                    .value
+            );
+        }
+        // No signer binds another rule.
+        let mut store = connected();
+        assert!(
+            !store
+                .set_signed_rule(KEY, SwarmFlag::Publish, Some(&A))
+                .value
+        );
+        store.set_flag(KEY, SwarmFlag::Publish, true);
+        assert_eq!(store.rule_signer(KEY, SwarmFlag::Publish), None);
+    }
+
+    /// The reference's `setAutoApprove` writes no signer: a rule it turned
+    /// on has none, and covers nothing; turned on again, it keeps a signer
+    /// already there.
+    #[test]
+    fn a_rule_the_reference_turned_on_covers_nothing() {
+        let mut store = connected();
+        store.set_flag(KEY, SwarmFlag::Feeds, true);
+        assert_eq!(
+            store.rule_signer(KEY, SwarmFlag::Feeds),
+            Some(RuleSigner::Unbound)
+        );
+        assert!(!store.text().unwrap().contains(FEEDS_SIGNER));
+        store.set_signed_rule(KEY, SwarmFlag::Feeds, Some(&A));
+        store.set_flag(KEY, SwarmFlag::Feeds, true);
+        assert_eq!(
+            store.rule_signer(KEY, SwarmFlag::Feeds),
+            Some(RuleSigner::Owner(A))
+        );
+    }
+
+    /// A manifest's enable keeps the signer of a rule already on, the
+    /// user's own (one turned on after the decision planned its enable
+    /// included), and binds one that was off to the decision's signer, or
+    /// to none.
+    #[test]
+    fn a_manifests_enable_keeps_a_rule_already_on() {
+        let flag = SwarmFlag::Feeds;
+        let mut store = connected();
+        store.manifest_rule(KEY, flag, Some(&A));
+        assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Owner(A)));
+        store.set_flag(KEY, flag, false);
+        store.manifest_rule(KEY, flag, None);
+        assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Unbound));
+        // The user's null stays: the decision's signer doesn't replace it.
+        store.manifest_rule(KEY, flag, Some(&A));
+        assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Unbound));
+        store.set_signed_rule(KEY, flag, Some(&B));
+        store.manifest_rule(KEY, flag, Some(&A));
+        assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Owner(B)));
+    }
+
+    /// Only an address as the core writes it names a signer: any other
+    /// value, or none, covers nothing.
+    #[test]
+    fn a_signer_the_core_did_not_write_covers_nothing() {
+        for value in [
+            None,
+            Some("null"),
+            Some("1"),
+            Some("true"),
+            Some(r#""""#),
+            Some(r#""0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA""#),
+            Some(r#""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#),
+            Some(r#""0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#),
+            Some(r#""0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag""#),
+            Some(r#"{"owner":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#),
+        ] {
+            let field = value
+                .map(|v| format!(r#","feedsSigner":{v},"signingSigner":{v}"#))
+                .unwrap_or_default();
+            let file = format!(
+                r#"{{"{KEY}":{{"origin":"{KEY}","autoApprove":{{"feeds":true,"signing":true}}{field}}}}}"#
+            );
+            let store = SwarmStore::load(file.as_bytes()).unwrap();
+            for flag in [SwarmFlag::Feeds, SwarmFlag::Signing] {
+                assert_eq!(
+                    store.rule_signer(KEY, flag),
+                    Some(RuleSigner::Unbound),
+                    "{value:?}"
+                );
+            }
+        }
     }
 }

@@ -2326,6 +2326,60 @@ const DEVIATIONS: &[Expected] = &[
         )],
         ..EXPECTED
     },
+    // Members that report the same revert agree on it. The reference counted
+    // each as a failure: with no source after the quorum, the caller lost the
+    // revert's data.
+    Expected {
+        id: "cancel-quorum-reverts-aggregate",
+        deviation: "revert-agreement",
+        replies: &[(
+            0,
+            0,
+            0,
+            Want::Thrown {
+                class: "Error",
+                name: "Error",
+                message: "execution reverted",
+                props: &[("code", "3"), ("data", r#""0xdeadbeef""#)],
+            },
+        )],
+        ..EXPECTED
+    },
+    // The same reply as the reference's, from the quorum: Direct's endpoint
+    // isn't asked.
+    Expected {
+        id: "boundary-quorum-reverts-direct-untried",
+        deviation: "revert-agreement",
+        missing: &[
+            r#"rpc https://d.example at 0 {"jsonrpc":"2.0","id":0,"method":"eth_call","params":[{"to":"0xabc","data":"0x12345678"},"latest"]}"#,
+        ],
+        ..EXPECTED
+    },
+    // Two of three report the revert: it is the answer. The reference waited
+    // for the third, and returned its result, unverified.
+    Expected {
+        id: "boundary-quorum-reverts-one-answer",
+        deviation: "revert-agreement",
+        replies: &[(
+            0,
+            0,
+            0,
+            Want::Thrown {
+                class: "Error",
+                name: "Error",
+                message: "execution reverted",
+                props: &[
+                    ("code", "3"),
+                    (
+                        "data",
+                        r#""0x08c379a000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000004626f6f6d00000000000000000000000000000000000000000000000000000000""#,
+                    ),
+                ],
+            },
+        )],
+        cancels: &[(2, Some(0))],
+        ..EXPECTED
+    },
     // Nesting of 513 levels is refused (the reference agreed on it): every
     // member fails.
     Expected {
@@ -2712,7 +2766,11 @@ const NOT_REPLAYED: usize = 0;
 /// tick the reference's exchange settled, after what [`race`] names. Main
 /// withholds each quorum member's answer; a page's deadline failure is the
 /// machine's own timer.
-const RACES: &[(Race, usize)] = &[(Race::QuorumTail, 94)];
+const RACES: &[(Race, usize)] = &[(Race::QuorumTail, 95)];
+/// The answers withheld besides those: a member whose result was still to
+/// come when two others agreed on a revert (`revert-agreement`,
+/// `boundary-quorum-reverts-one-answer`).
+const CUT_BY_A_REVERT: usize = 1;
 
 #[test]
 // The score is the test's report, printed with `--nocapture`.
@@ -2771,5 +2829,5 @@ fn replays_match_the_reference() {
     assert!(report.is_empty(), "{}", report.join("\n"));
     assert_eq!((passed, skipped_total), (PASSING, NOT_REPLAYED));
     assert_eq!(races.into_iter().collect::<Vec<_>>(), RACES);
-    assert_eq!(withheld, RACES[0].1);
+    assert_eq!(withheld, RACES[0].1 + CUT_BY_A_REVERT);
 }

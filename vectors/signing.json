@@ -23451,6 +23451,714 @@
       }
     },
     {
+      "id": "type-name-colon/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "HyperliquidSignTransaction",
+          "version": "1",
+          "chainId": 42161,
+          "verifyingContract": "0x0000000000000000000000000000000000000000"
+        },
+        "types": {
+          "HyperliquidTransaction:Withdraw": [
+            {
+              "name": "hyperliquidChain",
+              "type": "string"
+            },
+            {
+              "name": "destination",
+              "type": "string"
+            },
+            {
+              "name": "amount",
+              "type": "string"
+            },
+            {
+              "name": "time",
+              "type": "uint64"
+            }
+          ]
+        },
+        "message": {
+          "hyperliquidChain": "Mainnet",
+          "destination": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+          "amount": "12.5",
+          "time": 1767225600000
+        }
+      },
+      "result": {
+        "status": "success",
+        "signature": "0x4e40fcc86d8d48dfbe26b0f2f2716c6da6b8c1ea19c1f1909b2813c237632da04f2b14cae5aab1f217a16a76d55e9abe937b71702e07bb8143cb994c451ff6791b",
+        "hash": "0x170005a04f4e74f3e6429cc93103ef4580565114182413206df022bd0483cb6c",
+        "payload": {
+          "types": {
+            "HyperliquidTransaction:Withdraw": [
+              {
+                "name": "hyperliquidChain",
+                "type": "string"
+              },
+              {
+                "name": "destination",
+                "type": "string"
+              },
+              {
+                "name": "amount",
+                "type": "string"
+              },
+              {
+                "name": "time",
+                "type": "uint64"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "chainId",
+                "type": "uint256"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "HyperliquidSignTransaction",
+            "version": "1",
+            "chainId": "0xa4b1",
+            "verifyingContract": "0x0000000000000000000000000000000000000000"
+          },
+          "primaryType": "HyperliquidTransaction:Withdraw",
+          "message": {
+            "hyperliquidChain": "Mainnet",
+            "destination": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+            "amount": "12.5",
+            "time": "1767225600000"
+          }
+        }
+      }
+    },
+    {
+      "id": "type-name-colon/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "HyperliquidSignTransaction",
+          "version": "1",
+          "chainId": 42161,
+          "verifyingContract": "0x0000000000000000000000000000000000000000"
+        },
+        "types": {
+          "HyperliquidTransaction:Withdraw": [
+            {
+              "name": "hyperliquidChain",
+              "type": "string"
+            },
+            {
+              "name": "destination",
+              "type": "string"
+            },
+            {
+              "name": "amount",
+              "type": "string"
+            },
+            {
+              "name": "time",
+              "type": "uint64"
+            }
+          ]
+        },
+        "message": {
+          "hyperliquidChain": "Mainnet",
+          "destination": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+          "amount": "12.5",
+          "time": 1767225600000
+        }
+      },
+      "result": {
+        "status": "success",
+        "signature": "0x17f36dd03464fa45bffdaf833a77e715cc796bd92c8d200506ef00e98448fdbb4fe0a8c960beb0e6199f304275ffd9a30da022ada220d791e598c826e5f3b9e61b",
+        "hash": "0x170005a04f4e74f3e6429cc93103ef4580565114182413206df022bd0483cb6c",
+        "payload": {
+          "types": {
+            "HyperliquidTransaction:Withdraw": [
+              {
+                "name": "hyperliquidChain",
+                "type": "string"
+              },
+              {
+                "name": "destination",
+                "type": "string"
+              },
+              {
+                "name": "amount",
+                "type": "string"
+              },
+              {
+                "name": "time",
+                "type": "uint64"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "chainId",
+                "type": "uint256"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "HyperliquidSignTransaction",
+            "version": "1",
+            "chainId": "0xa4b1",
+            "verifyingContract": "0x0000000000000000000000000000000000000000"
+          },
+          "primaryType": "HyperliquidTransaction:Withdraw",
+          "message": {
+            "hyperliquidChain": "Mainnet",
+            "destination": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+            "amount": "12.5",
+            "time": "1767225600000"
+          }
+        }
+      }
+    },
+    {
+      "id": "type-name-colon/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "HyperliquidSignTransaction",
+          "version": "1",
+          "chainId": 42161,
+          "verifyingContract": "0x0000000000000000000000000000000000000000"
+        },
+        "types": {
+          "HyperliquidTransaction:Withdraw": [
+            {
+              "name": "hyperliquidChain",
+              "type": "string"
+            },
+            {
+              "name": "destination",
+              "type": "string"
+            },
+            {
+              "name": "amount",
+              "type": "string"
+            },
+            {
+              "name": "time",
+              "type": "uint64"
+            }
+          ]
+        },
+        "message": {
+          "hyperliquidChain": "Mainnet",
+          "destination": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+          "amount": "12.5",
+          "time": 1767225600000
+        }
+      },
+      "result": {
+        "status": "success",
+        "signature": "0xcb14a10f5bfcf24b9fa4da4f39b3be8e8e36ba312634e40243419f25fff27c3f51f0fb61751731c6242ed86a6f5b01e9fa6e1181a261c6255e5da22b12373a0d1c",
+        "hash": "0x170005a04f4e74f3e6429cc93103ef4580565114182413206df022bd0483cb6c",
+        "payload": {
+          "types": {
+            "HyperliquidTransaction:Withdraw": [
+              {
+                "name": "hyperliquidChain",
+                "type": "string"
+              },
+              {
+                "name": "destination",
+                "type": "string"
+              },
+              {
+                "name": "amount",
+                "type": "string"
+              },
+              {
+                "name": "time",
+                "type": "uint64"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              },
+              {
+                "name": "version",
+                "type": "string"
+              },
+              {
+                "name": "chainId",
+                "type": "uint256"
+              },
+              {
+                "name": "verifyingContract",
+                "type": "address"
+              }
+            ]
+          },
+          "domain": {
+            "name": "HyperliquidSignTransaction",
+            "version": "1",
+            "chainId": "0xa4b1",
+            "verifyingContract": "0x0000000000000000000000000000000000000000"
+          },
+          "primaryType": "HyperliquidTransaction:Withdraw",
+          "message": {
+            "hyperliquidChain": "Mainnet",
+            "destination": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+            "amount": "12.5",
+            "time": "1767225600000"
+          }
+        }
+      }
+    },
+    {
+      "id": "type-name-colon-referenced/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "C"
+        },
+        "types": {
+          "M:Root": [
+            {
+              "name": "one",
+              "type": "P:Item"
+            },
+            {
+              "name": "many",
+              "type": "P:Item[2]"
+            }
+          ],
+          "P:Item": [
+            {
+              "name": "id",
+              "type": "uint32"
+            }
+          ]
+        },
+        "message": {
+          "one": {
+            "id": 1
+          },
+          "many": [
+            {
+              "id": 2
+            },
+            {
+              "id": 3
+            }
+          ]
+        }
+      },
+      "result": {
+        "status": "success",
+        "signature": "0x8bba66ce26c88865064e69c5539eee2a6decac269b84e5538dc256c6bb86c3aa03e8a953dc622e74ee395d7069783ac2cc282a909de818e7eed3109182cebb1d1c",
+        "hash": "0xb9f528bc34a5f0450522f9d705b15875cc9ed74a6301678237f9fb94bc030d32",
+        "payload": {
+          "types": {
+            "M:Root": [
+              {
+                "name": "one",
+                "type": "P:Item"
+              },
+              {
+                "name": "many",
+                "type": "P:Item[2]"
+              }
+            ],
+            "P:Item": [
+              {
+                "name": "id",
+                "type": "uint32"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "C"
+          },
+          "primaryType": "M:Root",
+          "message": {
+            "one": {
+              "id": "1"
+            },
+            "many": [
+              {
+                "id": "2"
+              },
+              {
+                "id": "3"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "type-name-colon-referenced/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "C"
+        },
+        "types": {
+          "M:Root": [
+            {
+              "name": "one",
+              "type": "P:Item"
+            },
+            {
+              "name": "many",
+              "type": "P:Item[2]"
+            }
+          ],
+          "P:Item": [
+            {
+              "name": "id",
+              "type": "uint32"
+            }
+          ]
+        },
+        "message": {
+          "one": {
+            "id": 1
+          },
+          "many": [
+            {
+              "id": 2
+            },
+            {
+              "id": 3
+            }
+          ]
+        }
+      },
+      "result": {
+        "status": "success",
+        "signature": "0x4e96ca19c4dee74a3970cafa87b0ae1949760edf71c0c3e82b95c70d6a997cdf6e232b631dd0740fb5f165c6bd510d3040b3be5f237b09bb88a2f1ffcfe32a561c",
+        "hash": "0xb9f528bc34a5f0450522f9d705b15875cc9ed74a6301678237f9fb94bc030d32",
+        "payload": {
+          "types": {
+            "M:Root": [
+              {
+                "name": "one",
+                "type": "P:Item"
+              },
+              {
+                "name": "many",
+                "type": "P:Item[2]"
+              }
+            ],
+            "P:Item": [
+              {
+                "name": "id",
+                "type": "uint32"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "C"
+          },
+          "primaryType": "M:Root",
+          "message": {
+            "one": {
+              "id": "1"
+            },
+            "many": [
+              {
+                "id": "2"
+              },
+              {
+                "id": "3"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "type-name-colon-referenced/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "C"
+        },
+        "types": {
+          "M:Root": [
+            {
+              "name": "one",
+              "type": "P:Item"
+            },
+            {
+              "name": "many",
+              "type": "P:Item[2]"
+            }
+          ],
+          "P:Item": [
+            {
+              "name": "id",
+              "type": "uint32"
+            }
+          ]
+        },
+        "message": {
+          "one": {
+            "id": 1
+          },
+          "many": [
+            {
+              "id": 2
+            },
+            {
+              "id": 3
+            }
+          ]
+        }
+      },
+      "result": {
+        "status": "success",
+        "signature": "0x6e20f5cca8e0e86fec43e393b3ffe6666d088c2a48d6bdff287bcc201e372e810a78f5995b98046f0a5f7364c14ac61df892e851a116fef64edd9275c38ccbba1c",
+        "hash": "0xb9f528bc34a5f0450522f9d705b15875cc9ed74a6301678237f9fb94bc030d32",
+        "payload": {
+          "types": {
+            "M:Root": [
+              {
+                "name": "one",
+                "type": "P:Item"
+              },
+              {
+                "name": "many",
+                "type": "P:Item[2]"
+              }
+            ],
+            "P:Item": [
+              {
+                "name": "id",
+                "type": "uint32"
+              }
+            ],
+            "EIP712Domain": [
+              {
+                "name": "name",
+                "type": "string"
+              }
+            ]
+          },
+          "domain": {
+            "name": "C"
+          },
+          "primaryType": "M:Root",
+          "message": {
+            "one": {
+              "id": "1"
+            },
+            "many": [
+              {
+                "id": "2"
+              },
+              {
+                "id": "3"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "deviation-field-name-colon/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "D"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "a:b",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "a:b": 1
+        }
+      },
+      "deviation": "names-identifiers",
+      "result": {
+        "status": "success",
+        "signature": "0xc85a2a371ee390a96d9ee88b4851ac4b0ba2455dfc1493d3a8f3f655495334d62b5af841e57134721272d81b615dfdba4d9c1a979479ce4a8018c05aa63d24961c",
+        "hash": "0xc457b033b9a919e90a0a9e5a1bcafc3939cfc1f0816d020d93b9da0aa2fab262"
+      }
+    },
+    {
+      "id": "deviation-field-name-colon/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "D"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "a:b",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "a:b": 1
+        }
+      },
+      "deviation": "names-identifiers",
+      "result": {
+        "status": "success",
+        "signature": "0x44773812f16dfbdf955915f2d066faaab659a4cfa2e74de21f049055840a13922d2fcc756b34163995a9025b5b6cf80dfcb831556f54ff898fc248f030fa72be1c",
+        "hash": "0xc457b033b9a919e90a0a9e5a1bcafc3939cfc1f0816d020d93b9da0aa2fab262"
+      }
+    },
+    {
+      "id": "deviation-field-name-colon/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "D"
+        },
+        "types": {
+          "M": [
+            {
+              "name": "a:b",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "a:b": 1
+        }
+      },
+      "deviation": "names-identifiers",
+      "result": {
+        "status": "success",
+        "signature": "0xda45a036f90ef834b6d38a7a3fb1dd7da309dbab2c720462d3b6fabac2d53ad80a4bbd1f89bacea944e468350efc0e44dcf08f08cb9dd32fd30caec4850653921b",
+        "hash": "0xc457b033b9a919e90a0a9e5a1bcafc3939cfc1f0816d020d93b9da0aa2fab262"
+      }
+    },
+    {
+      "id": "deviation-type-name-colon-first/account-0",
+      "keyId": "account-0",
+      "typed_data": {
+        "domain": {
+          "name": "D"
+        },
+        "types": {
+          ":M": [
+            {
+              "name": "a",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "a": 1
+        }
+      },
+      "deviation": "names-identifiers",
+      "result": {
+        "status": "success",
+        "signature": "0x858d52cf6fb402324550673589dfedcbf50a146e00723ca0d9616bd611f708830a8034f80e5d2be09a6fcfbd9e9b4fddabfeb6b64529f81a00966e16910a9e361b",
+        "hash": "0x6c84218bdf77780a09d1312de21ffcc90bfc1be8131af37547498a5172850bd9"
+      }
+    },
+    {
+      "id": "deviation-type-name-colon-first/account-max",
+      "keyId": "account-max",
+      "typed_data": {
+        "domain": {
+          "name": "D"
+        },
+        "types": {
+          ":M": [
+            {
+              "name": "a",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "a": 1
+        }
+      },
+      "deviation": "names-identifiers",
+      "result": {
+        "status": "success",
+        "signature": "0xd471955d7d91e7ed86a255fdd12bf01d17b1d951c77fb4cc1a2c0bf3895b97194f2de0bad01eb2771cabf8412dec3f220d223011ac158a5f567a495b3eb2c8591c",
+        "hash": "0x6c84218bdf77780a09d1312de21ffcc90bfc1be8131af37547498a5172850bd9"
+      }
+    },
+    {
+      "id": "deviation-type-name-colon-first/legal-account-1",
+      "keyId": "legal-account-1",
+      "typed_data": {
+        "domain": {
+          "name": "D"
+        },
+        "types": {
+          ":M": [
+            {
+              "name": "a",
+              "type": "uint8"
+            }
+          ]
+        },
+        "message": {
+          "a": 1
+        }
+      },
+      "deviation": "names-identifiers",
+      "result": {
+        "status": "success",
+        "signature": "0xb2983c9e697944adf0ae76dbffee6cef89e1d7d3814eeeace72274da9764c0176b9bf3f8e366be33c8ecd52c1558bcb22d7e1bca9563c11dee013fecc676523c1b",
+        "hash": "0x6c84218bdf77780a09d1312de21ffcc90bfc1be8131af37547498a5172850bd9"
+      }
+    },
+    {
       "id": "deviation-field-name-not-identifier/account-0",
       "keyId": "account-0",
       "typed_data": {

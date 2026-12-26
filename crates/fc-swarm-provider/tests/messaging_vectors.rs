@@ -620,6 +620,7 @@ fn messaging_methods() {
                 params: handoff.params.clone(),
                 key: handoff.key.clone(),
                 approval: approval_of(&name, *step),
+                approved_owner: None,
             };
             // Main opens the step's subscription under the id the
             // reference's registry gave it.
@@ -802,6 +803,7 @@ fn pss_call() -> Call {
         ]),
         key: JsString::from(KEY),
         approval: Some(Approval::User),
+        approved_owner: None,
     }
 }
 
@@ -811,6 +813,7 @@ fn gsoc_call(topic: &str) -> Call {
         params: Value::object([("topic", Value::str(topic)), ("data", Value::str("hi"))]),
         key: JsString::from(KEY),
         approval: Some(Approval::User),
+        approved_owner: None,
     }
 }
 
@@ -820,6 +823,7 @@ fn identity_call() -> Call {
         params: Value::Undefined,
         key: JsString::from(KEY),
         approval: None,
+        approved_owner: None,
     }
 }
 
@@ -1076,6 +1080,7 @@ fn no_signer_answers_as_today() {
         params: Value::object([("kind", Value::str("gsoc")), ("topic", Value::str("chat"))]),
         key: JsString::from(KEY),
         approval: None,
+        approved_owner: None,
     };
     for (mined, want) in cases {
         for call in [gsoc_call("chat"), subscribe.clone()] {
