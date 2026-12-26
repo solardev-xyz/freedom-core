@@ -593,6 +593,21 @@ impl World for TestWorld {
             .find(|(_, batches)| batches.contains(batch_id))
             .map(|(key, _)| key.clone())
     }
+    /// The reference's rule as a request finds it: it covers whatever
+    /// signer the site has, so the owner of the key the write signs with
+    /// (the vectors are its writes).
+    fn admitted_rule(
+        &self,
+        key: &JsString,
+        capability: fc_swarm_provider::machine::Capability,
+        signer: SignKey,
+    ) -> fc_swarm_provider::machine::AdmittedRule {
+        use fc_swarm_provider::machine::AdmittedRule;
+        if !self.auto_approve(key, capability) {
+            return AdmittedRule::Off;
+        }
+        test_owner(signer).map_or(AdmittedRule::Unbound, AdmittedRule::Owner)
+    }
     /// The reference's rule, which covers whatever signer the site has:
     /// the vectors are its writes.
     fn rule_cover(
@@ -984,6 +999,28 @@ impl Keys {
         let found = self.sites.iter().find(|(site, _)| *site == key);
         &found.unwrap_or_else(|| panic!("keys.json lacks {key:?}")).1
     }
+}
+
+/// The owner of `key` as the test vault derives it (keys.json's
+/// mnemonic): what a user who turned a rule on for that key recorded
+/// (design 0015, "The rule's signer"). `None` for a key keys.json lacks.
+pub fn test_owner(key: SignKey) -> Option<[u8; 20]> {
+    static KEYS: std::sync::OnceLock<Keys> = std::sync::OnceLock::new();
+    let keys = KEYS.get_or_init(|| {
+        let text = text_of("keys.json");
+        let index = Index::new(&text).unwrap();
+        keys(&index)
+    });
+    let signing = match key {
+        SignKey::BeeWallet => Some(&keys.bee),
+        SignKey::Publisher(index) => keys.publishers.get(&u64::from(index)),
+        SignKey::SitePublisher(site) => keys
+            .sites
+            .iter()
+            .find(|(held, _)| *held == site)
+            .map(|(_, key)| key),
+    }?;
+    Some(fc_evm::address_of(signing))
 }
 
 pub fn keys(index: &Index<'_>) -> Keys {

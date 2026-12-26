@@ -33,16 +33,16 @@ use fc_swarm::PreparedChunk;
 use fc_swarm::verify::soc_address;
 
 use super::writes::{
-    Ended, Ending, Fail, add_row, batch, closing, feed_not_granted, guard, inserted,
-    not_another_owner, not_signed, owner, row, s, signature, signer_key, soc_up, soc_uploaded,
-    stamps_call, still_here, unavailable, written,
+    Ended, Ending, Fail, add_row, admitted_for, batch, closing, expected_owner, feed_not_granted,
+    guard, inserted, not_another_owner, not_signed, owner, row, s, signature, signer_key, soc_up,
+    soc_uploaded, stamps_call, still_here, unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::hex;
 use crate::machine::params::{bytes32, empty_options, hex_string, require_params};
 use crate::machine::{
-    Approval, AskId, Closing, Cx, Event, Failure, Live, Outcome, ReadyCheck, SignKey, SignSoc,
-    SocKind, Step, World, fail,
+    AdmittedRule, Approval, AskId, Closing, Cx, Event, Failure, Live, Outcome, ReadyCheck, SignKey,
+    SignSoc, SocKind, Step, World, fail,
 };
 use crate::methods::feed_write::{Data, data_of};
 use crate::methods::limits::MAX_CHUNK_PAYLOAD_BYTES;
@@ -74,10 +74,11 @@ pub(crate) struct SocWrite {
     span: u64,
     key: SignKey,
     owner: [u8; 20],
-    /// The site's signing rule was on as the request came, for a request it
-    /// approved: its owner is checked against the rule as soon as it is
-    /// known (design 0015, "The rule's signer").
-    ruled: bool,
+    /// The site's signing rule as the request came (for one it approved):
+    /// the owner of the key it signs with, the first and any that replaces
+    /// it, must be the owner it was on for, and the vault signs only for
+    /// that owner (design 0015, "The rule's signer").
+    admitted: Option<AdmittedRule>,
     /// The history row, once added.
     row: Option<i64>,
     /// The row's last update is asked.
@@ -145,6 +146,9 @@ impl SocWrite {
         let payload = chunk_payload(params.get("data"))?;
         let span = chunk_span(params.get("span"), &payload)?;
         let key = check(cx)?;
+        // The rule as the request comes, for the key SW-1 found.
+        let admitted = (approval == Some(Approval::Auto))
+            .then(|| cx.world.admitted_rule(cx.origin, Capability::Signing, key));
         Ok(SocWrite {
             approval,
             identifier,
@@ -152,7 +156,7 @@ impl SocWrite {
             span,
             key,
             owner: [0; 20],
-            ruled: approval == Some(Approval::Auto) && cx.auto_approve(Capability::Signing),
+            admitted,
             row: None,
             closed: false,
             now: cx.world.now(),
@@ -172,16 +176,22 @@ impl SocWrite {
                     Err(failure) if recheck => return self.end(cx, Err(Fail::answer(failure))),
                     Err(failure) => return fail(failure),
                 };
+                // Only for the owner the signing rule was on for as the
+                // request came: the first key's, and one that replaced it
+                // (another exclusive identity made active meanwhile) alike.
+                if let Err(refused) = admitted_for(
+                    self.approval,
+                    Capability::Signing,
+                    self.admitted,
+                    &self.owner,
+                ) {
+                    return match recheck {
+                        true => self.end(cx, Err(Fail::refused(refused))),
+                        false => fail(refused),
+                    };
+                }
                 if recheck {
                     return self.recheck(cx);
-                }
-                // A signing rule on for another owner, or for none, refuses
-                // the request now, before anything of it is made.
-                if self.ruled
-                    && let Err(refused) =
-                        not_another_owner(cx, self.approval, Capability::Signing, &self.owner)
-                {
-                    return fail(refused);
                 }
                 self.stage = Stage::Ready(cx.ready(ReadyCheck::Publish));
                 Step::Wait
@@ -365,7 +375,7 @@ impl SocWrite {
             payload: self.payload.clone(),
             hold: Some(cx.origin.clone()),
             kind: SocKind::Raw,
-            expect: Some(self.owner),
+            expect: Some(expected_owner(self.approval, self.admitted, &self.owner)),
         });
         self.stage = Stage::Sign { id, prepared };
         Step::Wait

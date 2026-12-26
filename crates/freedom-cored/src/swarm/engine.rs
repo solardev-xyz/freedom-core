@@ -128,9 +128,9 @@ use fc_swarm_provider::machine::shell::{
     self, AskBound, Deadline, Shell, ShellCall, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
-    AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch, Effect,
-    EthCall, Event, Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome,
-    Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, RuleCover,
+    AdmittedRule, AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch,
+    Effect, EthCall, Event, Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt,
+    Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, RuleCover,
     STREAMING_UPLOADS, SharedSecrets, SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite,
     TagOwners, WAITING_REQUESTS, World, whole_charge,
 };
@@ -979,6 +979,18 @@ impl World for StepWorld<'_> {
     }
     fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
         self.grants.storage_batch_origin(batch_id).cloned()
+    }
+    fn admitted_rule(
+        &self,
+        key: &JsString,
+        capability: Capability,
+        _signer: SignKey,
+    ) -> AdmittedRule {
+        match self.grants.rule_signer(key.as_str(), flag(capability)) {
+            Some(RuleSigner::Owner(owner)) => AdmittedRule::Owner(owner),
+            Some(RuleSigner::Unbound) => AdmittedRule::Unbound,
+            None => AdmittedRule::Off,
+        }
     }
     fn rule_cover(&self, key: &JsString, capability: Capability, owner: &[u8; 20]) -> RuleCover {
         let flag = flag(capability);

@@ -188,6 +188,31 @@ pub trait World: Reads {
     /// write that signs as `owner` (design 0015, "The rule's signer"): the
     /// rule names that owner.
     fn rule_cover(&self, key: &JsString, capability: Capability, owner: &[u8; 20]) -> RuleCover;
+    /// Site `key`'s feed or signing rule (`capability`) as a request finds
+    /// it when it comes (design 0015, "The rule's signer"): off, on for no
+    /// signer, or on for an owner. A request the rule approved goes on only
+    /// for that owner. `signer` is the key the write will sign with, which
+    /// the daemon doesn't read (it answers the owner the rule names); a
+    /// world that replays the reference's rule, which covers whatever
+    /// signer the site has, answers its owner.
+    fn admitted_rule(
+        &self,
+        key: &JsString,
+        capability: Capability,
+        signer: SignKey,
+    ) -> AdmittedRule;
+}
+
+/// A site's feed or signing rule as a request found it when it came
+/// ([`World::admitted_rule`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdmittedRule {
+    /// Off.
+    Off,
+    /// On, with no signer recorded: it covers nothing.
+    Unbound,
+    /// On for this owner.
+    Owner([u8; 20]),
 }
 
 /// Whether a site's feed or signing rule covers a write's signer (design
@@ -1989,6 +2014,9 @@ mod tests {
         }
         fn rule_cover(&self, _: &JsString, _: Capability, _: &[u8; 20]) -> RuleCover {
             RuleCover::Off
+        }
+        fn admitted_rule(&self, _: &JsString, _: Capability, _: SignKey) -> AdmittedRule {
+            AdmittedRule::Off
         }
     }
 

@@ -40,17 +40,17 @@ use fc_swarm::verify::{feed_update_address, feed_update_id, soc_address};
 use super::body::{BodyWriter, Fault, Piece};
 use super::feed_index::{Next, NextIndex, wrapping_index};
 use super::writes::{
-    Ended, Ending, Fail, add_row, batch, bytes_up, bytes_uploaded, closing, feed_not_granted,
-    guard, inserted, not_another_owner, not_signed, owner, row, s, signature, signer_key, soc_up,
-    soc_uploaded, stamps_call, still_here, unavailable, written,
+    Ended, Ending, Fail, add_row, admitted_for, batch, bytes_up, bytes_uploaded, closing,
+    expected_owner, feed_not_granted, guard, inserted, not_another_owner, not_signed, owner, row,
+    s, signature, signer_key, soc_up, soc_uploaded, stamps_call, still_here, unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::single_owner;
 use crate::machine::node::BodyAbort;
 use crate::machine::params::{feed_name, is_hex, require_params};
 use crate::machine::{
-    Approval, AskId, Closing, Cx, Effect, Event, Failure, Live, NodeCall, Outcome, Protocol,
-    ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
+    AdmittedRule, Approval, AskId, Closing, Cx, Effect, Event, Failure, Live, NodeCall, Outcome,
+    Protocol, ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
 };
 use crate::methods::limits::MAX_DATA_BYTES;
 use crate::stamps::BatchId;
@@ -116,10 +116,11 @@ pub(crate) struct FeedWrite {
     identity: Option<JsValue>,
     key: SignKey,
     owner: [u8; 20],
-    /// The site's feed rule was on as the request came, for a request it
-    /// approved: the owner of the feed's own identity is checked against
-    /// the rule as soon as it is known (design 0015, "The rule's signer").
-    ruled: bool,
+    /// The site's feed rule as the request came (for one it approved): the
+    /// owner of the feed's own identity, as soon as it is known, must be
+    /// the owner it was on for, and the vault signs only for that owner
+    /// (design 0015, "The rule's signer").
+    admitted: Option<AdmittedRule>,
     row: Option<i64>,
     /// The row's last update is asked.
     closed: bool,
@@ -308,6 +309,14 @@ impl FeedWrite {
     ) -> Result<Self, Outcome> {
         let identity = cx.world.feeds().feed_identity(cx.origin, feed);
         unavailable(identity.as_ref())?;
+        // The rule as the request comes, for the key the feed's identity
+        // signs with (one that can't be resolved fails at its own place).
+        let admitted = match (approval, signer_key(identity.as_ref())) {
+            (Some(Approval::Auto), Ok(key)) => {
+                Some(cx.world.admitted_rule(cx.origin, Capability::Feeds, key))
+            }
+            _ => None,
+        };
         let topic = fc_swarm::feed::topic(&format!("{}/{}", cx.origin.as_str(), name.as_str()));
         Ok(FeedWrite {
             approval,
@@ -317,7 +326,7 @@ impl FeedWrite {
             identity,
             key: SignKey::BeeWallet,
             owner: [0; 20],
-            ruled: approval == Some(Approval::Auto) && cx.auto_approve(Capability::Feeds),
+            admitted,
             row: None,
             closed: false,
             now: cx.world.now(),
@@ -347,12 +356,11 @@ impl FeedWrite {
                     Ok(owner) => owner,
                     Err(failure) => return fail(failure),
                 };
-                // The feed's own identity, which this write signs with: a
-                // rule on for another owner, or for none, refuses it now,
-                // before anything of it is made.
-                if self.ruled
-                    && let Err(refused) =
-                        not_another_owner(cx, self.approval, Capability::Feeds, &self.owner)
+                // The feed's own identity, which this write signs with:
+                // only for the owner the rule was on for as the request
+                // came, refused now, before anything of it is made.
+                if let Err(refused) =
+                    admitted_for(self.approval, Capability::Feeds, self.admitted, &self.owner)
                 {
                     return fail(refused);
                 }
@@ -744,7 +752,7 @@ impl FeedWrite {
             payload: payload.clone(),
             hold: None,
             kind: SocKind::Feed,
-            expect: Some(self.owner),
+            expect: Some(expected_owner(self.approval, self.admitted, &self.owner)),
         });
         self.stage = Stage::Sign(Box::new(Signing {
             id,

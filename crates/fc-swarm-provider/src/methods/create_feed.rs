@@ -12,8 +12,8 @@
 use fc_json::{JsString, JsValue};
 
 use super::writes::{
-    Ended, Ending, Fail, add_row, batch, bee_upload, closing, feed_manifest, feed_not_granted,
-    guard, inserted, not_another_owner, owner, row as fields, s, signer_key, stamps_call,
+    Ended, Ending, Fail, add_row, admitted_for, batch, bee_upload, closing, feed_manifest,
+    feed_not_granted, guard, inserted, owner, row as fields, s, signer_key, stamps_call,
     unavailable, written,
 };
 use super::{live_of, permitted};
@@ -21,8 +21,8 @@ use crate::chunks::hex;
 use crate::js::concat;
 use crate::machine::params::{feed_name, require_params};
 use crate::machine::{
-    Approval, AskId, Closing, Cx, Event, Failure, Outcome, ReadyCheck, SignKey, Step, StoreWrite,
-    World, fail,
+    AdmittedRule, Approval, AskId, Closing, Cx, Event, Failure, Outcome, ReadyCheck, SignKey, Step,
+    StoreWrite, World, fail,
 };
 use crate::stamps::BatchId;
 use crate::stores::feeds::{FeedChange, identity_mode};
@@ -40,10 +40,10 @@ pub(crate) struct CreateFeed {
     identity: Option<JsValue>,
     /// The key the manifest's owner is, once the vault named its owner.
     key: Option<SignKey>,
-    /// The site's feed rule was on as the request came, for a request it
-    /// approved: its owner is checked against the rule as soon as it is
-    /// known (design 0015, "The rule's signer").
-    ruled: bool,
+    /// The site's feed rule as the request came (for one it approved):
+    /// the manifest's owner, as soon as it is known, must be the owner it
+    /// was on for (design 0015, "The rule's signer").
+    admitted: Option<AdmittedRule>,
     owner: [u8; 20],
     row: Option<i64>,
     /// The row's last update is asked.
@@ -135,7 +135,7 @@ impl CreateFeed {
                 topic,
                 identity: None,
                 key: None,
-                ruled: false,
+                admitted: None,
                 owner: [0; 20],
                 row: None,
                 closed: false,
@@ -148,13 +148,21 @@ impl CreateFeed {
         }
         let identity = feeds.active_origin_identity(cx.origin);
         unavailable(identity.as_ref())?;
+        // The rule as the request comes, for the key the manifest's owner
+        // will be (one that can't be resolved fails at its own place).
+        let admitted = match (approval, signer_key(identity.as_ref())) {
+            (Some(Approval::Auto), Ok(key)) => {
+                Some(cx.world.admitted_rule(cx.origin, Capability::Feeds, key))
+            }
+            _ => None,
+        };
         Ok(CreateFeed {
             approval,
             name,
             topic,
             identity,
             key: None,
-            ruled: approval == Some(Approval::Auto) && cx.auto_approve(Capability::Feeds),
+            admitted,
             owner: [0; 20],
             row: None,
             closed: false,
@@ -195,11 +203,10 @@ impl CreateFeed {
                     Err(failure) => return fail(failure),
                 };
                 self.key = Some(key);
-                // A rule on for another owner, or for none, refuses the
-                // request now, before anything of it is made.
-                if self.ruled
-                    && let Err(refused) =
-                        not_another_owner(cx, self.approval, Capability::Feeds, &self.owner)
+                // Only for the owner the rule was on for as the request
+                // came: refused now, before anything of it is made.
+                if let Err(refused) =
+                    admitted_for(self.approval, Capability::Feeds, self.admitted, &self.owner)
                 {
                     return fail(refused);
                 }

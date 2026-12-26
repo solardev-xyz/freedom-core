@@ -52,9 +52,9 @@ use fc_swarm_provider::budgets::ReadBudgets;
 use fc_swarm_provider::machine::keeper::{ChangeAnswer, ChangeError, HoldId, Keeper, Ran, Ticket};
 use fc_swarm_provider::machine::node::{BodyOut, WINDOW};
 use fc_swarm_provider::machine::{
-    Approval, Ask, AskId, Body, Call, Effect, Event, Failed, Failure, Form, Live, Need, NodeCall,
-    Outcome, Reads, ReadyCheck, Reply, Request, RuleCover, SignKey, SignSoc, Signed, StoreWrite,
-    TagOwners, UPLOAD_CHARGE, World, whole_charge,
+    AdmittedRule, Approval, Ask, AskId, Body, Call, Effect, Event, Failed, Failure, Form, Live,
+    Need, NodeCall, Outcome, Reads, ReadyCheck, Reply, Request, RuleCover, SignKey, SignSoc,
+    Signed, StoreWrite, TagOwners, UPLOAD_CHARGE, World, whole_charge,
 };
 use fc_swarm_provider::stores::feeds::{FeedChange, FeedStore, Source};
 use fc_swarm_provider::stores::history::{self, Bind, Cell, Statement};
@@ -126,6 +126,10 @@ struct WriteWorld {
     /// Whether the rule covers a write's signer, where a test says; else
     /// the reference's rule, which covers whatever signer the site has.
     cover: Option<RuleCover>,
+    /// The rule as a request finds it when it comes, where a test says;
+    /// else the reference's, on for the owner of the key the write signs
+    /// with.
+    admitted: Option<AdmittedRule>,
 }
 
 impl Reads for WriteWorld {
@@ -169,6 +173,20 @@ impl World for WriteWorld {
     fn storage_batch_origin(&self, _batch_id: &str) -> Option<JsString> {
         None
     }
+    fn admitted_rule(
+        &self,
+        key: &JsString,
+        capability: Capability,
+        signer: SignKey,
+    ) -> AdmittedRule {
+        match self.admitted {
+            Some(admitted) => admitted,
+            None if self.auto_approve(key, capability) => {
+                common::test_owner(signer).map_or(AdmittedRule::Unbound, AdmittedRule::Owner)
+            }
+            None => AdmittedRule::Off,
+        }
+    }
     fn rule_cover(&self, key: &JsString, capability: Capability, _owner: &[u8; 20]) -> RuleCover {
         match self.cover {
             Some(cover) => cover,
@@ -202,6 +220,7 @@ impl WriteWorld {
             tags: TagOwners::new(),
             guards: std::cell::Cell::new(0),
             cover: None,
+            admitted: None,
         }
     }
 
@@ -2681,11 +2700,13 @@ fn an_end_racing_the_rows_last_write_keeps_its_retry() {
 }
 
 /// A feed write a site's rule approved is admitted by its guard, where the
-/// reference admits it: custody taken, or the rule turned off, between
-/// main's check and the hand-off answers `agent_custody` or
-/// `not_auto_approved` there, after the readiness check, the row's insert
-/// and `/stamps`; no manifest is uploaded, nothing is signed, the feed
-/// store is unchanged, and the row ends `failed`.
+/// reference admits it: custody taken between main's check and the
+/// hand-off answers `agent_custody` there, after the readiness check, the
+/// row's insert and `/stamps`; no manifest is uploaded, nothing is signed,
+/// the feed store is unchanged, and the row ends `failed`. A rule already
+/// off at the hand-off (design 0015, "The rule's signer": the request
+/// found no owner it was on for) is refused as soon as the manifest's
+/// owner is known, after the readiness check alone: no row, no node call.
 #[test]
 fn an_auto_feed_write_is_admitted_at_its_guard() {
     let text = text_of("keys.json");
@@ -2716,7 +2737,6 @@ fn an_auto_feed_write_is_admitted_at_its_guard() {
         );
         assert_eq!(thread.ready.len(), 1, "{what}: the readiness first");
         let forms: Vec<Form> = thread.calls.iter().map(|c| c.call.form).collect();
-        assert_eq!(forms, vec![Form::Stamps], "{what}: no manifest uploaded");
         assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
         assert_eq!(
             *thread.world.keeper.store(),
@@ -2724,6 +2744,12 @@ fn an_auto_feed_write_is_admitted_at_its_guard() {
             "{what}: the store unchanged"
         );
         let rows = thread.history();
+        if !rule_on {
+            assert!(forms.is_empty(), "{what}: no node call");
+            assert!(rows.as_array().unwrap().is_empty(), "{what}: no row");
+            continue;
+        }
+        assert_eq!(forms, vec![Form::Stamps], "{what}: no manifest uploaded");
         let row = &rows.as_array().unwrap()[0];
         assert_eq!(
             row.get("status").and_then(JsValue::as_str),
@@ -2839,6 +2865,27 @@ fn admits_auto_at_its_guard(only: &str) {
                 continue;
             }
             assert_eq!(thread.run(), refused, "{what}");
+            // The rule already off at the hand-off (design 0015, "The
+            // rule's signer"): refused as soon as the key's owner is known,
+            // before any row, any node call past the readiness check, any
+            // signature.
+            if !rule_on {
+                let ready = usize::from(method != "swarm_writeSingleOwnerChunk");
+                assert_eq!(
+                    thread.ready.len(),
+                    ready,
+                    "{what}: no more than the readiness"
+                );
+                assert!(forms(&thread).is_empty(), "{what}: no node call");
+                assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+                assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+                assert_eq!(*thread.world.keeper.store(), store, "{what}");
+                assert!(
+                    thread.history().as_array().unwrap().is_empty(),
+                    "{what}: no row"
+                );
+                continue;
+            }
             assert_eq!(thread.ready.len(), 1, "{what}: the readiness first");
             let want_forms: &[Form] = match method {
                 "swarm_writeSingleOwnerChunk" => &[Form::Stamps],
@@ -2936,7 +2983,32 @@ fn signer_thread<'k>(
     rule: &str,
     params: &Value,
 ) -> (Thread<'k>, FeedStore) {
-    let (key, mut store) = feed_site();
+    signer_thread_admitted(keys, method, rule, params, None)
+}
+
+/// [`signer_thread`], the rule as the request finds it when it comes set
+/// to `admitted` before the machine starts (else the reference's, on for
+/// the owner of the key the write signs with).
+fn signer_thread_admitted<'k>(
+    keys: &'k Keys,
+    method: &str,
+    rule: &str,
+    params: &Value,
+    admitted: Option<AdmittedRule>,
+) -> (Thread<'k>, FeedStore) {
+    signer_thread_in(keys, method, rule, params, admitted, feed_site())
+}
+
+/// [`signer_thread_admitted`] over `site`'s feed store.
+fn signer_thread_in<'k>(
+    keys: &'k Keys,
+    method: &str,
+    rule: &str,
+    params: &Value,
+    admitted: Option<AdmittedRule>,
+    site: (JsString, FeedStore),
+) -> (Thread<'k>, FeedStore) {
+    let (key, mut store) = site;
     let record = fc_json::parse(&format!(
         r#"{{"topic":"t","owner":"o","manifestReference":"{}","identityId":"app-scoped:0"}}"#,
         "cd".repeat(32)
@@ -2947,6 +3019,7 @@ fn signer_thread<'k>(
         .unwrap();
     let mut world = site_world(&key, store.clone());
     world.rules.insert((key.clone(), rule.to_owned()));
+    world.admitted = admitted;
     let mut thread = Thread::new(world, keys, WriteNode::new());
     thread.node.stamps = Some(STAMPS.to_owned());
     thread.start(&Call {
@@ -2994,7 +3067,9 @@ fn a_write_under_a_rule_for_another_owner_is_refused_at_its_owner() {
     for (method, rule, params) in signer_cases() {
         for expected in [Some([0x99; 20]), None] {
             let what = format!("{method}, the rule for {expected:?}");
-            let (mut thread, store) = signer_thread(&keys, method, rule, &params);
+            let admitted = expected.map_or(AdmittedRule::Unbound, AdmittedRule::Owner);
+            let (mut thread, store) =
+                signer_thread_admitted(&keys, method, rule, &params, Some(admitted));
             thread.world.cover = Some(RuleCover::Other(expected));
             assert_eq!(thread.run(), refused_for(rule, expected, owner), "{what}");
             assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
@@ -3086,5 +3161,241 @@ fn a_vault_replaced_mid_wait_signs_nothing() {
         assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
         assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
         assert_eq!(*thread.world.keeper.store(), store, "{what}");
+    }
+}
+
+/// Codex's second look at #753, its first finding: the rule as a request
+/// finds it when it comes is a value, not a bit. Feed X was made under A;
+/// the user's rule names B. An automatic update (or inline entry) of X, or
+/// a raw SOC signed with A, is refused as soon as A's owner is known,
+/// whatever the rule reads by then: turned off, or on for no signer, before
+/// the readiness check answers or before the owner does, and even granted
+/// for A meanwhile, the request came under the rule for B. Nothing signed,
+/// nothing uploaded, no row.
+#[test]
+fn a_rule_changed_before_the_owner_is_known_keeps_the_owner_it_was_admitted_for() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = blog_owner(&keys);
+    let b = [0x99; 20];
+    for (method, rule, params) in signer_cases() {
+        // A raw SOC has no readiness wait before its owner.
+        let waits: &[bool] = match method {
+            "swarm_writeSingleOwnerChunk" => &[true],
+            _ => &[false, true],
+        };
+        for &at_owner in waits {
+            for cover in [RuleCover::Off, RuleCover::Other(None), RuleCover::Covers] {
+                let what = format!(
+                    "{method}, {cover:?} before the {}",
+                    if at_owner { "owner" } else { "readiness" }
+                );
+                let (mut thread, store) = signer_thread_admitted(
+                    &keys,
+                    method,
+                    rule,
+                    &params,
+                    Some(AdmittedRule::Owner(b)),
+                );
+                let stop = if at_owner {
+                    thread.run_until(|need| matches!(need, Need::Owner(_)))
+                } else {
+                    thread.run_until(|need| matches!(need, Need::Ready(_)))
+                };
+                let ask = stop.unwrap_or_else(|| panic!("{what}: the wait"));
+                // The rule changes while the request waits: off, on for no
+                // signer, or granted for A after all.
+                thread.world.cover = Some(cover);
+                thread.world.admitted = Some(match cover {
+                    RuleCover::Off => AdmittedRule::Off,
+                    RuleCover::Other(_) => AdmittedRule::Unbound,
+                    RuleCover::Covers => AdmittedRule::Owner(a),
+                });
+                thread.answer(ask);
+                assert_eq!(thread.run(), refused_for(rule, Some(b), a), "{what}");
+                assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+                assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+                assert!(
+                    thread.calls.iter().all(|c| c.call.form == Form::Stamps),
+                    "{what}: no node call"
+                );
+                assert_eq!(*thread.world.keeper.store(), store, "{what}");
+                assert!(
+                    thread.history().as_array().unwrap().is_empty(),
+                    "{what}: no row"
+                );
+            }
+        }
+    }
+}
+
+/// A request covered for its own owner as it came, whose rule is then on
+/// for no signer while it waits for its readiness or its owner, signs
+/// nothing: refused before the signature. (Turned off instead, it keeps the
+/// reference's order, the signature and then the guard's refusal: the
+/// compatible case `a_rule_rebound_mid_wait_refuses_before_the_signature`
+/// pins.)
+#[test]
+fn a_covered_request_whose_rule_loses_its_owner_mid_wait_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = blog_owner(&keys);
+    for (method, rule, params) in signer_cases() {
+        let what = method.to_owned();
+        let (mut thread, store) =
+            signer_thread_admitted(&keys, method, rule, &params, Some(AdmittedRule::Owner(a)));
+        let ask = thread
+            .run_until(|need| matches!(need, Need::Owner(_)))
+            .unwrap_or_else(|| panic!("{what}: the owner"));
+        thread.world.cover = Some(RuleCover::Other(None));
+        thread.answer(ask);
+        assert_eq!(thread.run(), refused_for(rule, None, a), "{what}");
+        assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+        assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+        assert_eq!(*thread.world.keeper.store(), store, "{what}");
+    }
+}
+
+/// A stale automatic request, its rule revoked (or left with no signer)
+/// before it came: refused as soon as its key's owner is known, before any
+/// row, any node call past the readiness check, any signature.
+#[test]
+fn a_stale_automatic_request_after_a_revoke_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = blog_owner(&keys);
+    for (method, rule, params) in signer_cases() {
+        for admitted in [AdmittedRule::Off, AdmittedRule::Unbound] {
+            let what = format!("{method}, {admitted:?}");
+            let (mut thread, store) =
+                signer_thread_admitted(&keys, method, rule, &params, Some(admitted));
+            let want = match admitted {
+                AdmittedRule::Unbound => refused_for(rule, None, a),
+                _ => Outcome::Error(Failure::not_authorized("not_auto_approved")),
+            };
+            assert_eq!(thread.run(), want, "{what}");
+            assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+            assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+            assert!(
+                thread.calls.iter().all(|c| c.call.form == Form::Stamps),
+                "{what}: no node call"
+            );
+            assert_eq!(*thread.world.keeper.store(), store, "{what}");
+            assert!(
+                thread.history().as_array().unwrap().is_empty(),
+                "{what}: no row"
+            );
+        }
+    }
+}
+
+/// Codex's raw SOC case: a raw SOC covered for A as it came; while it
+/// waits for its live facts, the site makes another exclusive identity B
+/// active and turns signing off. The re-check finds B, asks for B's owner
+/// (the second lookup), and refuses it against the owner the request came
+/// for: nothing signed, nothing uploaded.
+#[test]
+fn a_raw_soc_switched_to_another_identity_mid_wait_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = fc_evm::address_of(&keys.publishers[&0]);
+    let b = fc_evm::address_of(&keys.publishers[&1]);
+    let key = JsString::from("https://app.example");
+    let site = {
+        let text = r#"{"version":2,"nextPublisherKeyIndex":2,"origins":{"https://app.example":{"activeIdentityId":"app-scoped:0","identities":{"app-scoped:0":{"id":"app-scoped:0","mode":"app-scoped","publisherKeyIndex":0,"walletIndex":null,"label":"App-scoped identity 1","createdAt":1767225550123,"lastUsedAt":null},"app-scoped:1":{"id":"app-scoped:1","mode":"app-scoped","publisherKeyIndex":1,"walletIndex":null,"label":"App-scoped identity 2","createdAt":1767225550123,"lastUsedAt":null}},"feedGranted":true,"grantedAt":1767225550123,"feeds":{}}}}"#;
+        (
+            key.clone(),
+            FeedStore::load(Some(text.as_bytes()), 0, |_| false).store,
+        )
+    };
+    let (_, rule, params) = signer_cases().into_iter().nth(2).unwrap();
+    let (mut thread, _) = signer_thread_in(
+        &keys,
+        "swarm_writeSingleOwnerChunk",
+        rule,
+        &params,
+        Some(AdmittedRule::Owner(a)),
+        site,
+    );
+    let live = thread
+        .run_until(|need| matches!(need, Need::Live))
+        .expect("the live facts");
+    assert!(matches!(
+        thread.change(FeedChange::ActivateIdentity {
+            key: key.clone(),
+            identity_id: JsValue::string("app-scoped:1"),
+            source: Source::User,
+        }),
+        Ran::Applied(Ok(_))
+    ));
+    thread.world.cover = Some(RuleCover::Off);
+    thread.answer(live);
+    assert_eq!(thread.run(), refused_for(rule, Some(a), b), "B refused");
+    assert!(thread.vault.signed.is_empty(), "nothing signed");
+    assert_eq!(thread.node.soc_posts, 0, "no SOC upload");
+}
+
+/// A new feed (`swarm_createFeed`) takes the same admission: its rule as
+/// the request came, off, on for no signer, or on for another owner than
+/// the active identity's, refuses it as soon as that owner is known,
+/// whatever the rule reads by then; on for that owner, it is made.
+/// Refused: no row, no node call, the store unchanged.
+#[test]
+fn a_new_feed_is_admitted_for_the_owner_its_rule_named() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = blog_owner(&keys);
+    let b = [0x99; 20];
+    for (admitted, want) in [
+        (
+            AdmittedRule::Off,
+            Some(Outcome::Error(Failure::not_authorized("not_auto_approved"))),
+        ),
+        (AdmittedRule::Unbound, Some(refused_for("feeds", None, a))),
+        (
+            AdmittedRule::Owner(b),
+            Some(refused_for("feeds", Some(b), a)),
+        ),
+        (AdmittedRule::Owner(a), None),
+    ] {
+        let what = format!("{admitted:?}");
+        let (key, store) = feed_site();
+        let mut world = site_world(&key, store.clone());
+        world.rules.insert((key.clone(), "feeds".to_owned()));
+        world.admitted = Some(admitted);
+        let mut thread = Thread::new(world, &keys, WriteNode::new());
+        thread.node.stamps = Some(STAMPS.to_owned());
+        thread.start(&Call {
+            method: Value::str("swarm_createFeed"),
+            params: Value::object([("name", Value::str("news"))]),
+            key,
+            approval: Some(Approval::Auto),
+        });
+        // Granted for A after all while it waits: the rule it came under
+        // decides.
+        let ask = thread
+            .run_until(|need| matches!(need, Need::Owner(_)))
+            .unwrap_or_else(|| panic!("{what}: the owner"));
+        thread.world.admitted = Some(AdmittedRule::Owner(a));
+        thread.answer(ask);
+        let outcome = thread.run();
+        match want {
+            Some(want) => {
+                assert_eq!(outcome, want, "{what}");
+                assert!(thread.calls.is_empty(), "{what}: no node call");
+                assert!(
+                    thread.history().as_array().unwrap().is_empty(),
+                    "{what}: no row"
+                );
+                assert_eq!(*thread.world.keeper.store(), store, "{what}");
+            }
+            None => assert!(matches!(outcome, Outcome::Result(_)), "{what}: {outcome:?}"),
+        }
+        assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
     }
 }

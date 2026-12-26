@@ -30,8 +30,8 @@ use crate::js::{is_integer, strip_bom, to_lower};
 use crate::json::{ReadError, Reader, Token};
 use crate::machine::node::{Failed, JSON_REPLY_CAP, transport_text};
 use crate::machine::{
-    AfterInsert, Approval, AskId, Body, Closing, Cx, Event, Failure, Form, InFlight, Live,
-    NodeCall, Outcome, RowEnd, RuleCover, SignKey, StoreWrite, World,
+    AdmittedRule, AfterInsert, Approval, AskId, Body, Closing, Cx, Event, Failure, Form, InFlight,
+    Live, NodeCall, Outcome, RowEnd, RuleCover, SignKey, StoreWrite, World,
 };
 use crate::stamps::{BatchId, SelectOptions, read_stamps, select_best_batch};
 use crate::stores::feeds::{
@@ -273,6 +273,44 @@ pub(crate) fn not_another_owner<W: World>(
     match cx.world.rule_cover(cx.origin, capability, owner) {
         RuleCover::Other(expected) => Err(rule_refused(capability, expected.as_ref(), owner)),
         RuleCover::Off | RuleCover::Covers => Ok(()),
+    }
+}
+
+/// A write a rule approved, checked against the rule as the request found
+/// it when it came (`admitted`), for `owner`, the owner of the key it
+/// resolved (the first, and any that replaces it): it goes on only where
+/// the rule was on for that very owner (design 0015, "The rule's signer").
+/// Off then, it is refused plainly; on for no signer, or for another, with
+/// the owners named ([`rule_refused`]). A request the user approved isn't
+/// checked.
+pub(crate) fn admitted_for(
+    approval: Option<Approval>,
+    capability: Capability,
+    admitted: Option<AdmittedRule>,
+    owner: &[u8; 20],
+) -> Result<(), Failure> {
+    if approval != Some(Approval::Auto) {
+        return Ok(());
+    }
+    match admitted {
+        Some(AdmittedRule::Owner(granted)) if granted == *owner => Ok(()),
+        Some(AdmittedRule::Owner(granted)) => Err(rule_refused(capability, Some(&granted), owner)),
+        Some(AdmittedRule::Unbound) => Err(rule_refused(capability, None, owner)),
+        Some(AdmittedRule::Off) | None => Err(Failure::not_authorized("not_auto_approved")),
+    }
+}
+
+/// The owner the vault may sign for: for a request a rule approved, the
+/// owner the rule was on for as the request came, which [`admitted_for`]
+/// held equal to the key's; for one the user approved, the key's.
+pub(crate) fn expected_owner(
+    approval: Option<Approval>,
+    admitted: Option<AdmittedRule>,
+    owner: &[u8; 20],
+) -> [u8; 20] {
+    match (approval, admitted) {
+        (Some(Approval::Auto), Some(AdmittedRule::Owner(granted))) => granted,
+        _ => *owner,
     }
 }
 
