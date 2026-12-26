@@ -13,7 +13,7 @@ use super::config::{Chain, ms};
 use super::ctx::{Over, reserve, within};
 use super::ctx::{Release, Req, reply, started};
 use super::error::{ErrorClass, Fallback, Prop, Thrown};
-use super::exchange::{ResultText, exchange, indexed, owned};
+use super::exchange::{ResultText, each_key_once, exchange, indexed, owned};
 use super::io::{
     Answer, ColibriClass, ColibriReply, Delivered, MyotisClass, MyotisReply, Request, VerifiedOp,
 };
@@ -427,8 +427,9 @@ pub(crate) async fn read(
             answered_by: (source == "direct").then_some(&answered_by),
         };
         let outcome = async {
-            let answer =
+            let mut answer =
                 Box::pin(request_source(req, source, method, params, &source_options)).await?;
+            answer.result = within!(each_key_once(req, answer.result));
             // Mined: held for Colibri's proof.
             if deferred && source != "colibri" && within!(needs_proof(req, method, &answer.result))
             {
@@ -493,6 +494,14 @@ pub(crate) async fn read(
                 }
                 return Ok(answered(req, source, answer, options.include_trust));
             }
+            Err(error) if error.agreed => {
+                // The contract's own answer, from as many providers as any
+                // other: no source after this one is asked.
+                if let Some(key) = &key {
+                    req.ctx.state.borrow_mut().adaptive.success(key);
+                }
+                return Err(error);
+            }
             Err(error) => {
                 // A revert, a permanent refusal or an infeasible call is
                 // Myotis's answer from verified state: served as it is.
@@ -502,6 +511,9 @@ pub(crate) async fn read(
                 if source == "quorum"
                     && let Some(miss) = &error.quorum
                 {
+                    if let Some(refusal) = miss.refusal.take() {
+                        last_rpc_error = Some(refusal);
+                    }
                     if miss.serves_span {
                         quorum_keeps_span = true;
                     } else {

@@ -45,17 +45,18 @@ use fc_swarm::verify::{feed_update_address, feed_update_id, soc_address};
 use super::body::{BodyWriter, Fault, Piece};
 use super::feed_index::{Next, NextIndex, wrapping_index};
 use super::writes::{
-    Ended, Ending, Fail, add_row, batch, bytes_up, bytes_uploaded, closing, feed_not_granted,
-    guard, inserted, owner, row, s, signature, signer_key, soc_up, soc_uploaded, stamps_call,
-    still_here, unavailable, written,
+    Ended, Ending, Fail, add_row, admitted_for, approved_for, batch, bytes_up, bytes_uploaded,
+    closing, expected_owner, feed_not_granted, guard, inserted, not_another_owner, not_signed,
+    owner, row, s, signature, signer_key, soc_up, soc_uploaded, stamps_call, still_here,
+    unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::single_owner;
 use crate::machine::node::BodyAbort;
 use crate::machine::params::{feed_name, is_hex, require_params, strip_0x};
 use crate::machine::{
-    Approval, AskId, Closing, Cx, Effect, Event, Failure, Live, NodeCall, Outcome, Protocol,
-    ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
+    AdmittedRule, Approval, AskId, Closing, Cx, Effect, Event, Failure, Live, NodeCall, Outcome,
+    Protocol, ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
 };
 use crate::methods::limits::MAX_DATA_BYTES;
 use crate::stamps::BatchId;
@@ -123,6 +124,15 @@ pub(crate) struct FeedWrite {
     /// Whose the feed is by its record, where that says so.
     recorded: Option<[u8; 20]>,
     owner: [u8; 20],
+    /// The site's feed rule as the request came (for one it approved): the
+    /// owner of the feed's own identity, as soon as it is known, must be
+    /// the owner it was on for, and the vault signs only for that owner
+    /// (design 0015, "The rule's signer").
+    admitted: Option<AdmittedRule>,
+    /// For a request the user approved, the owner main's prompt showed:
+    /// the feed's identity's owner must be it, and the vault signs only for
+    /// it (design 0015, "The approved owner").
+    approved: Option<[u8; 20]>,
     row: Option<i64>,
     /// The row's last update is asked.
     closed: bool,
@@ -206,6 +216,7 @@ impl FeedWrite {
         cx: &mut Cx<'_, W>,
         params: &Value,
         approval: Option<Approval>,
+        approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
         require_params(params)?;
@@ -240,7 +251,7 @@ impl FeedWrite {
             bytes,
             bzz_url,
         };
-        Self::begin(cx, approval, kind, name, &feed)
+        Self::begin(cx, approval, approved, kind, name, &feed)
     }
 
     /// `handleWriteFeedEntry`'s checks.
@@ -248,6 +259,7 @@ impl FeedWrite {
         cx: &mut Cx<'_, W>,
         params: &Value,
         approval: Option<Approval>,
+        approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
         require_params(params)?;
@@ -299,18 +311,34 @@ impl FeedWrite {
             ]);
             return Err(Failure::invalid_params(message, "feed_not_found").into());
         };
-        Self::begin(cx, approval, Kind::Entry { data, explicit }, name, &feed)
+        Self::begin(
+            cx,
+            approval,
+            approved,
+            Kind::Entry { data, explicit },
+            name,
+            &feed,
+        )
     }
 
     fn begin<W: World>(
         cx: &mut Cx<'_, W>,
         approval: Option<Approval>,
+        approved: Option<[u8; 20]>,
         kind: Kind,
         name: JsString,
         feed: &JsValue,
     ) -> Result<Self, Outcome> {
         let identity = cx.world.feeds().feed_identity(cx.origin, feed);
         unavailable(identity.as_ref())?;
+        // The rule as the request comes, for the key the feed's identity
+        // signs with (one that can't be resolved fails at its own place).
+        let admitted = match (approval, signer_key(identity.as_ref())) {
+            (Some(Approval::Auto), Ok(key)) => {
+                Some(cx.world.admitted_rule(cx.origin, Capability::Feeds, key))
+            }
+            _ => None,
+        };
         let topic = fc_swarm::feed::topic(&format!("{}/{}", cx.origin.as_str(), name.as_str()));
         Ok(FeedWrite {
             approval,
@@ -328,6 +356,8 @@ impl FeedWrite {
                 _ => None,
             },
             owner: [0; 20],
+            admitted,
+            approved,
             row: None,
             closed: false,
             now: cx.world.now(),
@@ -357,10 +387,21 @@ impl FeedWrite {
                     Ok(owner) => owner,
                     Err(failure) => return fail(failure),
                 };
+                // Whoever approved it: no reader of the feed would find it.
                 if self.recorded.is_some_and(|owner| owner != self.owner) {
                     let message = "This feed belongs to another wallet: ";
                     let message = crate::js::concat(&[&JsString::from(message), &self.name]);
                     return fail(Failure::invalid_params(message, "feed_owner_changed"));
+                }
+                // The feed's own identity, which this write signs with:
+                // only for the owner the rule was on for as the request
+                // came, or the user approved, refused now, before anything
+                // of it is made.
+                if let Err(refused) =
+                    admitted_for(self.approval, Capability::Feeds, self.admitted, &self.owner)
+                        .and_then(|()| approved_for(self.approval, self.approved, &self.owner))
+                {
+                    return fail(refused);
                 }
                 let entry = match &self.kind {
                     Kind::Update { .. } => row(&[
@@ -509,7 +550,8 @@ impl FeedWrite {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds) {
+                let signer = Some(&self.owner);
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 let (Kind::Entry { data, .. }, Some(batch)) = (&self.kind, &self.batch) else {
@@ -542,6 +584,16 @@ impl FeedWrite {
                 self.sign(cx, live, span, payload)
             }
             Stage::Sign(signing) if signing.id == id => {
+                if let Event::NotSigned { owner: actual } = event {
+                    let refused = not_signed(
+                        self.approval,
+                        self.approved,
+                        Capability::Feeds,
+                        &self.owner,
+                        &actual,
+                    );
+                    return self.end(cx, Err(refused));
+                }
                 let sig = match signature(event, &self.owner, &signing.prepared) {
                     Ok(sig) => sig,
                     Err(failure) => return self.end(cx, Err(failure)),
@@ -566,7 +618,8 @@ impl FeedWrite {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds) {
+                let signer = Some(&self.owner);
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 let Some(batch) = &self.batch else {
@@ -720,6 +773,17 @@ impl FeedWrite {
         if let Err(moved) = still_here(live) {
             return self.end(cx, Err(Fail::refused(moved)));
         }
+        // Nothing signed for a key the site's rule wasn't turned on for
+        // (design 0015, "The rule's signer"): a request whose rule is on
+        // now for another owner, or for none, is refused before the
+        // signature, as at the guard after it. A rule turned off keeps the
+        // reference's order, the signature and then the guard's refusal
+        // (`write-feed-rule-off-before-write`). The vault signs only for
+        // the owner the request resolved, so a vault replaced since signs
+        // nothing.
+        if let Err(refused) = not_another_owner(cx, self.approval, Capability::Feeds, &self.owner) {
+            return self.end(cx, Err(Fail::refused(refused)));
+        }
         let identifier = feed_update_id(&self.topic, self.index);
         let prepared = match fc_swarm::prepare_soc(&identifier, Some(span), &payload) {
             Ok(prepared) => prepared,
@@ -732,6 +796,12 @@ impl FeedWrite {
             payload: payload.clone(),
             hold: None,
             kind: SocKind::Feed,
+            expect: Some(expected_owner(
+                self.approval,
+                self.admitted,
+                self.approved,
+                &self.owner,
+            )),
         });
         self.stage = Stage::Sign(Box::new(Signing {
             id,

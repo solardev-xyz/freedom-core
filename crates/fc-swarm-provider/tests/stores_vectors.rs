@@ -774,17 +774,20 @@ fn play_manifests(case: &JsValue) {
         dir,
     };
     let mut store = ManifestStore::new();
-    let file = world.dir.get(manifests::FILE_NAME).cloned();
+    let file = match world.dir.get(manifests::FILE_NAME) {
+        Some(text) => manifests::FileRead::Bytes(text.clone().into_bytes()),
+        None => manifests::FileRead::Missing,
+    };
     let backup = world.dir.get(manifests::BACKUP_NAME).cloned();
-    let loaded = store.load(file.as_deref().map(str::as_bytes), || {
-        backup.map(String::into_bytes)
+    let loaded = store.load(&file, || {
+        manifests::FileRead::found(backup.map(String::into_bytes))
     });
     // store-shapes: the core's answers, grants and files (read from the
     // .bak copy), or a store it can't read at all.
     let core = core_of(case);
     if let Some(load) = core.and_then(|core| core.get("load")) {
         assert_eq!(str_of(load), "unreadable", "{id}");
-        assert_eq!(loaded, Err(manifests::Unreadable), "{id}");
+        assert_eq!(loaded, Err(manifests::Unreadable::Damaged), "{id}");
         assert!(!store.is_loaded(), "{id}");
         return;
     }
