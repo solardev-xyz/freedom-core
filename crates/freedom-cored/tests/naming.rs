@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "../../fc-naming/tests/universal/mod.rs"]
+mod universal;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -15,7 +17,9 @@ use common::{
     dirs, naming_recorded as recorded, naming_snapshot as snapshot, request, shell_request, spawn,
     spawn_env,
 };
+use fc_naming::session::rpc;
 use serde_json::{Value, json};
+use universal::Asked;
 
 /// Plays main until the response to `id`: answers every `shell.rpc` from
 /// the recordings and counts the requests it saw.
@@ -600,13 +604,25 @@ fn cached_fanout_under_vault_work() {
     }
 }
 
-/// The core's next `shell.verified` request, by the name it looks up.
-fn next_verified(core: &mut common::Core) -> (String, Value) {
+/// The core's next `shell.verified` request, and what it asks of the
+/// Universal Resolver.
+fn next_verified(core: &mut common::Core) -> (Asked, Value) {
     let message = core.recv();
     assert_eq!(message["type"], "request", "{message}");
     assert_eq!(message["method"], "shell.verified", "{message}");
-    let name = message["params"]["name"].as_str().unwrap().to_owned();
-    (name, message)
+    let params = &message["params"];
+    assert_eq!(params["myotis"], "call", "{message}");
+    let bytes = |key: &str| rpc::hex_string(params[key].as_str().unwrap()).unwrap();
+    let to = bytes("to").try_into().unwrap();
+    (universal::asked(&to, &bytes("data")), message)
+}
+
+/// Main's reply to a call that is proven to return `data`.
+fn returned(data: &[u8]) -> Value {
+    json!({
+        "result_hex": rpc::hex(data),
+        "optimistic_block_number": null,
+    })
 }
 
 /// Main's reply to one of the core's requests.
@@ -644,7 +660,9 @@ fn verified_operations_name_the_lookups_they_serve() {
     core.send(&resolve(11, "b.eth", false));
     let mut ops = BTreeMap::new();
     while ops.len() < 2 {
-        let (name, op) = next_verified(&mut core);
+        let (Asked::Contenthash(name), op) = next_verified(&mut core) else {
+            panic!("not a content lookup");
+        };
         ops.insert(name, op);
     }
     assert_eq!(ops["a.eth"]["params"]["serves"], json!([10]));
@@ -665,8 +683,8 @@ fn verified_operations_name_the_lookups_they_serve() {
     let lifecycle = core.call(13, "naming.availability", ready);
     assert_eq!(lifecycle["result"], json!({ "lifecycle": 2 }));
     answer(&mut core, &ops["a.eth"], json!({ "failure": "lifecycle" }));
-    let (name, op) = next_verified(&mut core);
-    assert_eq!(name, "a.eth");
+    let (asked, op) = next_verified(&mut core);
+    assert_eq!(asked, Asked::Contenthash("a.eth".into()));
     assert_eq!(op["params"]["serves"], json!([10, 12]));
     assert_eq!(op["params"]["generations"], json!({ "lifecycle": 2 }));
     answer(&mut core, &op, json!({ "failure": "error" }));
@@ -701,27 +719,16 @@ fn an_address_on_another_chain_names_the_record_it_used() {
         "naming.resolve_address",
         json!({ "name": "vitalik.eth", "chain_id": 100, "private": false }),
     ));
-    let none = json!({ "verified": false, "block_number": null, "status": "noRecord" });
-    let ethereum = json!({
-        "verified": false, "block_number": null, "status": "ok",
-        "address_hex": "0xabababababababababababababababababababab",
-    });
-    let mut coins = Vec::new();
-    for record in [none.clone(), none, ethereum] {
-        let (name, op) = next_verified(&mut core);
-        assert_eq!(name, "vitalik.eth");
-        assert_eq!(op["params"]["method"], "addr", "{op}");
-        coins.push(op["params"]["coin_type"].clone());
-        answer(&mut core, &op, record);
+    for (coin, address) in [
+        (2_147_483_748_u64, &[][..]),
+        (2_147_483_648, &[]),
+        (60, &[0xab; 20]),
+    ] {
+        let (asked, op) = next_verified(&mut core);
+        assert_eq!(asked, Asked::Addr("vitalik.eth".into(), coin));
+        let record = universal::address_record(coin, address);
+        answer(&mut core, &op, returned(&record));
     }
-    assert_eq!(
-        coins,
-        vec![
-            json!(2_147_483_748_u64),
-            json!(2_147_483_648_u64),
-            json!(60)
-        ]
-    );
     let reply = core.response(10);
     let result = &reply["result"]["result"];
     assert_eq!(result["success"], true, "{reply}");
@@ -757,50 +764,79 @@ fn a_primary_name_on_another_chain_names_the_reverse_it_used() {
         "naming.resolve_reverse",
         json!({ "address": account, "chain_id": 100, "private": false }),
     ));
-    let none = json!({ "verified": false, "block_number": null, "status": "noRecord" });
-    let named = json!({
-        "verified": false, "block_number": null, "status": "ok", "name": "vitalik.eth",
-    });
-    let ethereum = json!({
-        "verified": false, "block_number": null, "status": "ok", "address_hex": account,
-    });
-    let mut asked = Vec::new();
-    for record in [
-        none.clone(),
-        none.clone(),
-        named,
-        none.clone(),
-        none,
-        ethereum,
-    ] {
-        let op = core.recv();
-        assert_eq!(op["method"], "shell.verified", "{op}");
-        let params = &op["params"];
-        asked.push((params["method"].clone(), params["coin_type"].clone()));
-        if params["method"] == "reverse" {
-            assert_eq!(params["address"], account, "{op}");
-        } else {
-            assert_eq!(params["name"], "vitalik.eth", "{op}");
-        }
-        answer(&mut core, &op, record);
+    let (chain, default) = (2_147_483_748_u64, 2_147_483_648_u64);
+    for (coin, name) in [(chain, ""), (default, ""), (60, "vitalik.eth")] {
+        let (asked, op) = next_verified(&mut core);
+        assert_eq!(asked, Asked::Reverse([0xab; 20], coin));
+        answer(&mut core, &op, returned(&universal::primary_name(name)));
     }
-    let (chain, default) = (json!(2_147_483_748_u64), json!(2_147_483_648_u64));
-    let (reverse, addr) = (json!("reverse"), json!("addr"));
-    assert_eq!(
-        asked,
-        vec![
-            (reverse.clone(), chain.clone()),
-            (reverse.clone(), default.clone()),
-            (reverse, json!(60)),
-            (addr.clone(), chain),
-            (addr.clone(), default),
-            (addr, json!(60)),
-        ]
-    );
+    for (coin, address) in [(chain, &[][..]), (default, &[]), (60, &[0xab; 20])] {
+        let (asked, op) = next_verified(&mut core);
+        assert_eq!(asked, Asked::Addr("vitalik.eth".into(), coin));
+        let record = universal::address_record(coin, address);
+        answer(&mut core, &op, returned(&record));
+    }
     let reply = core.response(10);
     let result = &reply["result"]["result"];
     assert_eq!(result["success"], true, "{reply}");
     assert_eq!(result["name"], "vitalik.eth", "{reply}");
     assert_eq!(result["record"], "ethereum", "{reply}");
     assert_eq!(result["trust"]["method"], "myotis");
+}
+
+/// Endpoints that name different hashes for one block: `resolution_failed`
+/// says so beside its message (design 0004, The anchor), and a page's error
+/// plan has it beside it.
+#[test]
+fn a_disagreement_about_the_block_is_named() {
+    let (_root, data, locks) = dirs();
+    let mut core = spawn("serve", &data, &locks, &[]);
+    core.hello();
+    core.call(2, "naming.configure", snapshot());
+    core.send(&request(
+        3,
+        "naming.resolve_content",
+        json!({ "name": "vitalik.eth", "private": false }),
+    ));
+    core.send(&shell_request(
+        4,
+        "dweb.open",
+        json!({
+            "url": "ipfs://vitalik.eth/", "method": "GET", "headers": [], "private": false,
+            "backend": { "ipfs": "native", "up": true }, "deadline_ms": 120_000,
+        }),
+    ));
+    let recorded = recorded();
+    let base64 = base64::engine::general_purpose::STANDARD;
+    let mut replies = BTreeMap::new();
+    while replies.len() < 2 {
+        let message = core.recv();
+        if message["type"] == "response" {
+            replies.insert(message["id"].as_u64().unwrap(), message);
+            continue;
+        }
+        let params = &message["params"];
+        let body: Value = serde_json::from_str(params["body"].as_str().unwrap()).unwrap();
+        let mut block: Value =
+            serde_json::from_str(&recorded[body["method"].as_str().unwrap()]).unwrap();
+        // Two endpoints on another branch than the other two.
+        if block["result"]["hash"].is_string()
+            && ["e1", "e2"].contains(&params["endpoint"].as_str().unwrap())
+        {
+            block["result"]["hash"] = json!(format!("0x{}", "ab".repeat(32)));
+        }
+        answer(
+            &mut core,
+            &message,
+            json!({ "status": 200, "body": base64.encode(block.to_string()) }),
+        );
+    }
+    let split = json!({ "largest": 2, "answered": 4, "needed": 3 });
+    let failed = &replies[&3]["error"];
+    assert_eq!(failed["code"], "resolution_failed", "{failed}");
+    assert_eq!(failed["data"]["block_disagreement"], split, "{failed}");
+    let page = &replies[&4]["result"];
+    assert!(page.is_object(), "{}", replies[&4]);
+    assert_eq!(page["plan"]["error"]["status"], 502, "{page}");
+    assert_eq!(page["block_disagreement"], split, "{page}");
 }

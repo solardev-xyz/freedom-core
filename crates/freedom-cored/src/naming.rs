@@ -27,7 +27,9 @@ use base64::Engine as _;
 use fc_dweb::{Opening, Pending, Plan, Resolved, Resolver};
 use fc_naming::jsjson::{self, JsValue};
 use fc_naming::session::bounds::Bounds;
-use fc_naming::session::ens::{Answer, Config, Direct, Request, Thrown, Verified, VerifiedOp};
+use fc_naming::session::ens::{
+    Answer, BlockDisagreement, Config, Direct, Request, Thrown, Verified, VerifiedOp,
+};
 use fc_naming::session::exec::Effect;
 use fc_naming::session::exec::Ms;
 use fc_naming::session::machine::{
@@ -182,6 +184,7 @@ fn empty_config() -> Config {
         providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: false,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: Vec::new(),
         bounds: Bounds::default(),
@@ -569,7 +572,7 @@ impl Naming {
             Err(_) => self.error(id, invalid()),
             Ok(Opening::Plan(plan)) => {
                 let generations = self.machine.generations();
-                self.plan(id, &plan, generations, options.attempts_used)
+                self.plan(id, &plan, generations, options.attempts_used, None)
             }
             Ok(Opening::Resolve(pending)) => {
                 // Counted from before its lookup is admitted.
@@ -792,16 +795,21 @@ impl Naming {
                 };
                 self.error(id, ErrorBody::new(code, code_message(code)))
             }
-            Err(thrown) => self.error(
-                id,
-                ErrorBody::new(ErrorCode::ResolutionFailed, "Resolution failed").with_data(
-                    serde_json::json!({
-                        "message": thrown.message,
-                        "generations": generations,
-                        "attempts": reply.attempts,
-                    }),
-                ),
-            ),
+            Err(thrown) => {
+                let mut data = serde_json::json!({
+                    "message": thrown.message,
+                    "generations": generations,
+                    "attempts": reply.attempts,
+                });
+                if let Some(split) = thrown.block_disagreement {
+                    data["block_disagreement"] = disagreement_json(split);
+                }
+                self.error(
+                    id,
+                    ErrorBody::new(ErrorCode::ResolutionFailed, "Resolution failed")
+                        .with_data(data),
+                )
+            }
         }
     }
 
@@ -811,6 +819,7 @@ impl Naming {
     /// generations and attempts. The lookup's own protocol errors (`busy`,
     /// `deadline`, `cancelled`) are the plan's.
     fn planned_reply(&mut self, id: u64, pending: Pending, reply: &Reply) -> Flow {
+        let mut disagreement = None;
         let resolved = match &reply.outcome {
             Ok(value) => Resolved::Returned(value),
             Err(Thrown {
@@ -824,10 +833,13 @@ impl Naming {
                 };
                 return self.error(id, ErrorBody::new(code, code_message(code)));
             }
-            Err(thrown) => Resolved::Threw(&thrown.message),
+            Err(thrown) => {
+                disagreement = thrown.block_disagreement;
+                Resolved::Threw(&thrown.message)
+            }
         };
         match pending.finish(resolved) {
-            Ok(plan) => self.plan(id, &plan, reply.generations, reply.attempts),
+            Ok(plan) => self.plan(id, &plan, reply.generations, reply.attempts, disagreement),
             // A result the handlers would throw on, which naming never
             // makes (a `basePath` that isn't a string, say).
             Err(_) => self.error(
@@ -838,19 +850,29 @@ impl Naming {
     }
 
     /// `dweb.open`'s result: `{ plan, generations, attempts }`, the plan as
-    /// main validates it, apart from the fence's inputs.
-    fn plan(&mut self, id: u64, plan: &Plan, generations: Generations, attempts: u32) -> Flow {
+    /// main validates it, apart from the fence's inputs. An error plan whose
+    /// lookup failed with servers that disagree about a block says so beside
+    /// it.
+    fn plan(
+        &mut self,
+        id: u64,
+        plan: &Plan,
+        generations: Generations,
+        attempts: u32,
+        disagreement: Option<BlockDisagreement>,
+    ) -> Flow {
         let Ok(plan) = RawValue::from_string(plan.to_json()) else {
             return Err(Stop::Protocol("unwritable_result"));
         };
-        self.result(
-            id,
-            &serde_json::json!({
-                "plan": plan,
-                "generations": generations_json(generations),
-                "attempts": attempts,
-            }),
-        )
+        let mut result = serde_json::json!({
+            "plan": plan,
+            "generations": generations_json(generations),
+            "attempts": attempts,
+        });
+        if let Some(split) = disagreement {
+            result["block_disagreement"] = disagreement_json(split);
+        }
+        self.result(id, &result)
     }
 
     fn result(&mut self, id: u64, result: &serde_json::Value) -> Flow {
@@ -940,6 +962,14 @@ fn code_message(code: ErrorCode) -> &'static str {
         ErrorCode::Cancelled => "Cancelled",
         _ => "Internal error",
     }
+}
+
+fn disagreement_json(split: BlockDisagreement) -> serde_json::Value {
+    serde_json::json!({
+        "largest": split.largest,
+        "answered": split.answered,
+        "needed": split.needed,
+    })
 }
 
 fn generations_json(generations: Generations) -> serde_json::Value {
@@ -1044,18 +1074,6 @@ fn hex(bytes: &[u8]) -> String {
 /// A verified operation as design 0004's table writes it.
 fn verified_params(op: &VerifiedOp) -> serde_json::Value {
     match op {
-        VerifiedOp::MyotisRecord {
-            method,
-            name,
-            address,
-            coin_type,
-        } => serde_json::json!({
-            "myotis": "record",
-            "method": method,
-            "name": name,
-            "address": address,
-            "coin_type": coin_type,
-        }),
         VerifiedOp::MyotisCall { to, data } => {
             serde_json::json!({ "myotis": "call", "to": hex(to), "data": hex(data) })
         }
@@ -1144,13 +1162,8 @@ fn adapter_keys(value: &JsValue) -> JsValue {
             .iter()
             .map(|(key, value)| {
                 let key = match key.as_str() {
-                    "data_hex" => "dataHex",
-                    "address_hex" => "addressHex",
-                    "block_number" => "blockNumber",
                     "result_hex" => "resultHex",
                     "optimistic_block_number" => "optimisticBlockNumber",
-                    "resolved_data" => "resolvedData",
-                    "resolver_address" => "resolverAddress",
                     other => other,
                 };
                 (key.into(), value.clone())
@@ -1322,6 +1335,10 @@ struct Snapshot {
     /// coercions and clamps where today's code reads them.
     quorum: Option<serde_json::Map<String, serde_json::Value>>,
     myotis_enabled: bool,
+    /// How long Myotis may take in one lookup; absent: as long as the
+    /// lookup may.
+    #[serde(default)]
+    myotis_timeout_ms: Option<std::num::NonZeroU64>,
     tezos: Vec<String>,
 }
 
@@ -1402,6 +1419,7 @@ impl Snapshot {
             prefer_verified: self.policy.prefer_verified,
             quorum,
             myotis_enabled: self.myotis_enabled,
+            myotis_timeout_ms: self.myotis_timeout_ms.map(Into::into),
             prover: self.prover.as_ref().map(|p| (p.endpoint.clone(), p.zk)),
             tezos: self.tezos.clone(),
             bounds: Bounds::default(),
@@ -1624,6 +1642,16 @@ mod tests {
         assert!(naming.advance(0).is_ok());
     }
 
+    /// Whether a verified operation asks about `<label>.eth`.
+    fn asks(op: &serde_json::Value, label: &str) -> bool {
+        let dns = fc_naming::dns_encode(&format!("{label}.eth"), 255).unwrap();
+        let dns = hex(&dns);
+        op["params"]["data"]
+            .as_str()
+            .unwrap()
+            .contains(dns.trim_start_matches("0x"))
+    }
+
     fn verified(frames: &[serde_json::Value]) -> Vec<&serde_json::Value> {
         frames
             .iter()
@@ -1649,7 +1677,7 @@ mod tests {
         let frames = written(&rx);
         let ops = verified(&frames);
         assert_eq!(ops.len(), 1, "{frames:?}");
-        assert_eq!(ops[0]["params"]["name"], "a.eth");
+        assert!(asks(ops[0], "a"));
         assert_eq!(ops[0]["params"]["serves"], serde_json::json!([10]));
         let a = ops[0]["id"].as_u64().unwrap();
         // b.eth's and c.eth's wait for the slot. Lookups 13 and 14 join
@@ -1677,7 +1705,7 @@ mod tests {
         let frames = written(&rx);
         let ops = verified(&frames);
         assert_eq!(ops.len(), 1, "{frames:?}");
-        assert_eq!(ops[0]["params"]["name"], "b.eth");
+        assert!(asks(ops[0], "b"));
         assert_eq!(ops[0]["params"]["serves"], serde_json::json!([13, 14]));
         let b = ops[0]["id"].as_u64().unwrap();
         assert!(respond(&mut naming, b, Ok(failed())).is_ok());
@@ -1685,7 +1713,7 @@ mod tests {
         let frames = written(&rx);
         let ops = verified(&frames);
         assert_eq!(ops.len(), 1, "{frames:?}");
-        assert_eq!(ops[0]["params"]["name"], "c.eth");
+        assert!(asks(ops[0], "c"));
         assert_eq!(ops[0]["params"]["serves"], serde_json::json!([]));
         // Every lookup that waited on b.eth's session has its reply.
         for id in [13, 14] {
@@ -1963,6 +1991,23 @@ mod tests {
             config.quorum.stringify(),
             r#"{"k":3,"m":2,"timeoutMs":5000,"anchor":"latest","anchorTtlMs":30000}"#
         );
+    }
+
+    #[test]
+    fn snapshots_can_limit_myotis_time() {
+        let limit = |member: &str| {
+            let snapshot = SNAPSHOT.replace(
+                r#""myotis_enabled":false"#,
+                &format!(r#""myotis_enabled":true{member}"#),
+            );
+            let snapshot: Snapshot = serde_json::from_str(&snapshot).ok()?;
+            Some(snapshot.config()?.myotis_timeout_ms)
+        };
+        assert_eq!(limit(""), Some(None));
+        assert_eq!(limit(r#","myotis_timeout_ms":5000"#), Some(Some(5000)));
+        for bad in ["0", "-1", "1.5", r#""5000""#] {
+            assert_eq!(limit(&format!(r#","myotis_timeout_ms":{bad}"#)), None);
+        }
     }
 
     #[test]

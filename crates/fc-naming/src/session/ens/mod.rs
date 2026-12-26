@@ -44,8 +44,7 @@ pub enum Request {
     Prefetch {
         uri: String,
     },
-    /// A whole verifier operation through main's adapter (design 0004,
-    /// Verified operations).
+    /// A verifier operation in main (design 0004, Verified operations).
     Verified(VerifiedOp),
     /// GET (or POST with `body`) of `endpoint`'s URL + `path`.
     Tezos {
@@ -59,14 +58,8 @@ pub enum Request {
 /// A verifier operation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum VerifiedOp {
-    /// `resolveMyotisEnsRecord({ method, name, addressHex, coinType })`.
-    MyotisRecord {
-        method: &'static str,
-        name: Option<String>,
-        address: Option<String>,
-        coin_type: u64,
-    },
-    /// `myotisManager.ethCall` at `latest`, then the optimistic block.
+    /// `myotisManager.ethCall` at `latest`, then the optimistic block: a
+    /// result, or the revert it proves.
     MyotisCall { to: [u8; 20], data: Vec<u8> },
 }
 
@@ -116,6 +109,9 @@ pub struct Config {
     /// `network.quorum`, raw: the reference coerces it where it reads it.
     pub quorum: JsValue,
     pub myotis_enabled: bool,
+    /// How long Myotis may take in one lookup, over all the reads it makes;
+    /// `None`: as long as the lookup may.
+    pub myotis_timeout_ms: Option<Ms>,
     /// The Colibri prover, and whether proofs are zk. Naming asks Colibri
     /// nothing (main's #1076); main still sends it, and a change still
     /// starts a new ENS generation.
@@ -156,6 +152,21 @@ pub struct Thrown {
     /// A protocol error instead of a thrown resolution: `busy` (admission)
     /// or `deadline` (design 0004, Admission).
     pub code: Option<&'static str>,
+    /// A quorum on the way here couldn't agree on a block: its endpoints
+    /// gave different hashes for it.
+    pub block_disagreement: Option<BlockDisagreement>,
+}
+
+/// The endpoints' hashes for the anchor's block, where they gave different
+/// ones and none reached the threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockDisagreement {
+    /// The most endpoints that gave one hash.
+    pub largest: usize,
+    /// The endpoints that gave a hash for that block.
+    pub answered: usize,
+    /// How many had to give the same.
+    pub needed: usize,
 }
 
 impl Thrown {
@@ -165,6 +176,7 @@ impl Thrown {
             message: code.into(),
             lifecycle: false,
             code: Some(code),
+            block_disagreement: None,
         }
     }
 
@@ -183,7 +195,17 @@ impl Thrown {
             message: message.into(),
             lifecycle: false,
             code: None,
+            block_disagreement: None,
         }
+    }
+
+    /// This error, after `earlier` ones of the method order: it is what the
+    /// lookup throws, but a disagreement stays known.
+    fn after(mut self, earlier: Option<Self>) -> Self {
+        self.block_disagreement = self
+            .block_disagreement
+            .or(earlier.and_then(|e| e.block_disagreement));
+        self
     }
 
     fn lifecycle(message: impl Into<String>) -> Self {
@@ -191,6 +213,7 @@ impl Thrown {
             message: message.into(),
             lifecycle: true,
             code: None,
+            block_disagreement: None,
         }
     }
 }
@@ -312,6 +335,8 @@ pub struct Ctx {
     /// The session the machine is polling (0 for none): what a future
     /// charges goes to it.
     pub(crate) session: std::cell::Cell<u64>,
+    /// How long Myotis has taken so far, by session (`myotis_timeout_ms`).
+    pub(crate) myotis_spent: RefCell<std::collections::BTreeMap<u64, Ms>>,
 }
 
 impl Ctx {
@@ -339,6 +364,7 @@ impl Ctx {
             wall_offset: std::cell::Cell::new(0.0),
             budget: RefCell::new(crate::session::budget::Budget::default()),
             session: std::cell::Cell::new(0),
+            myotis_spent: RefCell::default(),
         }
     }
 

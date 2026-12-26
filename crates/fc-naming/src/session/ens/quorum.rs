@@ -654,7 +654,7 @@ pub(crate) async fn consensus_resolve(
             Ok(None) => continue,
             Err(error) if error.lifecycle => return Err(error),
             Err(error) => {
-                last_error = Some(error);
+                last_error = Some(error.after(last_error));
                 continue;
             }
         };
