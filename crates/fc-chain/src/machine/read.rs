@@ -13,7 +13,7 @@ use super::config::{Chain, ms};
 use super::ctx::{Over, reserve, within};
 use super::ctx::{Release, Req, reply, started};
 use super::error::{ErrorClass, Fallback, Prop, Thrown};
-use super::exchange::{ResultText, exchange, indexed, owned};
+use super::exchange::{ResultText, each_key_once, exchange, indexed, owned};
 use super::io::{
     Answer, ColibriClass, ColibriReply, Delivered, MyotisClass, MyotisReply, Request, VerifiedOp,
 };
@@ -427,8 +427,9 @@ pub(crate) async fn read(
             answered_by: (source == "direct").then_some(&answered_by),
         };
         let outcome = async {
-            let answer =
+            let mut answer =
                 Box::pin(request_source(req, source, method, params, &source_options)).await?;
+            answer.result = within!(each_key_once(req, answer.result));
             // Mined: held for Colibri's proof.
             if deferred && source != "colibri" && within!(needs_proof(req, method, &answer.result))
             {
