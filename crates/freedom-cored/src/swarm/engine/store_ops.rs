@@ -251,7 +251,7 @@ impl Engine {
     /// the event loop accepted it (`admitted`, D17): it keeps the number
     /// until it has run, and one refused before it runs gives it back. A
     /// manifest decision carries the signer the event loop read for it
-    /// (design 0015, "The feed rule's signer"): the feed rule it turns on
+    /// (design 0015, "The rule's signer"): the feed or signing rule it turns on
     /// covers that signer. Without one, the rule it turns on covers nothing
     /// (one already on keeps its own).
     #[allow(clippy::too_many_arguments)]
@@ -1483,13 +1483,13 @@ fn enabled(effect: Projected) -> Option<Projection> {
 }
 
 impl GrantsWorld<'_> {
-    /// [`ops::Grants::apply`]; `feed`, for the feed rule turned on, the
-    /// signer it covers ([`ops::Grants::feed_rule`]).
+    /// [`ops::Grants::apply`]; `signed`, for the feed rule or the signing
+    /// rule turned on, the signer it covers ([`ops::Grants::signed_rule`]).
     fn apply_with(
         &mut self,
         key: &JsString,
         effect: Projected,
-        feed: Option<Option<[u8; 20]>>,
+        signed: Option<Option<[u8; 20]>>,
     ) -> Result<(), GrantRefusal> {
         let Some(writer) = self.writer.as_deref_mut() else {
             // The door lets no manifest op in before the grants move.
@@ -1526,15 +1526,17 @@ impl GrantsWorld<'_> {
                     }
                     applied.effect
                 }
-                // The feed rule bound to its signer (design 0015, "The
-                // feed rule's signer").
+                // The feed rule or the signing rule bound to its signer,
+                // one already on keeping its own, the user's (design 0015,
+                // "The rule's signer").
                 Projected::Flag {
-                    capability: fc_swarm_provider::stores::manifests::Capability::Feeds,
+                    capability,
                     enabled: true,
-                } if feed.is_some() => match feed.flatten() {
-                    Some(owner) => store.set_feed_rule(site, Some(&owner)).effect,
-                    None => store.keep_feed_rule(site).effect,
-                },
+                } if signed.is_some() => {
+                    store
+                        .manifest_rule(site, flag_of(capability), signed.flatten().as_ref())
+                        .effect
+                }
                 Projected::Flag {
                     capability,
                     enabled,
@@ -1659,13 +1661,18 @@ impl ops::Grants for GrantsWorld<'_> {
         self.apply_with(key, effect, None)
     }
 
-    /// The feed rule turned on as [`Self::apply`] turns a rule on, bound to
-    /// `signer` where the op named it, else as a rule already on keeps its
-    /// signer, and one that was off covers nothing (design 0015, "The feed
-    /// rule's signer").
-    fn feed_rule(&mut self, key: &JsString, signer: Option<[u8; 20]>) -> Result<(), GrantRefusal> {
+    /// The feed rule or the signing rule turned on as [`Self::apply`]
+    /// turns a rule on: one already on keeps its signer, the user's; one
+    /// that was off is bound to `signer` where the op named it, and covers
+    /// nothing otherwise (design 0015, "The rule's signer").
+    fn signed_rule(
+        &mut self,
+        key: &JsString,
+        capability: fc_swarm_provider::stores::manifests::Capability,
+        signer: Option<[u8; 20]>,
+    ) -> Result<(), GrantRefusal> {
         let effect = Projected::Flag {
-            capability: fc_swarm_provider::stores::manifests::Capability::Feeds,
+            capability,
             enabled: true,
         };
         self.apply_with(key, effect, Some(signer))

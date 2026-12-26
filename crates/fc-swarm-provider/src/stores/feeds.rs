@@ -660,7 +660,7 @@ impl FeedStore {
     /// reference): `None` for a site with no active identity, or one whose
     /// identity can't sign (a stored `ethereum-wallet` one, an unknown
     /// mode, an index that isn't one). The signer a feed rule binds to
-    /// (design 0015, "The feed rule's signer").
+    /// (design 0015, "The rule's signer").
     pub fn active_signer(&self, key: &JsString) -> Option<crate::machine::SignKey> {
         let identity = self.active_origin_identity(key)?;
         crate::methods::writes::signer_key(Some(&identity)).ok()
@@ -670,7 +670,7 @@ impl FeedStore {
     /// projection has given it an identity: its active one's
     /// ([`Self::active_signer`]) where it has one (`hasIdentityMode`), else
     /// the site's next own key, which `createAppScopedIdentity` makes and
-    /// activates (design 0015, "The feed rule's signer").
+    /// activates (design 0015, "The rule's signer").
     pub fn manifest_signer(&self, key: &JsString) -> Option<crate::machine::SignKey> {
         if self.has_identity_mode(key) {
             return self.active_signer(key);

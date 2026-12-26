@@ -2346,7 +2346,7 @@ fn a_users_grant_change_detaches_through_the_pipe() {
     set_up(&mut main, &dir, &connected(&[SITE, OTHER, LEGACY]), T0);
     let swarm = |key: &str, what: Value| json!({ "store": "swarm", "key": key, "what": what });
     // The vault unlocked: the feed rule the page turns on below binds to
-    // the owner of its site's key (design 0015, "The feed rule's signer").
+    // the owner of its site's key (design 0015, "The rule's signer").
     let id = main.id();
     let imported = main.core.call(
         id,

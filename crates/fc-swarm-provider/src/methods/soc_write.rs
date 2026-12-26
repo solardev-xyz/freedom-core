@@ -33,8 +33,9 @@ use fc_swarm::PreparedChunk;
 use fc_swarm::verify::soc_address;
 
 use super::writes::{
-    Ended, Ending, Fail, add_row, batch, closing, feed_not_granted, guard, inserted, owner, row, s,
-    signature, signer_key, soc_up, soc_uploaded, stamps_call, still_here, unavailable, written,
+    Ended, Ending, Fail, add_row, batch, closing, feed_not_granted, guard, inserted,
+    not_another_owner, not_signed, owner, row, s, signature, signer_key, soc_up, soc_uploaded,
+    stamps_call, still_here, unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::hex;
@@ -73,6 +74,10 @@ pub(crate) struct SocWrite {
     span: u64,
     key: SignKey,
     owner: [u8; 20],
+    /// The site's signing rule was on as the request came, for a request it
+    /// approved: its owner is checked against the rule as soon as it is
+    /// known (design 0015, "The rule's signer").
+    ruled: bool,
     /// The history row, once added.
     row: Option<i64>,
     /// The row's last update is asked.
@@ -147,6 +152,7 @@ impl SocWrite {
             span,
             key,
             owner: [0; 20],
+            ruled: approval == Some(Approval::Auto) && cx.auto_approve(Capability::Signing),
             row: None,
             closed: false,
             now: cx.world.now(),
@@ -168,6 +174,14 @@ impl SocWrite {
                 };
                 if recheck {
                     return self.recheck(cx);
+                }
+                // A signing rule on for another owner, or for none, refuses
+                // the request now, before anything of it is made.
+                if self.ruled
+                    && let Err(refused) =
+                        not_another_owner(cx, self.approval, Capability::Signing, &self.owner)
+                {
+                    return fail(refused);
                 }
                 self.stage = Stage::Ready(cx.ready(ReadyCheck::Publish));
                 Step::Wait
@@ -211,6 +225,16 @@ impl SocWrite {
             },
             Stage::Sign {
                 id: asked,
+                prepared: _,
+            } if asked == id && matches!(event, Event::NotSigned { .. }) => {
+                let Event::NotSigned { owner: actual } = event else {
+                    return self.end(cx, Err(Fail::internal()));
+                };
+                let refused = not_signed(self.approval, Capability::Signing, &self.owner, &actual);
+                self.end(cx, Err(refused))
+            }
+            Stage::Sign {
+                id: asked,
                 prepared,
             } if asked == id => match signature(event, &self.owner, &prepared) {
                 Ok(signature) => {
@@ -246,7 +270,8 @@ impl SocWrite {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Signing, None) {
+                let signer = Some(&self.owner);
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Signing, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 let call = soc_up(
@@ -319,6 +344,15 @@ impl SocWrite {
             };
             return Step::Wait;
         }
+        // Nothing signed for a key the site's signing rule wasn't turned on
+        // for (design 0015, "The rule's signer"): on now for another owner,
+        // or for none, it refuses the request before the signature, as at
+        // the guard after it; turned off, the reference's order stands.
+        // The vault signs only for the owner the request resolved.
+        if let Err(refused) = not_another_owner(cx, self.approval, Capability::Signing, &self.owner)
+        {
+            return self.end(cx, Err(Fail::refused(refused)));
+        }
         let prepared = match fc_swarm::prepare_soc(&self.identifier, Some(self.span), &self.payload)
         {
             Ok(prepared) => prepared,
@@ -331,6 +365,7 @@ impl SocWrite {
             payload: self.payload.clone(),
             hold: Some(cx.origin.clone()),
             kind: SocKind::Raw,
+            expect: Some(self.owner),
         });
         self.stage = Stage::Sign { id, prepared };
         Step::Wait

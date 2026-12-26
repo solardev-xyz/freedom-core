@@ -24,8 +24,8 @@
 //!   feed writes sign with under its active identity, as the swarm thread
 //!   last published its feed store ([`SiteLedger::publish_signers`]),
 //!   under the same lock before any answer of the thread's goes out. The
-//!   loop binds a feed rule it turns on to it (design 0015, "The feed
-//!   rule's signer").
+//!   loop binds a feed or signing rule it turns on to it (design 0015,
+//!   "The rule's signer").
 //!
 //! The narrowings are kept only while a decision admitted before them may
 //! still run ([`SiteLedger::release`]), at most [`MAX_NARROWED_SITES`]
@@ -528,7 +528,7 @@ impl SiteLedger {
 
     /// The key site `key` signs with once a manifest's decision has given
     /// it an identity, as last published: its active one's, else its next
-    /// own key (design 0015, "The feed rule's signer"). `None` where the
+    /// own key (design 0015, "The rule's signer"). `None` where the
     /// core can't tell (the swarm thread doesn't write the feed store, or
     /// it isn't known to be the file's) or the site's identity can't sign.
     /// Under the Swarm store's lock.
@@ -606,7 +606,7 @@ mod tests {
 
     const PUBLISH: Projection = Projection::AutoApprove(Capability::Publish);
 
-    /// Design 0015, "The feed rule's signer": the sites' signers as the
+    /// Design 0015, "The rule's signer": the sites' signers as the
     /// swarm thread published them. None is known before it does once the
     /// hello moved the feed store, nor while its store isn't known to be
     /// the file's; a site with no entry has no signer now, and its own

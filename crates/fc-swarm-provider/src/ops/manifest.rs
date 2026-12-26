@@ -196,7 +196,7 @@ pub(crate) struct Run {
     op: Op,
     phase: Phase,
     /// A decision's signer, as the event loop read it before the decision
-    /// (design 0015, "The feed rule's signer"): the feed rule it turns on
+    /// (design 0015, "The rule's signer"): the feed or signing rule it turns on
     /// covers it, if the site still signs with that key once the decision
     /// has given it its identity.
     signer: Option<Signer>,
@@ -205,7 +205,7 @@ pub(crate) struct Run {
 /// The key a site signs with once a decision has given it its identity
 /// ([`FeedStore::manifest_signer`]), and its owner, as the event loop,
 /// which holds the vault, read them as it took the decision from main
-/// (design 0015, "The feed rule's signer").
+/// (design 0015, "The rule's signer").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecideSigner {
     pub key: SignKey,
@@ -434,7 +434,7 @@ impl Run {
         let op = &self.op;
         let now_ms = stores.now_ms;
         let (store, mut world) = split(stores);
-        world.signer = self.signer.as_ref();
+        world.signer = self.signer.as_ref().map(|signer| (signer, false));
         match made(op, store, &mut world, now_ms) {
             Ok(Made::Value(value)) => done(Ok(value)),
             Ok(Made::Fetch(fetch)) => {
@@ -734,8 +734,12 @@ struct World<'s> {
     /// A narrowing made sure of ([`close`]): its feed-store revoke stands
     /// in memory even if its write fails ([`Keeper::apply_through`]).
     stands: bool,
-    /// The running decision's signer ([`Run`]'s).
-    signer: Option<&'s Signer>,
+    /// The running decision's signer ([`Run`]'s), and whether the effects
+    /// applied now are its own decision's: from the journal it decides
+    /// until that journal ends. A journal it replays first (another
+    /// decision's, the site's own earlier one included) makes nothing of
+    /// it ([`manifests::World::journal`]).
+    signer: Option<(&'s Signer, bool)>,
 }
 
 impl manifests::Reads for World<'_> {
@@ -776,31 +780,34 @@ impl manifests::World for World<'_> {
     type Error = WorldError;
 
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), ManifestError<WorldError>> {
-        // The feed rule covers the signer the vault named for the decision,
-        // only while the site signs with that key now that the decision
-        // has given it its identity (design 0015, "The feed rule's
-        // signer"): a decision that made no identity, or another, binds it
-        // to none of them.
-        if effect
-            == (Effect::Flag {
-                capability: manifests::Capability::Feeds,
-                enabled: true,
-            })
+        // The feed rule and the signing rule cover the signer the event
+        // loop named for the decision, only in its own decision's journal,
+        // and only while the site signs with that key now that the decision
+        // has given it its identity (design 0015, "The rule's signer"): a
+        // decision that made no identity, or another, binds it to none of
+        // them.
+        if let Effect::Flag {
+            capability: capability @ (manifests::Capability::Feeds | manifests::Capability::Signing),
+            enabled: true,
+        } = effect
         {
             let signer = self
                 .signer
-                .filter(|signer| {
-                    signer.site == *key
+                .filter(|(signer, own)| {
+                    *own && signer.site == *key
                         && self.keeper.store().active_signer(key) == Some(signer.key)
                 })
-                .map(|signer| signer.owner);
-            return self.grants.feed_rule(key, signer).map_err(|refusal| {
-                ManifestError::World(match refusal {
-                    GrantRefusal::Write(text) => WorldError::Write(text),
-                    GrantRefusal::Full => WorldError::GrantsFull,
-                    GrantRefusal::Skipped(skip) => WorldError::Skipped(skip),
-                })
-            });
+                .map(|(signer, _)| signer.owner);
+            return self
+                .grants
+                .signed_rule(key, capability, signer)
+                .map_err(|refusal| {
+                    ManifestError::World(match refusal {
+                        GrantRefusal::Write(text) => WorldError::Write(text),
+                        GrantRefusal::Full => WorldError::GrantsFull,
+                        GrantRefusal::Skipped(skip) => WorldError::Skipped(skip),
+                    })
+                });
         }
         let Some(change) = feed_change(key, effect) else {
             return self.grants.apply(key, effect).map_err(|refusal| {
@@ -909,6 +916,11 @@ impl manifests::World for World<'_> {
     }
 
     fn journal(&mut self, journal: Journal<'_>) {
+        // The decision's own journal: its effects take its signer until the
+        // journal ends; a replay's never do.
+        if let Some((signer, own)) = self.signer.as_mut() {
+            *own = matches!(journal, Journal::Decided(origin) if *origin == signer.site);
+        }
         self.grants.journal(journal);
     }
 

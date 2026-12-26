@@ -309,6 +309,7 @@ impl ShellFeed {
             payload: payload.clone(),
             hold: None,
             kind: SocKind::Feed,
+            expect: None,
         });
         self.stage = Stage::Sign(Box::new(Signing {
             id,

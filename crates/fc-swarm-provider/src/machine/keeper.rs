@@ -182,7 +182,7 @@ impl Keeper {
     /// (a change made, a narrowing that stands, a read again), and that no
     /// other store, of this keeper or another, has had. What the swarm
     /// thread publishes of the store for the event loop (the sites'
-    /// signers, design 0015's "The feed rule's signer") is made again only
+    /// signers, design 0015's "The rule's signer") is made again only
     /// once it changes.
     pub fn version(&self) -> u64 {
         self.version

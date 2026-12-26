@@ -107,8 +107,8 @@ use fc_approval::standing::{
     Signed as RuleSigned, SocAsk, Standing, StorageSignIn, page_sign_in, page_soc,
 };
 use fc_approval::stores::{
-    Applied, CapStore, DappStore, Effect, FeedSigner, JsValue, RadicleFlag, RadicleStore,
-    StoreKind, SwarmFlag, SwarmStore,
+    Applied, CapStore, DappStore, Effect, JsValue, RadicleFlag, RadicleStore, RuleSigner,
+    StoreKind, SwarmFlag, SwarmStore, signer_field,
 };
 use fc_approval::{Handle, Kind, Limits, Minter, Page, Presented, Refusal, Request, Tokens};
 use fc_evm::{Transaction, TypedDataView, U256};
@@ -849,8 +849,9 @@ impl Approvals {
 
     /// Handles one of [`METHODS`], `params` parsed as `sign.*` parses
     /// them (`JSON.parse`'s numbers, #87), and returns its reply. `owners`
-    /// is the vault, which names the owner of the key a feed rule covers
-    /// (design 0015, "The feed rule's signer").
+    /// is the vault, which names the owner of the key a feed or signing rule
+    /// covers
+    /// (design 0015, "The rule's signer").
     pub fn request_with(
         &mut self,
         id: u64,
@@ -1813,8 +1814,9 @@ fn grant_key(context: &Context, change: &Map<String, Value>) -> Result<String, E
     }
 }
 
-/// The vault's owner of a chunk key, for the signer a feed rule covers
-/// (design 0015, "The feed rule's signer"): `None` while it is locked.
+/// The vault's owner of a chunk key, for the signer a feed or signing rule
+/// covers
+/// (design 0015, "The rule's signer"): `None` while it is locked.
 pub trait SignerOwners {
     fn owner(&self, key: SignKey) -> Result<Option<[u8; 20]>, ErrorBody>;
 }
@@ -1830,21 +1832,32 @@ impl SignerOwners for NoOwners {
     }
 }
 
-/// The signer a feed rule the loop turns on covers (design 0015, "The feed
-/// rule's signer"): none recorded where main writes the feed store, as a
-/// reference writer's; else the owner of the site's active identity's
-/// key, or none where it has no identity that can sign. Read with the key
-/// it was read for, which the write checks again under the store's lock.
+/// The signer a feed or signing rule the loop turns on covers (design
+/// 0015, "The rule's signer"): none recorded where main writes the feed
+/// store, as a reference writer's; else the owner of the site's active
+/// identity's key, or none where it has no identity that can sign. Read
+/// with the key it was read for, which the write checks again under the
+/// store's lock.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FeedBind {
-    Legacy,
+enum RuleBind {
+    NotMoved,
     To(SiteSigner, Option<[u8; 20]>),
 }
 
-/// What turning the feed rule on answers while the vault is locked and the
-/// site has a signer: the rule binds to its owner, which only the unlocked
-/// vault names.
-pub const FEED_SIGNER_LOCKED: &str = "Unlock the vault to turn on automatic feed updates: the rule covers the publisher identity's key";
+/// What turning the feed or signing rule on answers while the vault is
+/// locked and the site has a signer: the rule binds to its owner, which
+/// only the unlocked vault names.
+pub const RULE_SIGNER_LOCKED: &str =
+    "Unlock the vault to turn this rule on: it covers the publisher identity's key";
+
+/// The reads' field saying whether `flag`'s rule covers the site's signer
+/// now (not stored).
+fn matches_field(flag: SwarmFlag) -> &'static str {
+    match flag {
+        SwarmFlag::Signing => "signingSignerMatches",
+        _ => "feedsSignerMatches",
+    }
+}
 
 impl Approvals {
     /// The key's entry in the dApp store (`getPermission`), as its file
@@ -2522,37 +2535,49 @@ impl Approvals {
         Ok(written)
     }
 
-    /// The signer the feed rule site `key` turns on covers ([`FeedBind`]):
-    /// none while the feed store can't be read or hasn't been published
-    /// (a user's change is refused then before it gets here, `storage`, as
-    /// every user's Swarm change is: [`Self::swarm_stores_ready`]); refused,
-    /// nothing written, while the vault that names the owner of the site's
-    /// key is locked (`vault_locked`).
-    fn feed_bind(&mut self, key: &str, owners: &dyn SignerOwners) -> Result<FeedBind, ErrorBody> {
+    /// The signer `flag`'s rule (the feed rule, the signing rule) turned on
+    /// for site `key` covers ([`RuleBind`]): none while the feed store
+    /// can't be read or hasn't been published (a user's change is refused
+    /// then before it gets here, `storage`, as every user's Swarm change
+    /// is: [`Self::swarm_stores_ready`]); refused, nothing written, while
+    /// the vault that names the owner of the site's key is locked
+    /// (`vault_locked`).
+    fn rule_bind(
+        &mut self,
+        key: &str,
+        flag: SwarmFlag,
+        owners: &dyn SignerOwners,
+    ) -> Result<RuleBind, ErrorBody> {
         let (ledger, _) = self.grants.swarm_shared();
         let read = ledger.signer(key);
         match read {
-            SiteSigner::NotMoved => Ok(FeedBind::Legacy),
-            SiteSigner::Unknown | SiteSigner::None => Ok(FeedBind::To(read, None)),
+            SiteSigner::NotMoved => Ok(RuleBind::NotMoved),
+            SiteSigner::Unknown | SiteSigner::None => Ok(RuleBind::To(read, None)),
             SiteSigner::Key(signer) => match owners.owner(signer)? {
-                Some(owner) => Ok(FeedBind::To(read, Some(owner))),
-                None => Err(ErrorBody::new(ErrorCode::VaultLocked, FEED_SIGNER_LOCKED)
-                    .with_data(json!({ "reason": "feed_signer_locked" }))),
+                Some(owner) => Ok(RuleBind::To(read, Some(owner))),
+                None => Err(ErrorBody::new(ErrorCode::VaultLocked, RULE_SIGNER_LOCKED)
+                    .with_data(json!({ "reason": "rule_signer_locked", "rule": flag.name() }))),
             },
         }
     }
 
-    /// Whether site `key`'s feed rule covers the key its feed writes sign
-    /// with now (design 0015, "The feed rule's signer"), where the core can
-    /// tell: `false` for a rule on for no signer, or for another; nothing
-    /// for a rule that's off, one with no signer recorded (it binds on
-    /// first use), or one whose site's signer the core can't name now (main
-    /// writes the feed store, it can't be read, the vault is locked).
-    fn feed_match(&self, store: &SwarmStore, key: &str, owners: &dyn SignerOwners) -> Option<bool> {
-        let owner = match store.feed_signer(key)? {
-            FeedSigner::Legacy => return None,
-            FeedSigner::Unbound => return Some(false),
-            FeedSigner::Owner(owner) => owner,
+    /// Whether site `key`'s `flag` rule covers the key its writes sign with
+    /// now (design 0015, "The rule's signer"), left out only where telling
+    /// needs what the core can't read now: `false` for a rule on with no
+    /// signer recorded (absent or `null`), or for a site with no signer;
+    /// for a rule on for an owner, whether the site's active key derives
+    /// it, unless the feed store isn't the core's or can't be read, or the
+    /// vault is locked; nothing for a rule that's off.
+    fn rule_match(
+        &self,
+        store: &SwarmStore,
+        key: &str,
+        flag: SwarmFlag,
+        owners: &dyn SignerOwners,
+    ) -> Option<bool> {
+        let owner = match store.rule_signer(key, flag)? {
+            RuleSigner::Unbound => return Some(false),
+            RuleSigner::Owner(owner) => owner,
         };
         let (ledger, _) = self.grants.swarm_shared();
         match ledger.signer(key) {
@@ -2562,10 +2587,11 @@ impl Approvals {
         }
     }
 
-    /// A Swarm entry as read, with `feedsSignerMatches` where the core can
-    /// tell whether its feed rule covers the site's signer now
-    /// ([`Self::feed_match`]). Not part of the file.
-    fn with_feed_match(
+    /// A Swarm entry as read, with `feedsSignerMatches` and
+    /// `signingSignerMatches` where the core can tell whether each rule
+    /// covers the site's signer now ([`Self::rule_match`]). Not part of the
+    /// file.
+    fn with_rule_matches(
         &self,
         store: &SwarmStore,
         key: &str,
@@ -2573,8 +2599,10 @@ impl Approvals {
         owners: &dyn SignerOwners,
     ) -> JsValue {
         let mut entry = entry.clone();
-        if let Some(matches) = self.feed_match(store, key, owners) {
-            entry.set("feedsSignerMatches", JsValue::Bool(matches));
+        for flag in [SwarmFlag::Feeds, SwarmFlag::Signing] {
+            if let Some(matches) = self.rule_match(store, key, flag, owners) {
+                entry.set(matches_field(flag), JsValue::Bool(matches));
+            }
         }
         entry
     }
@@ -2986,21 +3014,22 @@ impl Approvals {
                 let flag = SwarmFlag::from_name(string(change, "flag")?)
                     .ok_or_else(|| invalid("flag: unknown"))?;
                 let report = user.then(|| rule_projection(flag)).flatten();
-                // The feed rule covers the signer it is turned on for
-                // (design 0015, "The feed rule's signer"): read before the
+                // The feed rule and the signing rule cover the signer they
+                // are turned on for (design 0015, "The rule's signer"),
+                // bound again whatever they named before: read before the
                 // write, and again under its lock, where a signer changed
                 // meanwhile binds it to none.
-                let bind = match flag {
-                    SwarmFlag::Feeds => Some(self.feed_bind(&key, owners)?),
-                    _ => None,
+                let bind = match signer_field(flag) {
+                    Some(_) => Some(self.rule_bind(&key, flag, owners)?),
+                    None => None,
                 };
                 let (ledger, _) = self.grants.swarm_shared();
                 let written =
                     self.write_swarm(&key, report, Reach::Widens(report), |store| match bind {
-                        None | Some(FeedBind::Legacy) => store.set_flag(&key, flag, true),
-                        Some(FeedBind::To(read, owner)) => {
+                        None | Some(RuleBind::NotMoved) => store.set_flag(&key, flag, true),
+                        Some(RuleBind::To(read, owner)) => {
                             let owner = owner.filter(|_| ledger.signer(&key) == read);
-                            store.set_feed_rule(&key, owner.as_ref())
+                            store.set_signed_rule(&key, flag, owner.as_ref())
                         }
                     })?;
                 (written.value, written.durable)
@@ -3076,8 +3105,8 @@ impl Approvals {
     }
 
     /// A key's entry in a store, as the file holds it; a Swarm entry with
-    /// whether its feed rule's signer is the site's now, where the core can
-    /// tell ([`Self::with_feed_match`]).
+    /// whether each of its feed and signing rules covers the site's signer
+    /// now, where the core can tell ([`Self::with_rule_matches`]).
     fn entry(
         &self,
         kind: StoreKind,
@@ -3092,7 +3121,7 @@ impl Approvals {
                 let store = self.grants.view::<SwarmStore>(wall_s);
                 store
                     .entry(key)
-                    .map(|entry| self.with_feed_match(&store, key, entry, owners))
+                    .map(|entry| self.with_rule_matches(&store, key, entry, owners))
             }
             StoreKind::Radicle => self.grants.view::<RadicleStore>(wall_s).entry(key).cloned(),
             StoreKind::X402 => None,
@@ -3388,7 +3417,7 @@ impl Approvals {
                 entries
                     .into_iter()
                     .map(|entry| match key.or_else(|| keyed(&store, entry)) {
-                        Some(key) => self.with_feed_match(&store, key, entry, owners),
+                        Some(key) => self.with_rule_matches(&store, key, entry, owners),
                         None => entry.clone(),
                     })
                     .collect()

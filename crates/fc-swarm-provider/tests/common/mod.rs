@@ -593,6 +593,20 @@ impl World for TestWorld {
             .find(|(_, batches)| batches.contains(batch_id))
             .map(|(key, _)| key.clone())
     }
+    /// The reference's rule, which covers whatever signer the site has:
+    /// the vectors are its writes.
+    fn rule_cover(
+        &self,
+        key: &JsString,
+        capability: fc_swarm_provider::machine::Capability,
+        _owner: &[u8; 20],
+    ) -> fc_swarm_provider::machine::RuleCover {
+        if self.auto_approve(key, capability) {
+            fc_swarm_provider::machine::RuleCover::Covers
+        } else {
+            fc_swarm_provider::machine::RuleCover::Off
+        }
+    }
 }
 
 impl TestWorld {

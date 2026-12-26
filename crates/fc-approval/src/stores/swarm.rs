@@ -28,15 +28,15 @@
 //! property of its live cache, which the file never gets. It fails closed,
 //! and only a damaged or hand-edited file has that shape.
 //!
-//! `feedsSigner` is the core's own (design 0015, "The feed rule's
-//! signer"): the owner address of the publisher identity the site's feed
-//! rule (`autoApprove.feeds`) was turned on for, `null` for a rule turned
-//! on while the site had no signer the core could name. A feed write the
-//! rule approves signs only with that key ([`FeedSigner`]). The reference
-//! never writes it, and its `setAutoApprove` ([`SwarmStore::set_flag`])
-//! leaves it alone, so a rule a reference writer turned on has none: it
-//! binds on first use ([`SwarmStore::bind_legacy_feed_rule`]). Turning the
-//! rule off takes it away.
+//! `feedsSigner` and `signingSigner` are the core's own (design 0015,
+//! "The rule's signer"): the owner address of the publisher identity the
+//! site's feed rule (`autoApprove.feeds`), or its signing rule
+//! (`autoApprove.signing`), was turned on for, `null` for one turned on
+//! while the site had no signer the core could name. A write the rule
+//! approves signs only with that key ([`RuleSigner`]); a rule with none,
+//! whether the field is absent (the reference never writes it, and its
+//! `setAutoApprove`, [`SwarmStore::set_flag`], leaves it alone) or `null`,
+//! covers nothing. Turning the rule off takes it away.
 
 use super::claims::Parked;
 use super::{
@@ -103,33 +103,44 @@ impl SwarmFlag {
 /// The entry's field naming the signer its feed rule covers.
 pub const FEEDS_SIGNER: &str = "feedsSigner";
 
-/// The signer a site's feed rule (`autoApprove.feeds`) covers (design 0015,
-/// "The feed rule's signer"), while the rule is on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FeedSigner {
-    /// No `feedsSigner`: a rule written before the core recorded signers,
-    /// or by a reference writer. It binds on first use, once, to the
-    /// site's one active signer ([`SwarmStore::bind_legacy_feed_rule`]),
-    /// and covers nothing until it is bound.
-    Legacy,
-    /// `null`, or anything but an address as the core writes it: the rule
-    /// was turned on while the site had no signer the core could name, and
-    /// covers nothing.
-    Unbound,
-    /// The owner address of the identity it was turned on for: it covers a
-    /// feed write that signs with that key, and no other.
-    Owner([u8; 20]),
-}
+/// The entry's field naming the signer its signing rule covers.
+pub const SIGNING_SIGNER: &str = "signingSigner";
 
-impl FeedSigner {
-    /// Whether it covers a write that signs as `owner`.
-    pub fn covers(self, owner: &[u8; 20]) -> bool {
-        self == FeedSigner::Owner(*owner)
+/// The field naming the signer `flag`'s rule covers: the feed rule's and
+/// the signing rule's; none for another rule, which no signer binds.
+pub fn signer_field(flag: SwarmFlag) -> Option<&'static str> {
+    match flag {
+        SwarmFlag::Feeds => Some(FEEDS_SIGNER),
+        SwarmFlag::Signing => Some(SIGNING_SIGNER),
+        SwarmFlag::Publish | SwarmFlag::Messaging | SwarmFlag::Storage => None,
     }
 }
 
-/// An address as `feedsSigner` holds it: `0x` and 40 lowercase hex digits.
-pub fn feed_signer_text(owner: &[u8; 20]) -> String {
+/// The signer a site's feed or signing rule covers (design 0015, "The
+/// rule's signer"), while the rule is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuleSigner {
+    /// No signer recorded: the field is absent (a rule written before the
+    /// core recorded signers, or by a reference writer), `null` (turned on
+    /// while the site had no signer the core could name), or anything but
+    /// an address as the core writes it. It covers nothing: a write it
+    /// would approve asks, until the user's "Always allow" records one.
+    Unbound,
+    /// The owner address of the identity it was turned on for: it covers a
+    /// write that signs with that key, and no other.
+    Owner([u8; 20]),
+}
+
+impl RuleSigner {
+    /// Whether it covers a write that signs as `owner`.
+    pub fn covers(self, owner: &[u8; 20]) -> bool {
+        self == RuleSigner::Owner(*owner)
+    }
+}
+
+/// An address as a signer field holds it: `0x` and 40 lowercase hex
+/// digits.
+pub fn signer_text(owner: &[u8; 20]) -> String {
     let mut text = String::with_capacity(42);
     text.push_str("0x");
     for byte in owner {
@@ -138,14 +149,11 @@ pub fn feed_signer_text(owner: &[u8; 20]) -> String {
     text
 }
 
-/// `feedsSigner`'s value read back: an address only in the form
-/// [`feed_signer_text`] writes; anything else covers nothing.
-fn feed_signer_of(value: Option<&JsValue>) -> FeedSigner {
-    let Some(value) = value else {
-        return FeedSigner::Legacy;
-    };
-    let Some(text) = value.as_str() else {
-        return FeedSigner::Unbound;
+/// A signer field's value read back: an address only in the form
+/// [`signer_text`] writes; anything else, or none, covers nothing.
+fn signer_of(value: Option<&JsValue>) -> RuleSigner {
+    let Some(text) = value.and_then(JsValue::as_str) else {
+        return RuleSigner::Unbound;
     };
     let Some(hex) = text.strip_prefix("0x").filter(|hex| {
         hex.len() == 40
@@ -153,7 +161,7 @@ fn feed_signer_of(value: Option<&JsValue>) -> FeedSigner {
                 .bytes()
                 .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
     }) else {
-        return FeedSigner::Unbound;
+        return RuleSigner::Unbound;
     };
     let mut owner = [0u8; 20];
     for (at, byte) in owner.iter_mut().enumerate() {
@@ -162,10 +170,10 @@ fn feed_signer_of(value: Option<&JsValue>) -> FeedSigner {
             .and_then(|pair| u8::from_str_radix(pair, 16).ok())
         {
             Some(value) => *byte = value,
-            None => return FeedSigner::Unbound,
+            None => return RuleSigner::Unbound,
         }
     }
-    FeedSigner::Owner(owner)
+    RuleSigner::Owner(owner)
 }
 
 /// An ACT publisher's key as main's `normalizeActPublisher` (#1187,
@@ -534,17 +542,18 @@ impl SwarmStore {
     }
 
     /// A flag turned on or off (`setAutoApprove`). Whether the key has an
-    /// entry. The feed rule turned off loses its signer ([`FEEDS_SIGNER`]);
-    /// turned on here, as the reference turns it on, it keeps what it had
-    /// (none for a rule that was off: [`FeedSigner::Legacy`]). The core's
-    /// own writers turn it on with [`Self::set_feed_rule`].
+    /// entry. The feed or signing rule turned off loses its signer
+    /// ([`signer_field`]); turned on here, as the reference turns it on, it
+    /// keeps what it had (none for a rule that was off). The core's own
+    /// writers turn those two on with [`Self::set_signed_rule`] and
+    /// [`Self::manifest_rule`].
     pub fn set_flag(&mut self, key: &str, flag: SwarmFlag, enabled: bool) -> Applied<bool> {
         let Some(entry) = self.entries.get_mut(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
         set_auto_approve(entry, default_auto_approve, flag.name(), enabled);
-        if flag == SwarmFlag::Feeds && !enabled {
-            remove(entry, FEEDS_SIGNER);
+        if let Some(field) = signer_field(flag).filter(|_| !enabled) {
+            remove(entry, field);
         }
         let effect = if enabled {
             Effect::Widening
@@ -554,66 +563,62 @@ impl SwarmStore {
         Applied::new(true, effect)
     }
 
-    /// The signer the site's feed rule covers, while the rule is on
-    /// (design 0015, "The feed rule's signer"); `None` while it is off.
-    pub fn feed_signer(&self, key: &str) -> Option<FeedSigner> {
-        if !self.flag(key, SwarmFlag::Feeds) {
+    /// The signer `flag`'s rule covers while it is on (design 0015, "The
+    /// rule's signer"); `None` while it is off, or for a rule no signer
+    /// binds.
+    pub fn rule_signer(&self, key: &str, flag: SwarmFlag) -> Option<RuleSigner> {
+        let field = signer_field(flag)?;
+        if !self.flag(key, flag) {
             return None;
         }
-        Some(feed_signer_of(
-            self.entries
-                .get(key)
-                .and_then(|entry| entry.get(FEEDS_SIGNER)),
+        Some(signer_of(
+            self.entries.get(key).and_then(|entry| entry.get(field)),
         ))
     }
 
-    /// The feed rule turned on for `signer`, the owner address of the
-    /// site's active identity as the core reads it, or for none (`null`,
-    /// covering nothing) where the site has no signer the core can name.
-    /// A rule already on is bound again. Whether the key has an entry.
-    pub fn set_feed_rule(&mut self, key: &str, signer: Option<&[u8; 20]>) -> Applied<bool> {
+    /// `flag`'s rule (the feed rule or the signing rule) turned on for
+    /// `signer`, the owner address of the site's active identity as the
+    /// core reads it, or for none (`null`, covering nothing) where the site
+    /// has no signer the core can name: a user's grant. A rule already on
+    /// is bound again. Whether the key has an entry; nothing for another
+    /// rule.
+    pub fn set_signed_rule(
+        &mut self,
+        key: &str,
+        flag: SwarmFlag,
+        signer: Option<&[u8; 20]>,
+    ) -> Applied<bool> {
+        let Some(field) = signer_field(flag) else {
+            return Applied::new(false, Effect::Unchanged);
+        };
         let Some(entry) = self.entries.get_mut(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
-        set_auto_approve(entry, default_auto_approve, SwarmFlag::Feeds.name(), true);
+        set_auto_approve(entry, default_auto_approve, flag.name(), true);
         let value = match signer {
-            Some(owner) => JsValue::string(feed_signer_text(owner)),
+            Some(owner) => JsValue::string(signer_text(owner)),
             None => JsValue::Null,
         };
-        assign(entry, FEEDS_SIGNER, value);
+        assign(entry, field, value);
         Applied::new(true, Effect::Widening)
     }
 
-    /// The feed rule turned on where the core can't name the signer it is
-    /// for (a manifest's projection whose signer the vault didn't give):
-    /// a rule already on keeps the signer it has; one that was off covers
-    /// nothing (`null`). Whether the key has an entry.
-    pub fn keep_feed_rule(&mut self, key: &str) -> Applied<bool> {
-        if self.flag(key, SwarmFlag::Feeds) {
-            return self.set_flag(key, SwarmFlag::Feeds, true);
+    /// `flag`'s rule turned on as a manifest's projection: a rule already
+    /// on keeps the signer it has, the user's own binding (one the user
+    /// turned on since the decision planned its enable included); one that
+    /// was off is bound to `signer`, the signer the decision gives the site,
+    /// or covers nothing (`null`) where it named none. Whether the key has
+    /// an entry.
+    pub fn manifest_rule(
+        &mut self,
+        key: &str,
+        flag: SwarmFlag,
+        signer: Option<&[u8; 20]>,
+    ) -> Applied<bool> {
+        if self.flag(key, flag) {
+            return self.set_flag(key, flag, true);
         }
-        self.set_feed_rule(key, None)
-    }
-
-    /// A feed rule with no signer ([`FeedSigner::Legacy`]) bound, on its
-    /// first use, to `owner`: the signer of the site's one active identity
-    /// (design 0015, "The feed rule's signer", the one-time migration).
-    /// Whether it was bound: not for a rule that is off or bound already.
-    /// It widens nothing (the rule covered any signer, and now covers that
-    /// one), and takes nothing away that the user set.
-    pub fn bind_legacy_feed_rule(&mut self, key: &str, owner: &[u8; 20]) -> Applied<bool> {
-        if self.feed_signer(key) != Some(FeedSigner::Legacy) {
-            return Applied::new(false, Effect::Unchanged);
-        }
-        let Some(entry) = self.entries.get_mut(key) else {
-            return Applied::new(false, Effect::Unchanged);
-        };
-        assign(
-            entry,
-            FEEDS_SIGNER,
-            JsValue::string(feed_signer_text(owner)),
-        );
-        Applied::new(true, Effect::Neutral)
+        self.set_signed_rule(key, flag, signer)
     }
 
     /// Whether the key holds the messaging grant (`hasMessagingGrant`:
@@ -1056,7 +1061,7 @@ mod narrowing_room_tests {
 }
 
 #[cfg(test)]
-mod feed_signer_tests {
+mod signer_tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
@@ -1071,101 +1076,134 @@ mod feed_signer_tests {
         store
     }
 
-    /// Design 0015, "The feed rule's signer": a rule turned on by the core
-    /// names its signer, and covers only that key; one turned on with none
-    /// covers nothing; off, it has none, and its signer goes with it.
+    /// Design 0015, "The rule's signer": a rule the core turns on names its
+    /// signer, and covers only that key; one turned on with none covers
+    /// nothing; off, it has none, and its signer goes with it. The feed rule
+    /// and the signing rule each have their own.
     #[test]
-    fn the_feed_rule_covers_only_its_signer() {
+    fn each_rule_covers_only_its_signer() {
+        for (flag, field) in [
+            (SwarmFlag::Feeds, FEEDS_SIGNER),
+            (SwarmFlag::Signing, SIGNING_SIGNER),
+        ] {
+            let mut store = connected();
+            assert_eq!(store.rule_signer(KEY, flag), None);
+            let on = store.set_signed_rule(KEY, flag, Some(&A));
+            assert_eq!((on.value, on.effect), (true, Effect::Widening));
+            assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Owner(A)));
+            assert!(store.rule_signer(KEY, flag).unwrap().covers(&A));
+            assert!(!store.rule_signer(KEY, flag).unwrap().covers(&B));
+            let text = store.text().unwrap();
+            assert!(text.contains(&format!(
+                r#""{field}": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#
+            )));
+            let loaded = SwarmStore::load(text.as_bytes()).unwrap();
+            assert_eq!(loaded.rule_signer(KEY, flag), Some(RuleSigner::Owner(A)));
+            // The other rule is off, and names no signer.
+            let other = if flag == SwarmFlag::Feeds {
+                SwarmFlag::Signing
+            } else {
+                SwarmFlag::Feeds
+            };
+            assert_eq!(store.rule_signer(KEY, other), None);
+            let off = store.set_flag(KEY, flag, false);
+            assert_eq!(off.effect, Effect::Narrowing);
+            assert_eq!(store.rule_signer(KEY, flag), None);
+            assert!(!store.text().unwrap().contains(field));
+            store.set_signed_rule(KEY, flag, None);
+            assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Unbound));
+            assert!(!store.rule_signer(KEY, flag).unwrap().covers(&A));
+            // Granted again for another signer: bound again.
+            store.set_signed_rule(KEY, flag, Some(&B));
+            assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Owner(B)));
+            assert!(
+                !store
+                    .set_signed_rule("https://b.example", flag, Some(&A))
+                    .value
+            );
+        }
+        // No signer binds another rule.
         let mut store = connected();
-        assert_eq!(store.feed_signer(KEY), None);
-        let on = store.set_feed_rule(KEY, Some(&A));
-        assert_eq!((on.value, on.effect), (true, Effect::Widening));
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Owner(A)));
-        assert!(store.feed_signer(KEY).unwrap().covers(&A));
-        assert!(!store.feed_signer(KEY).unwrap().covers(&B));
-        let text = store.text().unwrap();
-        assert!(text.contains(r#""feedsSigner": "0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#));
-        // Read back from the file as it was written.
-        let loaded = SwarmStore::load(text.as_bytes()).unwrap();
-        assert_eq!(loaded.feed_signer(KEY), Some(FeedSigner::Owner(A)));
-        // Off: the rule and its signer go.
-        let off = store.set_flag(KEY, SwarmFlag::Feeds, false);
-        assert_eq!(off.effect, Effect::Narrowing);
-        assert_eq!(store.feed_signer(KEY), None);
-        assert!(!store.text().unwrap().contains("feedsSigner"));
-        // On for no signer: covers nothing.
-        store.set_feed_rule(KEY, None);
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Unbound));
-        assert!(!store.feed_signer(KEY).unwrap().covers(&A));
-        // Bound again, to another signer.
-        store.set_feed_rule(KEY, Some(&B));
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Owner(B)));
-        // Nothing for a site that isn't connected.
-        assert!(!store.set_feed_rule("https://b.example", Some(&A)).value);
+        assert!(
+            !store
+                .set_signed_rule(KEY, SwarmFlag::Publish, Some(&A))
+                .value
+        );
+        store.set_flag(KEY, SwarmFlag::Publish, true);
+        assert_eq!(store.rule_signer(KEY, SwarmFlag::Publish), None);
     }
 
     /// The reference's `setAutoApprove` writes no signer: a rule it turned
-    /// on is a legacy one, which binds once, and only while it is one.
+    /// on has none, and covers nothing; turned on again, it keeps a signer
+    /// already there.
     #[test]
-    fn a_legacy_rule_binds_once() {
+    fn a_rule_the_reference_turned_on_covers_nothing() {
         let mut store = connected();
         store.set_flag(KEY, SwarmFlag::Feeds, true);
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Legacy));
-        assert!(!store.feed_signer(KEY).unwrap().covers(&A));
-        let bound = store.bind_legacy_feed_rule(KEY, &A);
-        assert_eq!((bound.value, bound.effect), (true, Effect::Neutral));
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Owner(A)));
-        // Bound already: nothing more.
-        let again = store.bind_legacy_feed_rule(KEY, &B);
-        assert_eq!((again.value, again.effect), (false, Effect::Unchanged));
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Owner(A)));
-        // The reference turning it on again keeps the signer.
+        assert_eq!(
+            store.rule_signer(KEY, SwarmFlag::Feeds),
+            Some(RuleSigner::Unbound)
+        );
+        assert!(!store.text().unwrap().contains(FEEDS_SIGNER));
+        store.set_signed_rule(KEY, SwarmFlag::Feeds, Some(&A));
         store.set_flag(KEY, SwarmFlag::Feeds, true);
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Owner(A)));
-        // An unbound rule isn't a legacy one.
-        store.set_feed_rule(KEY, None);
-        assert!(!store.bind_legacy_feed_rule(KEY, &A).value);
-        // Nor is a rule that's off.
-        store.set_flag(KEY, SwarmFlag::Feeds, false);
-        assert!(!store.bind_legacy_feed_rule(KEY, &A).value);
+        assert_eq!(
+            store.rule_signer(KEY, SwarmFlag::Feeds),
+            Some(RuleSigner::Owner(A))
+        );
     }
 
-    /// A manifest's rule whose signer the core couldn't name keeps the
-    /// signer of a rule already on, and covers nothing otherwise.
+    /// A manifest's enable keeps the signer of a rule already on, the
+    /// user's own (one turned on after the decision planned its enable
+    /// included), and binds one that was off to the decision's signer, or
+    /// to none.
     #[test]
-    fn a_rule_kept_on_keeps_its_signer() {
+    fn a_manifests_enable_keeps_a_rule_already_on() {
+        let flag = SwarmFlag::Feeds;
         let mut store = connected();
-        store.keep_feed_rule(KEY);
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Unbound));
-        store.set_feed_rule(KEY, Some(&A));
-        store.keep_feed_rule(KEY);
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Owner(A)));
-        store.set_flag(KEY, SwarmFlag::Feeds, false);
-        store.set_flag(KEY, SwarmFlag::Feeds, true);
-        store.keep_feed_rule(KEY);
-        assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Legacy));
+        store.manifest_rule(KEY, flag, Some(&A));
+        assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Owner(A)));
+        store.set_flag(KEY, flag, false);
+        store.manifest_rule(KEY, flag, None);
+        assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Unbound));
+        // The user's null stays: the decision's signer doesn't replace it.
+        store.manifest_rule(KEY, flag, Some(&A));
+        assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Unbound));
+        store.set_signed_rule(KEY, flag, Some(&B));
+        store.manifest_rule(KEY, flag, Some(&A));
+        assert_eq!(store.rule_signer(KEY, flag), Some(RuleSigner::Owner(B)));
     }
 
     /// Only an address as the core writes it names a signer: any other
-    /// value covers nothing.
+    /// value, or none, covers nothing.
     #[test]
     fn a_signer_the_core_did_not_write_covers_nothing() {
         for value in [
-            "null",
-            "1",
-            "true",
-            r#""""#,
-            r#""0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA""#,
-            r#""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#,
-            r#""0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#,
-            r#""0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag""#,
-            r#"{"owner":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#,
+            None,
+            Some("null"),
+            Some("1"),
+            Some("true"),
+            Some(r#""""#),
+            Some(r#""0xAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA""#),
+            Some(r#""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#),
+            Some(r#""0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""#),
+            Some(r#""0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaag""#),
+            Some(r#"{"owner":"0xaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#),
         ] {
+            let field = value
+                .map(|v| format!(r#","feedsSigner":{v},"signingSigner":{v}"#))
+                .unwrap_or_default();
             let file = format!(
-                r#"{{"{KEY}":{{"origin":"{KEY}","autoApprove":{{"feeds":true}},"feedsSigner":{value}}}}}"#
+                r#"{{"{KEY}":{{"origin":"{KEY}","autoApprove":{{"feeds":true,"signing":true}}{field}}}}}"#
             );
             let store = SwarmStore::load(file.as_bytes()).unwrap();
-            assert_eq!(store.feed_signer(KEY), Some(FeedSigner::Unbound), "{value}");
+            for flag in [SwarmFlag::Feeds, SwarmFlag::Signing] {
+                assert_eq!(
+                    store.rule_signer(KEY, flag),
+                    Some(RuleSigner::Unbound),
+                    "{value:?}"
+                );
+            }
         }
     }
 }

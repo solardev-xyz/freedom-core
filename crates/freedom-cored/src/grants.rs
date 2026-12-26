@@ -719,7 +719,7 @@ impl Grants {
             self.swarm_owed.load(&root, records, true);
         }
         // Until the thread publishes the sites' signers, none is known
-        // (design 0015, "The feed rule's signer").
+        // (design 0015, "The rule's signer").
         self.swarm_ledger.expect_signers();
     }
 

@@ -2197,7 +2197,7 @@ impl Core {
                     // manifest request is numbered as it is accepted, before
                     // the loop handles any other write (D17).
                     // A decision carries its signer, which only this loop's
-                    // vault names (design 0015, "The feed rule's signer").
+                    // vault names (design 0015, "The rule's signer").
                     _ => swarm::In::Own {
                         id,
                         method: loggable(method),

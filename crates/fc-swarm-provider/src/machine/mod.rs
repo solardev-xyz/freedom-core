@@ -184,37 +184,23 @@ pub trait World: Reads {
     /// batch (64 lowercase hex), live or parked, a revoked grant's
     /// included.
     fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString>;
-    /// Site `key`'s feed rule (`autoApprove.feeds`) and the signer it
-    /// covers (design 0015, "The feed rule's signer"). By default the flag
-    /// alone, read as a rule written with no signer ([`FeedRule::Legacy`]).
-    fn feed_rule(&self, key: &JsString) -> FeedRule {
-        if self.auto_approve(key, Capability::Feeds) {
-            FeedRule::Legacy
-        } else {
-            FeedRule::Off
-        }
-    }
-    /// Site `key`'s legacy feed rule bound to `owner`, on its first use
-    /// (design 0015, "The feed rule's signer"): written after the step,
-    /// once its write can take the grants' lock. Nothing by default.
-    fn bind_legacy_feed_rule(&self, _key: &JsString, _owner: &[u8; 20]) {}
+    /// Whether site `key`'s feed or signing rule (`capability`) covers a
+    /// write that signs as `owner` (design 0015, "The rule's signer"): the
+    /// rule names that owner.
+    fn rule_cover(&self, key: &JsString, capability: Capability, owner: &[u8; 20]) -> RuleCover;
 }
 
-/// A site's feed rule as the Swarm grants hold it (design 0015, "The feed
-/// rule's signer"; 0012's `feedsSigner`).
+/// Whether a site's feed or signing rule covers a write's signer (design
+/// 0015, "The rule's signer"; 0012's `feedsSigner`, `signingSigner`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FeedRule {
-    /// Off.
+pub enum RuleCover {
+    /// The rule is off.
     Off,
-    /// On, written with no signer (before the core recorded one, or by a
-    /// reference writer): it binds on first use to the site's one active
-    /// signer, while the feed store is read, and covers nothing otherwise.
-    Legacy,
-    /// On for no signer: it covers nothing.
-    Unbound,
-    /// On for this owner address: it covers a write that signs with that
-    /// key, and no other.
-    Owner([u8; 20]),
+    /// The rule is on, and names the write's owner.
+    Covers,
+    /// The rule is on for another owner, or for none (`None`: no signer
+    /// recorded, the field absent or `null`): it covers nothing here.
+    Other(Option<[u8; 20]>),
 }
 
 pub use methods::storage::ClaimedBatch;
@@ -499,6 +485,12 @@ pub struct SignSoc {
     pub hold: Option<JsString>,
     /// What the SOC is, the authorization's `soc` (0012, "A page's SOC").
     pub kind: SocKind,
+    /// The owner the key must have: the request resolved it, and a rule
+    /// approved it for that owner. The vault derives the key and signs
+    /// nothing for another owner (a vault replaced since), answering
+    /// [`Event::NotSigned`] (design 0015, "The rule's signer"). `None` for
+    /// main's own SOC, whose owner its own check reads.
+    pub expect: Option<[u8; 20]>,
 }
 
 /// A page's SOC: a feed write's update, or a raw single-owner chunk.
@@ -711,6 +703,12 @@ pub enum Event {
     PartHead(u64),
     /// The vault's signature and the key's owner, or its refusal.
     Signed(Result<Signed, JsString>),
+    /// The vault signed nothing: the key it derived has `owner`, not the
+    /// owner the request named ([`SignSoc::expect`]; design 0015, "The
+    /// rule's signer").
+    NotSigned {
+        owner: [u8; 20],
+    },
     /// The store write's outcome: its failure's text.
     Written(Result<(), JsString>),
     /// A history insert's rowid, or its failure's text.
@@ -1185,7 +1183,7 @@ impl Asks {
             }
             (Kind::Part { head: false, .. }, Event::Failed(_)) => true,
             (Kind::Hash, Event::Hashed(_))
-            | (Kind::Sign, Event::Signed(_))
+            | (Kind::Sign, Event::Signed(_) | Event::NotSigned { .. })
             | (Kind::Write, Event::Written(_))
             | (Kind::Insert, Event::Inserted(_))
             | (Kind::Claim, Event::Claimed(_))
@@ -1988,6 +1986,9 @@ mod tests {
         }
         fn storage_batch_origin(&self, _batch_id: &str) -> Option<JsString> {
             None
+        }
+        fn rule_cover(&self, _: &JsString, _: Capability, _: &[u8; 20]) -> RuleCover {
+            RuleCover::Off
         }
     }
 

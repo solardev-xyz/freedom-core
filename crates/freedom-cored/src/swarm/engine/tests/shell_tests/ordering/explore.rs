@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::*;
 use crate::grants::FLUSH_FAILS;
+use fc_approval::stores::RuleSigner;
 use fc_swarm_provider::machine::keeper::HoldId;
 
 mod templates;
@@ -177,6 +178,10 @@ enum Mail {
         params: String,
         caller: ops::Caller,
         admitted: Option<u64>,
+        /// A decision's signer, read from the loop's vault as `serve`
+        /// reads it when it accepts the request (design 0015, "The rule's
+        /// signer").
+        signer: Option<fc_swarm_provider::ops::manifest::DecideSigner>,
         accepted: u64,
         kind: Kind,
     },
@@ -225,6 +230,25 @@ struct Fired {
     site: &'static str,
     made: Made,
     mail: Vec<Mail>,
+    /// For the feed rule turned on, the signer it was turned on for
+    /// ([`bound_now`]).
+    bound: Option<Option<[u8; 20]>>,
+}
+
+/// The signer the loop binds `site`'s feed rule to as it turns it on now
+/// (design 0015, "The rule's signer"), read as the loop reads it: the
+/// published key's owner from the vault, none where the site has no key
+/// or the feed store isn't read; `None` where main writes the feed store
+/// (the rule written as the reference writes it, with no signer).
+fn bound_now(vault: &Mutex<Vault>, site: &str) -> Option<Option<[u8; 20]>> {
+    use crate::grants::SiteSigner;
+    let vault = vault.lock().unwrap();
+    let (ledger, _) = vault.swarm_shared();
+    match ledger.signer(site) {
+        SiteSigner::NotMoved => None,
+        SiteSigner::Unknown | SiteSigner::None => Some(None),
+        SiteSigner::Key(key) => Some(vault.swarm_owner(key).ok().flatten()),
+    }
 }
 
 /// What the loop answered a change.
@@ -585,7 +609,11 @@ fn loop_action(
     grants: &Mutex<SwarmStore>,
     action: LoopAction,
     site: &'static str,
-) -> (Made, Vec<Mail>) {
+) -> (Made, Vec<Mail>, Option<Option<[u8; 20]>>) {
+    let bound = match action {
+        LoopAction::FlagOn("feeds") => bound_now(vault, site),
+        _ => None,
+    };
     let (method, params, context) = match action {
         LoopAction::Connect => (
             "approval.grant",
@@ -600,7 +628,7 @@ fn loop_action(
         LoopAction::Disconnect | LoopAction::FlagOff(_)
             if grants.lock().unwrap().entry(site).is_none() =>
         {
-            return (Made::No, Vec::new());
+            return (Made::No, Vec::new(), None);
         }
         LoopAction::Disconnect => (
             "approval.revoke",
@@ -639,7 +667,7 @@ fn loop_action(
             _ => {}
         }
     }
-    (made, mail)
+    (made, mail, bound)
 }
 
 /// The access a flag's rule is.
@@ -776,6 +804,10 @@ struct Run {
     found: BTreeMap<u64, Option<&'static str>>,
     /// Each decision's site's owners when it was accepted.
     decide_before: BTreeMap<u64, BTreeMap<String, BTreeSet<String>>>,
+    /// Per site, the owners this run recorded a feed rule for: the page's
+    /// grants', and its decisions' signers (design 0015, "The rule's
+    /// signer").
+    signers: BTreeMap<&'static str, BTreeSet<[u8; 20]>>,
     /// Consents a check answered.
     tokens: Vec<Token>,
     /// Holds started, by ID, with their sites.
@@ -861,6 +893,7 @@ impl Run {
             responded: BTreeSet::new(),
             found: BTreeMap::new(),
             decide_before: BTreeMap::new(),
+            signers: BTreeMap::new(),
             tokens: Vec::new(),
             holds: Vec::new(),
             next_id: 10,
@@ -884,6 +917,13 @@ impl Run {
         };
         if let Some(fixture) = fixture {
             run.log.push(format!("0: starts from fixture {fixture}"));
+        }
+        // The fixture's feed rule, turned on by the page above: bound to
+        // the signer the loop read for it.
+        if rules.contains(&"feeds")
+            && let Some(Some(owner)) = bound_now(&run.world.vault, SITES[0])
+        {
+            run.signers.entry(SITES[0]).or_default().insert(owner);
         }
         let shared = run.world.engine.shared_mut();
         if let Some(inner) = shared.grants_writer.take() {
@@ -917,18 +957,44 @@ impl Run {
             return false;
         }
         let grants = Arc::clone(&self.world.engine.shared_mut().grants);
-        let (made, mail) = loop_action(&self.world.vault, &grants, action, site);
+        let (made, mail, bound) = loop_action(&self.world.vault, &grants, action, site);
         self.mailbox.extend(mail);
-        self.loop_made(action, site, self.step, made);
+        self.loop_made(action, site, self.step, made, bound);
         made != Made::No
     }
 
     /// The loop's `action` on `site` answered `made` at `at`: the model
     /// told, and a removal checked (in memory only where the caller was
     /// told its persistence is incomplete).
-    fn loop_made(&mut self, action: LoopAction, site: &'static str, at: u64, made: Made) {
+    fn loop_made(
+        &mut self,
+        action: LoopAction,
+        site: &'static str,
+        at: u64,
+        made: Made,
+        bound: Option<Option<[u8; 20]>>,
+    ) {
         if made == Made::No {
             return;
+        }
+        // Design 0015, "The rule's signer": the feed rule the page turned
+        // on names the signer the loop read for it, exactly, and still does
+        // after whatever ran in the same call (a decision whose enable
+        // found it on keeps it: the overlap Codex's review of #753 names).
+        if let Some(bound) = bound {
+            if let Some(owner) = bound {
+                self.signers.entry(site).or_default().insert(owner);
+            }
+            let want = bound.map_or(RuleSigner::Unbound, RuleSigner::Owner);
+            let memory = self.world.memory();
+            if memory.flag(site, SwarmFlag::Feeds)
+                && memory.rule_signer(site, SwarmFlag::Feeds) != Some(want)
+            {
+                self.fail(&format!(
+                    "{site}'s feed rule, turned on by the page for {want:?}, names {:?}",
+                    memory.rule_signer(site, SwarmFlag::Feeds)
+                ));
+            }
         }
         self.model.touch(site, at);
         let durable = made == Made::Yes;
@@ -969,7 +1035,7 @@ impl Run {
                 fired.action, fired.site, fired.made
             ));
             self.mailbox.extend(fired.mail);
-            self.loop_made(fired.action, fired.site, self.step, fired.made);
+            self.loop_made(fired.action, fired.site, self.step, fired.made, fired.bound);
         }
     }
 
@@ -1008,12 +1074,13 @@ impl Run {
         let grants = Arc::clone(&self.world.engine.shared_mut().grants);
         let fired = Arc::clone(&self.fired);
         let hook: Hook = Box::new(move || {
-            let (made, mail) = loop_action(&vault, &grants, action, site);
+            let (made, mail, bound) = loop_action(&vault, &grants, action, site);
             fired.lock().unwrap().push(Fired {
                 action,
                 site,
                 made,
                 mail,
+                bound,
             });
         });
         match point {
@@ -1064,12 +1131,29 @@ impl Run {
         if matches!(kind, Kind::Decide { .. }) {
             self.decide_before.insert(id, self.owner_map(SITES[0]));
         }
+        // As `serve` takes a decision from main: its signer read now.
+        let signer = (method == ops::MANIFEST)
+            .then(|| {
+                self.world
+                    .vault
+                    .lock()
+                    .unwrap()
+                    .decide_signer(Some(&params))
+            })
+            .flatten();
+        if let Some(signer) = signer {
+            self.signers
+                .entry(SITES[0])
+                .or_default()
+                .insert(signer.owner);
+        }
         self.mailbox.push_back(Mail::Own {
             id,
             method,
             params,
             caller,
             admitted,
+            signer,
             accepted: self.step,
             kind,
         });
@@ -1477,12 +1561,13 @@ impl Run {
                 params,
                 caller,
                 admitted,
+                signer,
                 accepted,
                 kind,
             } => {
                 self.world
                     .engine
-                    .op_numbered(
+                    .op_signed(
                         &mut self.world.io,
                         self.now,
                         id,
@@ -1490,6 +1575,7 @@ impl Run {
                         Some(&params),
                         caller,
                         admitted,
+                        signer,
                     )
                     .unwrap();
                 if self.mode == Mode::Classic
@@ -1663,12 +1749,11 @@ impl Run {
         owned_with_connection(&doc["records"][site])
     }
 
-    /// Design 0015, "The feed rule's signer": in memory and in the file, a
-    /// feed rule that's off names no signer, and one that's on names the
-    /// signer it was turned on for, or none (`null`): every writer of this
-    /// run records it. Only where main writes the feed store (a start that
-    /// moved the grants alone) is one written as the reference writes it,
-    /// with no signer, to bind on first use.
+    /// Design 0015, "The rule's signer": in memory and in the file, a feed
+    /// rule that's off names no signer, and one that's on names none or an
+    /// owner this run recorded it for (a page's grant, a decision's
+    /// signer), never another; and the sites' signers the swarm thread
+    /// published are the keeper's.
     fn check_signers(&mut self, file: &SwarmStore) {
         let memory = self.world.memory();
         for site in SITES {
@@ -1676,18 +1761,39 @@ impl Run {
                 let named = store
                     .entry(site)
                     .is_some_and(|entry| entry.get(fc_approval::stores::FEEDS_SIGNER).is_some());
-                match store.feed_signer(site) {
+                match store.rule_signer(site, SwarmFlag::Feeds) {
                     None if named => self.fail(&format!(
                         "{site}'s feed rule is off and names a signer, in {read}"
                     )),
-                    Some(fc_approval::stores::FeedSigner::Legacy)
-                        if self.start != Start::GrantsOnly =>
+                    Some(RuleSigner::Owner(owner))
+                        if !self.signers.get(site).is_some_and(|s| s.contains(&owner)) =>
                     {
                         self.fail(&format!(
-                            "{site}'s feed rule is on with no signer recorded, in {read}"
+                            "{site}'s feed rule names {owner:?}, which nothing turned it on for, in {read}"
                         ))
                     }
                     _ => {}
+                }
+            }
+        }
+        if self.start == Start::Full {
+            use crate::grants::SiteSigner;
+            let (ledger, _) = self.world.shared();
+            let shared = self.world.engine.shared_mut();
+            let known = shared.keeper.known() && !shared.feeds_unread;
+            for site in SITES {
+                let keeper = shared.keeper.store().active_signer(&JsString::from(site));
+                let published = ledger.signer(site);
+                let fresh = match published {
+                    SiteSigner::Key(key) => known && keeper == Some(key),
+                    SiteSigner::None => known && keeper.is_none(),
+                    SiteSigner::Unknown => !known,
+                    SiteSigner::NotMoved => false,
+                };
+                if !fresh {
+                    self.fail(&format!(
+                        "{site}'s published signer {published:?} isn't the keeper's {keeper:?} (known {known})"
+                    ));
                 }
             }
         }

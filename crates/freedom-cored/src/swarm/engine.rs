@@ -111,7 +111,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use fc_approval::stores::{Applied, Effect as GrantEffect, FeedSigner, SwarmFlag, SwarmStore};
+use fc_approval::stores::{Applied, Effect as GrantEffect, RuleSigner, SwarmFlag, SwarmStore};
 use fc_eip1193::names::{Binding, Document};
 use fc_json::JsString;
 use fc_protocol::error::{ErrorBody, ErrorCode};
@@ -129,8 +129,8 @@ use fc_swarm_provider::machine::shell::{
 };
 use fc_swarm_provider::machine::{
     AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch, Effect,
-    EthCall, Event, Failed, Failure, FeedRule, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt,
-    Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request,
+    EthCall, Event, Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome,
+    Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, RuleCover,
     STREAMING_UPLOADS, SharedSecrets, SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite,
     TagOwners, WAITING_REQUESTS, World, whole_charge,
 };
@@ -719,10 +719,12 @@ impl Shared {
         self.publish_signers();
     }
 
-    /// The sites' signers, for a feed rule the loop turns on (design 0015,
-    /// "The feed rule's signer"): read again only once the store changed.
-    /// The caller holds the grants' lock (or the loop can't yet read
-    /// them: the stores' first publish).
+    /// The sites' signers, for a feed or signing rule the loop turns on
+    /// (design 0015, "The rule's signer"): read again only once the store
+    /// changed. Published at the end of every turn under the grants' lock
+    /// ([`Shared::sync`]), and as the stores load or read again, before
+    /// the loop's readiness clears, so the loop never takes a user's change
+    /// against signers older than the store it was told reads.
     pub fn publish_signers(&self) {
         if self.stores_moved {
             let keeper = &self.keeper;
@@ -840,6 +842,10 @@ impl Shared {
             // as the loop's reread clears it (the twentieth review of #701,
             // C5).
             self.feeds_unread = false;
+            // The sites' signers first, then the loop's readiness (design
+            // 0015, "The rule's signer"): a rule turned on once the store
+            // reads binds to the signer it names.
+            self.publish_signers();
             self.stores_unread.set_feeds(false);
         }
     }
@@ -886,10 +892,6 @@ struct StepWorld<'a> {
     budgets: &'a mut ReadBudgets,
     tags: &'a mut TagOwners,
     now: u64,
-    /// Legacy feed rules bound on their first use in the step (design 0015,
-    /// "The feed rule's signer"), written once the step's lock is gone
-    /// ([`Engine::bind_legacy`]).
-    binds: std::cell::RefCell<Vec<(JsString, [u8; 20])>>,
 }
 
 impl<'a> StepWorld<'a> {
@@ -910,13 +912,7 @@ impl<'a> StepWorld<'a> {
             budgets: &mut shared.budgets,
             tags: &mut shared.tags,
             now,
-            binds: std::cell::RefCell::new(Vec::new()),
         }
-    }
-
-    /// The legacy feed rules the step bound, for their write.
-    fn take_binds(&self) -> Vec<(JsString, [u8; 20])> {
-        self.binds.take()
     }
 }
 
@@ -984,16 +980,20 @@ impl World for StepWorld<'_> {
     fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
         self.grants.storage_batch_origin(batch_id).cloned()
     }
-    fn feed_rule(&self, key: &JsString) -> FeedRule {
-        match self.grants.feed_signer(key.as_str()) {
-            None => FeedRule::Off,
-            Some(FeedSigner::Legacy) => FeedRule::Legacy,
-            Some(FeedSigner::Unbound) => FeedRule::Unbound,
-            Some(FeedSigner::Owner(owner)) => FeedRule::Owner(owner),
+    fn rule_cover(&self, key: &JsString, capability: Capability, owner: &[u8; 20]) -> RuleCover {
+        let flag = flag(capability);
+        match self.grants.rule_signer(key.as_str(), flag) {
+            Some(RuleSigner::Owner(signer)) if signer == *owner => RuleCover::Covers,
+            Some(RuleSigner::Owner(signer)) => RuleCover::Other(Some(signer)),
+            Some(RuleSigner::Unbound) => RuleCover::Other(None),
+            // A rule no signer binds: the flag alone.
+            None if fc_approval::stores::signer_field(flag).is_none()
+                && self.grants.flag(key.as_str(), flag) =>
+            {
+                RuleCover::Covers
+            }
+            None => RuleCover::Off,
         }
-    }
-    fn bind_legacy_feed_rule(&self, key: &JsString, owner: &[u8; 20]) {
-        self.binds.borrow_mut().push((key.clone(), *owner));
     }
 }
 
@@ -2369,7 +2369,7 @@ impl Engine {
     /// What the loop reads of the thread made current ([`Shared::sync`]):
     /// before the thread's answers go out, so a loop that reads one reads
     /// the state it was made in (the sites' signers: design 0015, "The
-    /// feed rule's signer").
+    /// rule's signer").
     pub fn sync(&mut self) {
         self.shared.sync();
     }
@@ -2635,10 +2635,8 @@ impl Engine {
             Start::Shell(call) => {
                 let mut world = StepWorld::new(&mut self.shared, io.wall_ms());
                 let shell = Shell::start(*call, &mut world);
-                let binds = world.take_binds();
                 drop(world);
                 slot.phase = Phase::Running(Machine::Shell(Box::new(shell)));
-                self.bind_legacy(binds);
                 return self.settle(io, now, id);
             }
         };
@@ -2655,12 +2653,10 @@ impl Engine {
         } else {
             Request::start(&call, &mut world)
         };
-        let binds = world.take_binds();
         drop(world);
         match started {
             Ok(request) => {
                 slot.phase = Phase::Running(Machine::Page(Box::new(request)));
-                self.bind_legacy(binds);
                 self.settle(io, now, id)
             }
             Err(NotBuilt(_)) => {
@@ -2695,46 +2691,7 @@ impl Engine {
         };
         let mut world = StepWorld::new(&mut self.shared, io.wall_ms());
         machine.answer(&mut world, ask, event);
-        let binds = world.take_binds();
-        drop(world);
-        self.bind_legacy(binds);
         Ok(())
-    }
-
-    /// Legacy feed rules a step bound on their first use (design 0015, "The
-    /// feed rule's signer"), each written to the site's owner while it is
-    /// still one: on, with no signer. The step's write went on under the
-    /// rule as it stood; a binding whose write fails stands in memory (it
-    /// widens nothing), its file written again with the next write, and
-    /// one the thread can't write (main writes the grants) waits for the
-    /// next use.
-    fn bind_legacy(&mut self, binds: Vec<(JsString, [u8; 20])>) {
-        if binds.is_empty() {
-            return;
-        }
-        let Shared {
-            grants,
-            grants_writer,
-            ..
-        } = &mut self.shared;
-        let Some(writer) = grants_writer.as_deref_mut() else {
-            return;
-        };
-        for (key, owner) in binds {
-            let written = writer.write(grants, &mut |store| {
-                let applied = store.bind_legacy_feed_rule(key.as_str(), &owner);
-                Applied {
-                    value: (),
-                    effect: applied.effect,
-                }
-            });
-            if let Some(error) = written.error {
-                crate::log::warn(
-                    "swarm: a legacy feed rule's signer wasn't written",
-                    serde_json::json!({ "error": error.as_str() }),
-                );
-            }
-        }
     }
 
     /// Takes the request's effects until it has none, then answers it once
@@ -3845,6 +3802,9 @@ impl Engine {
         // no feed access in between, for the op this read was for either.
         self.shared.sync();
         self.shared.feeds_unread = false;
+        // The sites' signers, the store known now, before the loop's
+        // readiness (design 0015, "The rule's signer").
+        self.shared.publish_signers();
         self.shared.stores_unread.set_feeds(false);
         crate::log::info(
             "swarm: swarm-feeds.json read again: the Swarm stores are back",

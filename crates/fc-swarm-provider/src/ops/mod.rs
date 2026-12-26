@@ -193,18 +193,23 @@ pub trait Grants {
     /// [`Effect::Storage`]), written durably as main's own change; why it
     /// wasn't made if it wasn't ([`GrantRefusal`]).
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), GrantRefusal>;
-    /// The feed rule turned on as a manifest's projection
-    /// ([`Effect::Flag`] for feeds), checked and written as [`Self::apply`]
-    /// writes it, with the signer it covers (design 0015, "The feed rule's
-    /// signer"): `signer`, the owner of the key the site signs with as the
-    /// decision made it, where the op named it; else a rule already on
-    /// keeps its signer and one that was off covers nothing. By default the
-    /// flag alone.
-    fn feed_rule(&mut self, key: &JsString, _signer: Option<[u8; 20]>) -> Result<(), GrantRefusal> {
+    /// The feed rule or the signing rule (`capability`) turned on as a
+    /// manifest's projection ([`Effect::Flag`]), checked and written as
+    /// [`Self::apply`] writes it, with the signer it covers (design 0015,
+    /// "The rule's signer"): a rule already on keeps the signer it has (the
+    /// user's own); one that was off is bound to `signer`, the owner of the
+    /// key the site signs with once the decision has made it, where the op
+    /// named it, and covers nothing otherwise. By default the flag alone.
+    fn signed_rule(
+        &mut self,
+        key: &JsString,
+        capability: Capability,
+        _signer: Option<[u8; 20]>,
+    ) -> Result<(), GrantRefusal> {
         self.apply(
             key,
             Effect::Flag {
-                capability: Capability::Feeds,
+                capability,
                 enabled: true,
             },
         )
@@ -479,7 +484,7 @@ impl Op {
     }
 
     /// A manifest decision's signer, as the event loop read it from the
-    /// vault (design 0015, "The feed rule's signer"): the feed rule the
+    /// vault (design 0015, "The rule's signer"): the feed or signing rule the
     /// decision turns on covers it. Nothing for another op.
     pub fn sign_with(&mut self, signer: manifest::DecideSigner) {
         if let Run::Manifest(run) = &mut self.run {

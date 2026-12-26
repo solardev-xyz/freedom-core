@@ -13,7 +13,8 @@ use fc_json::{JsString, JsValue};
 
 use super::writes::{
     Ended, Ending, Fail, add_row, batch, bee_upload, closing, feed_manifest, feed_not_granted,
-    guard, inserted, owner, row as fields, s, signer_key, stamps_call, unavailable, written,
+    guard, inserted, not_another_owner, owner, row as fields, s, signer_key, stamps_call,
+    unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::hex;
@@ -39,6 +40,10 @@ pub(crate) struct CreateFeed {
     identity: Option<JsValue>,
     /// The key the manifest's owner is, once the vault named its owner.
     key: Option<SignKey>,
+    /// The site's feed rule was on as the request came, for a request it
+    /// approved: its owner is checked against the rule as soon as it is
+    /// known (design 0015, "The rule's signer").
+    ruled: bool,
     owner: [u8; 20],
     row: Option<i64>,
     /// The row's last update is asked.
@@ -130,6 +135,7 @@ impl CreateFeed {
                 topic,
                 identity: None,
                 key: None,
+                ruled: false,
                 owner: [0; 20],
                 row: None,
                 closed: false,
@@ -148,6 +154,7 @@ impl CreateFeed {
             topic,
             identity,
             key: None,
+            ruled: approval == Some(Approval::Auto) && cx.auto_approve(Capability::Feeds),
             owner: [0; 20],
             row: None,
             closed: false,
@@ -188,6 +195,14 @@ impl CreateFeed {
                     Err(failure) => return fail(failure),
                 };
                 self.key = Some(key);
+                // A rule on for another owner, or for none, refuses the
+                // request now, before anything of it is made.
+                if self.ruled
+                    && let Err(refused) =
+                        not_another_owner(cx, self.approval, Capability::Feeds, &self.owner)
+                {
+                    return fail(refused);
+                }
                 let entry = fields(&[
                     ("type", s("feed-create")),
                     ("name", JsValue::String(self.name.clone())),
@@ -232,7 +247,7 @@ impl CreateFeed {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                let signer = self.key.map(|key| (key, &self.owner));
+                let signer = self.key.map(|_| &self.owner);
                 if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }

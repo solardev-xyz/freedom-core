@@ -1,17 +1,18 @@
-//! Design 0015, "The feed rule's signer": a site's feed rule covers only
-//! the signer it was turned on for. freedom-browser #1629 ("Needs a core
-//! change") names four paths where the core changes a site's signer and
-//! the browser can't turn the rule off first; each test here runs one of
-//! them through the event loop's own path (the vault's approvals and its
-//! Swarm grants) and the swarm thread's (the engine), then a page's
-//! auto-approved `swarm_createFeed` up to its guard. On main the rule
-//! covered whatever signer the site had, so each write went on to the
-//! node.
+//! Design 0015, "The rule's signer": a site's feed rule, and its signing
+//! rule, cover only the signer they were turned on for. freedom-browser
+//! #1629 ("Needs a core change") names four paths where the core changes a
+//! site's signer and the browser can't turn the rule off first, and
+//! Codex's review of #753 more (a feed under another identity, a vault
+//! replaced while a write waits, a rule with no recorded owner, the signing
+//! rule's own). Each test runs the event loop's own path (the vault's
+//! approvals and its Swarm grants) and the swarm thread's (the engine),
+//! then a page's automatic write up to the node. On main the rule covered
+//! whatever signer the site had, so each write went on.
 
 use std::sync::Mutex;
 
 use super::*;
-use fc_approval::stores::FeedSigner;
+use fc_approval::stores::RuleSigner;
 use fc_swarm_provider::machine::Approval;
 
 const SIGNING_MANIFEST: &str = r#"{"schema":"freedom-manifest/1","name":"Freedom Signer","description":"Signs on Swarm","capabilities":{"swarm":{"signing":{"why":"To sign your posts"}}}}"#;
@@ -23,18 +24,46 @@ const OTHER_SEED: &str =
 
 const NO_RECORDS: &str = r#"{"version":1,"records":{}}"#;
 
+const FEEDS: SwarmFlag = SwarmFlag::Feeds;
+const SIGNING: SwarmFlag = SwarmFlag::Signing;
+
+/// A site identity's record: its own key number `n`.
+fn site_identity(n: u32) -> String {
+    format!(
+        r#""app-scoped:site:{n}":{{"id":"app-scoped:site:{n}","mode":"app-scoped","publisherKeyIndex":null,"siteKey":{{"site":"{SITE_BZZ}","index":{n}}},"walletIndex":null,"label":"Site key {n}","createdAt":1,"lastUsedAt":null}}"#
+    )
+}
+
+const BEE: &str = r#""bee-wallet":{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}"#;
+
+/// `SITE_BZZ`'s feed store: `identities` (records), `active` the active
+/// one's id, its feed grant given, and `feeds`.
+fn feeds_of(identities: &[String], active: &str, feeds: &str) -> FeedStore {
+    let text = format!(
+        r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"{SITE_BZZ}":{{"activeIdentityId":"{active}","identities":{{{}}},"feedGranted":true,"grantedAt":1,"feeds":{{{feeds}}}}}}}}}"#,
+        identities.join(",")
+    );
+    let store = FeedStore::load(Some(text.as_bytes()), 0, |_| false).store;
+    assert!(
+        store.active_signer(&JsString::from(SITE_BZZ)).is_some(),
+        "the site signs with {active}"
+    );
+    store
+}
+
 /// `SITE_BZZ` on its own first key (`app-scoped:site:0`), its feed grant
 /// given.
 fn site_key_feeds() -> FeedStore {
-    let feeds = format!(
-        r#"{{"version":2,"nextPublisherKeyIndex":0,"origins":{{"{SITE_BZZ}":{{"activeIdentityId":"app-scoped:site:0","identities":{{"app-scoped:site:0":{{"id":"app-scoped:site:0","mode":"app-scoped","publisherKeyIndex":null,"siteKey":{{"site":"{SITE_BZZ}","index":0}},"walletIndex":null,"label":"Site key 1","createdAt":1,"lastUsedAt":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{}}}}}}}}"#
-    );
-    let store = FeedStore::load(Some(feeds.as_bytes()), 0, |_| false).store;
-    assert!(
-        store.active_signer(&JsString::from(SITE_BZZ)).is_some(),
-        "the site signs with its own key"
-    );
-    store
+    feeds_of(&[site_identity(0)], "app-scoped:site:0", "")
+}
+
+/// A feed's record under identity `id`.
+fn feed_record(name: &str, id: &str) -> String {
+    format!(
+        r#""{name}":{{"topic":"{}","owner":"0x0000000000000000000000000000000000000000","manifestReference":"{}","identityId":"{id}","createdAt":1,"updatedAt":1}}"#,
+        "77".repeat(32),
+        "cd".repeat(32)
+    )
 }
 
 /// The chrome's context.
@@ -51,9 +80,8 @@ fn published(world: &mut World) {
     world.engine.shared_mut().sync();
 }
 
-/// A page's connect of `SITE_BZZ`, then its feed rule turned on, through
-/// the event loop, each change sent to the swarm thread after its answer.
-fn connect_and_turn_on(world: &mut World) {
+/// A page's connect of `SITE_BZZ` through the event loop.
+fn connect(world: &mut World) {
     published(world);
     let changes = world.approve(
         "approval.grant",
@@ -61,28 +89,34 @@ fn connect_and_turn_on(world: &mut World) {
         &page(SITE_BZZ),
     );
     world.send(changes);
-    turn_on(world);
 }
 
-/// The page's feed rule turned on through the event loop.
-fn turn_on(world: &mut World) {
+/// The page's `flag` rule turned on through the event loop (the user's
+/// "Always allow"), its change sent to the swarm thread after the answer.
+fn turn_on(world: &mut World, flag: SwarmFlag) {
     published(world);
     let changes = world.approve(
         "approval.grant",
-        &grant(serde_json::json!({ "op": "flag", "flag": "feeds" })),
+        &grant(serde_json::json!({ "op": "flag", "flag": flag.name() })),
         &page(SITE_BZZ),
     );
     world.send(changes);
 }
 
-/// The event loop's answer to the page's feed rule turned on: its error,
-/// if it was refused.
-fn turn_on_refused(world: &mut World) -> Option<serde_json::Value> {
+/// A page's connect, then its feed rule turned on.
+fn connect_and_turn_on(world: &mut World) {
+    connect(world);
+    turn_on(world, FEEDS);
+}
+
+/// The event loop's answer to the page's `flag` rule turned on: its
+/// error, if it was refused.
+fn turn_on_refused(world: &mut World, flag: SwarmFlag) -> Option<serde_json::Value> {
     published(world);
     let out = loop_request(
         &world.vault,
         "approval.grant",
-        &grant(serde_json::json!({ "op": "flag", "flag": "feeds" })),
+        &grant(serde_json::json!({ "op": "flag", "flag": flag.name() })),
         &page(SITE_BZZ),
     );
     out.iter().find_map(|out| match out {
@@ -147,11 +181,18 @@ fn decide(world: &mut World, id: u64, token: &str) -> String {
     text
 }
 
-/// What a page's auto-approved `swarm_createFeed` of a new feed came to
-/// at its guard: `Ok` once it posts the feed's manifest to the node, or
-/// the page's answer. The swarm thread's vault asks go to `vault` (the
-/// event loop's, or one of another seed).
-fn auto_create_feed(world: &mut World, id: u64, vault: &Mutex<Vault>) -> Result<(), String> {
+/// What a page's automatic `method` came to: `Ok` with the form of the
+/// upload it reached (`feed_manifest`, `soc_up`), or the page's answer.
+/// The swarm thread's owner asks go to `owners`, its signatures to
+/// `signer` (the event loop's vault, or one of another seed).
+fn auto_write(
+    world: &mut World,
+    id: u64,
+    method: &str,
+    params: Value,
+    owners: &Mutex<Vault>,
+    signer: &Mutex<Vault>,
+) -> Result<String, String> {
     world
         .engine
         .request(
@@ -159,8 +200,8 @@ fn auto_create_feed(world: &mut World, id: u64, vault: &Mutex<Vault>) -> Result<
             0,
             id,
             Ok(Params {
-                method: Value::str("swarm_createFeed"),
-                params: Value::object([("name", Value::str("blog"))]),
+                method: Value::str(method),
+                params,
                 approval: Some(Approval::Auto),
                 deadline_ms: None,
                 describe: false,
@@ -169,14 +210,21 @@ fn auto_create_feed(world: &mut World, id: u64, vault: &Mutex<Vault>) -> Result<
         )
         .unwrap();
     let mut seen = 0;
-    for _ in 0..32 {
+    for _ in 0..48 {
         if let Some((tag, ask)) = world.io.vaults.pop() {
+            let vault = match ask {
+                VaultAsk::Sign(_) => signer,
+                _ => owners,
+            };
             let answer = vault.lock().unwrap().swarm_vault(&ask);
             world.engine.vaulted(&mut world.io, 0, tag, answer).unwrap();
             continue;
         }
         if world.io.answers.iter().any(|(answered, _)| *answered == id) {
-            return Err(format!("{:?}", world.io.answer_of(id)));
+            return Err(match world.io.answer_of(id) {
+                Answer::Result(text) => text,
+                other => format!("{other:?}"),
+            });
         }
         assert!(
             world.io.sent.len() > seen,
@@ -191,7 +239,11 @@ fn auto_create_feed(world: &mut World, id: u64, vault: &Mutex<Vault>) -> Result<
             "shell.swarm_api" if params["form"] == "stamps" => {
                 whole_json(200, USABLE_STAMPS.as_bytes())
             }
-            "shell.swarm_api" if params["form"] == "feed_manifest" => return Ok(()),
+            "shell.swarm_api"
+                if params["form"] == "feed_manifest" || params["form"] == "soc_up" =>
+            {
+                return Ok(params["form"].as_str().unwrap().to_owned());
+            }
             other => panic!("{other}: {params}"),
         };
         world
@@ -199,15 +251,70 @@ fn auto_create_feed(world: &mut World, id: u64, vault: &Mutex<Vault>) -> Result<
             .response(&mut world.io, 0, call, Ok(&reply))
             .unwrap();
     }
-    panic!("the createFeed never reached its guard");
+    panic!("the write never reached its upload");
 }
 
-/// The feed rule refused a write it doesn't cover: `not_auto_approved`.
-fn not_covered(outcome: Result<(), String>, what: &str) {
-    match outcome {
-        Ok(()) => panic!("{what}: the write went to the node"),
-        Err(answer) => assert!(answer.contains("not_auto_approved"), "{what}: {answer}"),
-    }
+/// A page's automatic `swarm_createFeed` of a new feed, its vault asks
+/// answered by `vault`.
+fn auto_create_feed(world: &mut World, id: u64, vault: &Mutex<Vault>) -> Result<String, String> {
+    let params = Value::object([("name", Value::str("blog"))]);
+    auto_write(world, id, "swarm_createFeed", params, vault, vault)
+}
+
+/// A page's automatic `swarm_writeSingleOwnerChunk`.
+fn auto_soc(
+    world: &mut World,
+    id: u64,
+    owners: &Mutex<Vault>,
+    signer: &Mutex<Vault>,
+) -> Result<String, String> {
+    let data = Value::Bytes(fc_swarm_provider::value::Bytes {
+        len: 2,
+        kind: fc_swarm_provider::value::BytesKind::Uint8Array,
+        source: fc_swarm_provider::value::Source::Inline(b"hi".to_vec()),
+        data: true,
+    });
+    let params = Value::object([("identifier", Value::str(&"ab".repeat(32))), ("data", data)]);
+    auto_write(
+        world,
+        id,
+        "swarm_writeSingleOwnerChunk",
+        params,
+        owners,
+        signer,
+    )
+}
+
+/// An address as the refusal's data and the grants hold it.
+fn text(owner: &[u8; 20]) -> String {
+    fc_approval::stores::signer_text(owner)
+}
+
+/// `rule`'s refusal: `not_auto_approved`, naming the rule, the owner it
+/// names (none for `None`) and the write's.
+fn refused(
+    outcome: Result<String, String>,
+    rule: &str,
+    expected: Option<&[u8; 20]>,
+    actual: &[u8; 20],
+    what: &str,
+) {
+    let answer = match outcome {
+        Ok(form) => panic!("{what}: the write reached {form}"),
+        Err(answer) => answer,
+    };
+    assert!(answer.contains("not_auto_approved"), "{what}: {answer}");
+    assert!(
+        answer.contains(&format!(r#"["rule",{{"string":"{rule}"}}]"#)),
+        "{what}: {answer}"
+    );
+    let expected = match expected {
+        Some(owner) => format!(r#"["expected",{{"string":"{}"}}]"#, text(owner)),
+        None => r#"["expected",{"null":true}]"#.to_owned(),
+    };
+    assert!(answer.contains(&expected), "{what}: {expected} in {answer}");
+    let actual = format!(r#"["actual",{{"string":"{}"}}]"#, text(actual));
+    assert!(answer.contains(&actual), "{what}: {actual} in {answer}");
 }
 
 /// The event loop's vault's owner of `SITE_BZZ`'s active key now.
@@ -228,6 +335,24 @@ fn owner_now(world: &mut World) -> [u8; 20] {
         .unwrap()
 }
 
+/// The event loop's vault's owner of `key`.
+fn owner_of(world: &World, key: fc_swarm_provider::machine::SignKey) -> [u8; 20] {
+    world
+        .vault
+        .lock()
+        .unwrap()
+        .swarm_owner(key)
+        .unwrap()
+        .unwrap()
+}
+
+/// `flag`'s rule's signer in memory and in the file, each `want`.
+fn signer_is(world: &mut World, flag: SwarmFlag, want: Option<RuleSigner>, what: &str) {
+    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+        assert_eq!(store.rule_signer(SITE_BZZ, flag), want, "{what}, in {read}");
+    }
+}
+
 /// The control: a rule turned on for the site's signer covers its write,
 /// the reads say it is the site's, and the file names the signer.
 #[test]
@@ -235,55 +360,64 @@ fn a_rule_covers_the_signer_it_was_turned_on_for() {
     let mut world = World::new(NO_RECORDS, site_key_feeds());
     connect_and_turn_on(&mut world);
     let owner = owner_now(&mut world);
-    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
-        assert_eq!(
-            store.feed_signer(SITE_BZZ),
-            Some(FeedSigner::Owner(owner)),
-            "{read}"
-        );
-    }
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Owner(owner)), "bound");
     let record = record(&mut world);
-    assert_eq!(
-        record["feedsSigner"],
-        fc_approval::stores::feed_signer_text(&owner)
-    );
+    assert_eq!(record["feedsSigner"], text(&owner));
     assert_eq!(record["feedsSignerMatches"], true, "{record}");
+    assert!(
+        record.get("signingSignerMatches").is_none(),
+        "off: {record}"
+    );
     let vault = Arc::clone(&world.vault);
-    assert_eq!(auto_create_feed(&mut world, 9, &vault), Ok(()));
+    assert_eq!(
+        auto_create_feed(&mut world, 9, &vault),
+        Ok("feed_manifest".to_owned())
+    );
 }
 
 /// Path 1: a manifest's signing consent gives the site its first signer
-/// while its feed rule is on, turned on when it had none. The rule covers
-/// nothing, so the new signer's write is refused as with the rule off.
+/// while its feed rule is on, turned on when it had none: by the core
+/// (`null`) or by a reference writer (no field). The rule covers nothing,
+/// so the new signer's write is refused, naming no expected owner.
 #[test]
 fn path_1_a_signing_consents_new_signer_isnt_covered_by_a_rule_on_for_none() {
-    let mut world = World::new(NO_RECORDS, FeedStore::empty());
-    connect_and_turn_on(&mut world);
-    assert_eq!(
-        world.memory().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Unbound),
-        "on for no signer"
-    );
-    let token = consent(&mut world, 1, SIGNING_MANIFEST);
-    let text = decide(&mut world, 2, &token);
-    assert!(text.contains(r#"["allowed",{"boolean":true}]"#), "{text}");
-    let site = JsString::from(SITE_BZZ);
-    let feeds = world.engine.shared_mut().keeper.store().clone();
-    assert!(feeds.active_signer(&site).is_some(), "the consent made one");
-    assert!(feeds.has_feed_grant(&site));
-    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
-        assert!(store.flag(SITE_BZZ, SwarmFlag::Feeds), "{read}: still on");
+    for reference in [false, true] {
+        let what = if reference { "no field" } else { "null" };
+        let mut world = World::new(NO_RECORDS, FeedStore::empty());
+        connect(&mut world);
+        if reference {
+            let _ = world
+                .engine
+                .shared_mut()
+                .grants
+                .lock()
+                .unwrap()
+                .set_flag(SITE_BZZ, FEEDS, true);
+        } else {
+            turn_on(&mut world, FEEDS);
+        }
+        // In memory (a reference writer's rule isn't written here).
         assert_eq!(
-            store.feed_signer(SITE_BZZ),
-            Some(FeedSigner::Unbound),
-            "{read}: the consent's signer isn't the rule's"
+            world.memory().rule_signer(SITE_BZZ, FEEDS),
+            Some(RuleSigner::Unbound),
+            "{what}"
+        );
+        let token = consent(&mut world, 1, SIGNING_MANIFEST);
+        let text = decide(&mut world, 2, &token);
+        assert!(text.contains(r#"["allowed",{"boolean":true}]"#), "{text}");
+        let owner = owner_now(&mut world);
+        signer_is(&mut world, FEEDS, Some(RuleSigner::Unbound), what);
+        let record = record(&mut world);
+        assert_eq!(record["feedsSignerMatches"], false, "{what}: {record}");
+        let vault = Arc::clone(&world.vault);
+        refused(
+            auto_create_feed(&mut world, 9, &vault),
+            "feeds",
+            None,
+            &owner,
+            what,
         );
     }
-    let record = record(&mut world);
-    assert_eq!(record["feedsSigner"], serde_json::Value::Null, "{record}");
-    assert_eq!(record["feedsSignerMatches"], false, "{record}");
-    let vault = Arc::clone(&world.vault);
-    not_covered(auto_create_feed(&mut world, 9, &vault), "path 1");
 }
 
 /// Path 2: the feed store restarts empty (its file unusable), the site's
@@ -294,71 +428,103 @@ fn path_2_a_feed_store_that_restarts_empty_leaves_the_rule_covering_its_old_sign
     let mut world = World::new(NO_RECORDS, site_feeds());
     connect_and_turn_on(&mut world);
     let bee = owner_now(&mut world);
-    assert_eq!(
-        world.memory().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Owner(bee)),
-        "on for the Bee wallet"
+    signer_is(
+        &mut world,
+        FEEDS,
+        Some(RuleSigner::Owner(bee)),
+        "Bee wallet",
     );
     // The next start: the grants as their file holds them, the feed store
     // empty.
     let World { dir, .. } = world;
     let mut world = World::in_dir(dir, NO_RECORDS, FeedStore::empty());
     published(&mut world);
-    assert_eq!(
-        world.file().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Owner(bee))
-    );
-    assert_eq!(
-        record(&mut world)["feedsSignerMatches"],
-        false,
-        "no signer now"
-    );
-    // A signing consent gives the site its own first key.
+    assert_eq!(record(&mut world)["feedsSignerMatches"], false, "no signer");
     let token = consent(&mut world, 1, SIGNING_MANIFEST);
     decide(&mut world, 2, &token);
-    assert_ne!(owner_now(&mut world), bee);
-    assert_eq!(
-        world.memory().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Owner(bee))
-    );
-    let record = record(&mut world);
-    assert_eq!(record["feedsSignerMatches"], false, "{record}");
+    let owner = owner_now(&mut world);
+    assert_ne!(owner, bee);
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Owner(bee)), "kept");
+    assert_eq!(record(&mut world)["feedsSignerMatches"], false);
     let vault = Arc::clone(&world.vault);
-    not_covered(auto_create_feed(&mut world, 9, &vault), "path 2");
+    refused(
+        auto_create_feed(&mut world, 9, &vault),
+        "feeds",
+        Some(&bee),
+        &owner,
+        "path 2",
+    );
 }
 
 /// Path 3: the vault deleted, and onboarding done with another seed. The
 /// site's grants and identity stay, and the key the identity names now
-/// derives another owner, which the rule wasn't turned on for.
+/// derives another owner, which the rule wasn't turned on for. A rule with
+/// no recorded owner (Codex's review of #753: the seed changed before its
+/// first use) covers nothing either: it never binds to who is active now.
 #[test]
 fn path_3_another_seed_derives_an_owner_the_rule_doesnt_cover() {
+    let other = Arc::new(Mutex::new(crate::vault::tests::unlocked_with(OTHER_SEED)));
+    let key = site_key_feeds()
+        .active_signer(&JsString::from(SITE_BZZ))
+        .unwrap();
+    let new_owner = other.lock().unwrap().swarm_owner(key).unwrap().unwrap();
+    // Bound under the first seed.
     let mut world = World::new(NO_RECORDS, site_key_feeds());
     connect_and_turn_on(&mut world);
     let owner = owner_now(&mut world);
-    // The swarm thread's vault asks now answered by the new seed's vault.
-    let other = Arc::new(Mutex::new(crate::vault::tests::unlocked_with(OTHER_SEED)));
-    let site = JsString::from(SITE_BZZ);
-    let key = world
+    assert_ne!(new_owner, owner, "another owner");
+    refused(
+        auto_create_feed(&mut world, 9, &other),
+        "feeds",
+        Some(&owner),
+        &new_owner,
+        "bound",
+    );
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Owner(owner)), "kept");
+    let vault = Arc::clone(&world.vault);
+    assert_eq!(
+        auto_create_feed(&mut world, 10, &vault),
+        Ok("feed_manifest".to_owned()),
+        "the first seed's"
+    );
+    // A rule a reference writer turned on, never used, the seed changed:
+    // covered for neither seed.
+    let mut world = World::new(NO_RECORDS, site_key_feeds());
+    connect(&mut world);
+    let _ = world
         .engine
         .shared_mut()
-        .keeper
-        .store()
-        .active_signer(&site)
-        .unwrap();
-    assert_ne!(
-        other.lock().unwrap().swarm_owner(key).unwrap().unwrap(),
-        owner,
-        "another owner"
+        .grants
+        .lock()
+        .unwrap()
+        .set_flag(SITE_BZZ, FEEDS, true);
+    refused(
+        auto_create_feed(&mut world, 9, &other),
+        "feeds",
+        None,
+        &new_owner,
+        "no field, another seed",
     );
-    not_covered(auto_create_feed(&mut world, 9, &other), "path 3");
-    assert_eq!(
-        world.memory().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Owner(owner)),
-        "the rule stays as it was"
-    );
-    // The first seed's vault, for the same key, is still covered.
     let vault = Arc::clone(&world.vault);
-    assert_eq!(auto_create_feed(&mut world, 10, &vault), Ok(()));
+    refused(
+        auto_create_feed(&mut world, 10, &vault),
+        "feeds",
+        None,
+        &owner,
+        "no field, the same seed",
+    );
+    assert_eq!(
+        world.memory().rule_signer(SITE_BZZ, FEEDS),
+        Some(RuleSigner::Unbound),
+        "never bound"
+    );
+    // The user's "Always allow" records the owner, and covers from then on.
+    turn_on(&mut world, FEEDS);
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Owner(owner)), "granted");
+    assert_eq!(
+        auto_create_feed(&mut world, 11, &vault),
+        Ok("feed_manifest".to_owned())
+    );
 }
 
 /// Path 4: the feed rule is on with no signer when a manifest consent is
@@ -384,30 +550,23 @@ fn path_4_a_rule_on_for_no_signer_needs_no_revoke_before_a_decide() {
             text.contains(r#"["allowed",{"boolean":true}]"#),
             "{what}: not stale: {text}"
         );
-        let site = JsString::from(SITE_BZZ);
-        assert!(
-            world
-                .engine
-                .shared_mut()
-                .keeper
-                .store()
-                .active_signer(&site)
-                .is_some(),
-            "{what}: the decision made a signer"
-        );
-        for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
-            assert!(store.flag(SITE_BZZ, SwarmFlag::Feeds), "{what}, {read}");
-            assert_eq!(
-                store.feed_signer(SITE_BZZ),
-                Some(FeedSigner::Unbound),
-                "{what}, {read}: not inherited"
-            );
-        }
+        let owner = owner_now(&mut world);
+        signer_is(&mut world, FEEDS, Some(RuleSigner::Unbound), what);
         let vault = Arc::clone(&world.vault);
-        not_covered(auto_create_feed(&mut world, 9, &vault), what);
+        refused(
+            auto_create_feed(&mut world, 9, &vault),
+            "feeds",
+            None,
+            &owner,
+            what,
+        );
         // Turned on again by the user, it covers the signer the site has.
-        turn_on(&mut world);
-        assert_eq!(auto_create_feed(&mut world, 10, &vault), Ok(()), "{what}");
+        turn_on(&mut world, FEEDS);
+        assert_eq!(
+            auto_create_feed(&mut world, 10, &vault),
+            Ok("feed_manifest".to_owned()),
+            "{what}"
+        );
     }
 }
 
@@ -417,119 +576,219 @@ fn path_4_a_rule_on_for_no_signer_needs_no_revoke_before_a_decide() {
 #[test]
 fn a_feeds_consent_turns_the_rule_on_for_the_signer_it_makes() {
     let mut world = World::new(NO_RECORDS, FeedStore::empty());
-    published(&mut world);
-    let changes = world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "connect" })),
-        &page(SITE_BZZ),
-    );
-    world.send(changes);
+    connect(&mut world);
     let token = consent(&mut world, 1, FEEDS_MANIFEST);
     decide(&mut world, 2, &token);
     let owner = owner_now(&mut world);
-    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
-        assert_eq!(
-            store.feed_signer(SITE_BZZ),
-            Some(FeedSigner::Owner(owner)),
-            "{read}"
-        );
-    }
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Owner(owner)), "decided");
     assert_eq!(record(&mut world)["feedsSignerMatches"], true);
     let vault = Arc::clone(&world.vault);
-    assert_eq!(auto_create_feed(&mut world, 9, &vault), Ok(()));
+    assert_eq!(
+        auto_create_feed(&mut world, 9, &vault),
+        Ok("feed_manifest".to_owned())
+    );
 }
 
-/// A feeds consent decided while the event loop's vault is locked: the
-/// loop can't name the signer, so the rule the decision turns on covers
-/// nothing, and the write is refused.
+/// Allow all while the vault is locked (main decides before it unlocks):
+/// the loop can't name the signer, so the rule the decision turns on is
+/// recorded for none and covers nothing. The user's "Always allow" once
+/// unlocked is a regrant on the ordinary path, never skipped for a rule
+/// already on: it records the owner, and the write goes on.
 #[test]
-fn a_feeds_consent_decided_while_locked_covers_nothing() {
+fn a_feeds_consent_decided_while_locked_covers_nothing_until_granted_again() {
     let mut world = World::new(NO_RECORDS, FeedStore::empty());
-    published(&mut world);
-    let changes = world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "connect" })),
-        &page(SITE_BZZ),
-    );
-    world.send(changes);
+    connect(&mut world);
     let token = consent(&mut world, 1, FEEDS_MANIFEST);
     let _ = world.vault.lock().unwrap().lock();
     decide(&mut world, 2, &token);
-    assert_eq!(
-        world.memory().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Unbound)
-    );
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Unbound), "locked");
     let unlocked = Arc::new(Mutex::new(crate::vault::tests::unlocked()));
-    not_covered(auto_create_feed(&mut world, 9, &unlocked), "locked decide");
+    let owner = {
+        let key = world
+            .engine
+            .shared_mut()
+            .keeper
+            .store()
+            .active_signer(&JsString::from(SITE_BZZ))
+            .unwrap();
+        unlocked.lock().unwrap().swarm_owner(key).unwrap().unwrap()
+    };
+    refused(
+        auto_create_feed(&mut world, 9, &unlocked),
+        "feeds",
+        None,
+        &owner,
+        "locked decide",
+    );
+    // Unlocked: the regrant binds the owner, on the ordinary path (the
+    // user's change, which detaches the manifest's ownership of the rule).
+    crate::vault::tests::unlock_again(&mut world.vault.lock().unwrap());
+    turn_on(&mut world, FEEDS);
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Owner(owner)), "granted");
+    let vault = Arc::clone(&world.vault);
+    assert_eq!(
+        auto_create_feed(&mut world, 10, &vault),
+        Ok("feed_manifest".to_owned())
+    );
 }
 
-/// The one-time migration: a rule written with no signer (the reference's
-/// form) binds on its first use to the site's one active signer, while the
-/// feed store is read, and the write goes on; the file then names it, and
-/// another seed's owner is refused from then on.
+/// A regrant for another owner: the rule bound to one identity's owner,
+/// the site now on another, the user's "Always allow" binds the rule again
+/// to the one active now, though the flag was already on.
 #[test]
-fn a_legacy_rule_binds_on_first_use() {
-    let mut world = World::new(NO_RECORDS, site_key_feeds());
-    published(&mut world);
-    let changes = world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "connect" })),
-        &page(SITE_BZZ),
-    );
-    world.send(changes);
-    // The rule as a reference writer leaves it.
-    {
-        let shared = world.engine.shared_mut();
-        let mut grants = shared.grants.lock().unwrap();
-        let _ = grants.set_flag(SITE_BZZ, SwarmFlag::Feeds, true);
-    }
-    assert_eq!(
-        world.memory().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Legacy)
-    );
-    assert!(record(&mut world).get("feedsSignerMatches").is_none());
-    let owner = owner_now(&mut world);
+fn a_regrant_binds_the_rule_to_the_signer_active_now() {
+    let feeds = feeds_of(&[site_identity(0), BEE.to_owned()], "app-scoped:site:0", "");
+    let mut world = World::new(NO_RECORDS, feeds);
+    connect_and_turn_on(&mut world);
+    let first = owner_now(&mut world);
+    activate(&mut world, 1, "bee-wallet");
+    let bee = owner_now(&mut world);
+    assert_eq!(record(&mut world)["feedsSignerMatches"], false);
     let vault = Arc::clone(&world.vault);
-    assert_eq!(auto_create_feed(&mut world, 9, &vault), Ok(()));
-    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
-        assert_eq!(
-            store.feed_signer(SITE_BZZ),
-            Some(FeedSigner::Owner(owner)),
-            "{read}: bound"
+    refused(
+        auto_create_feed(&mut world, 9, &vault),
+        "feeds",
+        Some(&first),
+        &bee,
+        "before",
+    );
+    turn_on(&mut world, FEEDS);
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Owner(bee)), "again");
+    assert_eq!(record(&mut world)["feedsSignerMatches"], true);
+    assert_eq!(
+        auto_create_feed(&mut world, 10, &vault),
+        Ok("feed_manifest".to_owned())
+    );
+}
+
+/// `id` made the site's active identity, as main's feed prompt does.
+fn activate(world: &mut World, request: u64, id: &str) {
+    let params = format!(
+        r#"{{"op":"activateIdentity","key":{{"string":"{SITE_BZZ}"}},"identity_id":{{"string":"{id}"}}}}"#
+    );
+    let admitted = world.accept_for(ops::IDENTITIES);
+    world.deliver_as(
+        request,
+        ops::IDENTITIES,
+        &params,
+        admitted,
+        ops::Caller::Shell,
+    );
+    published(world);
+}
+
+/// Codex's review of #753, the per-feed decision: feed X was made under
+/// identity A; the site then made B active, and the user allowed new feeds
+/// under B. An update of X signs with A, the identity X was made under, so
+/// the rule for B doesn't cover it: refused as soon as A's owner is known,
+/// naming both owners, before anything of it is made; a new feed, made
+/// under B, is covered. The site-level read says the rule is the site's.
+#[test]
+fn a_feed_made_under_another_identity_isnt_covered_by_the_rule_for_the_active_one() {
+    let feeds = feeds_of(
+        &[site_identity(0), BEE.to_owned()],
+        "bee-wallet",
+        &feed_record("x", "app-scoped:site:0"),
+    );
+    let mut world = World::new(NO_RECORDS, feeds);
+    connect_and_turn_on(&mut world);
+    let bee = owner_now(&mut world);
+    let site_key = fc_swarm_provider::machine::SignKey::SitePublisher(
+        fc_swarm_provider::site_keys::SiteKey::publisher(SITE_BZZ, 0.0),
+    );
+    let a = owner_of(&world, site_key);
+    assert_eq!(record(&mut world)["feedsSignerMatches"], true);
+    let vault = Arc::clone(&world.vault);
+    for (method, params) in [
+        (
+            "swarm_updateFeed",
+            Value::object([
+                ("feedId", Value::str("x")),
+                ("reference", Value::str(&"ef".repeat(32))),
+            ]),
+        ),
+        (
+            "swarm_writeFeedEntry",
+            Value::object([("name", Value::str("x")), ("data", Value::str("hi"))]),
+        ),
+    ] {
+        let statements = world.io.statements.len();
+        refused(
+            auto_write(&mut world, 9, method, params, &vault, &vault),
+            "feeds",
+            Some(&bee),
+            &a,
+            method,
         );
+        assert_eq!(world.io.statements.len(), statements, "{method}: no row");
     }
-    let other = Arc::new(Mutex::new(crate::vault::tests::unlocked_with(OTHER_SEED)));
-    not_covered(auto_create_feed(&mut world, 10, &other), "bound already");
+    assert_eq!(
+        auto_create_feed(&mut world, 10, &vault),
+        Ok("feed_manifest".to_owned()),
+        "a new feed, under B"
+    );
 }
 
-/// A legacy rule binds only while the feed store is read: one the thread
-/// can't read covers nothing, and stays unbound.
+/// Codex's ordering for #753: an unlocked feeds decision plans the rule's
+/// enable for a site with no identity, and a page's direct "Always allow"
+/// turns the rule on (for none: the site has no signer yet) before the
+/// decision's journal is published. The enable finds the rule on, and the
+/// user's binding stands: the decision's signer doesn't replace it.
 #[test]
-fn a_legacy_rule_covers_nothing_while_the_feed_store_is_unread() {
-    let mut world = World::new(NO_RECORDS, site_key_feeds());
-    published(&mut world);
-    let changes = world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "connect" })),
-        &page(SITE_BZZ),
-    );
-    world.send(changes);
+fn a_decisions_enable_keeps_a_rule_the_user_turned_on_before_its_journal() {
+    let mut world = World::new(NO_RECORDS, FeedStore::empty());
+    connect(&mut world);
+    let token = consent(&mut world, 1, FEEDS_MANIFEST);
+    let params = decide_params(&token);
+    let admitted = world.accept();
+    let signer = world.vault.lock().unwrap().decide_signer(Some(&params));
+    assert!(signer.is_some(), "the decision's signer named");
+    let reported = Arc::new(Mutex::new(Vec::new()));
     {
-        let shared = world.engine.shared_mut();
-        let _ = shared
-            .grants
-            .lock()
-            .unwrap()
-            .set_flag(SITE_BZZ, SwarmFlag::Feeds, true);
-        shared.keeper = Keeper::with_evidence(site_key_feeds(), false);
+        let (vault, reported) = (Arc::clone(&world.vault), Arc::clone(&reported));
+        world.engine.shared_mut().before_publish = Some(Box::new(move || {
+            let out = loop_request(
+                &vault,
+                "approval.grant",
+                &grant(serde_json::json!({ "op": "flag", "flag": "feeds" })),
+                &page(SITE_BZZ),
+            );
+            reported
+                .lock()
+                .unwrap()
+                .extend(changes_of(out, "approval.grant"));
+        }));
     }
-    let vault = Arc::clone(&world.vault);
-    let outcome = auto_create_feed(&mut world, 9, &vault);
-    assert!(outcome.is_err(), "nothing went to the node");
-    assert_eq!(
-        world.memory().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Legacy),
-        "not bound"
+    world
+        .engine
+        .op_signed(
+            &mut world.io,
+            0,
+            2,
+            ops::MANIFEST,
+            Some(&params),
+            ops::Caller::Shell,
+            admitted,
+            signer,
+        )
+        .unwrap();
+    let text = result_of(world.io.answer_of(2));
+    world.engine.written(&mut world.io, 0, 2).unwrap();
+    assert!(text.contains(r#"["allowed",{"boolean":true}]"#), "{text}");
+    assert!(!reported.lock().unwrap().is_empty(), "the page's grant ran");
+    signer_is(
+        &mut world,
+        FEEDS,
+        Some(RuleSigner::Unbound),
+        "the user's binding",
+    );
+    let changes = std::mem::take(&mut *reported.lock().unwrap());
+    world.send(changes);
+    signer_is(
+        &mut world,
+        FEEDS,
+        Some(RuleSigner::Unbound),
+        "after its detach",
     );
 }
 
@@ -541,67 +800,55 @@ fn a_legacy_rule_covers_nothing_while_the_feed_store_is_unread() {
 #[test]
 fn a_rule_turned_on_while_the_feed_store_is_unread_covers_nothing() {
     let mut world = World::new(NO_RECORDS, site_key_feeds());
-    published(&mut world);
-    let changes = world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "connect" })),
-        &page(SITE_BZZ),
-    );
-    world.send(changes);
+    connect(&mut world);
     world.engine.shared_mut().feeds_unread = true;
-    turn_on(&mut world);
-    for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
-        assert_eq!(
-            store.feed_signer(SITE_BZZ),
-            Some(FeedSigner::Unbound),
-            "{read}"
-        );
-    }
+    turn_on(&mut world, FEEDS);
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Unbound), "unread");
     world.engine.shared_mut().feeds_unread = false;
     published(&mut world);
     assert_eq!(record(&mut world)["feedsSignerMatches"], false);
+    let owner = owner_now(&mut world);
     let vault = Arc::clone(&world.vault);
-    not_covered(
+    refused(
         auto_create_feed(&mut world, 9, &vault),
+        "feeds",
+        None,
+        &owner,
         "unread at the grant",
     );
 }
 
 /// While the vault is locked, the owner of the site's key can't be named,
-/// so turning the rule on is refused (`vault_locked`), nothing written,
-/// and the reads can't tell whether a bound rule is the site's.
+/// so turning either rule on is refused (`vault_locked`), nothing written.
+/// The reads leave the match out only where telling needs the vault: a
+/// rule bound to an owner; a rule with none still reads `false`.
 #[test]
-fn turning_the_rule_on_while_the_vault_is_locked_is_refused() {
+fn turning_a_rule_on_while_the_vault_is_locked_is_refused() {
     let mut world = World::new(NO_RECORDS, site_key_feeds());
-    published(&mut world);
-    let changes = world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "connect" })),
-        &page(SITE_BZZ),
-    );
-    world.send(changes);
+    connect(&mut world);
     let before = std::fs::read(world.dir.path().join("swarm-permissions.json")).unwrap();
     let _ = world.vault.lock().unwrap().lock();
-    let error = turn_on_refused(&mut world).expect("refused");
-    assert_eq!(error["code"], "vault_locked", "{error}");
-    assert_eq!(error["data"]["reason"], "feed_signer_locked", "{error}");
-    assert!(!world.memory().flag(SITE_BZZ, SwarmFlag::Feeds));
+    for flag in [FEEDS, SIGNING] {
+        let error = turn_on_refused(&mut world, flag).expect("refused");
+        assert_eq!(error["code"], "vault_locked", "{error}");
+        assert_eq!(error["data"]["reason"], "rule_signer_locked", "{error}");
+        assert_eq!(error["data"]["rule"], flag.name(), "{error}");
+        assert!(!world.memory().flag(SITE_BZZ, flag));
+    }
     assert_eq!(
         std::fs::read(world.dir.path().join("swarm-permissions.json")).unwrap(),
         before,
         "nothing written"
     );
-    // A rule bound before, read while locked: no match reported.
     {
         let shared = world.engine.shared_mut();
-        let _ = shared
-            .grants
-            .lock()
-            .unwrap()
-            .set_feed_rule(SITE_BZZ, Some(&[0x22; 20]));
+        let mut grants = shared.grants.lock().unwrap();
+        let _ = grants.set_signed_rule(SITE_BZZ, FEEDS, Some(&[0x22; 20]));
+        let _ = grants.set_signed_rule(SITE_BZZ, SIGNING, None);
     }
     let record = record(&mut world);
     assert!(record.get("feedsSignerMatches").is_none(), "{record}");
+    assert_eq!(record["signingSignerMatches"], false, "{record}");
 }
 
 /// Before the swarm thread first publishes the sites' signers (the feed
@@ -611,13 +858,7 @@ fn turning_the_rule_on_while_the_vault_is_locked_is_refused() {
 #[test]
 fn before_the_threads_first_publish_a_rule_covers_nothing() {
     let mut world = World::new(NO_RECORDS, site_key_feeds());
-    published(&mut world);
-    let changes = world.approve(
-        "approval.grant",
-        &grant(serde_json::json!({ "op": "connect" })),
-        &page(SITE_BZZ),
-    );
-    world.send(changes);
+    connect(&mut world);
     world.engine.shared_mut().ledger.unpublish_signers();
     let changes = world.approve(
         "approval.grant",
@@ -625,10 +866,7 @@ fn before_the_threads_first_publish_a_rule_covers_nothing() {
         &page(SITE_BZZ),
     );
     world.send(changes);
-    assert_eq!(
-        world.memory().feed_signer(SITE_BZZ),
-        Some(FeedSigner::Unbound)
-    );
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Unbound), "unpublished");
 }
 
 /// The reads follow the site's signer: a rule bound to the site's key
@@ -636,23 +874,135 @@ fn before_the_threads_first_publish_a_rule_covers_nothing() {
 /// refused; switched back, it matches again.
 #[test]
 fn the_reads_say_whether_the_rule_covers_the_sites_signer_now() {
-    let mut world = World::new(NO_RECORDS, site_key_feeds());
+    let feeds = feeds_of(&[site_identity(0), BEE.to_owned()], "app-scoped:site:0", "");
+    let mut world = World::new(NO_RECORDS, feeds);
     connect_and_turn_on(&mut world);
     assert_eq!(record(&mut world)["feedsSignerMatches"], true);
-    // The Bee wallet made active, as main's feed prompt's ensure does.
-    let ensure = r#"{"op":"ensureAntWalletIdentity","key":{"string":"__SITE__"},"options":{"object":[["activate",{"boolean":true}]]}}"#
-        .replace("__SITE__", SITE_BZZ);
-    let admitted = world.accept_for(ops::IDENTITIES);
-    world.deliver_as(1, ops::IDENTITIES, &ensure, admitted, ops::Caller::Shell);
-    published(&mut world);
+    let first = owner_now(&mut world);
+    activate(&mut world, 1, "bee-wallet");
     assert_eq!(record(&mut world)["feedsSignerMatches"], false);
+    let bee = owner_now(&mut world);
     let vault = Arc::clone(&world.vault);
-    not_covered(auto_create_feed(&mut world, 9, &vault), "another identity");
-    let activate = r#"{"op":"activateIdentity","key":{"string":"__SITE__"},"identity_id":{"string":"app-scoped:site:0"}}"#
-        .replace("__SITE__", SITE_BZZ);
-    let admitted = world.accept_for(ops::IDENTITIES);
-    world.deliver_as(2, ops::IDENTITIES, &activate, admitted, ops::Caller::Shell);
-    published(&mut world);
+    refused(
+        auto_create_feed(&mut world, 9, &vault),
+        "feeds",
+        Some(&first),
+        &bee,
+        "another identity",
+    );
+    activate(&mut world, 2, "app-scoped:site:0");
     assert_eq!(record(&mut world)["feedsSignerMatches"], true);
-    assert_eq!(auto_create_feed(&mut world, 10, &vault), Ok(()));
+    assert_eq!(
+        auto_create_feed(&mut world, 10, &vault),
+        Ok("feed_manifest".to_owned())
+    );
+}
+
+// --- the signing rule -------------------------------------------------------
+
+/// The signing rule covers only its own signer, independently of the feed
+/// rule: turned on for the site's own key, a raw SOC is signed and goes to
+/// the node; the site then on its other own key (exclusive too, so SW-1
+/// lets it sign), the rule doesn't cover it: refused as soon as its owner
+/// is known, naming both owners, nothing signed or uploaded.
+#[test]
+fn the_signing_rule_covers_only_its_signer() {
+    let feeds = feeds_of(
+        &[site_identity(0), site_identity(1)],
+        "app-scoped:site:0",
+        "",
+    );
+    let mut world = World::new(NO_RECORDS, feeds);
+    connect(&mut world);
+    turn_on(&mut world, SIGNING);
+    let first = owner_now(&mut world);
+    signer_is(&mut world, SIGNING, Some(RuleSigner::Owner(first)), "bound");
+    signer_is(&mut world, FEEDS, None, "the feed rule is its own");
+    let read = record(&mut world);
+    assert_eq!(read["signingSigner"], text(&first));
+    assert_eq!(read["signingSignerMatches"], true, "{read}");
+    let vault = Arc::clone(&world.vault);
+    assert_eq!(
+        auto_soc(&mut world, 9, &vault, &vault),
+        Ok("soc_up".to_owned())
+    );
+    activate(&mut world, 1, "app-scoped:site:1");
+    let second = owner_now(&mut world);
+    assert_eq!(record(&mut world)["signingSignerMatches"], false);
+    refused(
+        auto_soc(&mut world, 10, &vault, &vault),
+        "signing",
+        Some(&first),
+        &second,
+        "another identity",
+    );
+}
+
+/// Codex's case for the signing rule: a signing rule on for no signer (the
+/// site had no identity), and a feeds consent gives the site its identity
+/// and feed access without touching the signing rule: it covers nothing,
+/// and a raw SOC is refused.
+#[test]
+fn a_feeds_consent_leaves_a_signing_rule_on_for_no_signer() {
+    let mut world = World::new(NO_RECORDS, FeedStore::empty());
+    connect(&mut world);
+    turn_on(&mut world, SIGNING);
+    signer_is(&mut world, SIGNING, Some(RuleSigner::Unbound), "none");
+    let token = consent(&mut world, 1, FEEDS_MANIFEST);
+    decide(&mut world, 2, &token);
+    let owner = owner_now(&mut world);
+    signer_is(
+        &mut world,
+        SIGNING,
+        Some(RuleSigner::Unbound),
+        "not inherited",
+    );
+    signer_is(&mut world, FEEDS, Some(RuleSigner::Owner(owner)), "its own");
+    let vault = Arc::clone(&world.vault);
+    refused(
+        auto_soc(&mut world, 9, &vault, &vault),
+        "signing",
+        None,
+        &owner,
+        "signing",
+    );
+}
+
+/// Codex's second interleaving through the vault itself: a raw SOC the
+/// signing rule covered for the owner it read, whose vault is replaced
+/// (another seed) by the time it asks for its signature. The vault derives
+/// the key under the new seed, signs nothing for another owner than the
+/// request's, and the write is refused with the rule's data; nothing goes
+/// to the node.
+#[test]
+fn a_raw_soc_whose_vault_is_replaced_mid_wait_signs_nothing() {
+    let mut world = World::new(NO_RECORDS, site_key_feeds());
+    connect(&mut world);
+    turn_on(&mut world, SIGNING);
+    let owner = owner_now(&mut world);
+    let other = Arc::new(Mutex::new(crate::vault::tests::unlocked_with(OTHER_SEED)));
+    // The other seed's vault holds the same grants, as one onboarded under
+    // the same profile does.
+    other
+        .lock()
+        .unwrap()
+        .configure_grants(world.dir.path().to_owned(), vec![StoreKind::Swarm]);
+    let key = site_key_feeds()
+        .active_signer(&JsString::from(SITE_BZZ))
+        .unwrap();
+    let new_owner = other.lock().unwrap().swarm_owner(key).unwrap().unwrap();
+    let vault = Arc::clone(&world.vault);
+    refused(
+        auto_soc(&mut world, 9, &vault, &other),
+        "signing",
+        Some(&owner),
+        &new_owner,
+        "replaced",
+    );
+    assert!(
+        !world.io.sent.iter().any(
+            |(_, method, params, _)| *method == "shell.swarm_api" && params["form"] == "soc_up"
+        ),
+        "nothing uploaded"
+    );
 }

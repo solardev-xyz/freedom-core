@@ -52,8 +52,8 @@ use fc_swarm_provider::budgets::ReadBudgets;
 use fc_swarm_provider::machine::keeper::{ChangeAnswer, ChangeError, HoldId, Keeper, Ran, Ticket};
 use fc_swarm_provider::machine::node::{BodyOut, WINDOW};
 use fc_swarm_provider::machine::{
-    Approval, Ask, AskId, Body, Call, Effect, Event, Failed, Failure, FeedRule, Form, Live, Need,
-    NodeCall, Outcome, Reads, ReadyCheck, Reply, Request, SignKey, SignSoc, Signed, StoreWrite,
+    Approval, Ask, AskId, Body, Call, Effect, Event, Failed, Failure, Form, Live, Need, NodeCall,
+    Outcome, Reads, ReadyCheck, Reply, Request, RuleCover, SignKey, SignSoc, Signed, StoreWrite,
     TagOwners, UPLOAD_CHARGE, World, whole_charge,
 };
 use fc_swarm_provider::stores::feeds::{FeedChange, FeedStore, Source};
@@ -123,9 +123,9 @@ struct WriteWorld {
     /// The live facts asked ([`Need::Live`]): one in each effect's guard,
     /// one before each signature, one before a write's record.
     guards: std::cell::Cell<usize>,
-    /// The feed rule's signer, where a test names one; else the flag
-    /// alone, read as a rule with none (the reference's).
-    feed_rule: Option<FeedRule>,
+    /// Whether the rule covers a write's signer, where a test says; else
+    /// the reference's rule, which covers whatever signer the site has.
+    cover: Option<RuleCover>,
 }
 
 impl Reads for WriteWorld {
@@ -169,11 +169,11 @@ impl World for WriteWorld {
     fn storage_batch_origin(&self, _batch_id: &str) -> Option<JsString> {
         None
     }
-    fn feed_rule(&self, key: &JsString) -> FeedRule {
-        match self.feed_rule {
-            Some(rule) => rule,
-            None if self.auto_approve(key, Capability::Feeds) => FeedRule::Legacy,
-            None => FeedRule::Off,
+    fn rule_cover(&self, key: &JsString, capability: Capability, _owner: &[u8; 20]) -> RuleCover {
+        match self.cover {
+            Some(cover) => cover,
+            None if self.auto_approve(key, capability) => RuleCover::Covers,
+            None => RuleCover::Off,
         }
     }
 }
@@ -201,7 +201,7 @@ impl WriteWorld {
             live: true,
             tags: TagOwners::new(),
             guards: std::cell::Cell::new(0),
-            feed_rule: None,
+            cover: None,
         }
     }
 
@@ -237,6 +237,10 @@ struct Vault<'k> {
     keys: &'k Keys,
     unlocked: bool,
     signed: Vec<SignSoc>,
+    /// The vault replaced with another seed: every key now derives this
+    /// owner, and the vault signs nothing a request expects of another, as
+    /// the daemon's does (design 0015, "The rule's signer").
+    replaced: Option<[u8; 20]>,
 }
 
 impl Vault<'_> {
@@ -260,6 +264,11 @@ impl Vault<'_> {
     fn sign(&mut self, soc: &SignSoc) -> Event {
         if !self.unlocked {
             return Event::Signed(Err(JsString::from("Vault is locked")));
+        }
+        if let (Some(actual), Some(expect)) = (self.replaced, soc.expect)
+            && actual != expect
+        {
+            return Event::NotSigned { owner: actual };
         }
         self.signed.push(soc.clone());
         let signed = fc_swarm::sign_soc(
@@ -369,6 +378,7 @@ impl<'k> Thread<'k> {
                 keys,
                 unlocked: true,
                 signed: Vec::new(),
+                replaced: None,
             },
             site: JsString::default(),
             readiness: Ok(()),
@@ -2882,16 +2892,9 @@ fn get_signing_identity_admits_auto_at_its_guard() {
     admits_auto_at_its_guard("swarm_getSigningIdentity");
 }
 
-/// Design 0015, "The feed rule's signer": a feed write a rule approved,
-/// whose rule is on for another signer, or for none, is refused before the
-/// signature (`not_auto_approved`), so nothing is signed for a key the rule
-/// wasn't turned on for; no SOC goes to the node, and the store is as it
-/// was.
-#[test]
-fn a_feed_write_under_a_rule_for_another_signer_signs_nothing() {
-    let text = text_of("keys.json");
-    let index = Index::new(&text).unwrap();
-    let keys = keys(&index);
+/// The automatic writes Codex's review of #753 names, each a feed's
+/// update or inline entry, or a raw SOC, with the params `kind` names.
+fn signer_cases() -> Vec<(&'static str, &'static str, Value)> {
     let data = || {
         Value::Bytes(fc_swarm_provider::value::Bytes {
             len: 2,
@@ -2900,9 +2903,10 @@ fn a_feed_write_under_a_rule_for_another_signer_signs_nothing() {
             data: true,
         })
     };
-    let methods: [(&str, Value); 2] = [
+    vec![
         (
             "swarm_updateFeed",
+            "feeds",
             Value::object([
                 ("feedId", Value::str("blog")),
                 ("reference", Value::str(&"ef".repeat(32))),
@@ -2910,40 +2914,177 @@ fn a_feed_write_under_a_rule_for_another_signer_signs_nothing() {
         ),
         (
             "swarm_writeFeedEntry",
+            "feeds",
             Value::object([("name", Value::str("blog")), ("data", data())]),
         ),
-    ];
-    for (method, params) in methods {
-        for rule in [FeedRule::Owner([0x99; 20]), FeedRule::Unbound] {
-            let what = format!("{method}, {rule:?}");
-            let (key, mut store) = feed_site();
-            let record = fc_json::parse(&format!(
-                r#"{{"topic":"t","owner":"o","manifestReference":"{}","identityId":"app-scoped:0"}}"#,
-                "cd".repeat(32)
-            ))
-            .unwrap();
-            store
-                .set_feed(&key, &JsString::from("blog"), &record, 1)
-                .unwrap();
-            let mut world = site_world(&key, store.clone());
-            world.rules.insert((key.clone(), "feeds".to_owned()));
-            world.feed_rule = Some(rule);
-            let mut thread = Thread::new(world, &keys, WriteNode::new());
-            thread.node.stamps = Some(STAMPS.to_owned());
-            thread.start(&Call {
-                method: Value::str(method),
-                params: params.clone(),
-                key: key.clone(),
-                approval: Some(Approval::Auto),
-            });
-            assert_eq!(
-                thread.run(),
-                Outcome::Error(Failure::not_authorized("not_auto_approved")),
-                "{what}"
-            );
+        (
+            "swarm_writeSingleOwnerChunk",
+            "signing",
+            Value::object([
+                ("identifier", Value::str(&"ab".repeat(32))),
+                ("data", data()),
+            ]),
+        ),
+    ]
+}
+
+/// A site whose `blog` feed was made under `app-scoped:0`, connected, its
+/// `rule` (feeds or signing) on, and a thread for an automatic `method`.
+fn signer_thread<'k>(
+    keys: &'k Keys,
+    method: &str,
+    rule: &str,
+    params: &Value,
+) -> (Thread<'k>, FeedStore) {
+    let (key, mut store) = feed_site();
+    let record = fc_json::parse(&format!(
+        r#"{{"topic":"t","owner":"o","manifestReference":"{}","identityId":"app-scoped:0"}}"#,
+        "cd".repeat(32)
+    ))
+    .unwrap();
+    store
+        .set_feed(&key, &JsString::from("blog"), &record, 1)
+        .unwrap();
+    let mut world = site_world(&key, store.clone());
+    world.rules.insert((key.clone(), rule.to_owned()));
+    let mut thread = Thread::new(world, keys, WriteNode::new());
+    thread.node.stamps = Some(STAMPS.to_owned());
+    thread.start(&Call {
+        method: Value::str(method),
+        params: params.clone(),
+        key,
+        approval: Some(Approval::Auto),
+    });
+    (thread, store)
+}
+
+/// `rule`'s refusal of a write that signs as `actual`, where the rule names
+/// `expected`, or none.
+fn refused_for(rule: &str, expected: Option<[u8; 20]>, actual: [u8; 20]) -> Outcome {
+    let text = |owner: [u8; 20]| Value::str(&format!("0x{}", hex(&owner)));
+    Outcome::Error(Failure {
+        data: Some(Value::object([
+            ("reason", Value::str("not_auto_approved")),
+            ("rule", Value::str(rule)),
+            ("expected", expected.map_or(Value::Null, text)),
+            ("actual", text(actual)),
+        ])),
+        ..Failure::not_authorized("not_auto_approved")
+    })
+}
+
+/// The owner of the `blog` feed's identity (`app-scoped:0`), which the
+/// site's active identity also is.
+fn blog_owner(keys: &Keys) -> [u8; 20] {
+    fc_evm::address_of(&keys.publishers[&0])
+}
+
+/// Design 0015, "The rule's signer": an automatic write whose rule is on
+/// for another owner than the key it signs with (the feed's own identity
+/// for a feed write, the active one for a raw SOC), or for none, is
+/// refused as soon as that key's owner is known: nothing signed, nothing
+/// uploaded, no history row, and the refusal names the rule and both
+/// owners, so main can ask and retry.
+#[test]
+fn a_write_under_a_rule_for_another_owner_is_refused_at_its_owner() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let owner = blog_owner(&keys);
+    for (method, rule, params) in signer_cases() {
+        for expected in [Some([0x99; 20]), None] {
+            let what = format!("{method}, the rule for {expected:?}");
+            let (mut thread, store) = signer_thread(&keys, method, rule, &params);
+            thread.world.cover = Some(RuleCover::Other(expected));
+            assert_eq!(thread.run(), refused_for(rule, expected, owner), "{what}");
             assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+            assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+            assert!(
+                thread.calls.iter().all(|c| c.call.form == Form::Stamps),
+                "{what}: no node call past the batch's"
+            );
+            assert_eq!(*thread.world.keeper.store(), store, "{what}");
+            assert!(
+                thread.history().as_array().unwrap().is_empty(),
+                "{what}: no row"
+            );
+        }
+    }
+}
+
+/// Codex's first interleaving: a write the rule covered when its owner was
+/// known, whose rule is on for another owner by the time it would sign
+/// (the user's later "Always allow" for a new feed under another identity,
+/// say), signs nothing: refused before the signature, nothing uploaded. A
+/// rule turned off meanwhile keeps the reference's order instead (the
+/// signature, then the guard's refusal), as the vector
+/// `write-feed-rule-off-before-write` pins.
+#[test]
+fn a_rule_rebound_mid_wait_refuses_before_the_signature() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let owner = blog_owner(&keys);
+    for (method, rule, params) in signer_cases() {
+        for (cover, signs) in [
+            (RuleCover::Other(Some([0x99; 20])), false),
+            (RuleCover::Other(None), false),
+            (RuleCover::Off, true),
+        ] {
+            let what = format!("{method}, {cover:?} mid-wait");
+            let (mut thread, store) = signer_thread(&keys, method, rule, &params);
+            // The last wait before the signature: the live facts.
+            let live = thread
+                .run_until(|need| matches!(need, Need::Live))
+                .unwrap_or_else(|| panic!("{what}: the live facts"));
+            assert!(thread.vault.signed.is_empty(), "{what}");
+            thread.world.cover = Some(cover);
+            thread.answer(live);
+            let outcome = thread.run();
+            match cover {
+                RuleCover::Other(expected) => {
+                    assert_eq!(outcome, refused_for(rule, expected, owner), "{what}");
+                }
+                _ => assert_eq!(
+                    outcome,
+                    Outcome::Error(Failure::not_authorized("not_auto_approved")),
+                    "{what}"
+                ),
+            }
+            assert_eq!(thread.vault.signed.len(), usize::from(signs), "{what}");
             assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
             assert_eq!(*thread.world.keeper.store(), store, "{what}");
         }
+    }
+}
+
+/// Codex's second interleaving: a write the rule covered for the owner it
+/// read, whose vault is replaced (another seed) while it waits: the vault
+/// derives the key under the new seed and signs nothing for another owner
+/// than the request's, and the write is refused with the rule's data;
+/// nothing uploaded.
+#[test]
+fn a_vault_replaced_mid_wait_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let owner = blog_owner(&keys);
+    let other = [0x77; 20];
+    for (method, rule, params) in signer_cases() {
+        let what = method.to_owned();
+        let (mut thread, store) = signer_thread(&keys, method, rule, &params);
+        let live = thread
+            .run_until(|need| matches!(need, Need::Live))
+            .unwrap_or_else(|| panic!("{what}: the live facts"));
+        thread.vault.replaced = Some(other);
+        thread.answer(live);
+        assert_eq!(
+            thread.run(),
+            refused_for(rule, Some(owner), other),
+            "{what}"
+        );
+        assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+        assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+        assert_eq!(*thread.world.keeper.store(), store, "{what}");
     }
 }

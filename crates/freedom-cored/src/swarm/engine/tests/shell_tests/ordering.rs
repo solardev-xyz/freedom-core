@@ -179,7 +179,7 @@ fn engine_over(
         .unwrap();
     shared.manifests_read();
     // As the thread's load publishes the stores (and their sites' signers,
-    // design 0015's "The feed rule's signer").
+    // design 0015's "The rule's signer").
     shared.publish_stores();
     Engine::new(Bounds::default(), shared, true)
 }
