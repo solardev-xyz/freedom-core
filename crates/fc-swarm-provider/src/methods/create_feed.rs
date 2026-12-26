@@ -8,20 +8,29 @@
 //! guard, `POST /feeds/<o>/<t>`, the feed's record (`setFeed`) and the
 //! row's update. Each guard, and the record (`afterEffect`, custody left
 //! out), reads the live facts asked just before it (design 0015's D1).
+//!
+//! One step the reference lacks (design 0015, "The approved owner"): once
+//! the owner is known, the create holds the feed's topic, as a write of the
+//! feed does, until it ends, and looks for the feed again. Another create
+//! of the same feed that committed meanwhile makes this one answer that
+//! record, as a create that came after it would, rather than replace its
+//! owner while `setFeed` keeps the first identity (a record whose owner
+//! isn't the key its writes sign with).
 
 use fc_json::{JsString, JsValue};
 
 use super::writes::{
-    Ended, Ending, Fail, add_row, batch, bee_upload, closing, feed_manifest, feed_not_granted,
-    guard, inserted, owner, row as fields, s, signer_key, stamps_call, unavailable, written,
+    Ended, Ending, Fail, add_row, admitted_for, approved_for, batch, bee_upload, closing,
+    feed_manifest, feed_not_granted, guard, inserted, owner, row as fields, s, signer_key,
+    stamps_call, unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::hex;
 use crate::js::concat;
 use crate::machine::params::{feed_name, require_params};
 use crate::machine::{
-    Approval, AskId, Closing, Cx, Event, Failure, Outcome, ReadyCheck, SignKey, Step, StoreWrite,
-    World, fail,
+    AdmittedRule, Approval, AskId, Closing, Cx, Event, Failure, Outcome, ReadyCheck, SignKey, Step,
+    StoreWrite, World, fail,
 };
 use crate::stamps::BatchId;
 use crate::stores::feeds::{FeedChange, identity_mode};
@@ -37,6 +46,15 @@ pub(crate) struct CreateFeed {
     /// The active identity, read before the waits, as the reference reads
     /// it once.
     identity: Option<JsValue>,
+    /// The key the manifest's owner is, once the vault named its owner.
+    key: Option<SignKey>,
+    /// The site's feed rule as the request came (for one it approved):
+    /// the manifest's owner, as soon as it is known, must be the owner it
+    /// was on for (design 0015, "The rule's signer").
+    admitted: Option<AdmittedRule>,
+    /// For a request the user approved, the owner main's prompt showed: the
+    /// manifest's owner must be it (design 0015, "The approved owner").
+    approved: Option<[u8; 20]>,
     owner: [u8; 20],
     row: Option<i64>,
     /// The row's last update is asked.
@@ -57,6 +75,9 @@ enum Stage {
         id: AskId,
         key: SignKey,
     },
+    /// The feed's topic, held until the request ends; then the feed is
+    /// looked for again.
+    Lock(AskId),
     Insert(AskId),
     Trim(AskId),
     Stamps(AskId),
@@ -85,6 +106,7 @@ impl CreateFeed {
         cx: &mut Cx<'_, W>,
         params: &Value,
         approval: Option<Approval>,
+        approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
         require_params(params)?;
@@ -98,35 +120,15 @@ impl CreateFeed {
         let topic = fc_swarm::feed::topic(&format!("{}/{}", cx.origin.as_str(), name.as_str()));
         if let Some(feed) = feeds.feed(cx.origin, &name) {
             // Idempotent: the record, under the guard.
-            let identity = feeds.feed_identity(cx.origin, &feed);
-            let field = |key: &str| feed.get(key).unwrap_or(&UNDEFINED);
-            let reference = template(field("manifestReference"))
-                .map_err(|thrown| Failure::internal(thrown.message))?;
-            let result = Value::object([
-                ("feedId", Value::String(name.clone())),
-                ("owner", Value::from_js(field("owner"))),
-                ("topic", Value::from_js(field("topic"))),
-                (
-                    "manifestReference",
-                    Value::from_js(field("manifestReference")),
-                ),
-                (
-                    "bzzUrl",
-                    Value::String(concat(&[
-                        &JsString::from("bzz://"),
-                        &JsString::from(reference),
-                    ])),
-                ),
-                (
-                    "identityMode",
-                    Value::from_js(&identity_mode(identity.as_ref())),
-                ),
-            ]);
+            let result = existing(cx, &name, &feed)?;
             return Ok(CreateFeed {
                 approval,
                 name,
                 topic,
                 identity: None,
+                key: None,
+                admitted: None,
+                approved,
                 owner: [0; 20],
                 row: None,
                 closed: false,
@@ -139,11 +141,22 @@ impl CreateFeed {
         }
         let identity = feeds.active_origin_identity(cx.origin);
         unavailable(identity.as_ref())?;
+        // The rule as the request comes, for the key the manifest's owner
+        // will be (one that can't be resolved fails at its own place).
+        let admitted = match (approval, signer_key(identity.as_ref())) {
+            (Some(Approval::Auto), Ok(key)) => {
+                Some(cx.world.admitted_rule(cx.origin, Capability::Feeds, key))
+            }
+            _ => None,
+        };
         Ok(CreateFeed {
             approval,
             name,
             topic,
             identity,
+            key: None,
+            admitted,
+            approved,
             owner: [0; 20],
             row: None,
             closed: false,
@@ -159,7 +172,7 @@ impl CreateFeed {
                 let Some(live) = live_of(&event) else {
                     return fail(Failure::internal_error());
                 };
-                match guard(cx, live, self.approval, Capability::Feeds) {
+                match guard(cx, live, self.approval, Capability::Feeds, None) {
                     Ok(()) => Step::Done(Outcome::Result(result)),
                     Err(refused) => fail(refused),
                 }
@@ -183,6 +196,38 @@ impl CreateFeed {
                     Ok(owner) => owner,
                     Err(failure) => return fail(failure),
                 };
+                self.key = Some(key);
+                // Only for the owner the rule was on for as the request
+                // came, or the user approved: refused now, before anything
+                // of it is made.
+                if let Err(refused) =
+                    admitted_for(self.approval, Capability::Feeds, self.admitted, &self.owner)
+                        .and_then(|()| approved_for(self.approval, self.approved, &self.owner))
+                {
+                    return fail(refused);
+                }
+                self.stage = Stage::Lock(cx.lock(self.topic));
+                Step::Wait
+            }
+            Stage::Lock(asked) if asked == id => {
+                if !matches!(event, Event::Locked) {
+                    return fail(Failure::internal_error());
+                }
+                // Another create of this feed that committed while this one
+                // waited: its record, as an existing feed's, under the
+                // guard; nothing of this one made.
+                if let Some(feed) = cx.world.feeds().feed(cx.origin, &self.name) {
+                    let result = match existing(cx, &self.name, &feed) {
+                        Ok(result) => result,
+                        Err(outcome) => return Step::Done(outcome),
+                    };
+                    self.key = None;
+                    self.stage = Stage::Existing {
+                        id: cx.live(),
+                        result,
+                    };
+                    return Step::Wait;
+                }
                 let entry = fields(&[
                     ("type", s("feed-create")),
                     ("name", JsValue::String(self.name.clone())),
@@ -227,7 +272,8 @@ impl CreateFeed {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds) {
+                let signer = self.key.map(|_| &self.owner);
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 self.stage =
@@ -348,6 +394,35 @@ impl CreateFeed {
             Err(failure) => fail(failure),
         }
     }
+}
+
+/// An existing feed's answer to a create (idempotent): its record as the
+/// reference answers it.
+fn existing<W: World>(cx: &Cx<'_, W>, name: &JsString, feed: &JsValue) -> Result<Value, Outcome> {
+    let identity = cx.world.feeds().feed_identity(cx.origin, feed);
+    let field = |key: &str| feed.get(key).unwrap_or(&UNDEFINED);
+    let reference =
+        template(field("manifestReference")).map_err(|thrown| Failure::internal(thrown.message))?;
+    Ok(Value::object([
+        ("feedId", Value::String(name.clone())),
+        ("owner", Value::from_js(field("owner"))),
+        ("topic", Value::from_js(field("topic"))),
+        (
+            "manifestReference",
+            Value::from_js(field("manifestReference")),
+        ),
+        (
+            "bzzUrl",
+            Value::String(concat(&[
+                &JsString::from("bzz://"),
+                &JsString::from(reference),
+            ])),
+        ),
+        (
+            "identityMode",
+            Value::from_js(&identity_mode(identity.as_ref())),
+        ),
+    ]))
 }
 
 /// `{ status: 'completed', ...result }`, the fields `updateEntry` reads

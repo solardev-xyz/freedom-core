@@ -759,7 +759,7 @@ fn every_sign_vector() {
             assert!(result(&response)["view"].is_object(), "{name}");
         }
     }
-    assert_eq!(ran, 381);
+    assert_eq!(ran, 383);
     assert!(honest_seen > 0);
 }
 

@@ -1,0 +1,401 @@
+{
+  "meta": {
+    "freedomBrowserCommit": "fb540328162839e68150fe2c5e517edb86734d1c",
+    "packages": {
+      "ethers": "6.17.0",
+      "@scure/bip39": "2.4.0",
+      "@scure/base": "1.2.6",
+      "micro-key-producer": "0.10.2",
+      "@metamask/browser-passworder": "6.0.0"
+    },
+    "nodeVersion": "v24.15.0",
+    "generator": "vectors/generator/generate.js"
+  },
+  "source": "src/shared/origin-utils.js getPermissionKey (`key`), and designs 0011 and 0012 for the page itself (`page`)",
+  "cases": [
+    {
+      "id": "https",
+      "url": "https://app.example.com/x?y#z",
+      "key": "https://app.example.com",
+      "page": "https://app.example.com"
+    },
+    {
+      "id": "https-port",
+      "url": "https://app.example.com:8443/x",
+      "key": "https://app.example.com:8443",
+      "page": "https://app.example.com:8443"
+    },
+    {
+      "id": "https-default-port",
+      "url": "https://app.example.com:443/",
+      "key": "https://app.example.com",
+      "page": "https://app.example.com"
+    },
+    {
+      "id": "https-upper",
+      "url": "HTTPS://App.Example.COM/X",
+      "key": "https://app.example.com",
+      "page": "https://app.example.com"
+    },
+    {
+      "id": "https-user",
+      "url": "https://user:pass@app.example.com/",
+      "key": "https://app.example.com",
+      "page": "https://app.example.com"
+    },
+    {
+      "id": "https-idn",
+      "url": "https://ëxample.com/",
+      "key": "https://xn--xample-ova.com",
+      "page": "https://xn--xample-ova.com"
+    },
+    {
+      "id": "https-trailing-dot",
+      "url": "https://app.example.com./x",
+      "key": "https://app.example.com.",
+      "page": "https://app.example.com."
+    },
+    {
+      "id": "https-a-name-as-host",
+      "url": "https://name.eth/x",
+      "key": "https://name.eth",
+      "page": "https://name.eth"
+    },
+    {
+      "id": "https-spaces-around",
+      "url": "  https://app.example.com/ ",
+      "key": "https://app.example.com",
+      "page": "https://app.example.com"
+    },
+    {
+      "id": "http",
+      "url": "http://app.example.com/x",
+      "key": "http://app.example.com",
+      "page": "http://app.example.com"
+    },
+    {
+      "id": "http-default-port",
+      "url": "http://app.example.com:80/",
+      "key": "http://app.example.com",
+      "page": "http://app.example.com"
+    },
+    {
+      "id": "http-ipv6",
+      "url": "http://[::1]:8080/",
+      "key": "http://[::1]:8080",
+      "page": "http://[::1]:8080"
+    },
+    {
+      "id": "http-ipv4-short",
+      "url": "http://127.1:3000/",
+      "key": "http://127.0.0.1:3000",
+      "page": "http://127.0.0.1:3000"
+    },
+    {
+      "id": "ens",
+      "url": "ens://MyApp.eth/#/path",
+      "key": "myapp.eth",
+      "page": "myapp.eth"
+    },
+    {
+      "id": "ens-query",
+      "url": "ens://myapp.eth?x=1",
+      "key": "myapp.eth",
+      "page": "myapp.eth"
+    },
+    {
+      "id": "ens-subname",
+      "url": "ens://a.b.eth/",
+      "key": "a.b.eth",
+      "page": "a.b.eth"
+    },
+    {
+      "id": "ens-emoji",
+      "url": "ens://🦊.eth/x",
+      "key": "🦊.eth",
+      "page": "🦊.eth"
+    },
+    {
+      "id": "ens-upper-unicode",
+      "url": "ens://ÄPFEL.eth/",
+      "key": "äpfel.eth",
+      "page": "äpfel.eth"
+    },
+    {
+      "id": "ens-sigma",
+      "url": "ens://ΟΔΥΣΣΕΥΣ.eth/",
+      "key": "οδυσσευσ.eth",
+      "page": "οδυσσευσ.eth"
+    },
+    {
+      "id": "ens-dns-name",
+      "url": "ens://example.com/x",
+      "key": "example.com",
+      "page": "example.com"
+    },
+    {
+      "id": "bzz",
+      "url": "bzz://abc123/page",
+      "key": "bzz://abc123",
+      "page": "bzz://abc123"
+    },
+    {
+      "id": "bzz-scheme-upper",
+      "url": "BZZ://ABC/page",
+      "key": "bzz://ABC",
+      "page": "bzz://ABC"
+    },
+    {
+      "id": "bzz-name",
+      "url": "bzz://MyApp.eth/page",
+      "key": "myapp.eth",
+      "page": "myapp.eth"
+    },
+    {
+      "id": "bzz-name-box",
+      "url": "bzz://myapp.box/",
+      "key": "myapp.box",
+      "page": "myapp.box"
+    },
+    {
+      "id": "bzz-name-wei",
+      "url": "bzz://myapp.wei/",
+      "key": "myapp.wei",
+      "page": "myapp.wei"
+    },
+    {
+      "id": "bzz-name-gwei",
+      "url": "bzz://myapp.gwei/",
+      "key": "myapp.gwei",
+      "page": "myapp.gwei"
+    },
+    {
+      "id": "bzz-query",
+      "url": "bzz://abc123?x=1",
+      "key": "bzz://abc123",
+      "page": "bzz://abc123"
+    },
+    {
+      "id": "ipfs",
+      "url": "ipfs://QmABC/docs",
+      "key": "ipfs://QmABC",
+      "page": "ipfs://QmABC"
+    },
+    {
+      "id": "ipfs-fragment",
+      "url": "ipfs://QmABC#frag",
+      "key": "ipfs://QmABC",
+      "page": "ipfs://QmABC"
+    },
+    {
+      "id": "ipfs-name",
+      "url": "ipfs://name.eth/docs",
+      "key": "name.eth",
+      "page": "name.eth"
+    },
+    {
+      "id": "ipns",
+      "url": "ipns://k51abc/guide",
+      "key": "ipns://k51abc",
+      "page": "ipns://k51abc"
+    },
+    {
+      "id": "ipns-dns",
+      "url": "ipns://docs.ipfs.tech/guide",
+      "key": "ipns://docs.ipfs.tech",
+      "page": "ipns://docs.ipfs.tech"
+    },
+    {
+      "id": "ipns-tezos",
+      "url": "ipns://Name.TEZ/x",
+      "key": "name.tez",
+      "page": "name.tez"
+    },
+    {
+      "id": "ipns-tezos-empty-label",
+      "url": "ipns://a..tez/x",
+      "key": "ipns://a..tez",
+      "page": "ipns://a..tez"
+    },
+    {
+      "id": "ipfs-port",
+      "url": "ipfs://name.eth:8080/",
+      "key": "ipfs://name.eth:8080",
+      "page": "ipfs://name.eth:8080"
+    },
+    {
+      "id": "rad",
+      "url": "rad://z123/tree",
+      "key": "rad://z123",
+      "page": "rad://z123"
+    },
+    {
+      "id": "rad-no-name-rule",
+      "url": "rad://name.eth/tree",
+      "key": "rad://name.eth",
+      "page": "rad://name.eth"
+    },
+    {
+      "id": "web3-mainnet",
+      "url": "web3://0xABCDEF0123456789abcdef0123456789ABCDEF01.eip155-1/swap",
+      "key": "web3://0xabcdef0123456789abcdef0123456789abcdef01",
+      "page": "web3://0xabcdef0123456789abcdef0123456789abcdef01"
+    },
+    {
+      "id": "web3-friendly",
+      "url": "web3://0xabcdef0123456789abcdef0123456789abcdef01/swap",
+      "key": "web3://0xabcdef0123456789abcdef0123456789abcdef01",
+      "page": "web3://0xabcdef0123456789abcdef0123456789abcdef01"
+    },
+    {
+      "id": "web3-chain",
+      "url": "web3://0xabcdef0123456789abcdef0123456789abcdef01:100/swap",
+      "key": "web3://0xabcdef0123456789abcdef0123456789abcdef01:100",
+      "page": "web3://0xabcdef0123456789abcdef0123456789abcdef01:100"
+    },
+    {
+      "id": "web3-chain-zeros",
+      "url": "web3://0xabcdef0123456789abcdef0123456789abcdef01:007",
+      "key": "web3://0xabcdef0123456789abcdef0123456789abcdef01:7",
+      "page": "web3://0xabcdef0123456789abcdef0123456789abcdef01:7"
+    },
+    {
+      "id": "web3-upper",
+      "url": "WEB3://0Xabcdef0123456789abcdef0123456789abcdef01.EIP155-5",
+      "key": "web3://0xabcdef0123456789abcdef0123456789abcdef01:5",
+      "page": "web3://0xabcdef0123456789abcdef0123456789abcdef01:5"
+    },
+    {
+      "id": "about",
+      "url": "about:blank",
+      "key": "about:blank",
+      "page": null
+    },
+    {
+      "id": "data",
+      "url": "data:text/html,hello",
+      "key": "data:text/html,hello",
+      "page": null
+    },
+    {
+      "id": "data-that-ends-in-a-name",
+      "url": "data:,name.eth",
+      "key": "data:,name.eth",
+      "page": null
+    },
+    {
+      "id": "view-source",
+      "url": "view-source:https://app.example.com/",
+      "key": "view-source:https://app.example.com/",
+      "page": null
+    },
+    {
+      "id": "file",
+      "url": "file:///index.html",
+      "key": "file:///index.html",
+      "page": null
+    },
+    {
+      "id": "own-page",
+      "url": "freedom://settings",
+      "key": "freedom://settings",
+      "page": null
+    },
+    {
+      "id": "no-address",
+      "url": "not an address",
+      "key": "not an address",
+      "page": null
+    },
+    {
+      "id": "empty",
+      "url": "   ",
+      "key": null,
+      "page": null
+    },
+    {
+      "id": "https-no-host",
+      "url": "https://",
+      "key": "https://",
+      "page": null
+    },
+    {
+      "id": "ens-no-name",
+      "url": "ens:///x",
+      "key": "ens:///x",
+      "page": null
+    },
+    {
+      "id": "bzz-no-slashes",
+      "url": "bzz:abc123",
+      "key": "bzz:abc123",
+      "page": null
+    },
+    {
+      "id": "web3-short",
+      "url": "web3://0xabcdef/x",
+      "key": "web3://0xabcdef/x",
+      "page": null
+    },
+    {
+      "id": "web3-chain-zero",
+      "url": "web3://0xabcdef0123456789abcdef0123456789abcdef01:0/x",
+      "key": "web3://0xabcdef0123456789abcdef0123456789abcdef01:0/x",
+      "page": null
+    },
+    {
+      "id": "web3-chain-not-a-number",
+      "url": "web3://0xabcdef0123456789abcdef0123456789abcdef01:1a/x",
+      "key": "web3://0xabcdef0123456789abcdef0123456789abcdef01:1a/x",
+      "page": null
+    },
+    {
+      "id": "web3-chain-too-large",
+      "url": "web3://0xabcdef0123456789abcdef0123456789abcdef01:9007199254740992/x",
+      "key": "web3://0xabcdef0123456789abcdef0123456789abcdef01:9007199254740992/x",
+      "page": null
+    },
+    {
+      "id": "bare-name",
+      "url": "MyApp.ETH#/swap",
+      "key": "myapp.eth",
+      "page": null
+    },
+    {
+      "id": "blob",
+      "url": "blob:https://app.example.com/0f3",
+      "key": "https://app.example.com",
+      "page": null
+    },
+    {
+      "id": "ftp",
+      "url": "ftp://app.example.com/x",
+      "key": "ftp://app.example.com",
+      "page": null
+    },
+    {
+      "id": "tez",
+      "url": "tez://Name.tez/x",
+      "key": "tez://Name.tez/x",
+      "page": "name.tez"
+    },
+    {
+      "id": "tez-subname",
+      "url": "tez://a.name.tez?x",
+      "key": "tez://a.name.tez?x",
+      "page": "a.name.tez"
+    },
+    {
+      "id": "tez-other-name",
+      "url": "tez://name.eth/",
+      "key": "tez://name.eth/",
+      "page": null
+    },
+    {
+      "id": "tez-empty-label",
+      "url": "tez://a..tez/",
+      "key": "tez://a..tez/",
+      "page": null
+    }
+  ]
+}
