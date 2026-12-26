@@ -111,7 +111,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use fc_approval::stores::{Applied, Effect as GrantEffect, SwarmFlag, SwarmStore};
+use fc_approval::stores::{Applied, Effect as GrantEffect, RuleSigner, SwarmFlag, SwarmStore};
 use fc_eip1193::names::{Binding, Document};
 use fc_json::JsString;
 use fc_protocol::error::{ErrorBody, ErrorCode};
@@ -128,11 +128,11 @@ use fc_swarm_provider::machine::shell::{
     self, AskBound, Deadline, Shell, ShellCall, ShellMethod, ShellOutcome, ask_bound,
 };
 use fc_swarm_provider::machine::{
-    AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch, Effect,
-    EthCall, Event, Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt, Outcome,
-    Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, STREAMING_UPLOADS,
-    SharedSecrets, SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite, TagOwners,
-    WAITING_REQUESTS, World, whole_charge,
+    AdmittedRule, AskId, Body, BodyOut, Call, Capability, ChainAnswer, ClaimChange, ClaimedBatch,
+    Effect, EthCall, Event, Failed, Failure, Form, Job, KNOWN_METHODS, Live, Need, NotBuilt,
+    Outcome, Protocol, REQUEST_CHARGE, RUNNING_REQUESTS, Reads, ReadyCheck, Request, RuleCover,
+    STREAMING_UPLOADS, SharedSecrets, SignInAsk, SignInRefusal, SignKey, SignSoc, StoreWrite,
+    TagOwners, WAITING_REQUESTS, World, whole_charge,
 };
 use fc_swarm_provider::methods::read_data::LEAF_CHUNKS_AT_ONCE;
 use fc_swarm_provider::mining::{Batch, Ran};
@@ -707,8 +707,8 @@ impl Shared {
 
     /// What the loop reads of the thread, and the thread of the loop, made
     /// current under the grants' lock (D17): the feed access the owed
-    /// revokes withhold, and the sites a change of whose feed identity
-    /// waits for a hold.
+    /// revokes withhold, the sites a change of whose feed identity waits
+    /// for a hold, and each site's signer.
     pub fn sync(&mut self) {
         let _locked = self
             .grants
@@ -716,6 +716,26 @@ impl Shared {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.keeper.withhold(self.owed.withheld());
         self.ledger.set_waits(self.keeper.waiting_sites());
+        self.publish_signers();
+    }
+
+    /// The sites' signers, for a feed or signing rule the loop turns on
+    /// (design 0015, "The rule's signer"): read again only once the store
+    /// changed. Published at the end of every turn under the grants' lock
+    /// ([`Shared::sync`]), and as the stores load or read again, before
+    /// the loop's readiness clears, so the loop never takes a user's change
+    /// against signers older than the store it was told reads.
+    pub fn publish_signers(&self) {
+        if self.stores_moved {
+            let keeper = &self.keeper;
+            self.ledger.publish_signers(
+                keeper.version(),
+                keeper.known() && !self.feeds_unread,
+                || keeper.store().signers(),
+            );
+        } else {
+            self.ledger.unpublish_signers();
+        }
     }
 
     /// The revokes the user's disconnects owe made, and the debts paid
@@ -822,6 +842,10 @@ impl Shared {
             // as the loop's reread clears it (the twentieth review of #701,
             // C5).
             self.feeds_unread = false;
+            // The sites' signers first, then the loop's readiness (design
+            // 0015, "The rule's signer"): a rule turned on once the store
+            // reads binds to the signer it names.
+            self.publish_signers();
             self.stores_unread.set_feeds(false);
         }
     }
@@ -863,6 +887,8 @@ impl Shared {
 struct StepWorld<'a> {
     grants: MutexGuard<'a, SwarmStore>,
     feeds: &'a FeedStore,
+    /// The feed store is the thread's, and known to be what its file holds.
+    feeds_known: bool,
     budgets: &'a mut ReadBudgets,
     tags: &'a mut TagOwners,
     now: u64,
@@ -878,9 +904,11 @@ impl<'a> StepWorld<'a> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         shared.keeper.withhold(shared.owed.withheld());
+        let feeds_known = shared.stores_moved && shared.keeper.known() && !shared.feeds_unread;
         StepWorld {
             grants,
             feeds: shared.keeper.store(),
+            feeds_known,
             budgets: &mut shared.budgets,
             tags: &mut shared.tags,
             now,
@@ -913,6 +941,9 @@ impl Reads for StepWorld<'_> {
     }
     fn feeds(&self) -> &FeedStore {
         self.feeds
+    }
+    fn feeds_known(&self) -> bool {
+        self.feeds_known
     }
 }
 
@@ -948,6 +979,33 @@ impl World for StepWorld<'_> {
     }
     fn storage_batch_origin(&self, batch_id: &str) -> Option<JsString> {
         self.grants.storage_batch_origin(batch_id).cloned()
+    }
+    fn admitted_rule(
+        &self,
+        key: &JsString,
+        capability: Capability,
+        _signer: SignKey,
+    ) -> AdmittedRule {
+        match self.grants.rule_signer(key.as_str(), flag(capability)) {
+            Some(RuleSigner::Owner(owner)) => AdmittedRule::Owner(owner),
+            Some(RuleSigner::Unbound) => AdmittedRule::Unbound,
+            None => AdmittedRule::Off,
+        }
+    }
+    fn rule_cover(&self, key: &JsString, capability: Capability, owner: &[u8; 20]) -> RuleCover {
+        let flag = flag(capability);
+        match self.grants.rule_signer(key.as_str(), flag) {
+            Some(RuleSigner::Owner(signer)) if signer == *owner => RuleCover::Covers,
+            Some(RuleSigner::Owner(signer)) => RuleCover::Other(Some(signer)),
+            Some(RuleSigner::Unbound) => RuleCover::Other(None),
+            // A rule no signer binds: the flag alone.
+            None if fc_approval::stores::signer_field(flag).is_none()
+                && self.grants.flag(key.as_str(), flag) =>
+            {
+                RuleCover::Covers
+            }
+            None => RuleCover::Off,
+        }
     }
 }
 
@@ -2318,6 +2376,14 @@ impl Engine {
             self.owe_owed(now);
             return Ok(());
         }
+    }
+
+    /// What the loop reads of the thread made current ([`Shared::sync`]):
+    /// before the thread's answers go out, so a loop that reads one reads
+    /// the state it was made in (the sites' signers: design 0015, "The
+    /// rule's signer").
+    pub fn sync(&mut self) {
+        self.shared.sync();
     }
 
     /// The thread's start, its stores loaded (D17): the revokes the user's
@@ -3695,6 +3761,15 @@ impl Shared {
     /// event loop ([`Shared::stores_unread`]): after the stores load, or
     /// load again.
     pub fn publish_stores(&self) {
+        // The sites' signers first: once the flags say the stores read, a
+        // feed rule the loop turns on reads its site's signer.
+        {
+            let _locked = self
+                .grants
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.publish_signers();
+        }
         self.stores_unread
             .set_feeds(self.stores_moved && self.feeds_unread);
         self.stores_unread
@@ -3739,6 +3814,9 @@ impl Engine {
         // no feed access in between, for the op this read was for either.
         self.shared.sync();
         self.shared.feeds_unread = false;
+        // The sites' signers, the store known now, before the loop's
+        // readiness (design 0015, "The rule's signer").
+        self.shared.publish_signers();
         self.shared.stores_unread.set_feeds(false);
         crate::log::info(
             "swarm: swarm-feeds.json read again: the Swarm stores are back",

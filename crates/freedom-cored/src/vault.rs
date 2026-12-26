@@ -754,6 +754,25 @@ struct Running {
     answered: bool,
 }
 
+/// The vault's owners of chunk keys, for the signer a feed or signing rule
+/// covers
+/// (design 0015, "The rule's signer"): each key derived for its
+/// address alone, and wiped; `None` while the vault is locked.
+struct VaultOwners<'a>(&'a VaultState);
+
+impl crate::approvals::SignerOwners for VaultOwners<'_> {
+    fn owner(
+        &self,
+        key: fc_swarm_provider::machine::SignKey,
+    ) -> Result<Option<[u8; 20]>, ErrorBody> {
+        match crate::signing::chunk_owner(self.0, key) {
+            Ok(owner) => Ok(Some(owner)),
+            Err(body) if body.code == ErrorCode::VaultLocked => Ok(None),
+            Err(body) => Err(body),
+        }
+    }
+}
+
 pub struct Vault {
     dir: PathBuf,
     /// The lock directory main and the service processes share: Radicle
@@ -1885,8 +1904,8 @@ impl Vault {
             VaultAsk::Ownership(owner) => {
                 VaultAnswer::Event(Event::Ownership(self.swarm_ownership(owner)))
             }
-            VaultAsk::Sign(sign) => VaultAnswer::Event(Event::Signed(self.swarm_sign(sign))),
-            VaultAsk::OwnSign(own) => VaultAnswer::Event(Event::Signed(self.swarm_own_sign(own))),
+            VaultAsk::Sign(sign) => VaultAnswer::Event(self.swarm_sign(sign)),
+            VaultAsk::OwnSign(own) => VaultAnswer::Event(self.swarm_own_sign(own)),
             VaultAsk::Encryption(ask) => {
                 VaultAnswer::Event(Event::Encryption(self.swarm_encryption(ask)))
             }
@@ -1960,28 +1979,36 @@ impl Vault {
         &self,
         soc: &fc_swarm_provider::machine::SignSoc,
         cancelled: &crate::swarm::engine::Cancelled,
-    ) -> Result<fc_swarm_provider::machine::Signed, fc_json::JsString> {
+    ) -> fc_swarm_provider::machine::Event {
+        use crate::signing::ChunkSigned;
+        use fc_swarm_provider::machine::{Event, Signed};
         crate::testhooks::swarm_sign_hold("presign");
         let signed = cancelled.unless_ended(|| {
             crate::testhooks::swarm_sign_hold("signing");
             let signed = crate::signing::chunk_signature(
                 &self.state,
                 soc.key,
+                soc.expect,
                 &soc.identifier,
                 soc.span,
                 &soc.payload,
             );
-            if signed.is_ok() {
+            if matches!(signed, Ok(ChunkSigned::Signed(..))) {
                 crate::testhooks::swarm_signed();
             }
             signed
         });
-        let Some(signed) = signed else {
-            return Err(fc_json::JsString::from("Cancelled"));
-        };
-        let (signature, owner) =
-            signed.map_err(|body| fc_json::JsString::from(body.message.as_str()))?;
-        Ok(fc_swarm_provider::machine::Signed { signature, owner })
+        match signed {
+            None => Event::Signed(Err(fc_json::JsString::from("Cancelled"))),
+            Some(Ok(ChunkSigned::Signed(signature, owner))) => {
+                Event::Signed(Ok(Signed { signature, owner }))
+            }
+            // Design 0015, "The rule's signer": the key derives another
+            // owner than the request resolved (a vault replaced since), so
+            // nothing is signed.
+            Some(Ok(ChunkSigned::OtherOwner(owner))) => Event::NotSigned { owner },
+            Some(Err(body)) => Event::Signed(Err(fc_json::JsString::from(body.message.as_str()))),
+        }
     }
 
     /// Main's own SOC (`swarm.feed`'s update: no page, so 0012's page-SOC
@@ -1991,15 +2018,15 @@ impl Vault {
     pub fn swarm_own_sign(
         &self,
         own: &crate::swarm::engine::OwnSignAsk,
-    ) -> Result<fc_swarm_provider::machine::Signed, fc_json::JsString> {
-        use fc_swarm_provider::machine::SignKey;
+    ) -> fc_swarm_provider::machine::Event {
+        use fc_swarm_provider::machine::{Event, SignKey};
         let soc = &own.soc;
         if soc.key != SignKey::BeeWallet || soc.hold.is_some() {
             crate::log::warn(
                 "swarm: main's own SOC under a key swarm.feed doesn't take",
                 serde_json::json!({}),
             );
-            return Err(fc_json::JsString::from(SOC_NOT_COVERED));
+            return Event::Signed(Err(fc_json::JsString::from(SOC_NOT_COVERED)));
         }
         self.swarm_soc_signature(soc, &own.cancelled)
     }
@@ -2031,6 +2058,29 @@ impl Vault {
             Err(body) if body.code == ErrorCode::VaultLocked => Ok(None),
             Err(body) => Err(fc_json::JsString::from(body.message.as_str())),
         }
+    }
+
+    /// A `swarm.manifest` decision's signer, read as the event loop takes
+    /// the request from main (design 0015, "The rule's signer"): for
+    /// an `allow` of a site, the key the site signs with once the decision
+    /// has given it an identity, as the swarm thread last published the
+    /// feed store, and that key's owner while the vault is unlocked. None
+    /// for any other op, a site whose signer the core can't tell, or a
+    /// locked vault: the feed or signing rule the decision turns on then covers
+    /// nothing (one already on keeps its own).
+    pub fn decide_signer(
+        &self,
+        params: Option<&str>,
+    ) -> Option<fc_swarm_provider::ops::manifest::DecideSigner> {
+        let params: serde_json::Value = serde_json::from_str(params?).ok()?;
+        let typed = |field: &str| params.get(field)?.get("string")?.as_str();
+        if params.get("op")?.as_str()? != "decide" || typed("outcome")? != "allow" {
+            return None;
+        }
+        let (ledger, _) = self.approvals.swarm_shared();
+        let key = ledger.manifest_signer(typed("key")?)?;
+        let owner = self.swarm_owner(key).ok()??;
+        Some(fc_swarm_provider::ops::manifest::DecideSigner { key, owner })
     }
 
     /// Whether one of Freedom's own keys signs as `owner`, for a page's
@@ -2137,7 +2187,7 @@ impl Vault {
     pub fn swarm_sign(
         &self,
         sign: &crate::swarm::engine::SignAsk,
-    ) -> Result<fc_swarm_provider::machine::Signed, fc_json::JsString> {
+    ) -> fc_swarm_provider::machine::Event {
         use fc_approval::standing::SocAsk;
         let decision = SocAsk {
             key: &sign.key,
@@ -2148,7 +2198,9 @@ impl Vault {
                 "swarm: a page SOC the grants don't cover reached the vault",
                 serde_json::json!({ "reason": reason }),
             );
-            return Err(fc_json::JsString::from(SOC_NOT_COVERED));
+            return fc_swarm_provider::machine::Event::Signed(Err(fc_json::JsString::from(
+                SOC_NOT_COVERED,
+            )));
         }
         self.swarm_soc_signature(&sign.soc, &sign.cancelled)
     }
@@ -2382,9 +2434,15 @@ impl Vault {
             }
             _ if Approvals::handles(method) => {
                 let clocks = self.clocks();
+                // The vault names the owner of the key a feed or signing rule covers
+                // (design 0015, "The rule's signer").
+                let owners = VaultOwners(&self.state);
                 fc_evm::parse_json(raw.unwrap_or("{}"))
                     .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
-                    .and_then(|params| self.approvals.request(id, method, &params, context, clocks))
+                    .and_then(|params| {
+                        self.approvals
+                            .request_with(id, method, &params, context, clocks, &owners)
+                    })
                     .map(Some)
             }
             // Design 0016, SAFE-2: the Safe methods that read the chain or
@@ -5941,12 +5999,29 @@ pub(crate) mod tests {
     /// A vault unlocked now with the test mnemonic, with a 15-minute
     /// auto-lock.
     pub(crate) fn unlocked() -> Vault {
+        unlocked_with(ABANDON)
+    }
+
+    /// `vault` unlocked again with the test mnemonic, after a lock.
+    pub(crate) fn unlock_again(vault: &mut Vault) {
+        let prepared = Prepared::new(Mnemonic::parse(ABANDON).unwrap());
+        let now = vault.now_ms();
+        let ticket = vault.state.ticket();
+        vault
+            .state
+            .install(ticket, prepared, vault.auto_lock_ms, now)
+            .unwrap();
+    }
+
+    /// A vault unlocked now with `mnemonic`, with a 15-minute auto-lock:
+    /// another seed, as onboarding again gives one.
+    pub(crate) fn unlocked_with(mnemonic: &str) -> Vault {
         let mut vault = Vault::new(
             PathBuf::from("/nonexistent"),
             PathBuf::from("/nonexistent-locks"),
             15 * 60 * 1000,
         );
-        let prepared = Prepared::new(Mnemonic::parse(ABANDON).unwrap());
+        let prepared = Prepared::new(Mnemonic::parse(mnemonic).unwrap());
         let now = vault.now_ms();
         let ticket = vault.state.ticket();
         vault

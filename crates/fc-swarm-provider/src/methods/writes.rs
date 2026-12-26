@@ -30,8 +30,8 @@ use crate::js::{is_integer, strip_bom, to_lower};
 use crate::json::{ReadError, Reader, Token};
 use crate::machine::node::{Failed, JSON_REPLY_CAP, transport_text};
 use crate::machine::{
-    AfterInsert, Approval, AskId, Body, Closing, Cx, Event, Failure, Form, InFlight, Live,
-    NodeCall, Outcome, RowEnd, SignKey, StoreWrite, World,
+    AdmittedRule, AfterInsert, Approval, AskId, Body, Closing, Cx, Event, Failure, Form, InFlight,
+    Live, NodeCall, Outcome, RowEnd, RuleCover, SignKey, StoreWrite, World,
 };
 use crate::stamps::{BatchId, SelectOptions, read_stamps, select_best_batch};
 use crate::stores::feeds::{
@@ -39,6 +39,7 @@ use crate::stores::feeds::{
 };
 use crate::stores::manifests::Capability;
 use crate::stores::{history, is_str, object, template, text};
+use crate::value::Value;
 use crate::zod::{Expected, Issue, Issues, Received, Segment};
 
 /// A failure after the history row: the row's `errorMessage` and the
@@ -212,13 +213,12 @@ pub(crate) fn signature(
             let v = signed.signature[64];
             let recovered = fc_evm::recover_address(&prepared.digest(), &signed.signature).ok();
             if signed.owner != *owner || !(v == 27 || v == 28) || recovered != Some(*owner) {
-                return Err(Fail::text(
-                    "The identity core returned a chunk signature that does not match",
-                ));
+                return Err(Fail::text(SIGNATURE_MISMATCH));
             }
             Ok(signed.signature)
         }
         Event::Signed(Err(text)) => Err(Fail::text(text)),
+        Event::NotSigned { .. } => Err(Fail::text(SIGNATURE_MISMATCH)),
         _ => Err(Fail::internal()),
     }
 }
@@ -230,18 +230,127 @@ pub(crate) fn feed_not_granted() -> Failure {
     Failure::not_authorized("feed_not_granted")
 }
 
+/// An owner as the rule refusal's data names it: `0x` and 40 lowercase hex
+/// digits, as the grants hold it.
+fn owner_text(owner: &[u8; 20]) -> Value {
+    Value::str(&format!("0x{}", hex(owner)))
+}
+
+/// The refusal of a write that `capability`'s rule (the feed rule, the
+/// signing rule) approved, and that signs as `actual` where the rule names
+/// `expected`, or none (design 0015, "The rule's signer"): `not_auto_approved`,
+/// its data naming the rule and both owners (addresses only), so main can
+/// ask the user and retry the write as they approve it.
+pub(crate) fn rule_refused(
+    capability: Capability,
+    expected: Option<&[u8; 20]>,
+    actual: &[u8; 20],
+) -> Failure {
+    Failure {
+        data: Some(Value::object([
+            ("reason", Value::str("not_auto_approved")),
+            ("rule", Value::str(capability.key())),
+            ("expected", expected.map_or(Value::Null, owner_text)),
+            ("actual", owner_text(actual)),
+        ])),
+        ..Failure::not_authorized("not_auto_approved")
+    }
+}
+
+/// A write a rule approved refused where `capability`'s rule is on for
+/// another owner than `owner`, the write's, or for none (design 0015, "The
+/// rule's signer"). A rule that's off is left to the guard, in the
+/// reference's order; one that covers `owner` goes on.
+pub(crate) fn not_another_owner<W: World>(
+    cx: &Cx<'_, W>,
+    approval: Option<Approval>,
+    capability: Capability,
+    owner: &[u8; 20],
+) -> Result<(), Failure> {
+    if approval != Some(Approval::Auto) {
+        return Ok(());
+    }
+    match cx.world.rule_cover(cx.origin, capability, owner) {
+        RuleCover::Other(expected) => Err(rule_refused(capability, expected.as_ref(), owner)),
+        RuleCover::Off | RuleCover::Covers => Ok(()),
+    }
+}
+
+/// A write a rule approved, checked against the rule as the request found
+/// it when it came (`admitted`), for `owner`, the owner of the key it
+/// resolved (the first, and any that replaces it): it goes on only where
+/// the rule was on for that very owner (design 0015, "The rule's signer").
+/// Off then, it is refused plainly; on for no signer, or for another, with
+/// the owners named ([`rule_refused`]). A request the user approved isn't
+/// checked.
+pub(crate) fn admitted_for(
+    approval: Option<Approval>,
+    capability: Capability,
+    admitted: Option<AdmittedRule>,
+    owner: &[u8; 20],
+) -> Result<(), Failure> {
+    if approval != Some(Approval::Auto) {
+        return Ok(());
+    }
+    match admitted {
+        Some(AdmittedRule::Owner(granted)) if granted == *owner => Ok(()),
+        Some(AdmittedRule::Owner(granted)) => Err(rule_refused(capability, Some(&granted), owner)),
+        Some(AdmittedRule::Unbound) => Err(rule_refused(capability, None, owner)),
+        Some(AdmittedRule::Off) | None => Err(Failure::not_authorized("not_auto_approved")),
+    }
+}
+
+/// The owner the vault may sign for: for a request a rule approved, the
+/// owner the rule was on for as the request came, which [`admitted_for`]
+/// held equal to the key's; for one the user approved, the key's.
+pub(crate) fn expected_owner(
+    approval: Option<Approval>,
+    admitted: Option<AdmittedRule>,
+    owner: &[u8; 20],
+) -> [u8; 20] {
+    match (approval, admitted) {
+        (Some(Approval::Auto), Some(AdmittedRule::Owner(granted))) => granted,
+        _ => *owner,
+    }
+}
+
+/// The vault signed nothing for a request whose owner was `expected`: the
+/// key it derived now has `actual` (a vault replaced since). For a request
+/// a rule approved, the rule's refusal; for one the user approved, the
+/// signature's mismatch, as before the vault checked it.
+pub(crate) fn not_signed(
+    approval: Option<Approval>,
+    capability: Capability,
+    expected: &[u8; 20],
+    actual: &[u8; 20],
+) -> Fail {
+    if approval == Some(Approval::Auto) {
+        return Fail::refused(rule_refused(capability, Some(expected), actual));
+    }
+    Fail::text(SIGNATURE_MISMATCH)
+}
+
+/// A signature the vault returned that isn't the owner's.
+const SIGNATURE_MISMATCH: &str = "The identity core returned a chunk signature that does not match";
+
 /// The effect's guard (page-swarm.js's `guardEffect`, then the provider's
 /// `whileGranted` with the feed grant), in the step that makes the effect,
 /// once the live facts asked after its last wait answer, in the
 /// reference's order: the page's name still binds its key; for a request
 /// the site's rule approved, the agent doesn't hold its tab and the rule
 /// stands (`AGENT_CUSTODY`, `RULE_OFF`); the document is still under the
-/// key; the site is still connected and still has its feed grant.
+/// key; the site is still connected and still has its feed grant. A feed
+/// write's or a raw SOC's rule stands only for the owner the write signs
+/// as (`signer`, design 0015's "The rule's signer"): on for another, or
+/// for none, it is refused with its data ([`rule_refused`]). One that signs
+/// nothing (an existing feed's record, the signing identity's address)
+/// reads the flag alone.
 pub(crate) fn guard<W: World>(
     cx: &Cx<'_, W>,
     live: Live,
     approval: Option<Approval>,
     capability: Capability,
+    signer: Option<&[u8; 20]>,
 ) -> Result<(), Failure> {
     if !live.name {
         return Err(super::no_address());
@@ -250,8 +359,18 @@ pub(crate) fn guard<W: World>(
         if live.agent {
             return Err(Failure::not_authorized("agent_custody"));
         }
-        if !cx.auto_approve(capability) {
-            return Err(Failure::not_authorized("not_auto_approved"));
+        match signer {
+            Some(owner) => match cx.world.rule_cover(cx.origin, capability, owner) {
+                RuleCover::Covers => {}
+                RuleCover::Off => return Err(Failure::not_authorized("not_auto_approved")),
+                RuleCover::Other(expected) => {
+                    return Err(rule_refused(capability, expected.as_ref(), owner));
+                }
+            },
+            None if !cx.auto_approve(capability) => {
+                return Err(Failure::not_authorized("not_auto_approved"));
+            }
+            None => {}
         }
     }
     if !live.live {

@@ -71,6 +71,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::*;
 use crate::grants::FLUSH_FAILS;
+use fc_approval::stores::RuleSigner;
 use fc_swarm_provider::machine::keeper::HoldId;
 
 mod templates;
@@ -177,6 +178,10 @@ enum Mail {
         params: String,
         caller: ops::Caller,
         admitted: Option<u64>,
+        /// A decision's signer, read from the loop's vault as `serve`
+        /// reads it when it accepts the request (design 0015, "The rule's
+        /// signer").
+        signer: Option<fc_swarm_provider::ops::manifest::DecideSigner>,
         accepted: u64,
         kind: Kind,
     },
@@ -225,6 +230,9 @@ struct Fired {
     site: &'static str,
     made: Made,
     mail: Vec<Mail>,
+    /// For a feed or signing rule turned on, what it was turned on for and
+    /// what the grant committed, captured as it answered ([`Granted`]).
+    granted: Option<Granted>,
 }
 
 /// What the loop answered a change.
@@ -475,8 +483,11 @@ fn start_feeds() -> FeedStore {
 fn feeds_with(first: bool) -> FeedStore {
     let entry = |key: &str| {
         let granted = first && key == SITES[0];
+        // Two owners (Codex's second look at #753): the Bee wallet, active,
+        // and the site's own first key, which a hold's identity change
+        // makes active now and then, so a grant can find either.
         format!(
-            r#""{key}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}}}},"feedGranted":{granted},"grantedAt":1,"feeds":{{}}}}"#
+            r#""{key}":{{"activeIdentityId":"bee-wallet","identities":{{"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":1,"lastUsedAt":null}},"app-scoped:site:0":{{"id":"app-scoped:site:0","mode":"app-scoped","publisherKeyIndex":null,"siteKey":{{"site":"{key}","index":0}},"walletIndex":null,"label":"Site key 1","createdAt":1,"lastUsedAt":null}}}},"feedGranted":{granted},"grantedAt":1,"feeds":{{}}}}"#
         )
     };
     let entries: Vec<String> = SITES.iter().map(|key| entry(key)).collect();
@@ -585,7 +596,7 @@ fn loop_action(
     grants: &Mutex<SwarmStore>,
     action: LoopAction,
     site: &'static str,
-) -> (Made, Vec<Mail>) {
+) -> (Made, Vec<Mail>, Option<Granted>) {
     let (method, params, context) = match action {
         LoopAction::Connect => (
             "approval.grant",
@@ -600,7 +611,7 @@ fn loop_action(
         LoopAction::Disconnect | LoopAction::FlagOff(_)
             if grants.lock().unwrap().entry(site).is_none() =>
         {
-            return (Made::No, Vec::new());
+            return (Made::No, Vec::new(), None);
         }
         LoopAction::Disconnect => (
             "approval.revoke",
@@ -615,7 +626,10 @@ fn loop_action(
     };
     let mut made = Made::Yes;
     let mut mail = Vec::new();
-    for out in loop_request(vault, method, &params, &context) {
+    // A rule's grant checked as it commits, the check reported with the
+    // run's seed ([`loop_request_granted`]).
+    let (out, granted) = loop_request_granted(vault, method, &params, &context);
+    for out in out {
         match out {
             // An error that says the change was made all the same (a
             // disconnect whose debt isn't on disk yet) made it.
@@ -639,7 +653,7 @@ fn loop_action(
             _ => {}
         }
     }
-    (made, mail)
+    (made, mail, granted.filter(|_| made == Made::Yes))
 }
 
 /// The access a flag's rule is.
@@ -776,6 +790,10 @@ struct Run {
     found: BTreeMap<u64, Option<&'static str>>,
     /// Each decision's site's owners when it was accepted.
     decide_before: BTreeMap<u64, BTreeMap<String, BTreeSet<String>>>,
+    /// Per site, the owners this run recorded a feed rule for: the page's
+    /// grants', and its decisions' signers (design 0015, "The rule's
+    /// signer").
+    signers: BTreeMap<&'static str, BTreeSet<[u8; 20]>>,
     /// Consents a check answered.
     tokens: Vec<Token>,
     /// Holds started, by ID, with their sites.
@@ -824,11 +842,27 @@ impl Run {
             Mode::Classic => None,
             Mode::Steered => Some(rng.below(8)).filter(|n| *n < 4),
         };
+        Run::from_fixture(rng, seed, probe_every, mode, fixture)
+    }
+
+    /// A run of `seed` from `fixture` (none: the plain start), its draws
+    /// from `rng` on.
+    fn from_fixture(
+        rng: Rng,
+        seed: u64,
+        probe_every: u64,
+        mode: Mode,
+        fixture: Option<usize>,
+    ) -> Run {
         let (records0, feeds0, rules) = fixture.map_or_else(
             || (START_RECORDS.to_owned(), start_feeds(), &[][..]),
             starting,
         );
         let mut world = World::new(&records0, feeds0.clone());
+        // The owners the fixture's rules were turned on for, each read
+        // before its grant, as the grant's own exact check reads it
+        // ([`loop_request`]).
+        let mut fixture_signers = BTreeSet::new();
         if fixture.is_some() {
             // The manifest store's file, which a read again finds.
             world.io.manifest_saves.push(records0.clone());
@@ -838,6 +872,13 @@ impl Run {
                 &page(SITES[0]),
             );
             for rule in rules {
+                // Only a rule a signer binds (feeds or signing) records an
+                // owner: publish binds none.
+                let binds = SwarmFlag::from_name(rule)
+                    .is_some_and(|flag| fc_approval::stores::signer_field(flag).is_some());
+                if binds && let Some(Some(owner)) = bound_now(&world.vault, SITES[0]) {
+                    fixture_signers.insert(owner);
+                }
                 world.approve(
                     "approval.grant",
                     &grant(serde_json::json!({ "op": "flag", "flag": rule })),
@@ -861,6 +902,7 @@ impl Run {
             responded: BTreeSet::new(),
             found: BTreeMap::new(),
             decide_before: BTreeMap::new(),
+            signers: BTreeMap::new(),
             tokens: Vec::new(),
             holds: Vec::new(),
             next_id: 10,
@@ -884,6 +926,11 @@ impl Run {
         };
         if let Some(fixture) = fixture {
             run.log.push(format!("0: starts from fixture {fixture}"));
+        }
+        // The fixture's rules, each checked exactly as it committed by
+        // the page's grant above: the owners recorded for the step checks.
+        if !fixture_signers.is_empty() {
+            run.signers.insert(SITES[0], fixture_signers);
         }
         let shared = run.world.engine.shared_mut();
         if let Some(inner) = shared.grants_writer.take() {
@@ -917,18 +964,39 @@ impl Run {
             return false;
         }
         let grants = Arc::clone(&self.world.engine.shared_mut().grants);
-        let (made, mail) = loop_action(&self.world.vault, &grants, action, site);
+        let (made, mail, granted) = loop_action(&self.world.vault, &grants, action, site);
         self.mailbox.extend(mail);
-        self.loop_made(action, site, self.step, made);
+        self.loop_made(action, site, self.step, made, granted);
         made != Made::No
     }
 
     /// The loop's `action` on `site` answered `made` at `at`: the model
     /// told, and a removal checked (in memory only where the caller was
     /// told its persistence is incomplete).
-    fn loop_made(&mut self, action: LoopAction, site: &'static str, at: u64, made: Made) {
+    fn loop_made(
+        &mut self,
+        action: LoopAction,
+        site: &'static str,
+        at: u64,
+        made: Made,
+        granted: Option<Granted>,
+    ) {
         if made == Made::No {
             return;
+        }
+        // Design 0015, "The rule's signer": the feed or signing rule the
+        // page turned on names, in memory and in the file as the grant
+        // committed them, exactly the signer the loop read for it.
+        if let Some(granted) = granted {
+            if let Some(Some(owner)) = granted.bound {
+                self.signers.entry(site).or_default().insert(owner);
+            }
+            if let Err(why) = granted_matches(&granted) {
+                self.fail(&format!(
+                    "{site}'s {} rule, just turned on by the page: {why}",
+                    granted.flag.name()
+                ));
+            }
         }
         self.model.touch(site, at);
         let durable = made == Made::Yes;
@@ -969,7 +1037,13 @@ impl Run {
                 fired.action, fired.site, fired.made
             ));
             self.mailbox.extend(fired.mail);
-            self.loop_made(fired.action, fired.site, self.step, fired.made);
+            self.loop_made(
+                fired.action,
+                fired.site,
+                self.step,
+                fired.made,
+                fired.granted,
+            );
         }
     }
 
@@ -1008,12 +1082,13 @@ impl Run {
         let grants = Arc::clone(&self.world.engine.shared_mut().grants);
         let fired = Arc::clone(&self.fired);
         let hook: Hook = Box::new(move || {
-            let (made, mail) = loop_action(&vault, &grants, action, site);
+            let (made, mail, granted) = loop_action(&vault, &grants, action, site);
             fired.lock().unwrap().push(Fired {
                 action,
                 site,
                 made,
                 mail,
+                granted,
             });
         });
         match point {
@@ -1064,12 +1139,29 @@ impl Run {
         if matches!(kind, Kind::Decide { .. }) {
             self.decide_before.insert(id, self.owner_map(SITES[0]));
         }
+        // As `serve` takes a decision from main: its signer read now.
+        let signer = (method == ops::MANIFEST)
+            .then(|| {
+                self.world
+                    .vault
+                    .lock()
+                    .unwrap()
+                    .decide_signer(Some(&params))
+            })
+            .flatten();
+        if let Some(signer) = signer {
+            self.signers
+                .entry(SITES[0])
+                .or_default()
+                .insert(signer.owner);
+        }
         self.mailbox.push_back(Mail::Own {
             id,
             method,
             params,
             caller,
             admitted,
+            signer,
             accepted: self.step,
             kind,
         });
@@ -1477,12 +1569,13 @@ impl Run {
                 params,
                 caller,
                 admitted,
+                signer,
                 accepted,
                 kind,
             } => {
                 self.world
                     .engine
-                    .op_numbered(
+                    .op_signed(
                         &mut self.world.io,
                         self.now,
                         id,
@@ -1490,6 +1583,7 @@ impl Run {
                         Some(&params),
                         caller,
                         admitted,
+                        signer,
                     )
                     .unwrap();
                 if self.mode == Mode::Classic
@@ -1663,6 +1757,64 @@ impl Run {
         owned_with_connection(&doc["records"][site])
     }
 
+    /// Design 0015, "The rule's signer": in memory and in the file, a feed
+    /// or signing rule that's off names no signer, and one that's on names
+    /// none or an owner this run recorded for the site (a page's grant, a
+    /// decision's signer), never another; and the sites' signers the swarm
+    /// thread published are the keeper's. (Each grant is checked exactly as
+    /// it commits: [`granted_matches`].)
+    fn check_signers(&mut self, file: &SwarmStore) {
+        let memory = self.world.memory();
+        for site in SITES {
+            for flag in [SwarmFlag::Feeds, SwarmFlag::Signing] {
+                let Some(field) = fc_approval::stores::signer_field(flag) else {
+                    continue;
+                };
+                for (store, read) in [(&memory, "memory"), (file, "the file")] {
+                    let named = store
+                        .entry(site)
+                        .is_some_and(|entry| entry.get(field).is_some());
+                    match store.rule_signer(site, flag) {
+                        None if named => self.fail(&format!(
+                            "{site}'s {} rule is off and names a signer, in {read}",
+                            flag.name()
+                        )),
+                        Some(RuleSigner::Owner(owner))
+                            if !self.signers.get(site).is_some_and(|s| s.contains(&owner)) =>
+                        {
+                            self.fail(&format!(
+                                "{site}'s {} rule names {owner:?}, which nothing turned it on for, in {read}",
+                                flag.name()
+                            ))
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if self.start == Start::Full {
+            use crate::grants::SiteSigner;
+            let (ledger, _) = self.world.shared();
+            let shared = self.world.engine.shared_mut();
+            let known = shared.keeper.known() && !shared.feeds_unread;
+            for site in SITES {
+                let keeper = shared.keeper.store().active_signer(&JsString::from(site));
+                let published = ledger.signer(site);
+                let fresh = match published {
+                    SiteSigner::Key(key) => known && keeper == Some(key),
+                    SiteSigner::None => known && keeper.is_none(),
+                    SiteSigner::Unknown => !known,
+                    SiteSigner::NotMoved => false,
+                };
+                if !fresh {
+                    self.fail(&format!(
+                        "{site}'s published signer {published:?} isn't the keeper's {keeper:?} (known {known})"
+                    ));
+                }
+            }
+        }
+    }
+
     /// The invariants every step keeps: ownership, debts withholding,
     /// connections staying, owners leaving with their grants.
     fn check_owned(&mut self) {
@@ -1696,6 +1848,7 @@ impl Run {
                 ));
             }
         }
+        self.check_signers(&file);
         self.check_owners(&file, &owed);
         // What the user turned on stays, until a later change of the
         // user's supersedes it: the page's rules in the file, main's direct
@@ -2086,8 +2239,10 @@ impl Run {
         self.settle_answers();
     }
 
-    /// A signature's hold of `site` starts, and main asks for its Bee
-    /// identity, activated (a change the hold defers).
+    /// A signature's hold of `site` starts, and main asks for an identity
+    /// of the site's made active (a change the hold defers): its Bee
+    /// identity, or, every other hold, its own first key, so the site's
+    /// signer changes between two owners over a run.
     fn hold(&mut self, site: &'static str, at: u64) {
         let hold = self.next_hold;
         self.next_hold += 1;
@@ -2100,9 +2255,15 @@ impl Run {
                 .keeper
                 .hold(HoldId(hold), JsString::from(site));
             self.holds.push((hold, site));
-            let params = format!(
-                r#"{{"op":"ensureAntWalletIdentity","key":{{"string":"{site}"}},"options":{{"object":[["activate",{{"boolean":true}}]]}}}}"#
-            );
+            let params = if hold.is_multiple_of(2) {
+                format!(
+                    r#"{{"op":"activateIdentity","key":{{"string":"{site}"}},"identity_id":{{"string":"app-scoped:site:0"}}}}"#
+                )
+            } else {
+                format!(
+                    r#"{{"op":"ensureAntWalletIdentity","key":{{"string":"{site}"}},"options":{{"object":[["activate",{{"boolean":true}}]]}}}}"#
+                )
+            };
             self.accept(
                 ops::IDENTITIES,
                 params,
@@ -2962,4 +3123,189 @@ fn a_check_ends_only_what_its_manifest_no_longer_makes() {
     // Nothing found: the rest goes.
     model.checked(site, 7, Caps::of(None));
     assert!(model.standing_allowed().is_empty());
+}
+
+/// Codex's second look at #753, the explorer's negative controls: a grant
+/// whose file drops the signer (memory keeping it), whose file holds no
+/// field where the grant promised an explicit `null`, or whose stored owner
+/// isn't the one the loop read, fails the exact check.
+#[test]
+fn the_exact_grant_check_catches_a_signer_lost_on_disk() {
+    let owner = [0x22; 20];
+    let entry = |signer: Option<fc_json::JsValue>| {
+        let mut entry = fc_json::parse(
+            r#"{"origin":"bzz://x","autoApprove":{"publish":false,"feeds":true,"signing":false}}"#,
+        )
+        .unwrap();
+        if let Some(signer) = signer {
+            entry.set(fc_approval::stores::FEEDS_SIGNER, signer);
+        }
+        Some(entry)
+    };
+    let owned = || {
+        entry(Some(fc_json::JsValue::string(
+            fc_approval::stores::signer_text(&owner),
+        )))
+    };
+    let granted = |bound, memory, file| Granted {
+        site: "bzz://x".to_owned(),
+        flag: SwarmFlag::Feeds,
+        bound,
+        memory,
+        file,
+    };
+    assert!(granted_matches(&granted(Some(Some(owner)), owned(), owned())).is_ok());
+    // The signer dropped on disk alone, or made null there.
+    assert!(granted_matches(&granted(Some(Some(owner)), owned(), entry(None))).is_err());
+    assert!(
+        granted_matches(&granted(
+            Some(Some(owner)),
+            owned(),
+            entry(Some(fc_json::JsValue::Null))
+        ))
+        .is_err()
+    );
+    // An explicit null promised, the field absent instead.
+    let null = || entry(Some(fc_json::JsValue::Null));
+    assert!(granted_matches(&granted(Some(None), null(), null())).is_ok());
+    assert!(granted_matches(&granted(Some(None), null(), entry(None))).is_err());
+    // Another owner stored.
+    assert!(granted_matches(&granted(Some(Some([0x33; 20])), owned(), owned())).is_err());
+    // Main writes the feed store: the flag alone.
+    assert!(granted_matches(&granted(None, entry(None), entry(None))).is_ok());
+}
+
+/// The other control: a regrant over a prior owner records the new owner,
+/// in memory and on disk, for either rule, and the exact check tells it
+/// from the old one. The site starts on the Bee wallet, then its own first
+/// key is made active (the explorer's two-owner fixture).
+#[test]
+fn a_regrant_over_a_prior_owner_records_the_new_one() {
+    for flag in ["feeds", "signing"] {
+        let mut world = World::new(START_RECORDS, feeds_with(true));
+        world.engine.shared_mut().sync();
+        let site = SITES[0];
+        let grants = Arc::clone(&world.engine.shared_mut().grants);
+        let (made, _, _) = loop_action(&world.vault, &grants, LoopAction::Connect, site);
+        assert_eq!(made, Made::Yes);
+        let (_, _, first) = loop_action(&world.vault, &grants, LoopAction::FlagOn(flag), site);
+        let first = first.expect("granted");
+        granted_matches(&first).unwrap();
+        let Some(Some(bee)) = first.bound else {
+            panic!("{flag}: the Bee wallet's owner");
+        };
+        let params = format!(
+            r#"{{"op":"activateIdentity","key":{{"string":"{site}"}},"identity_id":{{"string":"app-scoped:site:0"}}}}"#
+        );
+        let admitted = world.accept_for(ops::IDENTITIES);
+        world.deliver_as(1, ops::IDENTITIES, &params, admitted, ops::Caller::Shell);
+        world.engine.shared_mut().sync();
+        let (_, _, again) = loop_action(&world.vault, &grants, LoopAction::FlagOn(flag), site);
+        let again = again.expect("granted again");
+        granted_matches(&again).unwrap();
+        let Some(Some(site_key)) = again.bound else {
+            panic!("{flag}: the site key's owner");
+        };
+        assert_ne!(site_key, bee, "{flag}: two owners");
+        // The old owner is told apart from the new one.
+        let stale = Granted {
+            bound: Some(Some(bee)),
+            ..again.clone()
+        };
+        assert!(granted_matches(&stale).is_err(), "{flag}");
+    }
+}
+
+/// Codex's fourth look at #753: a fixture's rule that binds no signer
+/// records no owner for the step checks. Fixture 0 starts on the Bee
+/// wallet and turns on only publish, so the run knows no owner of the
+/// site's yet. The site key is then made active, and the page turns feeds
+/// and then signing on for it, with no decision. The second save leaving
+/// the earlier rule's `feedsSigner` on disk as Bee's owner (memory right;
+/// done here to the file as that save left it, before anything else runs)
+/// passes both grants' exact checks, each of the flag it turned on, and
+/// fails the step's check: Bee's owner is no owner this run recorded for
+/// the site. Untouched, the step's check passes.
+#[test]
+fn a_fixtures_publish_rule_records_no_owner_for_the_step_checks() {
+    for tamper in [false, true] {
+        let site = SITES[0];
+        let mut run = Run::from_fixture(Rng::new(1), 1, 1, Mode::Steered, Some(0));
+        assert!(run.signers.is_empty(), "publish binds no signer");
+        run.world.engine.shared_mut().sync();
+        let Some(Some(bee)) = bound_now(&run.world.vault, site) else {
+            panic!("the Bee wallet's owner");
+        };
+        let params = format!(
+            r#"{{"op":"activateIdentity","key":{{"string":"{site}"}},"identity_id":{{"string":"app-scoped:site:0"}}}}"#
+        );
+        let admitted = run.world.accept_for(ops::IDENTITIES);
+        run.world
+            .deliver_as(1, ops::IDENTITIES, &params, admitted, ops::Caller::Shell);
+        run.world.engine.shared_mut().sync();
+        let Some(Some(site_key)) = bound_now(&run.world.vault, site) else {
+            panic!("the site key's owner");
+        };
+        assert_ne!(site_key, bee);
+        let grants = Arc::clone(&run.world.engine.shared_mut().grants);
+        for flag in ["feeds", "signing"] {
+            let (made, _, granted) =
+                loop_action(&run.world.vault, &grants, LoopAction::FlagOn(flag), site);
+            assert_eq!(made, Made::Yes, "{flag}");
+            let granted = granted.expect("granted");
+            granted_matches(&granted).unwrap();
+            run.loop_made(LoopAction::FlagOn(flag), site, 1, made, Some(granted));
+        }
+        assert_eq!(
+            run.signers.get(site),
+            Some(&BTreeSet::from([site_key])),
+            "the grants' owner alone"
+        );
+        if tamper {
+            let path = run.world.dir.path().join("swarm-permissions.json");
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+            let mut changed = 0;
+            fn feeds_signer_to(value: &mut serde_json::Value, owner: &str, changed: &mut usize) {
+                match value {
+                    serde_json::Value::Object(map) => {
+                        if let Some(signer) = map.get_mut(fc_approval::stores::FEEDS_SIGNER) {
+                            *signer = serde_json::Value::String(owner.to_owned());
+                            *changed += 1;
+                        }
+                        for value in map.values_mut() {
+                            feeds_signer_to(value, owner, changed);
+                        }
+                    }
+                    serde_json::Value::Array(values) => {
+                        for value in values {
+                            feeds_signer_to(value, owner, changed);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            feeds_signer_to(
+                &mut file,
+                &fc_approval::stores::signer_text(&bee),
+                &mut changed,
+            );
+            assert_eq!(changed, 1, "the one feed rule's signer");
+            std::fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+            assert_eq!(
+                run.world.file().rule_signer(site, SwarmFlag::Feeds),
+                Some(RuleSigner::Owner(bee)),
+                "Bee's owner on disk"
+            );
+        }
+        let file = run.world.file();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run.check_signers(&file);
+        }));
+        assert_eq!(
+            caught.is_err(),
+            tamper,
+            "Bee's owner is caught, and only it"
+        );
+    }
 }

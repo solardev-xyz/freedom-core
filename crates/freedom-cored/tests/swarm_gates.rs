@@ -1546,9 +1546,18 @@ fn soc_case() -> SocCase {
         .find(|c| logic::get(*c, "id").is_str(GATE_CASE))
         .unwrap();
     let step = logic::get(case, "steps").children().next().unwrap();
+    let feeds = logic::string(logic::get(case, "feeds"));
+    let store =
+        fc_swarm_provider::stores::feeds::FeedStore::load(Some(feeds.as_bytes()), 0, |_| false)
+            .store;
     SocCase {
-        grants: serde_json::from_str(logic::get(case, "grants").raw()).unwrap(),
-        feeds: logic::string(logic::get(case, "feeds")),
+        // The vector's grants, the signing rule recorded for the site's
+        // signer, as the core records a user's grant (design 0015).
+        grants: swarm_world::with_signers(
+            serde_json::from_str(logic::get(case, "grants").raw()).unwrap(),
+            &store,
+        ),
+        feeds,
         request: format!(
             r#"{{"method":{{"string":"swarm_writeSingleOwnerChunk"}},"params":{},"approval":"auto"}}"#,
             swarm_world::wire_typed(logic::get(step, "params"))

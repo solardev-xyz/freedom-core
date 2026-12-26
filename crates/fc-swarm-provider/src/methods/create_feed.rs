@@ -12,16 +12,17 @@
 use fc_json::{JsString, JsValue};
 
 use super::writes::{
-    Ended, Ending, Fail, add_row, batch, bee_upload, closing, feed_manifest, feed_not_granted,
-    guard, inserted, owner, row as fields, s, signer_key, stamps_call, unavailable, written,
+    Ended, Ending, Fail, add_row, admitted_for, batch, bee_upload, closing, feed_manifest,
+    feed_not_granted, guard, inserted, owner, row as fields, s, signer_key, stamps_call,
+    unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::hex;
 use crate::js::concat;
 use crate::machine::params::{feed_name, require_params};
 use crate::machine::{
-    Approval, AskId, Closing, Cx, Event, Failure, Outcome, ReadyCheck, SignKey, Step, StoreWrite,
-    World, fail,
+    AdmittedRule, Approval, AskId, Closing, Cx, Event, Failure, Outcome, ReadyCheck, SignKey, Step,
+    StoreWrite, World, fail,
 };
 use crate::stamps::BatchId;
 use crate::stores::feeds::{FeedChange, identity_mode};
@@ -37,6 +38,12 @@ pub(crate) struct CreateFeed {
     /// The active identity, read before the waits, as the reference reads
     /// it once.
     identity: Option<JsValue>,
+    /// The key the manifest's owner is, once the vault named its owner.
+    key: Option<SignKey>,
+    /// The site's feed rule as the request came (for one it approved):
+    /// the manifest's owner, as soon as it is known, must be the owner it
+    /// was on for (design 0015, "The rule's signer").
+    admitted: Option<AdmittedRule>,
     owner: [u8; 20],
     row: Option<i64>,
     /// The row's last update is asked.
@@ -127,6 +134,8 @@ impl CreateFeed {
                 name,
                 topic,
                 identity: None,
+                key: None,
+                admitted: None,
                 owner: [0; 20],
                 row: None,
                 closed: false,
@@ -139,11 +148,21 @@ impl CreateFeed {
         }
         let identity = feeds.active_origin_identity(cx.origin);
         unavailable(identity.as_ref())?;
+        // The rule as the request comes, for the key the manifest's owner
+        // will be (one that can't be resolved fails at its own place).
+        let admitted = match (approval, signer_key(identity.as_ref())) {
+            (Some(Approval::Auto), Ok(key)) => {
+                Some(cx.world.admitted_rule(cx.origin, Capability::Feeds, key))
+            }
+            _ => None,
+        };
         Ok(CreateFeed {
             approval,
             name,
             topic,
             identity,
+            key: None,
+            admitted,
             owner: [0; 20],
             row: None,
             closed: false,
@@ -159,7 +178,7 @@ impl CreateFeed {
                 let Some(live) = live_of(&event) else {
                     return fail(Failure::internal_error());
                 };
-                match guard(cx, live, self.approval, Capability::Feeds) {
+                match guard(cx, live, self.approval, Capability::Feeds, None) {
                     Ok(()) => Step::Done(Outcome::Result(result)),
                     Err(refused) => fail(refused),
                 }
@@ -183,6 +202,14 @@ impl CreateFeed {
                     Ok(owner) => owner,
                     Err(failure) => return fail(failure),
                 };
+                self.key = Some(key);
+                // Only for the owner the rule was on for as the request
+                // came: refused now, before anything of it is made.
+                if let Err(refused) =
+                    admitted_for(self.approval, Capability::Feeds, self.admitted, &self.owner)
+                {
+                    return fail(refused);
+                }
                 let entry = fields(&[
                     ("type", s("feed-create")),
                     ("name", JsValue::String(self.name.clone())),
@@ -227,7 +254,8 @@ impl CreateFeed {
                 let Some(live) = live_of(&event) else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds) {
+                let signer = self.key.map(|_| &self.owner);
+                if let Err(refused) = guard(cx, live, self.approval, Capability::Feeds, signer) {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 self.stage =

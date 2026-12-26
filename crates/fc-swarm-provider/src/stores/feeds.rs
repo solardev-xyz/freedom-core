@@ -125,6 +125,23 @@ pub const ETHEREUM_WALLET_UNAVAILABLE: &str =
 /// the index the prompt showed.
 pub const IDENTITY_TAKEN: &str = "identity_taken";
 
+/// A site's signers ([`FeedStore::signers`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SiteSigners {
+    pub key: JsString,
+    /// The key its feed writes sign with now, if any can.
+    pub active: Option<crate::machine::SignKey>,
+    /// The key it signs with once a manifest has given it an identity.
+    pub manifest: Option<crate::machine::SignKey>,
+}
+
+/// The key a site with no entry in the feed store signs with once a
+/// manifest has given it an identity: its own first key, as
+/// `createAppScopedIdentity` makes it ([`FeedStore::manifest_signer`]).
+pub fn site_signer(key: &str) -> crate::machine::SignKey {
+    crate::machine::SignKey::SitePublisher(SiteKey::publisher(key, 0.0))
+}
+
 /// Who makes a change: the user (the chrome, a page's prompt) or a
 /// permission manifest's projection, whose changes report nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -636,6 +653,49 @@ impl FeedStore {
     /// entry's own `identityMode` as an identity.
     pub fn active_origin_identity(&self, key: &JsString) -> Option<JsValue> {
         active_of_decorated(self.origin_entry(key).as_ref())
+    }
+
+    /// The key a feed write of site `key` signs with under its active
+    /// identity ([`Self::active_origin_identity`], `resolveSwarmSigner`'s
+    /// reference): `None` for a site with no active identity, or one whose
+    /// identity can't sign (a stored `ethereum-wallet` one, an unknown
+    /// mode, an index that isn't one). The signer a feed rule binds to
+    /// (design 0015, "The rule's signer").
+    pub fn active_signer(&self, key: &JsString) -> Option<crate::machine::SignKey> {
+        let identity = self.active_origin_identity(key)?;
+        crate::methods::writes::signer_key(Some(&identity)).ok()
+    }
+
+    /// The key site `key` signs with once a manifest's feeds or signing
+    /// projection has given it an identity: its active one's
+    /// ([`Self::active_signer`]) where it has one (`hasIdentityMode`), else
+    /// the site's next own key, which `createAppScopedIdentity` makes and
+    /// activates (design 0015, "The rule's signer").
+    pub fn manifest_signer(&self, key: &JsString) -> Option<crate::machine::SignKey> {
+        if self.has_identity_mode(key) {
+            return self.active_signer(key);
+        }
+        let index = next_site_number(get(self.origins(), key));
+        Some(crate::machine::SignKey::SitePublisher(SiteKey::publisher(
+            key.as_str(),
+            index,
+        )))
+    }
+
+    /// Every site with an entry, the key its feed writes sign with under
+    /// its active identity ([`Self::active_signer`]), and the key it signs
+    /// with once a manifest has given it an identity
+    /// ([`Self::manifest_signer`]). A site with no entry has neither of the
+    /// first, and its own first key ([`site_signer`]) for the second.
+    pub fn signers(&self) -> Vec<SiteSigners> {
+        self.site_keys()
+            .into_iter()
+            .map(|key| SiteSigners {
+                active: self.active_signer(&key),
+                manifest: self.manifest_signer(&key),
+                key,
+            })
+            .collect()
     }
 
     /// swarm-provider-ipc.js's `getFeedIdentity(getOriginEntry(key), feed)`:

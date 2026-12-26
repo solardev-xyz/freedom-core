@@ -107,8 +107,8 @@ use fc_approval::standing::{
     Signed as RuleSigned, SocAsk, Standing, StorageSignIn, page_sign_in, page_soc,
 };
 use fc_approval::stores::{
-    Applied, CapStore, DappStore, Effect, JsValue, RadicleFlag, RadicleStore, StoreKind, SwarmFlag,
-    SwarmStore,
+    Applied, CapStore, DappStore, Effect, JsValue, RadicleFlag, RadicleStore, RuleSigner,
+    StoreKind, SwarmFlag, SwarmStore, signer_field,
 };
 use fc_approval::{Handle, Kind, Limits, Minter, Page, Presented, Refusal, Request, Tokens};
 use fc_evm::{Transaction, TypedDataView, U256};
@@ -120,8 +120,11 @@ use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
 use crate::accounts::{Account, VaultKey};
-use crate::grants::{Grants, Narrowing, Reach, StoreFile, Unsettled, WriteFailure, Written};
+use crate::grants::{
+    Grants, Narrowing, Reach, SiteSigner, StoreFile, Unsettled, WriteFailure, Written,
+};
 use crate::rng::OsRng;
+use fc_swarm_provider::machine::SignKey;
 use fc_swarm_provider::ops::identities::{JOURNAL_WAITS, SITE_WAITS};
 
 // x402's payments (X402-1): `x402.authorize` and `x402.settle`.
@@ -830,8 +833,9 @@ impl Approvals {
         }
     }
 
-    /// Handles one of [`METHODS`], `params` parsed as `sign.*` parses
-    /// them (`JSON.parse`'s numbers, #87), and returns its reply.
+    /// [`Self::request_with`] with no vault (tests): every key's owner
+    /// reads as locked.
+    #[cfg(test)]
     pub fn request(
         &mut self,
         id: u64,
@@ -839,6 +843,23 @@ impl Approvals {
         params: &Value,
         context: &Context,
         clocks: Clocks,
+    ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
+        self.request_with(id, method, params, context, clocks, &NoOwners)
+    }
+
+    /// Handles one of [`METHODS`], `params` parsed as `sign.*` parses
+    /// them (`JSON.parse`'s numbers, #87), and returns its reply. `owners`
+    /// is the vault, which names the owner of the key a feed or signing rule
+    /// covers
+    /// (design 0015, "The rule's signer").
+    pub fn request_with(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: &Value,
+        context: &Context,
+        clocks: Clocks,
+        owners: &dyn SignerOwners,
     ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
         match method {
             "approval.issue" => self.issue(id, params, context, clocks),
@@ -870,11 +891,11 @@ impl Approvals {
                 json_reply(id, &json!({}))
             }
             "approval.check" => self.check(id, params, context, clocks),
-            "approval.grant" => self.grant(id, params, context, clocks),
+            "approval.grant" => self.grant(id, params, context, clocks, owners),
             "approval.revoke" => self.revoke(id, params, context),
             "approval.touch" => self.touch(id, params, context, clocks),
             "approval.radicle_write" => self.radicle_write(id, params, context, clocks),
-            "approval.grants" => self.records(id, params, clocks),
+            "approval.grants" => self.records(id, params, clocks, owners),
             "approval.forget_account" => self.forget_account(id, params),
             "approval.remember" => {
                 // A moved dApp file the OS still fails to read can't take
@@ -1793,6 +1814,51 @@ fn grant_key(context: &Context, change: &Map<String, Value>) -> Result<String, E
     }
 }
 
+/// The vault's owner of a chunk key, for the signer a feed or signing rule
+/// covers
+/// (design 0015, "The rule's signer"): `None` while it is locked.
+pub trait SignerOwners {
+    fn owner(&self, key: SignKey) -> Result<Option<[u8; 20]>, ErrorBody>;
+}
+
+/// No vault to ask: every key's owner reads as locked.
+#[cfg(test)]
+pub struct NoOwners;
+
+#[cfg(test)]
+impl SignerOwners for NoOwners {
+    fn owner(&self, _key: SignKey) -> Result<Option<[u8; 20]>, ErrorBody> {
+        Ok(None)
+    }
+}
+
+/// The signer a feed or signing rule the loop turns on covers (design
+/// 0015, "The rule's signer"): none recorded where main writes the feed
+/// store, as a reference writer's; else the owner of the site's active
+/// identity's key, or none where it has no identity that can sign. Read
+/// with the key it was read for, which the write checks again under the
+/// store's lock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RuleBind {
+    NotMoved,
+    To(SiteSigner, Option<[u8; 20]>),
+}
+
+/// What turning the feed or signing rule on answers while the vault is
+/// locked and the site has a signer: the rule binds to its owner, which
+/// only the unlocked vault names.
+pub const RULE_SIGNER_LOCKED: &str =
+    "Unlock the vault to turn this rule on: it covers the publisher identity's key";
+
+/// The reads' field saying whether `flag`'s rule covers the site's signer
+/// now (not stored).
+fn matches_field(flag: SwarmFlag) -> &'static str {
+    match flag {
+        SwarmFlag::Signing => "signingSignerMatches",
+        _ => "feedsSignerMatches",
+    }
+}
+
 impl Approvals {
     /// The key's entry in the dApp store (`getPermission`), as its file
     /// holds it: the core's once moved, otherwise main's file as it stands
@@ -2469,6 +2535,78 @@ impl Approvals {
         Ok(written)
     }
 
+    /// The signer `flag`'s rule (the feed rule, the signing rule) turned on
+    /// for site `key` covers ([`RuleBind`]): none while the feed store
+    /// can't be read or hasn't been published (a user's change is refused
+    /// then before it gets here, `storage`, as every user's Swarm change
+    /// is: [`Self::swarm_stores_ready`]); refused, nothing written, while
+    /// the vault that names the owner of the site's key is locked
+    /// (`vault_locked`).
+    fn rule_bind(
+        &mut self,
+        key: &str,
+        flag: SwarmFlag,
+        owners: &dyn SignerOwners,
+    ) -> Result<RuleBind, ErrorBody> {
+        let (ledger, _) = self.grants.swarm_shared();
+        let read = ledger.signer(key);
+        match read {
+            SiteSigner::NotMoved => Ok(RuleBind::NotMoved),
+            SiteSigner::Unknown | SiteSigner::None => Ok(RuleBind::To(read, None)),
+            SiteSigner::Key(signer) => match owners.owner(signer)? {
+                Some(owner) => Ok(RuleBind::To(read, Some(owner))),
+                None => Err(ErrorBody::new(ErrorCode::VaultLocked, RULE_SIGNER_LOCKED)
+                    .with_data(json!({ "reason": "rule_signer_locked", "rule": flag.name() }))),
+            },
+        }
+    }
+
+    /// Whether site `key`'s `flag` rule covers the key its writes sign with
+    /// now (design 0015, "The rule's signer"), left out only where telling
+    /// needs what the core can't read now: `false` for a rule on with no
+    /// signer recorded (absent or `null`), or for a site with no signer;
+    /// for a rule on for an owner, whether the site's active key derives
+    /// it, unless the feed store isn't the core's or can't be read, or the
+    /// vault is locked; nothing for a rule that's off.
+    fn rule_match(
+        &self,
+        store: &SwarmStore,
+        key: &str,
+        flag: SwarmFlag,
+        owners: &dyn SignerOwners,
+    ) -> Option<bool> {
+        let owner = match store.rule_signer(key, flag)? {
+            RuleSigner::Unbound => return Some(false),
+            RuleSigner::Owner(owner) => owner,
+        };
+        let (ledger, _) = self.grants.swarm_shared();
+        match ledger.signer(key) {
+            SiteSigner::Key(signer) => owners.owner(signer).ok().flatten().map(|now| now == owner),
+            SiteSigner::None => Some(false),
+            SiteSigner::NotMoved | SiteSigner::Unknown => None,
+        }
+    }
+
+    /// A Swarm entry as read, with `feedsSignerMatches` and
+    /// `signingSignerMatches` where the core can tell whether each rule
+    /// covers the site's signer now ([`Self::rule_match`]). Not part of the
+    /// file.
+    fn with_rule_matches(
+        &self,
+        store: &SwarmStore,
+        key: &str,
+        entry: &JsValue,
+        owners: &dyn SignerOwners,
+    ) -> JsValue {
+        let mut entry = entry.clone();
+        for flag in [SwarmFlag::Feeds, SwarmFlag::Signing] {
+            if let Some(matches) = self.rule_match(store, key, flag, owners) {
+                entry.set(matches_field(flag), JsValue::Bool(matches));
+            }
+        }
+        entry
+    }
+
     /// `approval.check { request, chain_id?, paused? }`: whether a site's
     /// standing rule would answer, counting nothing (advice: `sign.*`
     /// decides again).
@@ -2776,6 +2914,7 @@ impl Approvals {
         params: &Value,
         context: &Context,
         clocks: Clocks,
+        owners: &dyn SignerOwners,
     ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
         let fields = object(params, &["store", "change"], &[])?;
         let kind = store_kind(fields)?;
@@ -2875,9 +3014,24 @@ impl Approvals {
                 let flag = SwarmFlag::from_name(string(change, "flag")?)
                     .ok_or_else(|| invalid("flag: unknown"))?;
                 let report = user.then(|| rule_projection(flag)).flatten();
-                let written = self.write_swarm(&key, report, Reach::Widens(report), |store| {
-                    store.set_flag(&key, flag, true)
-                })?;
+                // The feed rule and the signing rule cover the signer they
+                // are turned on for (design 0015, "The rule's signer"),
+                // bound again whatever they named before: read before the
+                // write, and again under its lock, where a signer changed
+                // meanwhile binds it to none.
+                let bind = match signer_field(flag) {
+                    Some(_) => Some(self.rule_bind(&key, flag, owners)?),
+                    None => None,
+                };
+                let (ledger, _) = self.grants.swarm_shared();
+                let written =
+                    self.write_swarm(&key, report, Reach::Widens(report), |store| match bind {
+                        None | Some(RuleBind::NotMoved) => store.set_flag(&key, flag, true),
+                        Some(RuleBind::To(read, owner)) => {
+                            let owner = owner.filter(|_| ledger.signer(&key) == read);
+                            store.set_signed_rule(&key, flag, owner.as_ref())
+                        }
+                    })?;
                 (written.value, written.durable)
             }
             (StoreKind::Swarm, "messaging") => {
@@ -2939,7 +3093,7 @@ impl Approvals {
             _ => return Err(invalid("change: unknown op for this store")),
         };
         let grant = if wrote {
-            self.entry(kind, &key, clocks)?
+            self.entry(kind, &key, clocks, owners)?
         } else {
             None
         };
@@ -2950,17 +3104,25 @@ impl Approvals {
         json_reply(id, &reply)
     }
 
-    /// A key's entry in a store, as the file holds it.
+    /// A key's entry in a store, as the file holds it; a Swarm entry with
+    /// whether each of its feed and signing rules covers the site's signer
+    /// now, where the core can tell ([`Self::with_rule_matches`]).
     fn entry(
         &self,
         kind: StoreKind,
         key: &str,
         clocks: Clocks,
+        owners: &dyn SignerOwners,
     ) -> Result<Option<Box<serde_json::value::RawValue>>, ErrorBody> {
         let wall_s = clocks.wall_ms / 1000;
         let entry = match kind {
             StoreKind::Dapp => self.grants.view::<DappStore>(wall_s).entry(key).cloned(),
-            StoreKind::Swarm => self.grants.view::<SwarmStore>(wall_s).entry(key).cloned(),
+            StoreKind::Swarm => {
+                let store = self.grants.view::<SwarmStore>(wall_s);
+                store
+                    .entry(key)
+                    .map(|entry| self.with_rule_matches(&store, key, entry, owners))
+            }
             StoreKind::Radicle => self.grants.view::<RadicleStore>(wall_s).entry(key).cloned(),
             StoreKind::X402 => None,
         };
@@ -3222,6 +3384,7 @@ impl Approvals {
         id: u64,
         params: &Value,
         clocks: Clocks,
+        owners: &dyn SignerOwners,
     ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
         let fields = object(params, &["store"], &["key"])?;
         let kind = store_kind(fields)?;
@@ -3247,7 +3410,17 @@ impl Approvals {
             StoreKind::Swarm => {
                 self.reread::<SwarmStore>();
                 let store = self.grants.listed::<SwarmStore>(wall_s).map_err(unread)?;
-                site_records(&*store, key).map_err(thrown)?
+                let entries: Vec<&JsValue> = match key {
+                    Some(key) => store.entry(key).into_iter().collect(),
+                    None => store.records().map_err(thrown)?,
+                };
+                entries
+                    .into_iter()
+                    .map(|entry| match key.or_else(|| keyed(&store, entry)) {
+                        Some(key) => self.with_rule_matches(&store, key, entry, owners),
+                        None => entry.clone(),
+                    })
+                    .collect()
             }
             StoreKind::Radicle => {
                 self.reread::<RadicleStore>();
@@ -3465,6 +3638,17 @@ impl SiteRecords for RadicleStore {
     fn site_records(&self) -> Result<Vec<&JsValue>, fc_approval::stores::ToPrimitiveError> {
         self.records()
     }
+}
+
+/// The key a Swarm record listed is under: its `origin`, where that names
+/// this very entry (a reference writer writes it so); none for one that
+/// doesn't.
+fn keyed<'a>(store: &SwarmStore, entry: &'a JsValue) -> Option<&'a str> {
+    let origin = entry.get("origin")?.as_str()?;
+    store
+        .entry(origin)
+        .filter(|own| std::ptr::eq(*own, entry))
+        .map(|_| origin)
 }
 
 fn site_records<S: SiteRecords>(

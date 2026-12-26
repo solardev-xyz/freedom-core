@@ -2287,6 +2287,7 @@ fn a_feed_update_writes_at_the_next_index() {
                 payload: body[8..].to_vec(),
                 hold: None,
                 kind: fc_swarm_provider::machine::SocKind::Feed,
+                expect: None,
             }
         );
         drop(main);

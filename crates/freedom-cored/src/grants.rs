@@ -95,7 +95,7 @@ use fc_store::fsx::{self, Done};
 mod ledger;
 mod owed;
 
-pub use ledger::{Admit, Narrowing, SiteLedger, Unsettled};
+pub use ledger::{Admit, Narrowing, SiteLedger, SiteSigner, Unsettled};
 #[cfg(test)]
 pub use owed::OWED_REVOKES_DIR;
 pub use owed::{MAX_OWED_A_TURN, OwedRevokes, Owing, Paid};
@@ -718,6 +718,9 @@ impl Grants {
             let records = self.moved(StoreKind::Swarm);
             self.swarm_owed.load(&root, records, true);
         }
+        // Until the thread publishes the sites' signers, none is known
+        // (design 0015, "The rule's signer").
+        self.swarm_ledger.expect_signers();
     }
 
     /// The loop's numbered Swarm connects.

@@ -193,6 +193,27 @@ pub trait Grants {
     /// [`Effect::Storage`]), written durably as main's own change; why it
     /// wasn't made if it wasn't ([`GrantRefusal`]).
     fn apply(&mut self, key: &JsString, effect: Effect) -> Result<(), GrantRefusal>;
+    /// The feed rule or the signing rule (`capability`) turned on as a
+    /// manifest's projection ([`Effect::Flag`]), checked and written as
+    /// [`Self::apply`] writes it, with the signer it covers (design 0015,
+    /// "The rule's signer"): a rule already on keeps the signer it has (the
+    /// user's own); one that was off is bound to `signer`, the owner of the
+    /// key the site signs with once the decision has made it, where the op
+    /// named it, and covers nothing otherwise. By default the flag alone.
+    fn signed_rule(
+        &mut self,
+        key: &JsString,
+        capability: Capability,
+        _signer: Option<[u8; 20]>,
+    ) -> Result<(), GrantRefusal> {
+        self.apply(
+            key,
+            Effect::Flag {
+                capability,
+                enabled: true,
+            },
+        )
+    }
     /// The grants' file made to hold the store as memory has it, where an
     /// earlier write left it behind (a narrowing whose write failed stands
     /// in memory alone); the write's text if it fails. The manifest store
@@ -459,6 +480,15 @@ impl Op {
             ticket,
             next_ask: 0,
             ended: false,
+        }
+    }
+
+    /// A manifest decision's signer, as the event loop read it from the
+    /// vault (design 0015, "The rule's signer"): the feed or signing rule the
+    /// decision turns on covers it. Nothing for another op.
+    pub fn sign_with(&mut self, signer: manifest::DecideSigner) {
+        if let Run::Manifest(run) = &mut self.run {
+            run.sign_with(signer);
         }
     }
 
