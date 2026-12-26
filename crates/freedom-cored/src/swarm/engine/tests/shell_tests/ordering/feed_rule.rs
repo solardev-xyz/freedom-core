@@ -1279,9 +1279,10 @@ fn drive(world: &mut World, go: &[u64], held: &[(u64, &str)], done: &mut BTreeSe
 /// Whichever commits first makes the feed; the other, holding the feed's
 /// topic once the first ends, finds it and answers its record, so the
 /// record stays whole: `listFeeds`' owner is the owner an update of it
-/// signs with. Both orders: the first started commits first (its manifest
-/// still out when the second starts), and the second started commits
-/// first (the first still waiting on its readiness).
+/// signs with, and exactly one manifest is posted. Both orders: the first
+/// started commits first (its manifest still out when the second starts),
+/// and the second started commits first (the first still waiting on its
+/// readiness).
 #[test]
 fn two_creates_of_one_feed_leave_a_record_whose_owner_signs_its_updates() {
     let site = JsString::from(SITE_BZZ);
@@ -1333,6 +1334,16 @@ fn two_creates_of_one_feed_leave_a_record_whose_owner_signs_its_updates() {
         } else {
             (b, b_key)
         };
+        // One manifest posted: the winner's (Codex's review of #756).
+        let manifests = world
+            .io
+            .sent
+            .iter()
+            .filter(|(_, method, params, _)| {
+                *method == "shell.swarm_api" && params["form"] == "feed_manifest"
+            })
+            .count();
+        assert_eq!(manifests, 1, "{what}: one manifest");
         for id in [1, 2] {
             let answer = match world.io.answer_of(id) {
                 Answer::Result(text) => text,

@@ -3725,3 +3725,82 @@ fn a_create_that_finds_its_feed_made_meanwhile_answers_that_record() {
         "the other create's record"
     );
 }
+
+/// Codex's review of #756: a large entry the user approved for A (the
+/// feed's identity's owner), whose seed changes after its bytes are
+/// uploaded, before its signature. Its bytes are on the node, but the vault
+/// derives another owner at the signature and signs nothing: refused
+/// `signer_changed` (A expected, the new owner actual), no signature, no
+/// SOC upload, and the row ends `failed`.
+#[test]
+fn a_large_entrys_seed_change_after_its_bytes_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = blog_owner(&keys);
+    let other = [0x77; 20];
+    let data = content("seed/5000", 5000);
+    let root = hex(&fc_swarm::chunker::root_of(&data).unwrap().address());
+    let (key, mut store) = feed_site();
+    let record = fc_json::parse(&format!(
+        r#"{{"topic":"t","owner":"o","manifestReference":"{}","identityId":"app-scoped:0"}}"#,
+        "cd".repeat(32)
+    ))
+    .unwrap();
+    store
+        .set_feed(&key, &JsString::from("blog"), &record, 1)
+        .unwrap();
+    let mut node = WriteNode::new();
+    node.stamps = Some(STAMPS.to_owned());
+    let mut reply = ReplySpec::ok(
+        format!(r#"{{"reference":"{root}"}}"#).into_bytes(),
+        "application/json; charset=utf-8",
+    );
+    reply.status = 201;
+    reply.status_text = "Created".to_owned();
+    node.rules.push(WriteRule {
+        method: Some("POST".to_owned()),
+        path: Some("/bytes".to_owned()),
+        prefix: None,
+        reply,
+        world: None,
+    });
+    let mut thread = Thread::new(site_world(&key, store.clone()), &keys, node);
+    thread.start(&Call {
+        method: Value::str("swarm_writeFeedEntry"),
+        params: Value::object([
+            ("name", Value::str("blog")),
+            (
+                "data",
+                Value::Bytes(fc_swarm_provider::value::Bytes {
+                    len: data.len() as u64,
+                    kind: fc_swarm_provider::value::BytesKind::Uint8Array,
+                    source: fc_swarm_provider::value::Source::Inline(data.clone()),
+                    data: true,
+                }),
+            ),
+        ]),
+        key,
+        approval: Some(Approval::User),
+        approved_owner: Some(a),
+    });
+    let uploaded = |thread: &Thread<'_>| thread.calls.iter().any(|c| c.call.form == Form::BytesUp);
+    // The live facts before the signature, the bytes uploaded by then.
+    loop {
+        let live = thread
+            .run_until(|need| matches!(need, Need::Live))
+            .expect("the live facts");
+        if uploaded(&thread) {
+            thread.vault.replaced = Some(other);
+            thread.answer(live);
+            break;
+        }
+        thread.answer(live);
+    }
+    assert_eq!(thread.run(), signer_changed_for(a, other));
+    assert!(uploaded(&thread), "the bytes uploaded");
+    assert!(thread.vault.signed.is_empty(), "nothing signed");
+    assert_eq!(thread.node.soc_posts, 0, "no SOC upload");
+    assert_eq!(*thread.world.keeper.store(), store, "the store unchanged");
+    failed_row(&thread, "replaced after the bytes");
+}
