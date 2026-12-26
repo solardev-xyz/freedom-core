@@ -99,6 +99,7 @@ enum Reply {
         message: JsString,
         code: Option<Range<usize>>,
         data: Option<Range<usize>>,
+        json_rpc: bool,
     },
 }
 
@@ -119,6 +120,9 @@ pub struct NodeError<'a> {
     pub code: Option<&'a str>,
     /// `error.data`'s JSON text; `None` is `undefined`.
     pub data: Option<&'a str>,
+    /// The answer calls itself JSON-RPC 2.0. The router takes an `error`
+    /// from any JSON, so from a proxy in front of the node too.
+    pub json_rpc: bool,
 }
 
 impl Answer {
@@ -153,10 +157,12 @@ impl Answer {
                 message,
                 code,
                 data,
+                json_rpc,
             } => Outcome::NodeError(NodeError {
                 message,
                 code: span(code),
                 data: span(data),
+                json_rpc: *json_rpc,
             }),
         }
     }
@@ -247,6 +253,7 @@ fn reply<E>(
 ) -> Result<Result<Reply, AnswerError>, E> {
     let root = index.root();
     let span = |value: Value<'_, '_>| value.start()..value.end();
+    let json_rpc = root.get("jsonrpc").is_some_and(|v| v.is_str("2.0"));
     Ok(match root.kind() {
         Kind::Null => Err(AnswerError::NullBody),
         Kind::Object => match root.get("error").filter(|e| e.truthy()) {
@@ -264,6 +271,7 @@ fn reply<E>(
                     message,
                     code: error.get("code").map(span),
                     data: error.get("data").map(span),
+                    json_rpc,
                 })
             }
             // A string, number, `true` or array: none has a message.
@@ -271,6 +279,7 @@ fn reply<E>(
                 message: JsString::from("RPC request failed"),
                 code: None,
                 data: None,
+                json_rpc,
             }),
             None => Ok(Reply::Result(root.get("result").map(span))),
         },
