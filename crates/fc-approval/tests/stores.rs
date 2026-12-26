@@ -990,6 +990,10 @@ fn a_batch_may_be_claimed_where_the_claims_are_lost() {
         assert!(!copy.may_be_claimed(&known), "{connected}");
         assert!(copy.may_be_claimed(&other), "{connected}");
     }
+    // Nor does it end where the file is read again.
+    let mut again = SwarmStore::load(text.unwrap().as_bytes()).unwrap();
+    again.keep_parked_of(&store);
+    assert!(!again.may_be_claimed(&known) && again.may_be_claimed(&other));
 }
 
 /// The wallet is gone: no site is connected to one.
