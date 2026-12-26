@@ -166,7 +166,8 @@ enum Cached {
     Tezos(String),
 }
 
-/// A session's place in the budget, released when the session is dropped.
+/// What the shared state keeps for a session, released when the session is
+/// dropped: its place in the budget, and the time Myotis took in it.
 struct Held {
     ctx: Rc<Ctx>,
     session: u64,
@@ -175,6 +176,7 @@ struct Held {
 impl Drop for Held {
     fn drop(&mut self) {
         self.ctx.budget.borrow_mut().release(self.session);
+        self.ctx.myotis_spent.borrow_mut().remove(&self.session);
     }
 }
 
@@ -195,12 +197,7 @@ fn request_bytes(request: &Request) -> usize {
             body,
             ..
         } => endpoint.len() + path.len() + body.as_ref().map_or(0, String::len),
-        Request::Verified(op) => match op {
-            super::ens::VerifiedOp::MyotisRecord { name, address, .. } => {
-                name.as_ref().map_or(0, String::len) + address.as_ref().map_or(0, String::len)
-            }
-            super::ens::VerifiedOp::MyotisCall { data, .. } => data.len(),
-        },
+        Request::Verified(super::ens::VerifiedOp::MyotisCall { data, .. }) => data.len(),
     }
 }
 
@@ -1459,6 +1456,7 @@ mod tests {
             providers: Default::default(),
             quorum: crate::jsjson::parse(r#"{"k":3,"m":2,"anchor":"latest"}"#).unwrap(),
             myotis_enabled: false,
+            myotis_timeout_ms: None,
             prover: None,
             tezos: Vec::new(),
             bounds: Default::default(),

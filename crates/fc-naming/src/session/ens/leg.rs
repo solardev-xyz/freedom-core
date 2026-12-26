@@ -32,6 +32,9 @@ pub(crate) enum CallError {
     RecursionLimit,
     /// The leg's deadline.
     Timeout,
+    /// The verifier proved nothing: its failure's class (design 0004,
+    /// Verified operations).
+    Verifier(String),
     /// A NameNFT call the adapter doesn't support.
     Unsupported(String),
 }
@@ -40,7 +43,7 @@ pub(crate) enum CallError {
 /// CCIP-Read).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Failure {
-    error: CallError,
+    pub(crate) error: CallError,
     to: [u8; 20],
     data: Vec<u8>,
 }
@@ -109,6 +112,12 @@ impl CallError {
     pub(crate) fn reverse_mismatch(&self) -> bool {
         self.selector().as_deref() == Some("0xef9c03ce")
             || self.reason_names(&["reverseaddressmismatch"])
+    }
+
+    /// The name a `ReverseAddressMismatch` says the address claims.
+    pub(crate) fn mismatched_name(&self) -> Option<String> {
+        let data = self.revert_source().and_then(|s| rpc::hex_string(&s))?;
+        ur::reverse_mismatch_claimed_name(&data)
     }
 
     /// The core's provider-failure rules (design 0004, Classification).
@@ -191,6 +200,7 @@ impl CallError {
                 "CCIP gateways unavailable or returned invalid data".into()
             }
             CallError::RecursionLimit => "CCIP recursion limit exceeded".into(),
+            CallError::Verifier(class) => format!("verified call failed: {class}"),
             CallError::Unsupported(message) => message.clone(),
         }
     }
@@ -349,15 +359,42 @@ pub(crate) enum Leg {
     Error(CallError),
 }
 
-/// `callUniversalResolver` at a pinned block: the first call, then up to
-/// 10 CCIP-Read rounds. `Ok` is the raw answer once ethers' whole-result
-/// decode accepted it; field errors stay with the caller.
+/// Who runs a Universal Resolver lookup's calls.
+pub(crate) enum Source<'a> {
+    /// A leg's endpoint, each call at the pinned block.
+    Rpc(&'a mut Provider, &'a str),
+    /// Myotis, each call proven at its own optimistic head. The epoch is the
+    /// one its availability had when the lookup began.
+    Myotis(u64),
+}
+
+impl Source<'_> {
+    async fn call(&mut self, ctx: &Ctx, to: [u8; 20], data: &[u8]) -> Result<JsValue, CallError> {
+        match self {
+            Source::Rpc(provider, block) => {
+                let call = Method::Call {
+                    to,
+                    data: data.to_vec(),
+                    block: (*block).into(),
+                };
+                provider.send(ctx, &call).await.map_err(CallError::Rpc)
+            }
+            Source::Myotis(epoch) => super::verified::myotis_raw_call(ctx, *epoch, to, data).await,
+        }
+    }
+}
+
+/// The gateway rounds one lookup may take.
+const CCIP_ROUNDS: usize = 10;
+
+/// `callUniversalResolver`: the first call, then up to [`CCIP_ROUNDS`]
+/// CCIP-Read rounds, all through one `source`. `Ok` is the raw answer once ethers'
+/// whole-result decode accepted it; field errors stay with the caller.
 pub(crate) async fn ur_call(
     ctx: &Ctx,
-    provider: &mut Provider,
+    source: &mut Source<'_>,
     call: Vec<u8>,
     (kinds, method, signature): (&[Kind], &str, &str),
-    block: &str,
     used_gateway: &RefCell<bool>,
 ) -> Result<Vec<u8>, Failure> {
     let decoded = |result: &JsValue| -> Result<Vec<u8>, CallError> {
@@ -371,30 +408,35 @@ pub(crate) async fn ur_call(
         to,
         data: data.to_vec(),
     };
-    let first = Method::Call {
-        to: ur::UNIVERSAL_RESOLVER,
-        data: call.clone(),
-        block: block.into(),
+    let (mut error, mut to, mut data) = match source.call(ctx, ur::UNIVERSAL_RESOLVER, &call).await
+    {
+        Ok(result) => {
+            return decoded(&result).map_err(|e| fail(e, ur::UNIVERSAL_RESOLVER, &call));
+        }
+        Err(e) => (e, ur::UNIVERSAL_RESOLVER, call),
     };
-    let (mut error, mut to, mut data) = match provider.send(ctx, &first).await {
-        Ok(result) => return decoded(&result).map_err(|e| fail(e, ur::UNIVERSAL_RESOLVER, &call)),
-        Err(e) => (CallError::Rpc(e), ur::UNIVERSAL_RESOLVER, call),
-    };
-    for _round in 0..10 {
-        let Some(source) = error.revert_source() else {
+    let mut rounds = 0;
+    loop {
+        let Some(revert) = error.revert_source() else {
             return Err(fail(error, to, &data));
         };
-        if !source.to_ascii_lowercase().starts_with("0x556f1830") {
+        if !revert.to_ascii_lowercase().starts_with("0x556f1830") {
             return Err(fail(error, to, &data));
         }
+        // Only a lookup that asks for one more: the last round's own revert
+        // is read like any other's (deviation `verified-lookup`).
+        if rounds == CCIP_ROUNDS {
+            return Err(fail(CallError::RecursionLimit, to, &data));
+        }
+        rounds += 1;
         // `abi.decode(…, '0x' + data.slice(10))`, with ethers' messages.
-        let lookup = match rpc::hex_string(&source) {
+        let lookup = match rpc::hex_string(&revert) {
             Some(bytes) => {
                 ur::decode_offchain_lookup_explained_within(&bytes, ctx.bounds().decode_bytes)
                     .map_err(|message| fail(CallError::Invalid(message), to, &data))?
             }
             None => {
-                let value = format!("0x{}", source.get(10..).unwrap_or(""));
+                let value = format!("0x{}", revert.get(10..).unwrap_or(""));
                 return Err(fail(
                     CallError::Invalid(crate::ethers::invalid_bytes_like(&value)),
                     to,
@@ -426,17 +468,11 @@ pub(crate) async fn ur_call(
         if !ctx.bounds().fits(&[&rpc::hex(&callback)]) {
             return Err(fail(CallError::GatewaysFailed, to, &data));
         }
-        let next = Method::Call {
-            to: lookup.sender,
-            data: callback.clone(),
-            block: block.into(),
-        };
-        match provider.send(ctx, &next).await {
+        match source.call(ctx, lookup.sender, &callback).await {
             Ok(result) => return decoded(&result).map_err(|e| fail(e, lookup.sender, &callback)),
-            Err(e) => (error, to, data) = (CallError::Rpc(e), lookup.sender, callback),
+            Err(e) => (error, to, data) = (e, lookup.sender, callback),
         }
     }
-    Err(fail(CallError::RecursionLimit, to, &data))
 }
 
 pub(crate) const CCIP_TIMEOUT_MS: Ms = 15_000;
@@ -550,13 +586,58 @@ fn label_message(name: &str, limit: usize) -> String {
     )
 }
 
-/// ethers' message when `universalResolverCall`'s `dnsEncode(name, 255)`
-/// refuses `name`, or `None` when it encodes.
-pub(crate) fn label_too_long(name: &str) -> Option<String> {
-    match crate::dns_encode(name, 255) {
-        Err(crate::Error::LabelTooLong(limit)) => Some(label_message(name, limit)),
-        _ => None,
+/// `universalResolverCall`: what the name's resolver answered `call_data`.
+pub(crate) async fn ur_resolve(
+    ctx: &Ctx,
+    source: &mut Source<'_>,
+    name: &str,
+    call_data: &[u8],
+    used_gateway: &RefCell<bool>,
+) -> Result<Vec<u8>, CallError> {
+    let kinds = [Kind::Bytes, Kind::Address];
+    let dns = crate::dns_encode(name, 255).map_err(|e| dns_error(name, &e))?;
+    let raw = ur_call(
+        ctx,
+        source,
+        ur::encode_resolve(&dns, call_data),
+        (&kinds, "resolve", "resolve(bytes,bytes)"),
+        used_gateway,
+    )
+    .await
+    .map_err(|f| f.error)?;
+    match ur::decode_result(&kinds, &raw).ok().as_deref() {
+        Some([Ok(Value::Bytes(resolved)), Ok(Value::Address(_))]) => Ok(resolved.clone()),
+        _ => Err(CallError::Invalid(
+            "deferred error during ABI decoding triggered accessing index 0".into(),
+        )),
     }
+}
+
+/// `universalResolverReverse`: the primary name, `None` where its field
+/// failed to decode (`const [name] = …`: reading it throws).
+pub(crate) async fn ur_reverse(
+    ctx: &Ctx,
+    source: &mut Source<'_>,
+    address: &[u8; 20],
+    coin_type: u64,
+    used_gateway: &RefCell<bool>,
+) -> Result<Option<String>, Failure> {
+    let kinds = [Kind::String, Kind::Address, Kind::Address];
+    let raw = ur_call(
+        ctx,
+        source,
+        ur::encode_reverse(address, coin_type),
+        (&kinds, "reverse", "reverse(bytes,uint256)"),
+        used_gateway,
+    )
+    .await?;
+    let first = ur::decode_result(&kinds, &raw)
+        .ok()
+        .and_then(|fields| fields.into_iter().next());
+    Ok(match first {
+        Some(Ok(Value::String(primary))) => Some(primary),
+        _ => None,
+    })
 }
 
 /// One leg's call (`callResolver(provider, name, callData, overrides)`):
@@ -572,63 +653,25 @@ pub(crate) async fn resolver_call(
 ) -> Result<Vec<u8>, CallError> {
     match resolver {
         Resolver::Ur => {
-            let dns = crate::dns_encode(name, 255).map_err(|e| dns_error(name, &e))?;
-            let raw = ur_call(
-                ctx,
-                provider,
-                ur::encode_resolve(&dns, call_data),
-                (
-                    &[Kind::Bytes, Kind::Address],
-                    "resolve",
-                    "resolve(bytes,bytes)",
-                ),
-                block,
-                used_gateway,
-            )
-            .await
-            .map_err(|f| f.error)?;
-            match ur::decode_result(&[Kind::Bytes, Kind::Address], &raw)
-                .ok()
-                .as_deref()
-            {
-                Some([Ok(Value::Bytes(resolved)), Ok(Value::Address(_))]) => Ok(resolved.clone()),
-                _ => Err(CallError::Invalid(
-                    "deferred error during ABI decoding triggered accessing index 0".into(),
-                )),
-            }
+            let mut source = Source::Rpc(provider, block);
+            ur_resolve(ctx, &mut source, name, call_data, used_gateway).await
         }
         Resolver::UrReverse { coin_type } => {
             let Some(address) = rpc::hex_string(name).and_then(|b| <[u8; 20]>::try_from(b).ok())
             else {
                 return Err(CallError::Invalid(format!("address|{name}")));
             };
-            let kinds = [Kind::String, Kind::Address, Kind::Address];
-            let outcome = ur_call(
-                ctx,
-                provider,
-                ur::encode_reverse(&address, coin_type),
-                (&kinds, "reverse", "reverse(bytes,uint256)"),
-                block,
-                used_gateway,
-            )
-            .await;
-            match outcome {
-                Ok(raw) => match ur::decode_result(&kinds, &raw)
-                    .ok()
-                    .and_then(|f| f.into_iter().next())
-                {
-                    Some(Ok(Value::String(primary))) if !primary.is_empty() => Ok(
-                        ur::encode_reverse_outcome(ur::ReverseOutcome::Name, &primary),
-                    ),
-                    Some(Ok(Value::String(_))) => {
-                        Ok(ur::encode_reverse_outcome(ur::ReverseOutcome::NoRecord, ""))
-                    }
-                    // `const [name] = …`: reading a failed field throws.
-                    _ => Ok(ur::encode_reverse_outcome(
-                        ur::ReverseOutcome::Error,
-                        &crate::ethers::deferred(0),
-                    )),
-                },
+            let mut source = Source::Rpc(provider, block);
+            match ur_reverse(ctx, &mut source, &address, coin_type, used_gateway).await {
+                Ok(Some(primary)) if !primary.is_empty() => Ok(ur::encode_reverse_outcome(
+                    ur::ReverseOutcome::Name,
+                    &primary,
+                )),
+                Ok(Some(_)) => Ok(ur::encode_reverse_outcome(ur::ReverseOutcome::NoRecord, "")),
+                Ok(None) => Ok(ur::encode_reverse_outcome(
+                    ur::ReverseOutcome::Error,
+                    &crate::ethers::deferred(0),
+                )),
                 // `universalResolverReverseCall`'s catch, in its order.
                 Err(failure)
                     if failure.error.provider_failure()
@@ -640,11 +683,7 @@ pub(crate) async fn resolver_call(
                     Ok(ur::encode_reverse_outcome(ur::ReverseOutcome::NoRecord, ""))
                 }
                 Err(failure) if failure.error.reverse_mismatch() => {
-                    let claimed = failure
-                        .error
-                        .revert_source()
-                        .and_then(|s| rpc::hex_string(&s))
-                        .and_then(|d| ur::reverse_mismatch_claimed_name(&d));
+                    let claimed = failure.error.mismatched_name();
                     Ok(ur::encode_reverse_outcome(
                         ur::ReverseOutcome::Mismatch,
                         claimed.as_deref().unwrap_or(""),
