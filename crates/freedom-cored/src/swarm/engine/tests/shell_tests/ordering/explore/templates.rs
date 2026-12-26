@@ -193,8 +193,7 @@ fn noise(rng: &mut Rng, world: &mut World, site: &'static str, most: usize) {
             _ => LoopAction::FlagOff(flag),
         };
         let grants = Arc::clone(&world.engine.shared_mut().grants);
-        let dir = world.dir.path().to_owned();
-        let (_, _, granted) = loop_action(&world.vault, &grants, &dir, action, site);
+        let (_, _, granted) = loop_action(&world.vault, &grants, action, site);
         // Each grant committed as promised (design 0015, "The rule's
         // signer").
         if let Some(granted) = granted {

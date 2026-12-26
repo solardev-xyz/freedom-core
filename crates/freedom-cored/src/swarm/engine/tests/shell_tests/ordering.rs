@@ -83,8 +83,129 @@ fn parts_of(grants: &mut Grants) -> Parts {
 }
 
 /// The event loop's `method` through `vault`, as the loop runs it for
-/// `context`: what it sends.
+/// `context`: what it sends. Every page grant the tests make goes through
+/// here, so a page's grant that turns its feed or signing rule on is
+/// checked exactly as it commits (design 0015, "The rule's signer";
+/// Codex's third look at #753): the flag, and the signer the loop read
+/// before the call, in memory and in the file read back, or this panics
+/// before the caller goes on. What the loop sent, its change reports in
+/// their order included, is returned as it was.
 fn loop_request(
+    vault: &Mutex<Vault>,
+    method: &str,
+    params: &serde_json::Value,
+    context: &Context,
+) -> Vec<Out> {
+    let (out, granted) = loop_request_granted(vault, method, params, context);
+    if let Some(granted) = granted
+        && let Err(why) = granted_matches(&granted)
+    {
+        panic!(
+            "{}'s {} rule, just turned on by the page: {why}",
+            granted.site,
+            granted.flag.name()
+        );
+    }
+    out
+}
+
+/// [`loop_request`], the grant it checks handed back instead (for the
+/// explorer, which reports it with its seed): what the loop sent, and for
+/// a page's grant that turned its feed or signing rule on, what it was
+/// turned on for and what it committed, captured the moment the loop
+/// answered ([`Granted`]).
+fn loop_request_granted(
+    vault: &Mutex<Vault>,
+    method: &str,
+    params: &serde_json::Value,
+    context: &Context,
+) -> (Vec<Out>, Option<Granted>) {
+    let Some((site, flag)) = rule_grant(method, params, context) else {
+        return (loop_request_unchecked(vault, method, params, context), None);
+    };
+    // The expectation, read before the call.
+    let bound = bound_now(vault, &site);
+    let out = loop_request_unchecked(vault, method, params, context);
+    if !granted_answer(&out) {
+        return (out, None);
+    }
+    let (grants, file) = vault.lock().unwrap().swarm_grants();
+    let memory = grants.lock().unwrap().entry(&site).cloned();
+    let file = file.expect("the grants moved to a file");
+    let dir = file.path.parent().expect("the grants' directory");
+    let mut file = reloaded(dir).entry(&site).cloned();
+    if let Some(tamper) = TAMPER_FILE.with(|tamper| tamper.borrow_mut().take()) {
+        tamper(&mut file);
+    }
+    let granted = Granted {
+        site,
+        flag,
+        bound,
+        memory,
+        file,
+    };
+    (out, Some(granted))
+}
+
+thread_local! {
+    /// A test's change to the next checked grant's file snapshot, and to
+    /// nothing else: the exact check's negative control
+    /// ([`tamper_next_grant_file`]).
+    static TAMPER_FILE: std::cell::RefCell<Option<FileTamper>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// A change to a checked grant's file snapshot.
+type FileTamper = Box<dyn FnOnce(&mut Option<fc_json::JsValue>)>;
+
+/// The next page grant of a feed or signing rule this thread checks sees
+/// its file snapshot changed by `tamper` (the file itself untouched): a
+/// negative control of the exact check.
+fn tamper_next_grant_file(tamper: impl FnOnce(&mut Option<fc_json::JsValue>) + 'static) {
+    TAMPER_FILE.with(|slot| *slot.borrow_mut() = Some(Box::new(tamper)));
+}
+
+/// A page's `approval.grant` that turns a rule a signer binds on (feeds or
+/// signing): its site and the flag.
+fn rule_grant(
+    method: &str,
+    params: &serde_json::Value,
+    context: &Context,
+) -> Option<(String, SwarmFlag)> {
+    let change = &params["change"];
+    if method != "approval.grant" || params["store"] != "swarm" || change["op"] != "flag" {
+        return None;
+    }
+    let flag = SwarmFlag::from_name(change["flag"].as_str()?)?;
+    fc_approval::stores::signer_field(flag)?;
+    let site = match change.get("key") {
+        Some(key) => key.as_str()?.to_owned(),
+        None => context.page.as_ref()?.origin.clone(),
+    };
+    Some((site, flag))
+}
+
+/// Whether the loop answered a grant with its entry: no error, and a grant
+/// made (`result.grant` not null).
+fn granted_answer(out: &[Out]) -> bool {
+    let mut granted = false;
+    for out in out {
+        if let Out::Send(payload) = out {
+            let sent: serde_json::Value = serde_json::from_slice(payload).unwrap();
+            if sent.get("error").is_some() {
+                return false;
+            }
+            if sent["type"] == "response" && !sent["result"]["grant"].is_null() {
+                granted = true;
+            }
+        }
+    }
+    granted
+}
+
+/// The event loop's `method` through `vault`, as the loop runs it for
+/// `context`, unchecked: what it sends.
+fn loop_request_unchecked(
     vault: &Mutex<Vault>,
     method: &str,
     params: &serde_json::Value,
@@ -94,6 +215,72 @@ fn loop_request(
         .lock()
         .unwrap()
         .request(1, method, Some(&params.to_string()), context)
+}
+
+/// A page's feed or signing rule turned on, captured the moment the
+/// loop answered it, before anything else ran (inside a hook, before the
+/// enclosing operation went on): the signer the loop read for it before
+/// the call, and the site's entry in memory and in the file read back.
+#[derive(Debug, Clone)]
+struct Granted {
+    site: String,
+    flag: SwarmFlag,
+    /// [`bound_now`]'s, read before the grant.
+    bound: Option<Option<[u8; 20]>>,
+    memory: Option<fc_json::JsValue>,
+    file: Option<fc_json::JsValue>,
+}
+
+/// Whether a granted rule's entries, in memory and on disk, hold what the
+/// grant promised (design 0015, "The rule's signer"): the flag on, and the
+/// signer field exactly the owner the loop read, or an explicit `null` for
+/// none; where main writes the feed store (`bound` `None`) the flag alone.
+fn granted_matches(granted: &Granted) -> Result<(), String> {
+    let field = fc_approval::stores::signer_field(granted.flag)
+        .ok_or_else(|| "a rule no signer binds".to_owned())?;
+    for (entry, read) in [(&granted.memory, "memory"), (&granted.file, "the file")] {
+        let Some(entry) = entry else {
+            return Err(format!("no entry in {read}"));
+        };
+        if entry
+            .get("autoApprove")
+            .and_then(|rules| rules.get(granted.flag.name()))
+            != Some(&fc_json::JsValue::Bool(true))
+        {
+            return Err(format!("the {} rule is off in {read}", granted.flag.name()));
+        }
+        let want = match granted.bound {
+            None => continue,
+            Some(Some(owner)) => fc_json::JsValue::string(fc_approval::stores::signer_text(&owner)),
+            Some(None) => fc_json::JsValue::Null,
+        };
+        match entry.get(field) {
+            Some(value) if *value == want => {}
+            other => {
+                return Err(format!(
+                    "{field} is {other:?} in {read}, the grant promised {want:?}"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The signer the loop binds `site`'s feed or signing rule to as it turns
+/// it on now
+/// (design 0015, "The rule's signer"), read as the loop reads it: the
+/// published key's owner from the vault, none where the site has no key
+/// or the feed store isn't read; `None` where main writes the feed store
+/// (the rule written as the reference writes it, with no signer).
+fn bound_now(vault: &Mutex<Vault>, site: &str) -> Option<Option<[u8; 20]>> {
+    use crate::grants::SiteSigner;
+    let vault = vault.lock().unwrap();
+    let (ledger, _) = vault.swarm_shared();
+    match ledger.signer(site) {
+        SiteSigner::NotMoved => None,
+        SiteSigner::Unknown | SiteSigner::None => Some(None),
+        SiteSigner::Key(key) => Some(vault.swarm_owner(key).ok().flatten()),
+    }
 }
 
 /// What the loop sent for `method`: it succeeded; the user's Swarm changes

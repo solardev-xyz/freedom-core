@@ -235,70 +235,6 @@ struct Fired {
     granted: Option<Granted>,
 }
 
-/// A page's feed or signing rule turned on, captured the moment the
-/// loop answered it, before anything else ran (inside a hook, before the
-/// enclosing operation went on): the signer the loop read for it, and the
-/// site's entry in memory and in the file read back.
-#[derive(Debug, Clone)]
-struct Granted {
-    flag: SwarmFlag,
-    /// [`bound_now`]'s, read before the grant.
-    bound: Option<Option<[u8; 20]>>,
-    memory: Option<fc_json::JsValue>,
-    file: Option<fc_json::JsValue>,
-}
-
-/// Whether a granted rule's entries, in memory and on disk, hold what the
-/// grant promised (design 0015, "The rule's signer"): the flag on, and the
-/// signer field exactly the owner the loop read, or an explicit `null` for
-/// none; where main writes the feed store (`bound` `None`) the flag alone.
-fn granted_matches(granted: &Granted) -> Result<(), String> {
-    let field = fc_approval::stores::signer_field(granted.flag)
-        .ok_or_else(|| "a rule no signer binds".to_owned())?;
-    for (entry, read) in [(&granted.memory, "memory"), (&granted.file, "the file")] {
-        let Some(entry) = entry else {
-            return Err(format!("no entry in {read}"));
-        };
-        if entry
-            .get("autoApprove")
-            .and_then(|rules| rules.get(granted.flag.name()))
-            != Some(&fc_json::JsValue::Bool(true))
-        {
-            return Err(format!("the {} rule is off in {read}", granted.flag.name()));
-        }
-        let want = match granted.bound {
-            None => continue,
-            Some(Some(owner)) => fc_json::JsValue::string(fc_approval::stores::signer_text(&owner)),
-            Some(None) => fc_json::JsValue::Null,
-        };
-        match entry.get(field) {
-            Some(value) if *value == want => {}
-            other => {
-                return Err(format!(
-                    "{field} is {other:?} in {read}, the grant promised {want:?}"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The signer the loop binds `site`'s feed rule to as it turns it on now
-/// (design 0015, "The rule's signer"), read as the loop reads it: the
-/// published key's owner from the vault, none where the site has no key
-/// or the feed store isn't read; `None` where main writes the feed store
-/// (the rule written as the reference writes it, with no signer).
-fn bound_now(vault: &Mutex<Vault>, site: &str) -> Option<Option<[u8; 20]>> {
-    use crate::grants::SiteSigner;
-    let vault = vault.lock().unwrap();
-    let (ledger, _) = vault.swarm_shared();
-    match ledger.signer(site) {
-        SiteSigner::NotMoved => None,
-        SiteSigner::Unknown | SiteSigner::None => Some(None),
-        SiteSigner::Key(key) => Some(vault.swarm_owner(key).ok().flatten()),
-    }
-}
-
 /// What the loop answered a change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Made {
@@ -658,16 +594,9 @@ impl GrantsWriter for Hooked {
 fn loop_action(
     vault: &Mutex<Vault>,
     grants: &Mutex<SwarmStore>,
-    dir: &std::path::Path,
     action: LoopAction,
     site: &'static str,
 ) -> (Made, Vec<Mail>, Option<Granted>) {
-    let signed = match action {
-        LoopAction::FlagOn(flag) => SwarmFlag::from_name(flag)
-            .filter(|flag| fc_approval::stores::signer_field(*flag).is_some()),
-        _ => None,
-    };
-    let bound = signed.and_then(|_| bound_now(vault, site));
     let (method, params, context) = match action {
         LoopAction::Connect => (
             "approval.grant",
@@ -697,7 +626,10 @@ fn loop_action(
     };
     let mut made = Made::Yes;
     let mut mail = Vec::new();
-    for out in loop_request(vault, method, &params, &context) {
+    // A rule's grant checked as it commits, the check reported with the
+    // run's seed ([`loop_request_granted`]).
+    let (out, granted) = loop_request_granted(vault, method, &params, &context);
+    for out in out {
         match out {
             // An error that says the change was made all the same (a
             // disconnect whose debt isn't on disk yet) made it.
@@ -721,14 +653,7 @@ fn loop_action(
             _ => {}
         }
     }
-    // The grant as committed, captured now, before the caller goes on.
-    let granted = signed.filter(|_| made == Made::Yes).map(|flag| Granted {
-        flag,
-        bound,
-        memory: grants.lock().unwrap().entry(site).cloned(),
-        file: reloaded(dir).entry(site).cloned(),
-    });
-    (made, mail, granted)
+    (made, mail, granted.filter(|_| made == Made::Yes))
 }
 
 /// The access a flag's rule is.
@@ -922,6 +847,10 @@ impl Run {
             starting,
         );
         let mut world = World::new(&records0, feeds0.clone());
+        // The owners the fixture's rules were turned on for, each read
+        // before its grant, as the grant's own exact check reads it
+        // ([`loop_request`]).
+        let mut fixture_signers = BTreeSet::new();
         if fixture.is_some() {
             // The manifest store's file, which a read again finds.
             world.io.manifest_saves.push(records0.clone());
@@ -931,6 +860,9 @@ impl Run {
                 &page(SITES[0]),
             );
             for rule in rules {
+                if let Some(Some(owner)) = bound_now(&world.vault, SITES[0]) {
+                    fixture_signers.insert(owner);
+                }
                 world.approve(
                     "approval.grant",
                     &grant(serde_json::json!({ "op": "flag", "flag": rule })),
@@ -979,27 +911,10 @@ impl Run {
         if let Some(fixture) = fixture {
             run.log.push(format!("0: starts from fixture {fixture}"));
         }
-        // The fixture's rules, turned on by the page above: each bound to
-        // the signer the loop read for it, in memory and in the file.
-        for rule in rules {
-            let Some(flag) = SwarmFlag::from_name(rule)
-                .filter(|flag| fc_approval::stores::signer_field(*flag).is_some())
-            else {
-                continue;
-            };
-            let bound = bound_now(&run.world.vault, SITES[0]);
-            if let Some(Some(owner)) = bound {
-                run.signers.entry(SITES[0]).or_default().insert(owner);
-            }
-            let granted = Granted {
-                flag,
-                bound,
-                memory: run.world.memory().entry(SITES[0]).cloned(),
-                file: run.world.file().entry(SITES[0]).cloned(),
-            };
-            if let Err(why) = granted_matches(&granted) {
-                run.fail(&format!("the fixture's {rule} rule: {why}"));
-            }
+        // The fixture's rules, each checked exactly as it committed by
+        // the page's grant above: the owners recorded for the step checks.
+        if !fixture_signers.is_empty() {
+            run.signers.insert(SITES[0], fixture_signers);
         }
         let shared = run.world.engine.shared_mut();
         if let Some(inner) = shared.grants_writer.take() {
@@ -1033,8 +948,7 @@ impl Run {
             return false;
         }
         let grants = Arc::clone(&self.world.engine.shared_mut().grants);
-        let dir = self.world.dir.path().to_owned();
-        let (made, mail, granted) = loop_action(&self.world.vault, &grants, &dir, action, site);
+        let (made, mail, granted) = loop_action(&self.world.vault, &grants, action, site);
         self.mailbox.extend(mail);
         self.loop_made(action, site, self.step, made, granted);
         made != Made::No
@@ -1151,9 +1065,8 @@ impl Run {
         let vault = Arc::clone(&self.world.vault);
         let grants = Arc::clone(&self.world.engine.shared_mut().grants);
         let fired = Arc::clone(&self.fired);
-        let dir = self.world.dir.path().to_owned();
         let hook: Hook = Box::new(move || {
-            let (made, mail, granted) = loop_action(&vault, &grants, &dir, action, site);
+            let (made, mail, granted) = loop_action(&vault, &grants, action, site);
             fired.lock().unwrap().push(Fired {
                 action,
                 site,
@@ -3219,6 +3132,7 @@ fn the_exact_grant_check_catches_a_signer_lost_on_disk() {
         )))
     };
     let granted = |bound, memory, file| Granted {
+        site: "bzz://x".to_owned(),
         flag: SwarmFlag::Feeds,
         bound,
         memory,
@@ -3256,11 +3170,9 @@ fn a_regrant_over_a_prior_owner_records_the_new_one() {
         world.engine.shared_mut().sync();
         let site = SITES[0];
         let grants = Arc::clone(&world.engine.shared_mut().grants);
-        let dir = world.dir.path().to_owned();
-        let (made, _, _) = loop_action(&world.vault, &grants, &dir, LoopAction::Connect, site);
+        let (made, _, _) = loop_action(&world.vault, &grants, LoopAction::Connect, site);
         assert_eq!(made, Made::Yes);
-        let (_, _, first) =
-            loop_action(&world.vault, &grants, &dir, LoopAction::FlagOn(flag), site);
+        let (_, _, first) = loop_action(&world.vault, &grants, LoopAction::FlagOn(flag), site);
         let first = first.expect("granted");
         granted_matches(&first).unwrap();
         let Some(Some(bee)) = first.bound else {
@@ -3272,8 +3184,7 @@ fn a_regrant_over_a_prior_owner_records_the_new_one() {
         let admitted = world.accept_for(ops::IDENTITIES);
         world.deliver_as(1, ops::IDENTITIES, &params, admitted, ops::Caller::Shell);
         world.engine.shared_mut().sync();
-        let (_, _, again) =
-            loop_action(&world.vault, &grants, &dir, LoopAction::FlagOn(flag), site);
+        let (_, _, again) = loop_action(&world.vault, &grants, LoopAction::FlagOn(flag), site);
         let again = again.expect("granted again");
         granted_matches(&again).unwrap();
         let Some(Some(site_key)) = again.bound else {

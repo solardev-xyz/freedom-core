@@ -284,7 +284,13 @@ impl Vault<'_> {
         if !self.unlocked {
             return Event::Signed(Err(JsString::from("Vault is locked")));
         }
-        if let (Some(actual), Some(expect)) = (self.replaced, soc.expect)
+        // As the daemon's vault: the owner of the key it would sign with
+        // (another seed's, where a test replaced the vault), compared with
+        // the owner the request expects, on every request.
+        let actual = self
+            .replaced
+            .unwrap_or_else(|| fc_evm::address_of(self.key(soc.key)));
+        if let Some(expect) = soc.expect
             && actual != expect
         {
             return Event::NotSigned { owner: actual };
@@ -2765,16 +2771,22 @@ fn an_auto_feed_write_is_admitted_at_its_guard() {
 }
 
 /// Each feed and SOC write, and `getSigningIdentity`, admits a rule's
-/// approval at its own guard, where the reference does: custody taken, or
-/// the rule turned off, between main's check and the hand-off answers
-/// `agent_custody` or `not_auto_approved` after the waits before the
-/// guard, and nothing after it runs.
+/// approval at its own guard, where the reference does: custody taken
+/// between main's check and the hand-off answers `agent_custody` after the
+/// waits before the guard, and nothing after it runs.
 /// - `updateFeed` and `writeFeedEntry`: `/stamps`, the index lookup and
 ///   the SOC's signature, then the refusal; no SOC upload, the store
 ///   unchanged.
 /// - `writeSingleOwnerChunk`: the signature and `/stamps`, then the
 ///   refusal; no SOC upload.
 /// - `getSigningIdentity`: the signer's owner resolved, then the refusal.
+///
+/// The rule already off at the hand-off is no longer the reference's
+/// order for a write (design 0015, "The rule's signer": the request found
+/// no owner the rule was on for): it is refused `not_auto_approved` as soon
+/// as the key's owner is known, with no row, no node call and no
+/// signature. `getSigningIdentity`, which signs nothing, keeps the flag's
+/// guard.
 fn admits_auto_at_its_guard(only: &str) {
     let text = text_of("keys.json");
     let index = Index::new(&text).unwrap();
@@ -3074,10 +3086,7 @@ fn a_write_under_a_rule_for_another_owner_is_refused_at_its_owner() {
             assert_eq!(thread.run(), refused_for(rule, expected, owner), "{what}");
             assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
             assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
-            assert!(
-                thread.calls.iter().all(|c| c.call.form == Form::Stamps),
-                "{what}: no node call past the batch's"
-            );
+            assert!(thread.calls.is_empty(), "{what}: no node call");
             assert_eq!(*thread.world.keeper.store(), store, "{what}");
             assert!(
                 thread.history().as_array().unwrap().is_empty(),
@@ -3216,10 +3225,7 @@ fn a_rule_changed_before_the_owner_is_known_keeps_the_owner_it_was_admitted_for(
                 assert_eq!(thread.run(), refused_for(rule, Some(b), a), "{what}");
                 assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
                 assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
-                assert!(
-                    thread.calls.iter().all(|c| c.call.form == Form::Stamps),
-                    "{what}: no node call"
-                );
+                assert!(thread.calls.is_empty(), "{what}: no node call");
                 assert_eq!(*thread.world.keeper.store(), store, "{what}");
                 assert!(
                     thread.history().as_array().unwrap().is_empty(),
@@ -3231,11 +3237,14 @@ fn a_rule_changed_before_the_owner_is_known_keeps_the_owner_it_was_admitted_for(
 }
 
 /// A request covered for its own owner as it came, whose rule is then on
-/// for no signer while it waits for its readiness or its owner, signs
-/// nothing: refused before the signature. (Turned off instead, it keeps the
-/// reference's order, the signature and then the guard's refusal: the
-/// compatible case `a_rule_rebound_mid_wait_refuses_before_the_signature`
-/// pins.)
+/// for no signer while it waits for its owner, signs nothing. Its owner
+/// matches the rule it came under, so it goes on; the live check just
+/// before the signature refuses it. By then its row is in, and ends
+/// `failed`; a feed write has asked for `/stamps`, the feed's head and its
+/// chunk; a raw SOC has made no node call (its batch comes after the
+/// signature). (Turned off instead, it keeps the reference's order, the
+/// signature and then the guard's refusal: the compatible case
+/// `a_rule_rebound_mid_wait_refuses_before_the_signature` pins.)
 #[test]
 fn a_covered_request_whose_rule_loses_its_owner_mid_wait_signs_nothing() {
     let text = text_of("keys.json");
@@ -3255,6 +3264,13 @@ fn a_covered_request_whose_rule_loses_its_owner_mid_wait_signs_nothing() {
         assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
         assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
         assert_eq!(*thread.world.keeper.store(), store, "{what}");
+        let want: &[Form] = match method {
+            "swarm_writeSingleOwnerChunk" => &[],
+            _ => &[Form::Stamps, Form::FeedHead, Form::Chunk],
+        };
+        let forms: Vec<Form> = thread.calls.iter().map(|c| c.call.form).collect();
+        assert_eq!(forms, want, "{what}: the calls before the live check");
+        failed_row(&thread, &what);
     }
 }
 
@@ -3279,10 +3295,7 @@ fn a_stale_automatic_request_after_a_revoke_signs_nothing() {
             assert_eq!(thread.run(), want, "{what}");
             assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
             assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
-            assert!(
-                thread.calls.iter().all(|c| c.call.form == Form::Stamps),
-                "{what}: no node call"
-            );
+            assert!(thread.calls.is_empty(), "{what}: no node call");
             assert_eq!(*thread.world.keeper.store(), store, "{what}");
             assert!(
                 thread.history().as_array().unwrap().is_empty(),
@@ -3296,7 +3309,9 @@ fn a_stale_automatic_request_after_a_revoke_signs_nothing() {
 /// waits for its live facts, the site makes another exclusive identity B
 /// active and turns signing off. The re-check finds B, asks for B's owner
 /// (the second lookup), and refuses it against the owner the request came
-/// for: nothing signed, nothing uploaded.
+/// for: nothing signed, nothing uploaded, no node call. The refusal comes
+/// after the row's insert (which precedes the live facts, as in the
+/// reference), so the row is there and ends `failed`.
 #[test]
 fn a_raw_soc_switched_to_another_identity_mid_wait_signs_nothing() {
     let text = text_of("keys.json");
@@ -3337,6 +3352,25 @@ fn a_raw_soc_switched_to_another_identity_mid_wait_signs_nothing() {
     assert_eq!(thread.run(), refused_for(rule, Some(a), b), "B refused");
     assert!(thread.vault.signed.is_empty(), "nothing signed");
     assert_eq!(thread.node.soc_posts, 0, "no SOC upload");
+    assert!(thread.calls.is_empty(), "no node call");
+    failed_row(&thread, "B refused");
+}
+
+/// The thread's one history row, ended `failed` with the refusal's text.
+fn failed_row(thread: &Thread<'_>, what: &str) {
+    let rows = thread.history();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{what}: one row");
+    assert_eq!(
+        rows[0].get("status").and_then(JsValue::as_str),
+        Some("failed"),
+        "{what}"
+    );
+    assert_eq!(
+        rows[0].get("errorMessage").and_then(JsValue::as_str),
+        Some("The origin is not authorized for this operation"),
+        "{what}"
+    );
 }
 
 /// A new feed (`swarm_createFeed`) takes the same admission: its rule as

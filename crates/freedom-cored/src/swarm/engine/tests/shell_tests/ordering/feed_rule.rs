@@ -1042,3 +1042,57 @@ fn a_journal_another_decision_replays_takes_none_of_its_signer() {
         "the replay's rule",
     );
 }
+
+/// Codex's third look at #753: every page grant the tests make is checked
+/// exactly as it commits, on the shared path ([`loop_request`]). The
+/// negative control: the page grants signing, then feeds, both rules on
+/// for the site key's owner. With the second grant's file snapshot alone
+/// losing `feedsSigner` (memory and the file itself as written), that
+/// grant fails, inside the call, before the next operation; with the
+/// snapshot as read, the same sequence passes and both owners are stored.
+#[test]
+fn a_rule_grant_whose_file_snapshot_loses_its_signer_fails_at_that_grant() {
+    for tamper in [false, true] {
+        let mut world = World::new(NO_RECORDS, site_key_feeds());
+        connect(&mut world);
+        turn_on(&mut world, SIGNING);
+        let owner = owner_now(&mut world);
+        published(&mut world);
+        if tamper {
+            tamper_next_grant_file(|entry| {
+                if let Some(fc_json::JsValue::Object(props)) = entry {
+                    props.retain(|(key, _)| key.as_str() != fc_approval::stores::FEEDS_SIGNER);
+                }
+            });
+        }
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            world.approve(
+                "approval.grant",
+                &grant(serde_json::json!({ "op": "flag", "flag": "feeds" })),
+                &page(SITE_BZZ),
+            )
+        }));
+        // Memory, and the file, hold both rules for the owner either way.
+        for (store, read) in [(world.memory(), "memory"), (world.file(), "the file")] {
+            for flag in [FEEDS, SIGNING] {
+                assert_eq!(
+                    store.rule_signer(SITE_BZZ, flag),
+                    Some(RuleSigner::Owner(owner)),
+                    "{} in {read}",
+                    flag.name()
+                );
+            }
+        }
+        match caught {
+            Ok(_) => assert!(!tamper, "the dropped signer went unseen"),
+            Err(panic) => {
+                let what = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+                assert!(tamper, "an untouched grant failed: {what}");
+                assert!(
+                    what.contains("feedsSigner") && what.contains("in the file"),
+                    "{what}"
+                );
+            }
+        }
+    }
+}
