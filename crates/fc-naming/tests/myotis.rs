@@ -389,3 +389,174 @@ fn rpc_answer(body: &str) -> Answer {
         body: reply.to_string().into_bytes(),
     }
 }
+
+/// Polls, then fires every timer due up to `until`, polling after each.
+/// The effects the machine emitted on the way.
+fn advance(machine: &mut Machine, until: Ms) -> Vec<Effect<Request>> {
+    let mut effects = Vec::new();
+    loop {
+        machine.poll();
+        effects.extend(machine.take_effects().into_iter().map(|e| e.effect));
+        match machine.fire_next(until) {
+            Some(Fired::Timer) => {}
+            Some(Fired::External(token)) => panic!("nothing scheduled: {token}"),
+            None => break,
+        }
+    }
+    machine.poll();
+    effects.extend(machine.take_effects().into_iter().map(|e| e.effect));
+    effects
+}
+
+/// The one request among `effects`, and its id.
+fn only_request(effects: Vec<Effect<Request>>) -> (u64, Request) {
+    let [Effect::Request { id, request, .. }] =
+        <[_; 1]>::try_from(effects).unwrap_or_else(|e| panic!("one request: {e:?}"))
+    else {
+        panic!("not a request");
+    };
+    (id, request)
+}
+
+/// A gateway request's URL.
+fn gateway_url(request: &Request) -> &str {
+    match request {
+        Request::Gateway { url, .. } => url,
+        other => panic!("not a gateway: {other:?}"),
+    }
+}
+
+/// An address lookup whose first proven call reverts with an
+/// `OffchainLookup` naming `urls`, its caller's deadline `caller_ms`: the
+/// machine as the first gateway is asked, the caller, and that gateway's
+/// request id.
+fn gateways(config: Config, urls: &[&str], caller_ms: Ms) -> (Machine, u64, u64) {
+    let mut machine = machine(config);
+    let options = fc_naming::session::machine::CallOptions {
+        deadline_ms: Some(caller_ms),
+        ..Default::default()
+    };
+    let caller = machine.resolve_address_with("vitalik.eth", 1.0, options);
+    let (id, request) = only_request(advance(&mut machine, 0));
+    assert_eq!(asked(&request), Asked::Addr("vitalik.eth".into(), 60));
+    let lookup = universal::offchain_lookup_urls(urls, [0xc0; 4], b"extra");
+    assert!(machine.complete(id, revert(lookup)));
+    let (first, request) = only_request(advance(&mut machine, 0));
+    let host = urls[0].split('/').nth(2).unwrap();
+    assert!(gateway_url(&request).starts_with(&format!("https://{host}/")));
+    (machine, caller, first)
+}
+
+/// Answers the gateway `id` with readable data, then the callback with an
+/// address: the lookup's outcome, after exactly one proven callback.
+fn answered(machine: &mut Machine, caller: u64, id: u64) -> Result<JsValue, Thrown> {
+    let now = machine.now();
+    let body = br#"{"data":"0x02"}"#.to_vec();
+    assert!(machine.complete(id, Answer::Gateway { status: 200, body }));
+    let (callback, request) = only_request(advance(machine, now));
+    let Request::Verified(VerifiedOp::MyotisCall { to, data }) = &request else {
+        panic!("not a proven call: {request:?}");
+    };
+    assert_eq!((*to, &data[..4]), (ur::UNIVERSAL_RESOLVER, &[0xc0; 4][..]));
+    assert!(machine.complete(
+        callback,
+        result(&universal::address_record(60, &[0xab; 20]))
+    ));
+    let effects = advance(machine, now);
+    assert!(effects.is_empty(), "nothing more asked: {effects:?}");
+    let reply = machine
+        .take_replies()
+        .into_iter()
+        .find(|r| r.caller == caller);
+    reply.expect("a reply").outcome
+}
+
+const STALLS: &str = "https://stalls.example/{sender}/{data}.json";
+const ANSWERS: &str = "https://answers.example/{sender}/{data}.json";
+
+/// Each gateway has 15 s, as in the reference's `ccipReadFetch`: a silent
+/// one is cancelled then, and not before, and the next is asked at once.
+/// Its answer is called back once.
+#[test]
+fn a_silent_gateway_has_fifteen_seconds() {
+    // The session's and the caller's time are well past 15 s.
+    assert!(config().bounds.deadline_ms > 30_000);
+    let (mut machine, caller, first) = gateways(config(), &[STALLS, ANSWERS], 60_000);
+    let asked_at = machine.now();
+    let effects = advance(&mut machine, asked_at + 14_999);
+    assert!(effects.is_empty(), "nothing yet: {effects:?}");
+    let effects = advance(&mut machine, asked_at + 15_000);
+    let [
+        Effect::Cancel { id, .. },
+        Effect::Request {
+            id: second,
+            request,
+            ..
+        },
+    ] = <[_; 2]>::try_from(effects).unwrap_or_else(|e| panic!("a cancel, then a request: {e:?}"))
+    else {
+        panic!("a cancel, then a request");
+    };
+    assert_eq!(id, first);
+    assert!(gateway_url(&request).starts_with("https://answers.example/"));
+    let found = answered(&mut machine, caller, second).expect("a result");
+    assert_eq!(found.get("success"), Some(&JsValue::Bool(true)));
+}
+
+/// The session's deadline ends the gateway loop: the gateway asked is
+/// cancelled, and no later one is.
+#[test]
+fn the_session_deadline_ends_the_gateways() {
+    let mut config = config();
+    config.bounds.deadline_ms = 20_000;
+    let third = "https://third.example/{sender}/{data}.json";
+    // The caller would wait longer: only the session ends it.
+    let (mut machine, caller, first) = gateways(config, &[STALLS, ANSWERS, third], 60_000);
+    let effects = advance(&mut machine, 15_000);
+    let [
+        Effect::Cancel { id, .. },
+        Effect::Request {
+            id: second,
+            request,
+            ..
+        },
+    ] = <[_; 2]>::try_from(effects).unwrap_or_else(|e| panic!("a cancel, then a request: {e:?}"))
+    else {
+        panic!("a cancel, then a request");
+    };
+    assert_eq!(id, first);
+    assert!(gateway_url(&request).starts_with("https://answers.example/"));
+    let effects = advance(&mut machine, 19_999);
+    assert!(effects.is_empty(), "nothing yet: {effects:?}");
+    let effects = advance(&mut machine, 20_000);
+    assert!(
+        matches!(effects.as_slice(), [Effect::Cancel { id, .. }] if *id == second),
+        "the second cancelled, nothing asked: {effects:?}"
+    );
+    let reply = machine
+        .take_replies()
+        .into_iter()
+        .find(|r| r.caller == caller);
+    assert_eq!(
+        reply.expect("a reply").outcome.unwrap_err().code,
+        Some("deadline")
+    );
+    // Nothing is asked after it, ever.
+    let effects = advance(&mut machine, 120_000);
+    assert!(effects.is_empty(), "nothing more: {effects:?}");
+}
+
+/// Main's refusal of an onion gateway (its onion gate, while Tor's route
+/// isn't on the session) moves on to the next, clearnet, one at once.
+#[test]
+fn a_refused_onion_gateway_moves_on_to_the_next() {
+    let onion = "https://ccipgatewayprobe.onion/{sender}/{data}.json";
+    let (mut machine, caller, first) = gateways(config(), &[onion, ANSWERS], 60_000);
+    let asked_at = machine.now();
+    assert!(machine.complete(first, Answer::Failed(rpc::Transport::Refused)));
+    let (second, request) = only_request(advance(&mut machine, asked_at));
+    assert!(gateway_url(&request).starts_with("https://answers.example/"));
+    assert_eq!(machine.now(), asked_at);
+    let found = answered(&mut machine, caller, second).expect("a result");
+    assert_eq!(found.get("success"), Some(&JsValue::Bool(true)));
+}

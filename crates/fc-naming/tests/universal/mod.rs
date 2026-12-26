@@ -124,9 +124,19 @@ pub fn mismatch(name: &str) -> Vec<u8> {
 /// The Universal Resolver's `OffchainLookup` for one gateway, its callback
 /// `callback(response, extra)`.
 pub fn offchain_lookup(url: &str, callback: [u8; 4], extra: &[u8]) -> Vec<u8> {
-    // The one URL as a `string[]`'s contents.
-    let mut urls = abi::word_from_usize(1).to_vec();
-    urls.extend(abi::encode(&[Token::Dynamic(url.as_bytes())]));
+    offchain_lookup_urls(&[url], callback, extra)
+}
+
+/// [`offchain_lookup`] for gateways tried in turn.
+pub fn offchain_lookup_urls(list: &[&str], callback: [u8; 4], extra: &[u8]) -> Vec<u8> {
+    // The URLs as a `string[]`'s contents: its length, then the strings as
+    // a tuple of them.
+    let mut urls = abi::word_from_usize(list.len()).to_vec();
+    let strings: Vec<Token> = list
+        .iter()
+        .map(|url| Token::Dynamic(url.as_bytes()))
+        .collect();
+    urls.extend(abi::encode(&strings));
     let mut selector = [0; 32];
     selector[..4].copy_from_slice(&callback);
     // sender, urls, callData, callbackFunction, extraData
