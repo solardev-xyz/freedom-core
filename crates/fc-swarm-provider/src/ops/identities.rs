@@ -38,6 +38,18 @@
 //! | `hasFeedGrant` | `key` |
 //! | `assertFeedGrantable` | `key` |
 //! | `getEthereumWalletIdentityReferences` | `wallet_index?` |
+//! | `getFeedSigningIdentity` | `key`, `name` |
+//!
+//! `getFeedSigningIdentity` is the core's own (design 0015, "The approved
+//! owner"; no reference function): the identity a write of feed `name`
+//! signs with, as `updateFeed` and `writeFeedEntry` resolve it (the
+//! identity the feed was made under while the site still has it, else the
+//! active one), `{ identityId, owner }`; `null` for no such feed. `owner`
+//! is the key's address, checksummed as the identity reads give owners,
+//! or `null` where the identity can't sign: no identity, a mode that can't
+//! (`ethereum-wallet`), no key it names, or a vault that is locked or
+//! can't derive the key. Main names a fixed feed's publisher from it, not
+//! from `listFeeds`' stored owner, which can name another key.
 //!
 //! `origin` and `key` are a site's permission key, a string, taken as main
 //! gives it (the stores don't normalize it again). Every other member is
@@ -150,11 +162,15 @@ pub enum Op {
     EthereumWalletReferences {
         wallet_index: JsValue,
     },
+    FeedSigningIdentity {
+        key: JsString,
+        name: JsString,
+    },
 }
 
 /// Main's own ops' names, forbidden to the chrome on their name alone
 /// ([`super::Call::parse`]).
-pub(crate) const MAIN_OPS: [&str; 9] = [
+pub(crate) const MAIN_OPS: [&str; 10] = [
     "getOriginIdentityStateWithOwners",
     "previewAppScopedIdentity",
     "createAppScopedIdentityAt",
@@ -164,6 +180,7 @@ pub(crate) const MAIN_OPS: [&str; 9] = [
     "hasFeedGrant",
     "assertFeedGrantable",
     "getEthereumWalletIdentityReferences",
+    "getFeedSigningIdentity",
 ];
 
 impl Op {
@@ -180,7 +197,8 @@ impl Op {
             | Op::Preview { .. }
             | Op::HasFeedGrant { .. }
             | Op::AssertFeedGrantable { .. }
-            | Op::EthereumWalletReferences { .. } => true,
+            | Op::EthereumWalletReferences { .. }
+            | Op::FeedSigningIdentity { .. } => true,
             Op::CreateAppScopedIdentity { .. }
             | Op::EnsureAntWalletIdentity { .. }
             | Op::ActivateFeedIdentity { .. }
@@ -308,6 +326,13 @@ impl Op {
                     wallet_index: m.js("wallet_index")?,
                 }
             }
+            "getFeedSigningIdentity" => {
+                only(&["key", "name"])?;
+                Op::FeedSigningIdentity {
+                    key: m.string("key")?,
+                    name: m.string("name")?,
+                }
+            }
             other => return Err(invalid(format!("swarm.identities has no op {other}"))),
         })
     }
@@ -323,6 +348,7 @@ impl Op {
                 | Op::ActivateFeedIdentity { .. }
                 | Op::StateWithOwners { .. }
                 | Op::Preview { .. }
+                | Op::FeedSigningIdentity { .. }
         )
     }
 
@@ -344,7 +370,8 @@ impl Op {
             | Op::Activate { key, .. }
             | Op::GrantFeedAccess { key }
             | Op::HasFeedGrant { key }
-            | Op::AssertFeedGrantable { key } => Some(key),
+            | Op::AssertFeedGrantable { key }
+            | Op::FeedSigningIdentity { key, .. } => Some(key),
         }
     }
 
@@ -433,6 +460,9 @@ impl Op {
         match self {
             Op::Preview { key, options } => {
                 store.preview_app_scoped_identity(key, options, now_ms, owners)
+            }
+            Op::FeedSigningIdentity { key, name } => {
+                Ok(feed_signing_identity(store, key, name, owners))
             }
             _ => match self.key() {
                 Some(key) => store.origin_identity_state_with_owners(key, owners),
@@ -746,6 +776,44 @@ impl Run {
     }
 }
 
+/// `getFeedSigningIdentity`'s answer ([`Op::FeedSigningIdentity`]): the
+/// identity a write of feed `name` of site `key` signs with, as the feed
+/// write resolves it (`feed_identity`, then `resolveSwarmSigner`'s key),
+/// and that key's owner; `null` for no such feed. An identity that can't
+/// sign, or an owner the vault doesn't give, reads `owner: null` (the
+/// owners the vault fails, and those not asked yet, alike: an owner not
+/// asked yet is asked, and the answer read again).
+fn feed_signing_identity(
+    store: &FeedStore,
+    key: &JsString,
+    name: &JsString,
+    owners: &mut impl Owners,
+) -> JsValue {
+    let Some(feed) = store.feed(key, name) else {
+        return JsValue::Null;
+    };
+    let identity = store.feed_identity(key, &feed);
+    let identity_id = identity
+        .as_ref()
+        .and_then(|identity| identity.get("id"))
+        .filter(|id| id.truthy())
+        .cloned()
+        .unwrap_or(JsValue::Null);
+    let owner = match crate::methods::writes::signer_key(identity.as_ref()) {
+        Ok(SignKey::BeeWallet) => owners.bee_wallet(),
+        Ok(SignKey::Publisher(index)) => owners.publisher(f64::from(index)),
+        Ok(SignKey::SitePublisher(site)) => owners.site_publisher(site),
+        Err(_) => Ok(None),
+    };
+    let owner = owner.ok().flatten().map_or(JsValue::Null, |owner| {
+        JsValue::String(JsString::from(owner))
+    });
+    let mut answer = JsValue::Object(Vec::new());
+    answer.set("identityId", identity_id);
+    answer.set("owner", owner);
+    answer
+}
+
 fn done(answer: Result<JsValue, Thrown>) -> Step {
     Step::Done(match answer {
         Ok(value) => Outcome::Result(Value::from_js(&value)),
@@ -934,6 +1002,10 @@ mod tests {
             Op::EthereumWalletReferences {
                 wallet_index: JsValue::Number(0.0),
             },
+            Op::FeedSigningIdentity {
+                key: key.clone(),
+                name: JsString::from("blog"),
+            },
         ];
         for op in &all {
             match op {
@@ -954,7 +1026,8 @@ mod tests {
                 | Op::GrantFeedAccess { .. }
                 | Op::HasFeedGrant { .. }
                 | Op::AssertFeedGrantable { .. }
-                | Op::EthereumWalletReferences { .. } => {}
+                | Op::EthereumWalletReferences { .. }
+                | Op::FeedSigningIdentity { .. } => {}
             }
             assert_eq!(op.changes(), op.change().is_some(), "{op:?}");
             // The keeper's classifier agrees on each change built.

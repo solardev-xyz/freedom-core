@@ -300,34 +300,76 @@ pub(crate) fn admitted_for(
     }
 }
 
+/// The refusal of a write the user approved for `expected`, the owner
+/// main's prompt showed, whose key's owner is `actual` (design 0015, "The
+/// approved owner"): 4100 `signer_changed`, its data naming both owners
+/// (addresses only), so main can show the owner the write signs as and
+/// ask again.
+pub(crate) fn signer_changed(expected: &[u8; 20], actual: &[u8; 20]) -> Failure {
+    Failure {
+        data: Some(Value::object([
+            ("reason", Value::str("signer_changed")),
+            ("expected", owner_text(expected)),
+            ("actual", owner_text(actual)),
+        ])),
+        ..Failure::not_authorized("signer_changed")
+    }
+}
+
+/// A write the user approved for `approved`, the owner main's prompt
+/// showed, checked against `owner`, the owner of the key it resolved (the
+/// first, and any that replaces it): it goes on only for that very owner
+/// (design 0015, "The approved owner"). A request with no approved owner
+/// (an older main), or one a rule approved, isn't checked here.
+pub(crate) fn approved_for(
+    approval: Option<Approval>,
+    approved: Option<[u8; 20]>,
+    owner: &[u8; 20],
+) -> Result<(), Failure> {
+    match (approval, approved) {
+        (Some(Approval::User), Some(approved)) if approved != *owner => {
+            Err(signer_changed(&approved, owner))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The owner the vault may sign for: for a request a rule approved, the
 /// owner the rule was on for as the request came, which [`admitted_for`]
-/// held equal to the key's; for one the user approved, the key's.
+/// held equal to the key's; for one the user approved for an owner, that
+/// owner, which [`approved_for`] held equal to the key's; else the key's.
 pub(crate) fn expected_owner(
     approval: Option<Approval>,
     admitted: Option<AdmittedRule>,
+    approved: Option<[u8; 20]>,
     owner: &[u8; 20],
 ) -> [u8; 20] {
-    match (approval, admitted) {
-        (Some(Approval::Auto), Some(AdmittedRule::Owner(granted))) => granted,
+    match (approval, admitted, approved) {
+        (Some(Approval::Auto), Some(AdmittedRule::Owner(granted)), _) => granted,
+        (Some(Approval::User), _, Some(approved)) => approved,
         _ => *owner,
     }
 }
 
 /// The vault signed nothing for a request whose owner was `expected`: the
 /// key it derived now has `actual` (a vault replaced since). For a request
-/// a rule approved, the rule's refusal; for one the user approved, the
+/// a rule approved, the rule's refusal; for one the user approved for an
+/// owner, `signer_changed`; for one with no approved owner, the
 /// signature's mismatch, as before the vault checked it.
 pub(crate) fn not_signed(
     approval: Option<Approval>,
+    approved: Option<[u8; 20]>,
     capability: Capability,
     expected: &[u8; 20],
     actual: &[u8; 20],
 ) -> Fail {
-    if approval == Some(Approval::Auto) {
-        return Fail::refused(rule_refused(capability, Some(expected), actual));
+    match (approval, approved) {
+        (Some(Approval::Auto), _) => {
+            Fail::refused(rule_refused(capability, Some(expected), actual))
+        }
+        (Some(Approval::User), Some(_)) => Fail::refused(signer_changed(expected, actual)),
+        _ => Fail::text(SIGNATURE_MISMATCH),
     }
-    Fail::text(SIGNATURE_MISMATCH)
 }
 
 /// A signature the vault returned that isn't the owner's.

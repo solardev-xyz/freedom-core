@@ -2168,7 +2168,7 @@ fn references_in_icus_order() {
 #[test]
 fn wrong_shape_calls_are_refused() {
     let typed_string = || to_typed(&s("k"));
-    let cases: [(&str, &str, &[&str], &[&str]); 29] = [
+    let cases: [(&str, &str, &[&str], &[&str]); 30] = [
         (ops::IDENTITIES, "get-all-origins", &[], &[]),
         (ops::IDENTITIES, "has-feed-identity", &["origin"], &[]),
         (ops::IDENTITIES, "get-identity-mode", &["origin"], &[]),
@@ -2231,6 +2231,12 @@ fn wrong_shape_calls_are_refused() {
             "getEthereumWalletIdentityReferences",
             &[],
             &["wallet_index"],
+        ),
+        (
+            ops::IDENTITIES,
+            "getFeedSigningIdentity",
+            &["key", "name"],
+            &[],
         ),
         (ops::HISTORY, "list", &[], &[]),
         (ops::HISTORY, "clear", &[], &[]),
@@ -2347,6 +2353,7 @@ fn op_name(op: &str) -> &'static str {
         "hasFeedGrant",
         "assertFeedGrantable",
         "getEthereumWalletIdentityReferences",
+        "getFeedSigningIdentity",
         "add",
         "update",
     ]
@@ -3442,5 +3449,104 @@ fn every_shell_case_through_the_ops() {
             "history-blobs",
             "owner-read-order"
         ]
+    );
+}
+
+/// Design 0015, "The approved owner": main's `getFeedSigningIdentity` reads
+/// the identity a write of a feed signs with, as `updateFeed` and
+/// `writeFeedEntry` resolve it, and that key's owner, not the feed's stored
+/// owner:
+/// - a coherent feed: its identity and its key's owner;
+/// - a record whose stored owner is another key's (the Bee wallet's, under
+///   `app-scoped:0`): the identity's key's owner, not the stored one;
+/// - the reference's `update-feed-ethereum-wallet-feed` record (stored
+///   owner the Bee wallet's, identity `ethereum-wallet:0`): the identity,
+///   and no owner, since that mode can't sign;
+/// - an identity the site no longer has: the active one, as the write
+///   falls back to it;
+/// - no such feed: `null`; a locked vault: the identity, and no owner;
+/// - the chrome may not ask.
+#[test]
+fn a_feeds_signing_identity_is_read_as_its_writes_resolve_it() {
+    let keys = vault_keys();
+    let unlocked = Vault {
+        keys: &keys,
+        unlocked: true,
+    };
+    let locked = Vault {
+        keys: &keys,
+        unlocked: false,
+    };
+    let checksum = |owner: &[u8; 20]| fc_evm::checksum_address(owner);
+    let bee = checksum(&keys.bee);
+    let (zero, one) = (
+        checksum(&keys.publishers[&0]),
+        checksum(&keys.publishers[&1]),
+    );
+    let feed = |owner: &str, id: &str| {
+        format!(
+            r#"{{"topic":"{}","owner":"{owner}","manifestReference":"{}","identityId":"{id}","createdAt":1,"lastUpdated":null,"lastReference":null}}"#,
+            "77".repeat(32),
+            "cd".repeat(32)
+        )
+    };
+    let text = format!(
+        r#"{{"version":2,"nextPublisherKeyIndex":2,"origins":{{"a":{{"activeIdentityId":"app-scoped:0","identities":{{"app-scoped:0":{{"id":"app-scoped:0","mode":"app-scoped","publisherKeyIndex":0,"walletIndex":null,"label":"A","createdAt":1,"lastUsedAt":null}},"app-scoped:1":{{"id":"app-scoped:1","mode":"app-scoped","publisherKeyIndex":1,"walletIndex":null,"label":"B","createdAt":2,"lastUsedAt":null}},"bee-wallet":{{"id":"bee-wallet","mode":"bee-wallet","publisherKeyIndex":null,"walletIndex":null,"label":"Bee","createdAt":3,"lastUsedAt":null}},"ethereum-wallet:0":{{"id":"ethereum-wallet:0","mode":"ethereum-wallet","publisherKeyIndex":null,"walletIndex":0,"label":"Ethereum wallet","createdAt":4,"lastUsedAt":null}}}},"feedGranted":true,"grantedAt":1,"feeds":{{"coherent":{},"mixed":{},"ethereum":{},"gone":{}}}}}}}}}"#,
+        feed(&one, "app-scoped:1"),
+        feed(&bee, "app-scoped:0"),
+        feed(&bee, "ethereum-wallet:0"),
+        feed(&one, "app-scoped:9"),
+    );
+    let mut world = feeds_world(&text, "{}", None);
+    let mut read = |name: &str, vault: Vault<'_>, caller| {
+        let params = params(
+            "getFeedSigningIdentity",
+            &[("key", s("a")), ("name", s(name))],
+        );
+        outcome_answer(world.play(ops::IDENTITIES, &params, caller, vault, no_fetch))
+    };
+    let answer = |id: &str, owner: Option<&str>| {
+        let mut answer = JsValue::Object(Vec::new());
+        answer.set("identityId", s(id));
+        answer.set("owner", owner.map_or(JsValue::Null, s));
+        Ok(answer)
+    };
+    assert_eq!(
+        read("coherent", unlocked, Caller::Shell),
+        answer("app-scoped:1", Some(&one))
+    );
+    assert_eq!(
+        read("mixed", unlocked, Caller::Shell),
+        answer("app-scoped:0", Some(&zero)),
+        "the identity's owner, not the stored one"
+    );
+    assert_eq!(
+        read("ethereum", unlocked, Caller::Shell),
+        answer("ethereum-wallet:0", None),
+        "an identity that can't sign"
+    );
+    assert_eq!(
+        read("gone", unlocked, Caller::Shell),
+        answer("app-scoped:0", Some(&zero)),
+        "the active identity, as the write falls back to it"
+    );
+    assert_eq!(read("none", unlocked, Caller::Shell), Ok(JsValue::Null));
+    assert_eq!(
+        read("coherent", locked, Caller::Shell),
+        answer("app-scoped:1", None),
+        "a locked vault gives no owner"
+    );
+    let chrome = Call::parse(
+        ops::IDENTITIES,
+        &params(
+            "getFeedSigningIdentity",
+            &[("key", s("a")), ("name", s("coherent"))],
+        ),
+        Caller::Chrome,
+    );
+    assert_eq!(
+        chrome,
+        Err(Refused::Forbidden("getFeedSigningIdentity")),
+        "main's alone"
     );
 }

@@ -40,9 +40,10 @@ use fc_swarm::verify::{feed_update_address, feed_update_id, soc_address};
 use super::body::{BodyWriter, Fault, Piece};
 use super::feed_index::{Next, NextIndex, wrapping_index};
 use super::writes::{
-    Ended, Ending, Fail, add_row, admitted_for, batch, bytes_up, bytes_uploaded, closing,
-    expected_owner, feed_not_granted, guard, inserted, not_another_owner, not_signed, owner, row,
-    s, signature, signer_key, soc_up, soc_uploaded, stamps_call, still_here, unavailable, written,
+    Ended, Ending, Fail, add_row, admitted_for, approved_for, batch, bytes_up, bytes_uploaded,
+    closing, expected_owner, feed_not_granted, guard, inserted, not_another_owner, not_signed,
+    owner, row, s, signature, signer_key, soc_up, soc_uploaded, stamps_call, still_here,
+    unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::single_owner;
@@ -121,6 +122,10 @@ pub(crate) struct FeedWrite {
     /// the owner it was on for, and the vault signs only for that owner
     /// (design 0015, "The rule's signer").
     admitted: Option<AdmittedRule>,
+    /// For a request the user approved, the owner main's prompt showed:
+    /// the feed's identity's owner must be it, and the vault signs only for
+    /// it (design 0015, "The approved owner").
+    approved: Option<[u8; 20]>,
     row: Option<i64>,
     /// The row's last update is asked.
     closed: bool,
@@ -204,6 +209,7 @@ impl FeedWrite {
         cx: &mut Cx<'_, W>,
         params: &Value,
         approval: Option<Approval>,
+        approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
         require_params(params)?;
@@ -238,7 +244,7 @@ impl FeedWrite {
             bytes,
             bzz_url,
         };
-        Self::begin(cx, approval, kind, name, &feed)
+        Self::begin(cx, approval, approved, kind, name, &feed)
     }
 
     /// `handleWriteFeedEntry`'s checks.
@@ -246,6 +252,7 @@ impl FeedWrite {
         cx: &mut Cx<'_, W>,
         params: &Value,
         approval: Option<Approval>,
+        approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
         require_params(params)?;
@@ -297,12 +304,20 @@ impl FeedWrite {
             ]);
             return Err(Failure::invalid_params(message, "feed_not_found").into());
         };
-        Self::begin(cx, approval, Kind::Entry { data, explicit }, name, &feed)
+        Self::begin(
+            cx,
+            approval,
+            approved,
+            Kind::Entry { data, explicit },
+            name,
+            &feed,
+        )
     }
 
     fn begin<W: World>(
         cx: &mut Cx<'_, W>,
         approval: Option<Approval>,
+        approved: Option<[u8; 20]>,
         kind: Kind,
         name: JsString,
         feed: &JsValue,
@@ -327,6 +342,7 @@ impl FeedWrite {
             key: SignKey::BeeWallet,
             owner: [0; 20],
             admitted,
+            approved,
             row: None,
             closed: false,
             now: cx.world.now(),
@@ -358,9 +374,11 @@ impl FeedWrite {
                 };
                 // The feed's own identity, which this write signs with:
                 // only for the owner the rule was on for as the request
-                // came, refused now, before anything of it is made.
+                // came, or the user approved, refused now, before anything
+                // of it is made.
                 if let Err(refused) =
                     admitted_for(self.approval, Capability::Feeds, self.admitted, &self.owner)
+                        .and_then(|()| approved_for(self.approval, self.approved, &self.owner))
                 {
                     return fail(refused);
                 }
@@ -546,8 +564,13 @@ impl FeedWrite {
             }
             Stage::Sign(signing) if signing.id == id => {
                 if let Event::NotSigned { owner: actual } = event {
-                    let refused =
-                        not_signed(self.approval, Capability::Feeds, &self.owner, &actual);
+                    let refused = not_signed(
+                        self.approval,
+                        self.approved,
+                        Capability::Feeds,
+                        &self.owner,
+                        &actual,
+                    );
                     return self.end(cx, Err(refused));
                 }
                 let sig = match signature(event, &self.owner, &signing.prepared) {
@@ -752,7 +775,12 @@ impl FeedWrite {
             payload: payload.clone(),
             hold: None,
             kind: SocKind::Feed,
-            expect: Some(expected_owner(self.approval, self.admitted, &self.owner)),
+            expect: Some(expected_owner(
+                self.approval,
+                self.admitted,
+                self.approved,
+                &self.owner,
+            )),
         });
         self.stage = Stage::Sign(Box::new(Signing {
             id,

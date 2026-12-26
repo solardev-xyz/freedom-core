@@ -2446,6 +2446,7 @@ fn every_call_matches_its_row() {
                     params: handoff.params.clone(),
                     key: handoff.key.clone(),
                     approval: approval_of(*step),
+                    approved_owner: None,
                 };
                 let Ok(mut request) = Request::start(&call, &mut world) else {
                     continue;
