@@ -1,6 +1,7 @@
-//! EIP-3668 (CCIP-Read) gateway requests, as `ccip-fetch.js` builds and
-//! checks them. The core builds and checks every URL; main only fetches
-//! it, with the transport bounds (design 0003).
+//! EIP-3668 (CCIP-Read) gateway requests, as the pinned reference's
+//! `ccip-fetch.js` builds and checks them. The core builds and checks every
+//! URL; main only fetches it (`shell.gateway`), with the transport bounds
+//! (design 0003).
 
 use url::{Host, Url};
 

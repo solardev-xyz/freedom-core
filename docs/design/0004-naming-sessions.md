@@ -556,7 +556,7 @@ Rule 2 uses socket codes, not text.
         - A clearnet gateway goes `DIRECT`; the Tor PAC routes only `.onion`. A clearnet gateway that the session would send through a proxy is refused, because main can't check where the proxy connects.
         - An `.onion` gateway keeps its separately authorized route, through the PAC to Arti, and is never resolved locally. It is refused while that route isn't on the session, as today.
       - **Redirects stay refused** (`redirect: 'error'`), so no hop needs a check.
-      - **Every gateway fetch is covered.** The loop asks for each gateway through `shell.gateway`, whichever source runs the calls, and main has one gateway fetch (`ccip-fetch.js`).
+      - **Every gateway fetch is covered.** The loop asks for each gateway through `shell.gateway`, whichever source runs the calls, and main has one gateway fetch: `shell.gateway` in its `naming-shell.js`, which keeps the reference's URL policy (`ccip-fetch.js`).
       - **A refusal** is `refused`, so the next gateway is tried.
       - **Tests:** main's tests use the cases generated from 0007's table. These include site-local, 6to4, ISATAP, both NAT64 forms and the IPv4-mapped spellings.
     - An HTTP error, a redirect or an invalid answer moves on to the next URL (`ccip-gateway-errors-fall-through`).

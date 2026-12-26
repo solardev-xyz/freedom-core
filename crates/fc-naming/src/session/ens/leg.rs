@@ -477,7 +477,8 @@ pub(crate) async fn ur_call(
 
 pub(crate) const CCIP_TIMEOUT_MS: Ms = 15_000;
 
-/// `ccipReadFetch`: each URL in order, 15 s each, until one answers hex.
+/// The pinned reference's `ccipReadFetch` (its `ccip-fetch.js`): each URL
+/// in order, 15 s each, until one answers hex.
 pub(crate) async fn ccip_read_fetch(
     ctx: &Ctx,
     lookup: &ur::OffchainLookup,
