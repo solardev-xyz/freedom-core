@@ -163,6 +163,8 @@ Main applies today's rules (`origin-utils.js:75–139`) to the committed URL. Th
 - **Freedom's own pages get no key and no `window.ethereum`.** Internal pages already lack `window.swarm` and `window.radicle` (freedom-browser#432), and none uses `window.ethereum`. The onchain gate (`onchain-unverified.html`) takes its target's identity in the chrome (`committedDisplayUrl` follows `getOnchainInterstitialTarget`, `tabs.js:858–864`). Main keys it on its own URL, so on nothing.
 - **A document without a key** gets the read methods, and `eth_accounts` answers empty. Every site method (connect, sign, send, the Swarm and Radicle writes) is refused, as a keyless page's is today: "This page has no address to connect from yet" (`dapp-provider.js:247`).
 
+**In an app** ([0018](0018-engine-in-an-app.md)) the shell asks the core for the key: `embed::page_key(url)`, a plain function, since a page's every message needs it. It takes the address the app shows the page under, applies the table and the changes above, and knows one more form: `tez://name.tez/x`, how a phone shows a Tezos website, is `name.tez`. An address that isn't in the table (`ftp:`, `blob:`, an app's own scheme, a name without a scheme) has no key. A name bound to an `ipns://<key>` page stays the shell's to verify. `vectors/origin-keys.json` has `getPermissionKey`'s answers and the page's.
+
 ### Names over IPNS
 
 A DNS name with an ENS contenthash (`example.com`) loads as `ipns://<key>`, since `ipns://example.com` means DNSLink. Its URL carries the key, not the name. Today the chrome maps the key back to the name, and main checks the name against its own resolution only for auto-approve.

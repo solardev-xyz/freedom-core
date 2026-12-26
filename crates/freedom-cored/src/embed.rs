@@ -33,6 +33,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fc_protocol::frame::MAX_PAYLOAD;
+/// Which key a page's grants are under. The app calls it itself: it is asked
+/// for at each message of a page.
+pub use fc_swarm_provider::stores::origin::page_key;
 use zeroize::Zeroizing;
 
 use crate::exit::Exit;
