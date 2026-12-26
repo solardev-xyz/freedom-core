@@ -406,6 +406,7 @@ fn call(method: &str, params: Value, approval: Option<Approval>) -> Call {
         params,
         key: key(),
         approval,
+        approved_owner: None,
     }
 }
 

@@ -1016,6 +1016,7 @@ fn publish_methods() {
                 params: handoff.params.clone(),
                 key: handoff.key.clone(),
                 approval: approval_of(&name, *step),
+                approved_owner: None,
             };
             // The vault's answer about the owner, where the params name one.
             let owner = match handoff.params.get("owner") {
@@ -1256,6 +1257,7 @@ fn run_site(
         params,
         key: key.clone(),
         approval: (method != "swarm_getUploadStatus").then_some(Approval::User),
+        approved_owner: None,
     };
     let played = play(world, &main, &call, sid);
     (played, db)
@@ -1527,6 +1529,7 @@ fn files_up_to_the_part(
         params: Value::object([("files", files)]),
         key: JsString::from(KEY),
         approval: Some(Approval::User),
+        approved_owner: None,
     };
     let mut request = Request::start(&call, world).unwrap();
     let mut upload = None;
@@ -1821,6 +1824,7 @@ fn an_upload_keeps_the_history_bound() {
             params: Value::object([("data", bytes_value(b"x".to_vec()))]),
             key: key.clone(),
             approval: Some(Approval::User),
+            approved_owner: None,
         };
         let played = play(&mut world, &main, &call, "history-bound");
         assert!(
@@ -1944,6 +1948,7 @@ fn the_guard_keeps_the_references_order() {
             ]),
             key: key.clone(),
             approval: Some(Approval::Auto),
+            approved_owner: None,
         };
         let played = play(&mut world, &main, &call, what);
         let Outcome::Error(failure) = &played.ran.outcome else {
@@ -2024,6 +2029,7 @@ fn an_insert_in_flight_still_ends_its_row() {
             params: Value::object([("data", bytes_value(b"x".to_vec()))]),
             key: JsString::from(KEY),
             approval: Some(Approval::User),
+            approved_owner: None,
         };
         let mut request = Request::start(&call, &mut world).unwrap();
         let Some(Effect::Ask(ready)) = request.take_effects().pop() else {
@@ -2152,6 +2158,7 @@ fn a_failed_last_update_is_retried_once() {
             } else {
                 Approval::User
             }),
+            approved_owner: None,
         };
         let played = play(&mut world, &main, &call, what);
         assert_eq!(played.failed_writes, failures, "{what}");
@@ -2197,6 +2204,7 @@ fn a_body_asked_for_after_a_cancel_ends_cancelled() {
         )]),
         key: JsString::from(KEY),
         approval: Some(Approval::User),
+        approved_owner: None,
     };
     let mut request = Request::start(&call, &mut world).unwrap();
     let mut queue: VecDeque<Effect> = request.take_effects().into();
@@ -2275,6 +2283,7 @@ fn a_failed_write_after_the_end_is_retried_once() {
             params: Value::object([("data", bytes_value(b"x".to_vec()))]),
             key: JsString::from(KEY),
             approval: Some(Approval::User),
+            approved_owner: None,
         };
         let mut request = Request::start(&call, &mut world).unwrap();
         let Some(Effect::Ask(ready)) = request.take_effects().pop() else {
@@ -2403,6 +2412,7 @@ fn an_end_racing_the_last_write_keeps_its_retry() {
                 params: Value::object([("data", bytes_value(b"x".to_vec()))]),
                 key: JsString::from(KEY),
                 approval: Some(Approval::User),
+                approved_owner: None,
             };
             let mut request = Request::start(&call, &mut world).unwrap();
             // Run up to the machine's last write: the failed update after
@@ -2535,6 +2545,7 @@ fn an_auto_upload_is_admitted_at_its_guard() {
             ]),
             key: key.clone(),
             approval: Some(Approval::Auto),
+            approved_owner: None,
         };
         let played = play(&mut world, &main, &call, what);
         assert_eq!(

@@ -2658,6 +2658,7 @@ impl Engine {
             params: params.params,
             key: JsString::from(key),
             approval: params.approval,
+            approved_owner: params.approved_owner,
         };
         let mut world = StepWorld::new(&mut self.shared, io.wall_ms());
         let started = if params.describe {

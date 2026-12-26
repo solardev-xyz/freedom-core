@@ -474,6 +474,7 @@ fn params(method: &str, params: Value, deadline_ms: Option<u64>) -> Result<Param
         method: Value::str(method),
         params,
         approval: None,
+        approved_owner: None,
         deadline_ms,
         describe: false,
     })
@@ -1846,6 +1847,7 @@ fn add_until(dir: &std::path::Path, stop: AddStop) -> (Fake, Engine) {
             ("relay", Value::str(ADD_RELAY)),
         ]),
         approval: Some(fc_swarm_provider::machine::Approval::User),
+        approved_owner: None,
         deadline_ms: None,
         describe: false,
     };
@@ -2666,6 +2668,7 @@ fn sixty_four_sign_in_requests_near_a_frame_never_pass_the_pool() {
             method: Value::str("swarm_signIn"),
             params: Value::object([("nonce", Value::str(&nonce))]),
             approval: Some(fc_swarm_provider::machine::Approval::User),
+            approved_owner: None,
             deadline_ms: Some(100_000),
             describe: false,
         };

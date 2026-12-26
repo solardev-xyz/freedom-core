@@ -9,6 +9,7 @@
 //! then a page's automatic write up to the node. On main the rule covered
 //! whatever signer the site had, so each write went on.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 
 use super::*;
@@ -193,6 +194,28 @@ fn auto_write(
     owners: &Mutex<Vault>,
     signer: &Mutex<Vault>,
 ) -> Result<String, String> {
+    write_as(
+        world,
+        id,
+        method,
+        params,
+        (Approval::Auto, None),
+        owners,
+        signer,
+    )
+}
+
+/// [`auto_write`], approved as `approval` says: by a rule, or by the user
+/// for an owner (design 0015, "The approved owner") or none.
+fn write_as(
+    world: &mut World,
+    id: u64,
+    method: &str,
+    params: Value,
+    approval: (Approval, Option<[u8; 20]>),
+    owners: &Mutex<Vault>,
+    signer: &Mutex<Vault>,
+) -> Result<String, String> {
     world
         .engine
         .request(
@@ -202,7 +225,8 @@ fn auto_write(
             Ok(Params {
                 method: Value::str(method),
                 params,
-                approval: Some(Approval::Auto),
+                approval: Some(approval.0),
+                approved_owner: approval.1,
                 deadline_ms: None,
                 describe: false,
             }),
@@ -1094,5 +1118,306 @@ fn a_rule_grant_whose_file_snapshot_loses_its_signer_fails_at_that_grant() {
                 );
             }
         }
+    }
+}
+
+/// Design 0015, "The approved owner" (Codex's review of the browser's
+/// 0.49.0 pin, A1), through the daemon's own vault: a raw SOC the user
+/// approved for the site key's owner, whose vault is replaced (another
+/// seed) by its signature. The vault derives the key under the new seed and
+/// signs nothing for another owner than the approved one; the write is
+/// refused `signer_changed`, naming both, and nothing goes to the node.
+/// The same owner approved with the vault left as it is signs.
+#[test]
+fn a_user_approved_soc_whose_seed_changes_mid_wait_signs_nothing() {
+    for replaced in [false, true] {
+        let mut world = World::new(NO_RECORDS, site_key_feeds());
+        connect(&mut world);
+        let owner = owner_now(&mut world);
+        let other = Arc::new(Mutex::new(crate::vault::tests::unlocked_with(OTHER_SEED)));
+        other
+            .lock()
+            .unwrap()
+            .configure_grants(world.dir.path().to_owned(), vec![StoreKind::Swarm]);
+        let key = site_key_feeds()
+            .active_signer(&JsString::from(SITE_BZZ))
+            .unwrap();
+        let new_owner = other.lock().unwrap().swarm_owner(key).unwrap().unwrap();
+        assert_ne!(new_owner, owner);
+        let vault = Arc::clone(&world.vault);
+        let signer = if replaced { &other } else { &vault };
+        let data = Value::Bytes(fc_swarm_provider::value::Bytes {
+            len: 2,
+            kind: fc_swarm_provider::value::BytesKind::Uint8Array,
+            source: fc_swarm_provider::value::Source::Inline(b"hi".to_vec()),
+            data: true,
+        });
+        let params = Value::object([("identifier", Value::str(&"ab".repeat(32))), ("data", data)]);
+        let outcome = write_as(
+            &mut world,
+            9,
+            "swarm_writeSingleOwnerChunk",
+            params,
+            (Approval::User, Some(owner)),
+            &vault,
+            signer,
+        );
+        if !replaced {
+            assert_eq!(outcome, Ok("soc_up".to_owned()), "the approved owner signs");
+            continue;
+        }
+        let answer = outcome.expect_err("refused");
+        assert!(answer.contains("signer_changed"), "{answer}");
+        let named = |field: &str, owner: &[u8; 20]| {
+            format!(r#"["{field}",{{"string":"{}"}}]"#, text(owner))
+        };
+        assert!(answer.contains(&named("expected", &owner)), "{answer}");
+        assert!(answer.contains(&named("actual", &new_owner)), "{answer}");
+        assert!(
+            !world
+                .io
+                .sent
+                .iter()
+                .any(|(_, method, params, _)| *method == "shell.swarm_api"
+                    && params["form"] == "soc_up"),
+            "nothing uploaded"
+        );
+    }
+}
+
+/// The site's feed store with its first two own keys, the first active.
+fn two_site_keys() -> FeedStore {
+    feeds_of(
+        &[site_identity(0), site_identity(1)],
+        "app-scoped:site:0",
+        "",
+    )
+}
+
+/// A page's `swarm_createFeed` of `news`, approved by the user for
+/// `approved`, started (not driven).
+fn start_create(world: &mut World, id: u64, approved: [u8; 20]) {
+    world
+        .engine
+        .request(
+            &mut world.io,
+            0,
+            id,
+            Ok(Params {
+                method: Value::str("swarm_createFeed"),
+                params: Value::object([("name", Value::str("news"))]),
+                approval: Some(Approval::User),
+                approved_owner: Some(approved),
+                deadline_ms: None,
+                describe: false,
+            }),
+            page(SITE_BZZ).page,
+        )
+        .unwrap();
+}
+
+/// Answers the vault's asks, and main's asks of the requests in `go`
+/// (readiness, live facts, the batch, a feed's manifest), until none of
+/// theirs is left; an upload `held` for its request stays unanswered.
+fn drive(world: &mut World, go: &[u64], held: &[(u64, &str)], done: &mut BTreeSet<u64>) {
+    loop {
+        let mut moved = false;
+        while let Some((tag, ask)) = world.io.vaults.pop() {
+            let answer = world.vault.lock().unwrap().swarm_vault(&ask);
+            world.engine.vaulted(&mut world.io, 0, tag, answer).unwrap();
+            moved = true;
+        }
+        let waiting: Vec<(u64, &'static str, serde_json::Value)> = world
+            .io
+            .sent
+            .iter()
+            .filter(|(call, _, _, _)| !done.contains(call))
+            .map(|(call, method, params, _)| (*call, *method, params.clone()))
+            .collect();
+        for (call, method, params) in waiting {
+            let request = params
+                .get("for")
+                .or_else(|| params.get("request"))
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(u64::MAX);
+            if !go.contains(&request) {
+                continue;
+            }
+            let form = params["form"].as_str().unwrap_or("");
+            if held.contains(&(request, form)) {
+                continue;
+            }
+            let reply = match method {
+                "shell.swarm_ready" => r#"{"ok":true}"#.to_owned(),
+                "approval.recheck" => r#"{"live":true,"agent":false}"#.to_owned(),
+                "shell.swarm_api" if form == "stamps" => whole_json(200, USABLE_STAMPS.as_bytes()),
+                "shell.swarm_api" if form == "feed_manifest" => {
+                    let reference = format!(
+                        r#"{{"reference":"{}"}}"#,
+                        format!("{request:02x}").repeat(32)
+                    );
+                    whole_json(201, reference.as_bytes())
+                }
+                other => panic!("{other}: {params}"),
+            };
+            done.insert(call);
+            world
+                .engine
+                .response(&mut world.io, 0, call, Ok(&reply))
+                .unwrap();
+            moved = true;
+        }
+        if !moved {
+            return;
+        }
+    }
+}
+
+/// Codex's review of the browser's 0.49.0 pin, A2: two windows create the
+/// same missing feed `news`, the user approving A (`app-scoped:site:0`) in
+/// one and B (`app-scoped:site:1`, made active between them) in the other.
+/// Whichever commits first makes the feed; the other, holding the feed's
+/// topic once the first ends, finds it and answers its record, so the
+/// record stays whole: `listFeeds`' owner is the owner an update of it
+/// signs with. Both orders: the first started commits first (its manifest
+/// still out when the second starts), and the second started commits
+/// first (the first still waiting on its readiness).
+#[test]
+fn two_creates_of_one_feed_leave_a_record_whose_owner_signs_its_updates() {
+    let site = JsString::from(SITE_BZZ);
+    let a_key = two_site_keys().active_signer(&site).unwrap();
+    let b_key = feeds_of(
+        &[site_identity(0), site_identity(1)],
+        "app-scoped:site:1",
+        "",
+    )
+    .active_signer(&site)
+    .unwrap();
+    assert_ne!(a_key, b_key);
+    for first_commits_first in [true, false] {
+        let what = if first_commits_first {
+            "A first"
+        } else {
+            "B first"
+        };
+        let mut world = World::new(NO_RECORDS, two_site_keys());
+        connect(&mut world);
+        let (a, b) = (owner_of(&world, a_key), owner_of(&world, b_key));
+        let mut done = BTreeSet::new();
+        start_create(&mut world, 1, a);
+        if first_commits_first {
+            // A's manifest still out.
+            drive(&mut world, &[1], &[(1, "feed_manifest")], &mut done);
+        }
+        activate(&mut world, 50, "app-scoped:site:1");
+        start_create(&mut world, 2, b);
+        if first_commits_first {
+            // B waits for the topic A holds.
+            drive(&mut world, &[2], &[], &mut done);
+            assert!(
+                world.io.answers.iter().all(|(id, _)| *id != 2),
+                "{what}: B waits"
+            );
+            drive(&mut world, &[1, 2], &[], &mut done);
+        } else {
+            // A hasn't had its readiness answered: B runs to its end.
+            drive(&mut world, &[2], &[], &mut done);
+            assert!(
+                world.io.answers.iter().any(|(id, _)| *id == 2),
+                "{what}: B ended"
+            );
+            drive(&mut world, &[1], &[], &mut done);
+        }
+        let (made, made_key) = if first_commits_first {
+            (a, a_key)
+        } else {
+            (b, b_key)
+        };
+        for id in [1, 2] {
+            let answer = match world.io.answer_of(id) {
+                Answer::Result(text) => text,
+                other => panic!("{what}: {id}: {other:?}"),
+            };
+            assert!(
+                answer.contains(&fc_evm::checksum_address(&made)),
+                "{what}: {id} answers the record made: {answer}"
+            );
+        }
+        // `listFeeds`' owner.
+        world
+            .engine
+            .request(
+                &mut world.io,
+                0,
+                3,
+                Ok(Params {
+                    method: Value::str("swarm_listFeeds"),
+                    params: Value::object(Vec::<(&str, Value)>::new()),
+                    approval: None,
+                    approved_owner: None,
+                    deadline_ms: None,
+                    describe: false,
+                }),
+                page(SITE_BZZ).page,
+            )
+            .unwrap();
+        let listed = match world.io.answer_of(3) {
+            Answer::Result(text) => text,
+            other => panic!("{what}: {other:?}"),
+        };
+        let other = if first_commits_first { b } else { a };
+        assert!(
+            listed.contains(&fc_evm::checksum_address(&made)),
+            "{what}: {listed}"
+        );
+        assert!(
+            !listed.contains(&fc_evm::checksum_address(&other)),
+            "{what}: {listed}"
+        );
+        // The key an update of it signs with: the owner it asks the vault
+        // for, before anything of it is made.
+        world
+            .engine
+            .request(
+                &mut world.io,
+                0,
+                4,
+                Ok(Params {
+                    method: Value::str("swarm_updateFeed"),
+                    params: Value::object([
+                        ("feedId", Value::str("news")),
+                        ("reference", Value::str(&"ef".repeat(32))),
+                    ]),
+                    approval: Some(Approval::User),
+                    approved_owner: None,
+                    deadline_ms: None,
+                    describe: false,
+                }),
+                page(SITE_BZZ).page,
+            )
+            .unwrap();
+        let ready = world
+            .io
+            .sent
+            .iter()
+            .find(|(call, method, params, _)| {
+                !done.contains(call) && *method == "shell.swarm_ready" && params["for"] == 4
+            })
+            .map(|(call, _, _, _)| *call)
+            .expect("the update's readiness");
+        world
+            .engine
+            .response(&mut world.io, 0, ready, Ok(r#"{"ok":true}"#))
+            .unwrap();
+        let signs_with = world
+            .io
+            .vaults
+            .iter()
+            .find_map(|(_, ask)| match ask {
+                VaultAsk::Owner(key) => Some(*key),
+                _ => None,
+            })
+            .expect("the update's owner ask");
+        assert_eq!(signs_with, made_key, "{what}: the update signs as listed");
     }
 }

@@ -2692,6 +2692,7 @@ fn a_page_publish_after_a_disconnects_detach_is_not_auto_approved() {
                     ("contentType", Value::str("application/octet-stream")),
                 ]),
                 approval: Some(fc_swarm_provider::machine::Approval::Auto),
+                approved_owner: None,
                 deadline_ms: None,
                 describe: false,
             }),

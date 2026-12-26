@@ -276,6 +276,12 @@ pub struct Call {
     /// The page's attested key (0011); empty for a document with none.
     pub key: JsString,
     pub approval: Option<Approval>,
+    /// For a request the user approved, the owner main's prompt showed
+    /// (`approved_owner`): a signed write goes on only for that owner, the
+    /// first key it resolves and any that replaces it, and the vault signs
+    /// only for it (design 0015, "The approved owner"). `None`: unchecked,
+    /// as before (an older main).
+    pub approved_owner: Option<[u8; 20]>,
 }
 
 /// An ask's number within its request.
@@ -1711,6 +1717,10 @@ impl Request {
             asks: &mut request.asks,
         };
         let params = &call.params;
+        // The owner the user approved, for a request the user approved.
+        let approved = call
+            .approved_owner
+            .filter(|_| call.approval == Some(Approval::User));
         use methods::soc_write;
         use methods::{access, chunk_reads, feed_read, publish, read_data, upload_status};
         use methods::{create_feed, encryption, feed_write, messaging, signing, soc_publish};
@@ -1747,14 +1757,21 @@ impl Request {
                 encryption::Encryption::secrets(&mut cx, params, call.approval)
                     .map(Running::Encryption)
             }
-            "swarm_createFeed" => create_feed::CreateFeed::start(&mut cx, params, call.approval)
-                .map(Running::CreateFeed),
-            "swarm_updateFeed" => feed_write::FeedWrite::update(&mut cx, params, call.approval)
-                .map(|m| Running::FeedWrite(Box::new(m))),
-            "swarm_writeFeedEntry" => feed_write::FeedWrite::entry(&mut cx, params, call.approval)
-                .map(|m| Running::FeedWrite(Box::new(m))),
+            "swarm_createFeed" => {
+                create_feed::CreateFeed::start(&mut cx, params, call.approval, approved)
+                    .map(Running::CreateFeed)
+            }
+            "swarm_updateFeed" => {
+                feed_write::FeedWrite::update(&mut cx, params, call.approval, approved)
+                    .map(|m| Running::FeedWrite(Box::new(m)))
+            }
+            "swarm_writeFeedEntry" => {
+                feed_write::FeedWrite::entry(&mut cx, params, call.approval, approved)
+                    .map(|m| Running::FeedWrite(Box::new(m)))
+            }
             "swarm_writeSingleOwnerChunk" => {
-                soc_write::SocWrite::start(&mut cx, params, call.approval).map(Running::SocWrite)
+                soc_write::SocWrite::start(&mut cx, params, call.approval, approved)
+                    .map(Running::SocWrite)
             }
             "swarm_publishSingleOwnerChunk" => {
                 soc_publish::SocPublish::start(&mut cx, params, call.approval)
@@ -2035,6 +2052,7 @@ mod tests {
             params,
             key: JsString::from("https://a.example"),
             approval: None,
+            approved_owner: None,
         }
     }
 
