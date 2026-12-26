@@ -2130,3 +2130,52 @@ fn a_safe_route_needs_a_token_at_a_job() {
         }
     }
 }
+
+/// A records file the OS won't read (its mode `000`) isn't a damaged one:
+/// the core leaves it as it is and sends no `phone.lost`. A payment's job
+/// is refused `storage` while it can't be read, nothing written; once it
+/// reads, the next payment's job reads it first, its record is rechecked,
+/// and the new answer is recorded beside it. Unix alone: on Windows a hold
+/// at the start would keep `serve`'s walk from the file (the unit test
+/// covers Windows).
+#[cfg(unix)]
+#[test]
+fn a_records_file_the_os_wont_read_is_never_lost() {
+    let root = tempfile::tempdir().unwrap();
+    let one = records(1, WALL);
+    write_records(root.path(), &one);
+    let file = root.path().join("userData").join(FILE);
+    let text = std::fs::read(&file).unwrap();
+    let hash = fc_evm::to_hex(&one[0].hash);
+    let Some(held) = Unreadable::make(&file) else {
+        return;
+    };
+    let mut world = World::start(root.path());
+    world.idle(Duration::from_millis(200));
+    assert!(world.events.iter().all(|e| e["event"] != "phone.lost"));
+    assert_eq!(world.read_count(&hash), 0);
+    let refused = world.job(&shell(), "transaction", json!({ "tx": tx() }), None);
+    assert_eq!(refused["error"]["code"], "storage", "{refused}");
+    assert_eq!(
+        refused["error"]["message"],
+        "The phone payments could not be read"
+    );
+    drop(held);
+    let names: Vec<_> = std::fs::read_dir(root.path().join("userData"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("phone-payments"))
+        .collect();
+    assert_eq!(names, [FILE]);
+    assert_eq!(std::fs::read(&file).unwrap(), text);
+
+    let job = world.shell_payment(tx());
+    world.reads_of(&hash, 1);
+    let paid = "0x".to_owned() + &"88".repeat(32);
+    world.result(&job, TARGET, paid.into());
+    let mut recorded = world.recorded();
+    recorded.sort();
+    let mut want = vec![one[0].job.text(), job];
+    want.sort();
+    assert_eq!(recorded, want);
+}
