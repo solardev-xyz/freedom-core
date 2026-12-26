@@ -1304,23 +1304,27 @@ fn write_slot<S: StoreFile, T>(
         Ok(text) => text,
         Err(refused) => return (Err(WriteFailure::Bounds(refused)), File::Unchanged),
     };
-    // That claims are lost is written down first: until then the entry on disk
-    // is all that names them. If it can't be, the file isn't written either,
-    // and the next write tries both again.
-    let mut note_done = Ok(Done::Durable);
-    if S::owes_note(&next) {
+    // That claims are lost is written down first, for good: until then the
+    // entry on disk is all that names them. If it can't be, the file isn't
+    // written either, and the next write tries both again.
+    let noted = if S::owes_note(&next) {
         let note = path.with_file_name(LOST_CLAIMS_FILE);
-        note_done = write_file(&note, b"", &GrantWrite("lost_claims")).map(flushed);
-        if let Ok(Done::Durable) = note_done {
-            S::note_written(&mut next);
+        match write_file(&note, b"", &GrantWrite("lost_claims")).map(flushed) {
+            Ok(Done::Durable) => {
+                S::note_written(&mut next);
+                Ok(())
+            }
+            Ok(Done::NotDurable) => Err(std::io::Error::other("the note wasn't flushed")),
+            Err(e) => Err(e),
         }
-    }
-    let written = note_done.and_then(|note| {
-        let done = write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name()))?;
-        Ok((flushed(done), note))
-    });
+    } else {
+        Ok(())
+    };
+    let written =
+        noted.and_then(|()| write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name())));
     match written {
-        Ok((done, note)) => {
+        Ok(done) => {
+            let done = flushed(done);
             // A connect's parked entry goes once its entry is written; if
             // that fails, it stays, in both files.
             if let Some((ClaimsWrite::After, text)) = &claims {
@@ -1336,9 +1340,7 @@ fn write_slot<S: StoreFile, T>(
             let written = Written {
                 value: applied.value,
                 effect: applied.effect,
-                durable: [done, claims_done, note]
-                    .iter()
-                    .all(|done| *done == Done::Durable),
+                durable: done == Done::Durable && claims_done == Done::Durable,
             };
             (Ok(written), File::Current)
         }
@@ -2081,6 +2083,11 @@ mod tests {
             assert!(gone(&handle.lock().unwrap()));
             assert!(on_disk() && swarm.behind());
             std::fs::remove_dir(&note).unwrap();
+            // There, but a power loss could still undo it.
+            FLUSH_FAILS.set(true);
+            assert!(!next(&mut grants));
+            FLUSH_FAILS.set(false);
+            assert!(note.is_file() && on_disk() && swarm.behind());
             assert!(next(&mut grants));
             assert!(note.is_file() && !on_disk() && !swarm.behind());
             assert!(!handle.lock().unwrap().owes_note());
