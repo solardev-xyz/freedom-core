@@ -1579,3 +1579,54 @@ fn a_cap_update_too_large_to_answer_is_answered_state_unknown() {
     assert_eq!(cap["capAmount"], "40000");
     assert_eq!(cap["note"].as_str().unwrap().len(), 1 << 20);
 }
+
+/// A caps file the OS won't read at the hello (its mode `000`) isn't an
+/// empty one. Released before anything else, the first payment, a token's
+/// with no grant of its own, reads it again and charges the cap that
+/// covers it. Still held, a token's payment goes, the cap uncharged, and
+/// the reply says the caps couldn't be read (`caps_unread`), as no cap
+/// found doesn't. Unix alone: on Windows a hold at the start would keep
+/// `serve`'s walk from the file.
+#[cfg(unix)]
+#[test]
+fn a_cap_held_at_the_hello_is_charged_once_it_reads() {
+    for released in [true, false] {
+        let root = tempfile::tempdir().unwrap();
+        let now = now_s();
+        cap_file(
+            root.path(),
+            json!({ "capAmount": "30000", "spentAmount": "0", "createdAt": now - 100, "expiresAt": now + 3600 }),
+        );
+        let caps_file = root.path().join("userData").join("x402-permissions.json");
+        let Some(held) = Unreadable::make(&caps_file) else {
+            return;
+        };
+        let mut core = start(root.path(), &["x402"], &[]);
+        let mut id = 10;
+        let held = if released {
+            drop(held);
+            None
+        } else {
+            Some(held)
+        };
+        unlock(&mut core, &mut id);
+        let accept = entry(USDC, "10000");
+        let reqs = requirements(vec![accept.clone()]);
+        let tab = detection(1, &format!("{SELLER}/a"));
+        let t = token(&mut core, &mut id, 0, &tab, 0, &accept, None);
+        let reply = pay_with_token(&mut core, &mut id, &t, 0, &tab, &reqs, 0, None);
+        let paid = result(&reply).clone();
+        if released {
+            assert_eq!(paid["charged"], true, "{paid}");
+            assert!(paid.get("caps_unread").is_none(), "{paid}");
+            assert_eq!(spent(&core), "10000");
+        } else {
+            assert_eq!(paid["charged"], false, "{paid}");
+            assert_eq!(paid["caps_unread"], true, "{paid}");
+            assert_eq!(paid["durable"], false, "{paid}");
+            drop(held);
+            let text = std::fs::read_to_string(&caps_file).unwrap();
+            assert!(text.contains("\"spentAmount\": \"0\""), "{text}");
+        }
+    }
+}

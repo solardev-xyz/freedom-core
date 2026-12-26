@@ -458,6 +458,7 @@ fn to_upload(engine: &mut Engine, io: &mut Fake, n: u64) -> u64 {
         ]),
         key: JsString::from(SITE),
         approval: Some(fc_swarm_provider::machine::Approval::User),
+        approved_owner: None,
     };
     engine
         .request(
@@ -468,6 +469,7 @@ fn to_upload(engine: &mut Engine, io: &mut Fake, n: u64) -> u64 {
                 method: call.method,
                 params: call.params,
                 approval: call.approval,
+                approved_owner: None,
                 deadline_ms: None,
                 describe: false,
             }),
