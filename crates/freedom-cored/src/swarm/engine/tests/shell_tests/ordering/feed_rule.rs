@@ -1006,3 +1006,39 @@ fn a_raw_soc_whose_vault_is_replaced_mid_wait_signs_nothing() {
         "nothing uploaded"
     );
 }
+
+/// Codex's review of #753 (C): a decision replays a journal an earlier
+/// decision of the same site left (its grant write failed after its
+/// journal was saved) before it checks its own consent. Its signer is its
+/// own decision's alone: the replayed journal's feed rule gets none, and
+/// covers nothing, though the site now signs with the key the signer names.
+#[test]
+fn a_journal_another_decision_replays_takes_none_of_its_signer() {
+    let mut world = World::new(NO_RECORDS, FeedStore::empty());
+    connect(&mut world);
+    let first = consent(&mut world, 1, FEEDS_MANIFEST);
+    let second = consent(&mut world, 2, FEEDS_MANIFEST);
+    // The first decision's grant write fails after its journal is saved:
+    // the identity and the feed grant made, the rule not, the journal
+    // waiting.
+    world.refused.store(true, Ordering::SeqCst);
+    let text = decide(&mut world, 3, &first);
+    world.refused.store(false, Ordering::SeqCst);
+    assert!(!text.contains(r#"["allowed",{"boolean":true}]"#), "{text}");
+    assert!(world.journal_waits(), "the journal waits");
+    assert!(!world.memory().flag(SITE_BZZ, FEEDS), "the rule not made");
+    // The second decision names the site's key, which the first made, and
+    // replays the first's journal before its own consent reads stale.
+    let params = decide_params(&second);
+    let signer = world.vault.lock().unwrap().decide_signer(Some(&params));
+    let owner = owner_now(&mut world);
+    assert_eq!(signer.map(|s| s.owner), Some(owner), "its signer named");
+    let text = decide(&mut world, 4, &second);
+    assert!(!world.journal_waits(), "replayed: {text}");
+    signer_is(
+        &mut world,
+        FEEDS,
+        Some(RuleSigner::Unbound),
+        "the replay's rule",
+    );
+}
