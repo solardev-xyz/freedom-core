@@ -1421,3 +1421,62 @@ fn two_creates_of_one_feed_leave_a_record_whose_owner_signs_its_updates() {
         assert_eq!(signs_with, made_key, "{what}: the update signs as listed");
     }
 }
+
+/// Design 0015, "The approved owner": main's `swarm.identities`
+/// `getFeedSigningIdentity`, through the swarm thread and the daemon's own
+/// vault. Feed `blog` was made under the site key, its stored owner the
+/// zero address (a record whose owner isn't its key's): the read names the
+/// site key's identity and the owner the vault derives for it, the key an
+/// update of `blog` signs with. A feed the site lacks reads `null`.
+#[test]
+fn main_reads_a_feeds_signing_identity_from_the_vault() {
+    let feeds = feeds_of(
+        &[site_identity(0), BEE.to_owned()],
+        "bee-wallet",
+        &feed_record("blog", "app-scoped:site:0"),
+    );
+    let site_key = feeds_of(&[site_identity(0)], "app-scoped:site:0", "")
+        .active_signer(&JsString::from(SITE_BZZ))
+        .unwrap();
+    let mut world = World::new(NO_RECORDS, feeds);
+    let owner = owner_of(&world, site_key);
+    let read = |world: &mut World, id: u64, name: &str| {
+        let params = format!(
+            r#"{{"op":"getFeedSigningIdentity","key":{{"string":"{SITE_BZZ}"}},"name":{{"string":"{name}"}}}}"#
+        );
+        let admitted = world.accept_for(ops::IDENTITIES);
+        world
+            .engine
+            .op_numbered(
+                &mut world.io,
+                0,
+                id,
+                ops::IDENTITIES,
+                Some(&params),
+                ops::Caller::Shell,
+                admitted,
+            )
+            .unwrap();
+        while let Some((tag, ask)) = world.io.vaults.pop() {
+            let answer = world.vault.lock().unwrap().swarm_vault(&ask);
+            world.engine.vaulted(&mut world.io, 0, tag, answer).unwrap();
+        }
+        let text = result_of(world.io.answer_of(id));
+        world.engine.written(&mut world.io, 0, id).unwrap();
+        text
+    };
+    let blog = read(&mut world, 1, "blog");
+    assert!(
+        blog.contains(r#"["identityId",{"string":"app-scoped:site:0"}]"#),
+        "{blog}"
+    );
+    assert!(
+        blog.contains(&format!(
+            r#"["owner",{{"string":"{}"}}]"#,
+            fc_evm::checksum_address(&owner)
+        )),
+        "{blog}"
+    );
+    let none = read(&mut world, 2, "none");
+    assert!(none.contains(r#"{"null":true}"#), "{none}");
+}
