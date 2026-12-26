@@ -33,9 +33,9 @@ use fc_swarm::PreparedChunk;
 use fc_swarm::verify::soc_address;
 
 use super::writes::{
-    Ended, Ending, Fail, add_row, admitted_for, batch, closing, expected_owner, feed_not_granted,
-    guard, inserted, not_another_owner, not_signed, owner, row, s, signature, signer_key, soc_up,
-    soc_uploaded, stamps_call, still_here, unavailable, written,
+    Ended, Ending, Fail, add_row, admitted_for, approved_for, batch, closing, expected_owner,
+    feed_not_granted, guard, inserted, not_another_owner, not_signed, owner, row, s, signature,
+    signer_key, soc_up, soc_uploaded, stamps_call, still_here, unavailable, written,
 };
 use super::{live_of, permitted};
 use crate::chunks::hex;
@@ -79,6 +79,10 @@ pub(crate) struct SocWrite {
     /// it, must be the owner it was on for, and the vault signs only for
     /// that owner (design 0015, "The rule's signer").
     admitted: Option<AdmittedRule>,
+    /// For a request the user approved, the owner main's prompt showed:
+    /// the first key's owner and any replacement's must be it, and the
+    /// vault signs only for it (design 0015, "The approved owner").
+    approved: Option<[u8; 20]>,
     /// The history row, once added.
     row: Option<i64>,
     /// The row's last update is asked.
@@ -131,6 +135,7 @@ impl SocWrite {
         cx: &mut Cx<'_, W>,
         params: &Value,
         approval: Option<Approval>,
+        approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
         require_params(params)?;
@@ -157,6 +162,7 @@ impl SocWrite {
             key,
             owner: [0; 20],
             admitted,
+            approved,
             row: None,
             closed: false,
             now: cx.world.now(),
@@ -177,14 +183,17 @@ impl SocWrite {
                     Err(failure) => return fail(failure),
                 };
                 // Only for the owner the signing rule was on for as the
-                // request came: the first key's, and one that replaced it
-                // (another exclusive identity made active meanwhile) alike.
+                // request came, or the user approved: the first key's, and
+                // one that replaced it (another exclusive identity made
+                // active meanwhile) alike.
                 if let Err(refused) = admitted_for(
                     self.approval,
                     Capability::Signing,
                     self.admitted,
                     &self.owner,
-                ) {
+                )
+                .and_then(|()| approved_for(self.approval, self.approved, &self.owner))
+                {
                     return match recheck {
                         true => self.end(cx, Err(Fail::refused(refused))),
                         false => fail(refused),
@@ -240,7 +249,13 @@ impl SocWrite {
                 let Event::NotSigned { owner: actual } = event else {
                     return self.end(cx, Err(Fail::internal()));
                 };
-                let refused = not_signed(self.approval, Capability::Signing, &self.owner, &actual);
+                let refused = not_signed(
+                    self.approval,
+                    self.approved,
+                    Capability::Signing,
+                    &self.owner,
+                    &actual,
+                );
                 self.end(cx, Err(refused))
             }
             Stage::Sign {
@@ -375,7 +390,12 @@ impl SocWrite {
             payload: self.payload.clone(),
             hold: Some(cx.origin.clone()),
             kind: SocKind::Raw,
-            expect: Some(expected_owner(self.approval, self.admitted, &self.owner)),
+            expect: Some(expected_owner(
+                self.approval,
+                self.admitted,
+                self.approved,
+                &self.owner,
+            )),
         });
         self.stage = Stage::Sign { id, prepared };
         Step::Wait

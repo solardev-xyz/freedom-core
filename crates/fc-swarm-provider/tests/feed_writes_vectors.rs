@@ -1422,6 +1422,7 @@ fn feed_and_soc_writes() {
                 params: handoff.params.clone(),
                 key: handoff.key.clone(),
                 approval,
+                approved_owner: None,
             };
             thread.start(&call);
             let outcome = thread.run();
@@ -1627,6 +1628,7 @@ fn a_feed_writes_batch_is_select_best_batch() {
             params: Value::object([("name", Value::str("blog"))]),
             key: key.clone(),
             approval: Some(Approval::User),
+            approved_owner: None,
         });
         let outcome = thread.run();
         let forms: Vec<Form> = thread.calls.iter().map(|c| c.call.form).collect();
@@ -1766,6 +1768,7 @@ fn write_errors_read_as_each_site() {
             params,
             key: key.clone(),
             approval: Some(Approval::User),
+            approved_owner: None,
         });
         let outcome = thread.run();
         let want = get(case.get("core").unwrap_or(case), "error");
@@ -1853,6 +1856,7 @@ fn raw_soc(thread: &mut Thread<'_>) {
         ]),
         key: JsString::from(A),
         approval: Some(Approval::User),
+        approved_owner: None,
     });
 }
 
@@ -2274,6 +2278,7 @@ fn a_feed_write_waits_for_its_topics_turn() {
         ]),
         key: key.clone(),
         approval: Some(Approval::User),
+        approved_owner: None,
     });
     let lock = thread
         .run_until(|need| matches!(need, Need::Lock(_)))
@@ -2322,6 +2327,7 @@ fn a_full_feed_store_refuses_the_record() {
         params: Value::object([("name", Value::str("blog"))]),
         key,
         approval: Some(Approval::User),
+        approved_owner: None,
     });
     let full = Failure::internal("Swarm feed store is full");
     assert_eq!(thread.run(), Outcome::Error(full));
@@ -2409,6 +2415,7 @@ fn a_large_entrys_tag_reads_as_bee_js() {
             ]),
             key,
             approval: Some(Approval::User),
+            approved_owner: None,
         });
         let outcome = thread.run();
         match want {
@@ -2492,6 +2499,7 @@ fn a_cancel_mid_body_ends_the_body_once() {
         ]),
         key,
         approval: Some(Approval::User),
+        approved_owner: None,
     });
     // Paused as the body asks for its part: the body is open, not ended.
     thread
@@ -2735,6 +2743,7 @@ fn an_auto_feed_write_is_admitted_at_its_guard() {
             params: Value::object([("name", Value::str("blog"))]),
             key,
             approval: Some(Approval::Auto),
+            approved_owner: None,
         });
         assert_eq!(
             thread.run(),
@@ -2860,6 +2869,7 @@ fn admits_auto_at_its_guard(only: &str) {
                 params: params.clone(),
                 key: key.clone(),
                 approval: Some(Approval::Auto),
+                approved_owner: None,
             });
             let refused = Outcome::Error(Failure::not_authorized(want));
             let forms = |thread: &Thread<'_>| -> Vec<Form> {
@@ -3039,6 +3049,7 @@ fn signer_thread_in<'k>(
         params: params.clone(),
         key,
         approval: Some(Approval::Auto),
+        approved_owner: None,
     });
     (thread, store)
 }
@@ -3409,6 +3420,7 @@ fn a_new_feed_is_admitted_for_the_owner_its_rule_named() {
             params: Value::object([("name", Value::str("news"))]),
             key,
             approval: Some(Approval::Auto),
+            approved_owner: None,
         });
         // Granted for A after all while it waits: the rule it came under
         // decides.
@@ -3432,4 +3444,363 @@ fn a_new_feed_is_admitted_for_the_owner_its_rule_named() {
         }
         assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
     }
+}
+
+/// Design 0015, "The approved owner": a site whose `blog` feed was made
+/// under `app-scoped:0`, connected, and a thread for a `method` the user
+/// approved, for `approved` (the owner main's prompt showed), or with none
+/// (an older main), over `site`'s feed store.
+fn user_thread_in<'k>(
+    keys: &'k Keys,
+    method: &str,
+    params: &Value,
+    approved: Option<[u8; 20]>,
+    site: (JsString, FeedStore),
+) -> (Thread<'k>, FeedStore) {
+    let (key, mut store) = site;
+    let record = fc_json::parse(&format!(
+        r#"{{"topic":"t","owner":"o","manifestReference":"{}","identityId":"app-scoped:0"}}"#,
+        "cd".repeat(32)
+    ))
+    .unwrap();
+    store
+        .set_feed(&key, &JsString::from("blog"), &record, 1)
+        .unwrap();
+    let world = site_world(&key, store.clone());
+    let mut thread = Thread::new(world, keys, WriteNode::new());
+    thread.node.stamps = Some(STAMPS.to_owned());
+    thread.start(&Call {
+        method: Value::str(method),
+        params: params.clone(),
+        key,
+        approval: Some(Approval::User),
+        approved_owner: approved,
+    });
+    (thread, store)
+}
+
+/// The refusal of a write the user approved for `expected` that signs as
+/// `actual`: 4100 `signer_changed`, naming both owners.
+fn signer_changed_for(expected: [u8; 20], actual: [u8; 20]) -> Outcome {
+    let text = |owner: [u8; 20]| Value::str(&format!("0x{}", hex(&owner)));
+    Outcome::Error(Failure {
+        data: Some(Value::object([
+            ("reason", Value::str("signer_changed")),
+            ("expected", text(expected)),
+            ("actual", text(actual)),
+        ])),
+        ..Failure::not_authorized("signer_changed")
+    })
+}
+
+/// The signed writes, and a new feed's create, each as the user approves
+/// it.
+fn user_cases() -> Vec<(&'static str, Value)> {
+    let mut cases: Vec<(&'static str, Value)> = signer_cases()
+        .into_iter()
+        .map(|(method, _, params)| (method, params))
+        .collect();
+    cases.push((
+        "swarm_createFeed",
+        Value::object([("name", Value::str("news"))]),
+    ));
+    cases
+}
+
+/// Design 0015, "The approved owner" (Codex's review of the browser's
+/// 0.49.0 pin, A1): a write the user approved for an owner goes on only for
+/// it. For each signed write and a new feed's create:
+/// - approved for the owner its key resolves to (`app-scoped:0`'s, the
+///   feed's identity and the active one): it goes on, and the vault is
+///   asked to sign only for that owner;
+/// - approved for another: refused `signer_changed` as soon as the owner
+///   is known, naming both, with nothing signed, no node call and no row;
+/// - with no approved owner (an older main): as before.
+#[test]
+fn a_user_approved_write_goes_on_only_for_the_owner_it_was_approved_for() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = blog_owner(&keys);
+    let b = [0x99; 20];
+    for (method, params) in user_cases() {
+        let signs = method != "swarm_createFeed";
+        for approved in [Some(a), None] {
+            let what = format!("{method}, approved for {approved:?}");
+            let (mut thread, _) = user_thread_in(&keys, method, &params, approved, feed_site());
+            let outcome = thread.run();
+            assert!(matches!(outcome, Outcome::Result(_)), "{what}: {outcome:?}");
+            if signs {
+                assert_eq!(thread.vault.signed.len(), 1, "{what}: one signature");
+                assert_eq!(thread.vault.signed[0].expect, Some(a), "{what}: for A");
+            } else {
+                let owner = thread
+                    .world
+                    .keeper
+                    .store()
+                    .feed(
+                        &JsString::from("https://app.example"),
+                        &JsString::from("news"),
+                    )
+                    .and_then(|feed| {
+                        feed.get("owner")
+                            .and_then(JsValue::as_str)
+                            .map(str::to_owned)
+                    })
+                    .expect("the feed made");
+                assert_eq!(owner, fc_evm::checksum_address(&a), "{what}");
+            }
+        }
+        let what = format!("{method}, approved for another owner");
+        let (mut thread, store) = user_thread_in(&keys, method, &params, Some(b), feed_site());
+        assert_eq!(thread.run(), signer_changed_for(b, a), "{what}");
+        assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+        assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+        assert!(thread.calls.is_empty(), "{what}: no node call");
+        assert!(
+            thread.history().as_array().unwrap().is_empty(),
+            "{what}: no row"
+        );
+        assert_eq!(*thread.world.keeper.store(), store, "{what}");
+    }
+}
+
+/// Codex's A1: the user approves a raw SOC for A; while it waits for its
+/// live facts, another window makes B active. The re-check finds B and
+/// asks for B's owner (the second lookup). Approved for A, the replacement
+/// is refused `signer_changed` (A expected, B actual), with nothing signed
+/// or uploaded. With no approved owner (an older main), it signs as B, as
+/// before.
+#[test]
+fn a_user_approved_raw_soc_switched_to_another_identity_mid_wait_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = fc_evm::address_of(&keys.publishers[&0]);
+    let b = fc_evm::address_of(&keys.publishers[&1]);
+    let key = JsString::from("https://app.example");
+    let (_, _, params) = signer_cases().into_iter().nth(2).unwrap();
+    for approved in [Some(a), None] {
+        let what = format!("approved for {approved:?}");
+        let (mut thread, _) = user_thread_in(
+            &keys,
+            "swarm_writeSingleOwnerChunk",
+            &params,
+            approved,
+            two_identities(&key),
+        );
+        let live = thread
+            .run_until(|need| matches!(need, Need::Live))
+            .expect("the live facts");
+        assert!(matches!(
+            thread.change(FeedChange::ActivateIdentity {
+                key: key.clone(),
+                identity_id: JsValue::string("app-scoped:1"),
+                source: Source::User,
+            }),
+            Ran::Applied(Ok(_))
+        ));
+        thread.answer(live);
+        let outcome = thread.run();
+        if approved.is_some() {
+            assert_eq!(outcome, signer_changed_for(a, b), "{what}");
+            assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+            assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+            assert!(thread.calls.is_empty(), "{what}: no node call");
+            failed_row(&thread, &what);
+        } else {
+            assert!(matches!(outcome, Outcome::Result(_)), "{what}: {outcome:?}");
+            assert_eq!(thread.vault.signed.len(), 1, "{what}");
+            assert_eq!(
+                thread.vault.signed[0].expect,
+                Some(b),
+                "{what}: signed as B"
+            );
+        }
+    }
+}
+
+/// `key`'s feed store with two exclusive identities, `app-scoped:0`
+/// active.
+fn two_identities(key: &JsString) -> (JsString, FeedStore) {
+    let text = r#"{"version":2,"nextPublisherKeyIndex":2,"origins":{"https://app.example":{"activeIdentityId":"app-scoped:0","identities":{"app-scoped:0":{"id":"app-scoped:0","mode":"app-scoped","publisherKeyIndex":0,"walletIndex":null,"label":"App-scoped identity 1","createdAt":1767225550123,"lastUsedAt":null},"app-scoped:1":{"id":"app-scoped:1","mode":"app-scoped","publisherKeyIndex":1,"walletIndex":null,"label":"App-scoped identity 2","createdAt":1767225550123,"lastUsedAt":null}},"feedGranted":true,"grantedAt":1767225550123,"feeds":{}}}}"#;
+    (
+        key.clone(),
+        FeedStore::load(Some(text.as_bytes()), 0, |_| false).store,
+    )
+}
+
+/// A write the user approved for A whose vault is replaced (another seed)
+/// by its signature: the vault derives another owner and signs nothing, and
+/// the write is refused `signer_changed`. With no approved owner, the old
+/// answer: the signature's mismatch, nothing signed either.
+#[test]
+fn a_user_approved_write_whose_vault_is_replaced_mid_wait_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = blog_owner(&keys);
+    let other = [0x77; 20];
+    for (method, _, params) in signer_cases() {
+        for approved in [Some(a), None] {
+            let what = format!("{method}, approved for {approved:?}");
+            let (mut thread, store) = user_thread_in(&keys, method, &params, approved, feed_site());
+            let live = thread
+                .run_until(|need| matches!(need, Need::Live))
+                .unwrap_or_else(|| panic!("{what}: the live facts"));
+            thread.vault.replaced = Some(other);
+            thread.answer(live);
+            let outcome = thread.run();
+            match approved {
+                Some(_) => assert_eq!(outcome, signer_changed_for(a, other), "{what}"),
+                None => assert!(
+                    matches!(&outcome, Outcome::Error(f) if f.message.as_str().contains("does not match")),
+                    "{what}: {outcome:?}"
+                ),
+            }
+            assert!(thread.vault.signed.is_empty(), "{what}: nothing signed");
+            assert_eq!(thread.node.soc_posts, 0, "{what}: no SOC upload");
+            assert_eq!(*thread.world.keeper.store(), store, "{what}");
+        }
+    }
+}
+
+/// Codex's A2, one create's view: a create of `news` the user approved,
+/// whose feed another create made (under another identity) while it
+/// waited for the feed's topic. Once it holds the topic it looks for the
+/// feed again, and answers that record, as a create that came after it
+/// would: no row, no manifest, and the record left as the other create
+/// made it, its owner the key its writes sign with.
+#[test]
+fn a_create_that_finds_its_feed_made_meanwhile_answers_that_record() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = fc_evm::address_of(&keys.publishers[&0]);
+    let b = fc_evm::address_of(&keys.publishers[&1]);
+    let key = JsString::from("https://app.example");
+    let params = Value::object([("name", Value::str("news"))]);
+    let (mut thread, _) = user_thread_in(
+        &keys,
+        "swarm_createFeed",
+        &params,
+        Some(a),
+        two_identities(&key),
+    );
+    let lock = thread
+        .run_until(|need| matches!(need, Need::Lock(_)))
+        .expect("the topic");
+    // The other create's record, under B.
+    let other = fc_json::parse(&format!(
+        r#"{{"topic":"{}","owner":"{}","manifestReference":"{}","identityId":"app-scoped:1"}}"#,
+        hex(&fc_swarm::feed::topic("https://app.example/news")),
+        fc_evm::checksum_address(&b),
+        "ef".repeat(32)
+    ))
+    .unwrap();
+    assert!(matches!(
+        thread.change(FeedChange::SetFeed {
+            key: key.clone(),
+            name: JsString::from("news"),
+            data: other,
+        }),
+        Ran::Applied(Ok(_))
+    ));
+    let made = thread.world.keeper.store().clone();
+    thread.answer(lock);
+    let outcome = thread.run();
+    let Outcome::Result(result) = &outcome else {
+        panic!("{outcome:?}");
+    };
+    let owner = fc_evm::checksum_address(&b);
+    assert_eq!(
+        result.get("owner").as_js_string().map(JsString::as_str),
+        Some(owner.as_str())
+    );
+    assert!(thread.calls.is_empty(), "no manifest");
+    assert!(thread.history().as_array().unwrap().is_empty(), "no row");
+    assert_eq!(
+        *thread.world.keeper.store(),
+        made,
+        "the other create's record"
+    );
+}
+
+/// Codex's review of #756: a large entry the user approved for A (the
+/// feed's identity's owner), whose seed changes after its bytes are
+/// uploaded, before its signature. Its bytes are on the node, but the vault
+/// derives another owner at the signature and signs nothing: refused
+/// `signer_changed` (A expected, the new owner actual), no signature, no
+/// SOC upload, and the row ends `failed`.
+#[test]
+fn a_large_entrys_seed_change_after_its_bytes_signs_nothing() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let a = blog_owner(&keys);
+    let other = [0x77; 20];
+    let data = content("seed/5000", 5000);
+    let root = hex(&fc_swarm::chunker::root_of(&data).unwrap().address());
+    let (key, mut store) = feed_site();
+    let record = fc_json::parse(&format!(
+        r#"{{"topic":"t","owner":"o","manifestReference":"{}","identityId":"app-scoped:0"}}"#,
+        "cd".repeat(32)
+    ))
+    .unwrap();
+    store
+        .set_feed(&key, &JsString::from("blog"), &record, 1)
+        .unwrap();
+    let mut node = WriteNode::new();
+    node.stamps = Some(STAMPS.to_owned());
+    let mut reply = ReplySpec::ok(
+        format!(r#"{{"reference":"{root}"}}"#).into_bytes(),
+        "application/json; charset=utf-8",
+    );
+    reply.status = 201;
+    reply.status_text = "Created".to_owned();
+    node.rules.push(WriteRule {
+        method: Some("POST".to_owned()),
+        path: Some("/bytes".to_owned()),
+        prefix: None,
+        reply,
+        world: None,
+    });
+    let mut thread = Thread::new(site_world(&key, store.clone()), &keys, node);
+    thread.start(&Call {
+        method: Value::str("swarm_writeFeedEntry"),
+        params: Value::object([
+            ("name", Value::str("blog")),
+            (
+                "data",
+                Value::Bytes(fc_swarm_provider::value::Bytes {
+                    len: data.len() as u64,
+                    kind: fc_swarm_provider::value::BytesKind::Uint8Array,
+                    source: fc_swarm_provider::value::Source::Inline(data.clone()),
+                    data: true,
+                }),
+            ),
+        ]),
+        key,
+        approval: Some(Approval::User),
+        approved_owner: Some(a),
+    });
+    let uploaded = |thread: &Thread<'_>| thread.calls.iter().any(|c| c.call.form == Form::BytesUp);
+    // The live facts before the signature, the bytes uploaded by then.
+    loop {
+        let live = thread
+            .run_until(|need| matches!(need, Need::Live))
+            .expect("the live facts");
+        if uploaded(&thread) {
+            thread.vault.replaced = Some(other);
+            thread.answer(live);
+            break;
+        }
+        thread.answer(live);
+    }
+    assert_eq!(thread.run(), signer_changed_for(a, other));
+    assert!(uploaded(&thread), "the bytes uploaded");
+    assert!(thread.vault.signed.is_empty(), "nothing signed");
+    assert_eq!(thread.node.soc_posts, 0, "no SOC upload");
+    assert_eq!(*thread.world.keeper.store(), store, "the store unchanged");
+    failed_row(&thread, "replaced after the bytes");
 }

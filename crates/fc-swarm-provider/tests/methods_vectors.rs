@@ -484,6 +484,7 @@ fn access_and_reads() {
                 params: params.clone(),
                 key: key.clone(),
                 approval: approval_of(*step),
+                approved_owner: None,
             };
             let ran = if method_name.as_deref() == Some("swarm_getCapabilities") {
                 run_with_readiness(&mut world, &node, &call, case)
@@ -857,6 +858,7 @@ fn read_data_walks() {
             params: params.clone(),
             key: key.clone(),
             approval: None,
+            approved_owner: None,
         };
         let ran = run(&mut world, &node, &call);
         let view = StepView {

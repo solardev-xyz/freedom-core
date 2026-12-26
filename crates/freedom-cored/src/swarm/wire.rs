@@ -43,6 +43,10 @@ pub struct Params {
     /// How main approved it: its prompt or a standing rule; none for a
     /// method without approval.
     pub approval: Option<Approval>,
+    /// `approved_owner`: for a request the user approved, the owner its
+    /// prompt showed, `0x` and 40 hex digits (design 0015, "The approved
+    /// owner"). A signed write goes on only for that owner.
+    pub approved_owner: Option<[u8; 20]>,
     /// The page's own timer (60 s or 300 s by today's list), which the
     /// `swarm` deadline kind takes when shorter.
     pub deadline_ms: Option<u64>,
@@ -80,6 +84,7 @@ fn read_params(text: Option<&str>) -> Result<Params, &'static str> {
         return Err("swarm.request's params must be an object");
     };
     let (mut method, mut params, mut approval, mut deadline_ms) = (None, None, None, None);
+    let mut approved_owner = None;
     for (key, member) in members {
         match key.as_str() {
             "method" => {
@@ -94,6 +99,14 @@ fn read_params(text: Option<&str>) -> Result<Params, &'static str> {
                     Some("auto") => Approval::Auto,
                     _ => return Err("approval must be \"user\" or \"auto\""),
                 });
+            }
+            "approved_owner" => {
+                approved_owner = Some(
+                    member
+                        .as_str()
+                        .and_then(owner_of)
+                        .ok_or("approved_owner must be 0x and 40 hex digits")?,
+                );
             }
             "deadline_ms" => match member {
                 JsValue::Number(n) if *n >= 1.0 && n.fract() == 0.0 && *n <= MAX_SAFE => {
@@ -110,13 +123,31 @@ fn read_params(text: Option<&str>) -> Result<Params, &'static str> {
             _ => return Err("swarm.request's params have an unknown member"),
         }
     }
+    if approved_owner.is_some() && approval != Some(Approval::User) {
+        return Err("approved_owner needs approval \"user\"");
+    }
     Ok(Params {
         method: method.ok_or("swarm.request needs a method")?,
         params: params.ok_or("swarm.request needs params")?,
         approval,
+        approved_owner,
         deadline_ms,
         describe: false,
     })
+}
+
+/// An owner as main sends it: `0x` and 40 hex digits, either case.
+fn owner_of(text: &str) -> Option<[u8; 20]> {
+    let digits = text.strip_prefix("0x")?;
+    if digits.len() != 40 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut owner = [0u8; 20];
+    for (byte, pair) in owner.iter_mut().zip(digits.as_bytes().chunks(2)) {
+        let pair = std::str::from_utf8(pair).ok()?;
+        *byte = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(owner)
 }
 
 /// `swarm.describe { method, params, deadline_ms }`, read as
@@ -758,6 +789,47 @@ mod tests {
         assert_eq!(
             result_typed(&Value::str("ok")),
             r#"{"result_typed":{"string":"ok"}}"#
+        );
+    }
+
+    /// Design 0015, "The approved owner": `approved_owner` is `0x` and 40
+    /// hex digits, either case, and only with `approval: "user"`; a
+    /// describe takes none, as it takes no approval.
+    #[test]
+    fn an_approved_owner_comes_only_with_the_users_approval() {
+        let owner = "0x".to_owned() + &"Ab".repeat(20);
+        let with = |approval: &str, owner: &str| {
+            request_params(Some(&format!(
+                r#"{{"method":{{"string":"swarm_writeSingleOwnerChunk"}},"params":{{"object":[]}}{approval},"approved_owner":{owner}}}"#
+            )))
+        };
+        let ok = with(r#","approval":"user""#, &format!("\"{owner}\"")).unwrap();
+        assert_eq!(ok.approved_owner, Some([0xab; 20]));
+        assert_eq!(ok.approval, Some(Approval::User));
+        let none = request_params(Some(
+            r#"{"method":{"string":"swarm_readChunk"},"params":{"object":[]},"approval":"user"}"#,
+        ))
+        .unwrap();
+        assert_eq!(none.approved_owner, None, "absent: unchecked");
+        for (approval, value) in [
+            (r#","approval":"auto""#, format!("\"{owner}\"")),
+            ("", format!("\"{owner}\"")),
+            (r#","approval":"user""#, format!("\"{}\"", &owner[2..])),
+            (r#","approval":"user""#, format!("\"{}\"", &owner[..41])),
+            (
+                r#","approval":"user""#,
+                format!("\"0x{}\"", "zz".repeat(20)),
+            ),
+            (r#","approval":"user""#, "null".to_owned()),
+            (r#","approval":"user""#, "1".to_owned()),
+        ] {
+            assert!(with(approval, &value).is_err(), "{approval} {value}");
+        }
+        assert!(
+            describe_params(Some(&format!(
+                r#"{{"method":{{"string":"swarm_writeSingleOwnerChunk"}},"params":{{"object":[]}},"approved_owner":"{owner}"}}"#
+            )))
+            .is_err()
         );
     }
 

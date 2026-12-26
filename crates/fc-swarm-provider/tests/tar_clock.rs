@@ -255,6 +255,7 @@ fn a_pages_files_headers_take_the_clock_as_each_is_written() {
         )]),
         key: key.clone(),
         approval: None,
+        approved_owner: None,
     };
     let mut world = TestWorld::new(T0);
     world.grants.insert(key);
