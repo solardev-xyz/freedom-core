@@ -1410,7 +1410,7 @@ impl FeedStore {
             .set("nextPublisherKeyIndex", JsValue::Number(f64::from(next)));
         store.root.set("origins", JsValue::Object(origins));
         // Read as a start reads it: its keys are in JavaScript's order then.
-        FeedStore::reads(store.text()?.as_bytes())
+        FeedStore::reads(file_text(&store.root, MAX_FILE_BYTES)?.as_bytes())
             .ok_or_else(|| Thrown::error("Not a feed store").into())
     }
 

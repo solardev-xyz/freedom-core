@@ -418,9 +418,10 @@ impl SwarmStore {
     }
 
     /// The parked claims of `from`, put back: a claims write that failed
-    /// leaves them as the file has them.
+    /// leaves them as the file has them. Claims it has lost stay lost.
     pub fn keep_parked_of(&mut self, from: &SwarmStore) {
         self.parked = from.parked.clone();
+        self.claims_lost |= from.claims_lost;
     }
 
     /// Whether the last change wrote the parked claims, and in which order;

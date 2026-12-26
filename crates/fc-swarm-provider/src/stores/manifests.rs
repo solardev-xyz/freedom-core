@@ -1081,12 +1081,14 @@ pub fn from_old_app(mut record: JsValue) -> Option<JsValue> {
     Some(record)
 }
 
-/// The file with these `records`, or `None` if it would pass its bound.
+/// The file with these `records`, or `None` if it would pass the bound of a
+/// change that isn't a removal: every one of them can still be let go of.
 pub fn file_of(records: Vec<(JsString, JsValue)>) -> Option<String> {
     let mut doc = empty_doc();
     doc.set("records", JsValue::Object(records));
     let text = doc.stringify_pretty();
-    read_doc(text.as_bytes()).map(|_| text)
+    let fits = fits_text(text.len(), &doc, 0, Room::Ordinary) && reads(text.as_bytes());
+    fits.then_some(text)
 }
 
 /// Whether [`ManifestStore::load`] reads the file, without its backup.
@@ -3050,10 +3052,20 @@ mod tests {
                 "{wrong}"
             );
         }
-        let large = JsValue::string("a".repeat(MAX_FILE_BYTES));
-        let mut record = new_record();
-        record.set("app", large);
-        assert_eq!(super::file_of(vec![(SITE.into(), record)]), None);
+        let of_length = |length| {
+            let mut record = new_record();
+            record.set("app", JsValue::string("a".repeat(length)));
+            super::file_of(vec![(SITE.into(), record)])
+        };
+        let mut doc = empty_doc();
+        let around = of_length(0).unwrap().len();
+        doc.set(
+            "records",
+            JsValue::Object(vec![(SITE.into(), new_record())]),
+        );
+        let most = MAX_FILE_BYTES - removal_room(&doc) - around;
+        assert!(of_length(most).is_some());
+        assert_eq!(of_length(most + 1), None);
     }
 
     #[test]
