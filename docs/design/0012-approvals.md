@@ -417,7 +417,7 @@ Added for freedom-browser #1629's "Needs a core change" and Codex's review of co
 - `feedsSigner`, for its feed rule (`autoApprove.feeds`);
 - `signingSigner`, for its signing rule (`autoApprove.signing`).
 
-Each holds the owner address (`0x` and 40 lowercase hex digits) of the publisher identity its rule was turned on for, or `null` for a rule turned on while the site had no identity that can sign. A rule covers a write that signs with that key, and no other. A write signing with another key, or under a rule for none, is refused as with the rule off (0015). The two rules are independent.
+Each holds the owner address (`0x` and 40 lowercase hex digits) of the publisher identity its rule was turned on for, or `null` for a rule turned on while the site had no identity that can sign. A rule covers a write that signs with that key, and no other. A write signing with another key, or under a rule for none, is refused as with the rule off (0015). An automatic request is held to the rule as it found it when it came, not as the rule reads later (0015's admission). The two rules are independent.
 - **The core writes the signer whenever it turns a rule on.** A page's `approval.grant { op: "flag", flag: "feeds" | "signing" }` records the owner of the site's active identity's key, as the swarm thread last published the feed store and the vault names it.
   - The grant binds again even when the flag is already on, whatever owner it named, or none. It is the user's ordinary change.
   - While the feed store can't be read or hasn't been published yet, it records none. A user's change is refused then anyway (`storage`).
