@@ -159,7 +159,7 @@ A resolution reply is one of:
 - `{ result, undefined_keys, generations, attempts }`:
   - `result` is today's result object, keys in today's order.
   - `undefined_keys` lists the top-level keys that are present with the value `undefined` (Tezos `ttl`, an address `error`). They appear in `result` as `null` placeholders, and main sets them back to `undefined`. A marker value inside `result` would be ambiguous, because Tezos `ttl` is arbitrary JSON from the chain.
-- the error `resolution_failed`, with `data: { message, generations, attempts }`: today's thrown resolution. Main builds today's IPC error object from it:
+- the error `resolution_failed`, with `data: { message, generations, attempts, block_disagreement? }`: today's thrown resolution. Main builds today's IPC error object from it:
   - content: `{ type: 'error', name, reason: 'RESOLUTION_ERROR', error }`;
   - address and reverse: the `success: false` shapes;
   - Tezos: `{ type: 'error', reason, system: 'tezos' }`.
@@ -242,7 +242,11 @@ The rules below restate the reference, so a reviewer can check them against the 
    - **Buckets:** responses are bucketed by hash in response-list order. The winner is the first bucket with the strictly largest size.
    - **Threshold:** `max(min(M, available), floor(hashes/2) + 1)`.
    - **Win:** the winners are marked successful and the anchor is cached.
-   - **Otherwise it throws** `Could not reach hash quorum at block N (largest bucket X of Y responses, need ≥T)`, with no fallback (`anchor-hash-split`).
+   - **Otherwise it throws** `Could not reach hash quorum at block N (largest bucket X of Y responses, need ≥T)`, which ends the quorum method: it asks no single source instead (`anchor-hash-split`). The order goes on to its next method.
+   - **When the endpoints contradicted each other,** the lookup's `resolution_failed` says so in `block_disagreement: { largest, answered, needed }`: the most endpoints with one hash for the target block, those that gave any for it, and how many had to agree. [`dweb.open`](0006-dweb-transports.md#dwebopen) has it beside its error plan.
+     - **What it means:** servers returned different hashes for the same block height, and too few agreed. That happens while a server catches up or the chain reorganizes, and when a server is wrong or lies. So a host can warn there, where another failure only asks to try again.
+     - **When a later method** of the order fails too, the lookup has that method's message, and keeps this beside it. When one answers, the lookup has its answer alone.
+     - **Not a contradiction:** a server that has no such block, or answers for another height, and the same hash in the other hex case.
 
 ### Legs, waves and agreement
 

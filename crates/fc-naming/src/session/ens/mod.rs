@@ -152,6 +152,21 @@ pub struct Thrown {
     /// A protocol error instead of a thrown resolution: `busy` (admission)
     /// or `deadline` (design 0004, Admission).
     pub code: Option<&'static str>,
+    /// A quorum on the way here couldn't agree on a block: its endpoints
+    /// gave different hashes for it.
+    pub block_disagreement: Option<BlockDisagreement>,
+}
+
+/// The endpoints' hashes for the anchor's block, where they gave different
+/// ones and none reached the threshold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockDisagreement {
+    /// The most endpoints that gave one hash.
+    pub largest: usize,
+    /// The endpoints that gave a hash for that block.
+    pub answered: usize,
+    /// How many had to give the same.
+    pub needed: usize,
 }
 
 impl Thrown {
@@ -161,6 +176,7 @@ impl Thrown {
             message: code.into(),
             lifecycle: false,
             code: Some(code),
+            block_disagreement: None,
         }
     }
 
@@ -179,7 +195,17 @@ impl Thrown {
             message: message.into(),
             lifecycle: false,
             code: None,
+            block_disagreement: None,
         }
+    }
+
+    /// This error, after `earlier` ones of the method order: it is what the
+    /// lookup throws, but a disagreement stays known.
+    fn after(mut self, earlier: Option<Self>) -> Self {
+        self.block_disagreement = self
+            .block_disagreement
+            .or(earlier.and_then(|e| e.block_disagreement));
+        self
     }
 
     fn lifecycle(message: impl Into<String>) -> Self {
@@ -187,6 +213,7 @@ impl Thrown {
             message: message.into(),
             lifecycle: true,
             code: None,
+            block_disagreement: None,
         }
     }
 }

@@ -56,7 +56,7 @@ This design settles where each part goes:
 
 | Method | Params | Result |
 |---|---|---|
-| `dweb.open` | `{ url, method, headers, backend, private, deadline_ms, attempts_used? }` | `{ plan, generations, attempts }`: a [plan](#plans), beside the fence's inputs, so the plan stays the one object main validates |
+| `dweb.open` | `{ url, method, headers, backend, private, deadline_ms, attempts_used? }` | `{ plan, generations, attempts }`: a [plan](#plans), beside the fence's inputs, so the plan stays the one object main validates; `block_disagreement` too, where the [name's lookup](0004-naming-sessions.md#the-anchor) failed with one |
 
 - **`url`** is the request URL as Chromium hands it to the handler, with the scheme `bzz`, `ipfs` or `ipns`.
 - **`method`** is `GET` or `HEAD`, read as today's `(method || 'GET').toUpperCase()`, so `get` and an empty method are GET. Anything else is planned as today's 405.
