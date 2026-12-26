@@ -368,6 +368,7 @@ The router keeps parsed values; the core keeps **text**.
   - `undefined` (a missing `result`) as a tag that no JSON text produces.
 
   **The method:** the core indexes the answer's spans within the request's budget, then hashes in canonical order. It is not a single pass. Independent equivalence vectors pin it: pairs that must agree and pairs that must not.
+- **What it gives out** is the text as its source wrote it, or the first member's for a quorum. If an object in it has a key twice, it is what `JSON.stringify` writes of the parsed value instead, so each key is there once, with its last value: the one that members agreed on, and that a proven receipt's hash was checked for. A host whose parser keeps the first of duplicate keys, as Swift's does, would otherwise take for `verified` what nobody vouches for. JavaScript reads the same from both texts, except that in such a one `1e400` becomes `null` and `-0` becomes `0`.
 - **What it retains,** for a quorum ([Quorum](#quorum)):
   - the text of each group's first-arrived answer, while that group can still reach m;
   - the text of the lowest-index member that answered, for Direct;

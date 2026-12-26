@@ -10,7 +10,7 @@
 
 use std::rc::Rc;
 
-use fc_json::index::{Index, KeyOrder};
+use fc_json::index::{Index, KeyOrder, Sink};
 use fc_naming::session::exec::{Either, race};
 
 use super::budget::Charge;
@@ -211,6 +211,44 @@ pub(crate) fn digest(req: &Req, result: &ResultText) -> Result<StableDigest, Ove
         .ctx
         .reserve(index.root().write_scratch(KeyOrder::Sorted))?;
     Ok(value_digest(index.root()))
+}
+
+/// A result's text with each key in it once. What members agree on, and what
+/// an answer is checked for, is what JavaScript reads: the last of a repeated
+/// key. A host that takes the first would believe what nobody vouches for.
+pub(crate) fn each_key_once(req: &Req, result: ResultText) -> Result<ResultText, Over> {
+    let Some(text) = &result else {
+        return Ok(result);
+    };
+    let start = text.json().as_bytes().trim_ascii_start().first();
+    if !matches!(start, Some(b'{' | b'[')) {
+        return Ok(result);
+    }
+    let Some((index, _index)) = indexed(req, text.json())? else {
+        return Ok(result);
+    };
+    let root = index.root();
+    let scratch = req.ctx.reserve(root.write_scratch(KeyOrder::Sorted))?;
+    if !root.repeats_a_key() {
+        return Ok(result);
+    }
+    drop(scratch);
+    let _scratch = req.ctx.reserve(root.write_scratch(KeyOrder::Property))?;
+    let mut size = Length(0);
+    root.write(KeyOrder::Property, &mut size);
+    let reserved = req.ctx.reserve(size.0)?;
+    let mut json = String::with_capacity(size.0);
+    root.write(KeyOrder::Property, &mut json);
+    owned(json, reserved)
+}
+
+/// How long a written text is.
+struct Length(usize);
+
+impl Sink for Length {
+    fn push(&mut self, text: &str) {
+        self.0 += text.len();
+    }
 }
 
 /// A result the core made itself, with the reservation made for it

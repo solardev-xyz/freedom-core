@@ -1538,6 +1538,49 @@ fn a_quorum_answers_index_counts_against_the_budget() {
     assert_eq!(protocol(world.reply(id)), Some(Protocol::Budget));
 }
 
+/// Two servers' answers to a log query, and what the read gives out.
+fn agreed(first: &str, second: &str) -> String {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(1, &["quorum"], &["a", "b"], ("2", "2", "5000"))],
+    );
+    let id = world.submit(read(1, "eth_getLogs", "[{}]"), None);
+    for ((io, ..), answer) in world.rpcs().into_iter().zip([first, second]) {
+        world.answer(io, ok(answer));
+    }
+    result(world.reply(id)).unwrap().to_owned()
+}
+
+#[test]
+fn an_answer_has_each_key_once() {
+    // The members agree on the last of a repeated key. A host that takes the
+    // first would believe `a` alone.
+    assert_eq!(
+        agreed(
+            r#"[{"data":"0xbad","n":1e2, "\u0064ata":"0x1"}]"#,
+            r#"[{"data":"0x1","n":100}]"#
+        ),
+        r#"[{"data":"0x1","n":100}]"#
+    );
+    // Any other text stays as the first member wrote it.
+    let plain = r#"[{"n":1e2, "data":"0x1"}]"#;
+    assert_eq!(agreed(plain, r#"[{"data":"0x1","n":100}]"#), plain);
+
+    // The proven receipt is checked for its last hash as well.
+    let receipt =
+        r#"{"transactionHash":"0x02","status":"0x1","transactionHash":"0x01","status":"0x0"}"#;
+    for text in [receipt.to_owned(), format!(" \r\n\t{receipt}")] {
+        let mut world = World::new(Bounds::default(), &[colibri_chain(&["colibri"])]);
+        let id = world.submit(read(1, "eth_getTransactionReceipt", r#"["0x01"]"#), None);
+        let (io, ..) = world.requests[0].clone();
+        world.answer(io, Answer::Colibri(ColibriReply::Result(text)));
+        assert_eq!(
+            result(world.reply(id)),
+            Some(r#"{"transactionHash":"0x01","status":"0x0"}"#)
+        );
+    }
+}
+
 #[test]
 fn the_replys_copy_of_a_result_counts_against_the_budget() {
     let result = format!("\"0x{}\"", "ab".repeat(1_500));
