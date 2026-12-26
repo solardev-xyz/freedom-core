@@ -916,6 +916,7 @@ The design:
     - So before a retry with `approval: user`, refresh the site's context (its identities, and the record's match fields) and prompt, rather than retrying on the refusal alone.
   - Name a fixed feed's publisher from the refusal. An update or entry of an existing feed signs with the feed's own identity, whatever identity is active, so choosing another identity in the prompt can't make it sign with that one.
     - On a mismatch, `actual` is the owner of the feed's identity. Find that identity in fresh identity state and name it in the prompt.
+    - A direct prompt (asked before any request) and a plain `not_auto_approved` carry no `actual`. For feed X under A with B active, confirm X's publisher on those paths too. Compare `listFeeds`' stored owner for X with the owners of fresh identities. Never present B as X's publisher when it isn't; if X's identity can't be found, name no publisher rather than the active one.
     - For "Always allow", confirm that identity is active before regranting, or before skipping the grant on a match. A `…SignerMatches: true` for another active identity isn't enough.
   - On "Always allow", send the grant even when the flag is already on, unless a confirmed read shows the matching owner (`…SignerMatches: true`). The grant rebinds.
   - Unlock before turning either rule on for a site with a signer. Turning it on while locked answers `vault_locked` with `reason: "rule_signer_locked"`.
