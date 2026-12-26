@@ -2287,6 +2287,7 @@ fn a_feed_update_writes_at_the_next_index() {
                 payload: body[8..].to_vec(),
                 hold: None,
                 kind: fc_swarm_provider::machine::SocKind::Feed,
+                expect: None,
             }
         );
         drop(main);
@@ -3141,6 +3142,7 @@ fn a_read_error_on_a_node_reply_is_a_protocol_error() {
         ]),
         key,
         approval: None,
+        approved_owner: None,
     };
     let mut request = fc_swarm_provider::machine::Request::start(&call, &mut world).unwrap();
     let ask = |request: &mut fc_swarm_provider::machine::Request| match &request.take_effects()[..]

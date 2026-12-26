@@ -3,10 +3,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fc_naming::jsjson::JsValue;
-use fc_naming::session::ens::{Config, Request, VerifiedOp};
+use fc_naming::session::ens::{Answer, BlockDisagreement, Config, Request, Verified, VerifiedOp};
 use fc_naming::session::exec::Effect;
 use fc_naming::session::machine::{CallOptions, Machine};
 use fc_naming::session::random::Mulberry32;
+
+mod universal;
 
 fn machine() -> Machine {
     Machine::new(0, machine_config(), Box::new(Mulberry32::new(7)))
@@ -21,6 +23,7 @@ fn machine_config() -> Config {
         providers: Default::default(),
         quorum: JsValue::Null,
         myotis_enabled: false,
+        myotis_timeout_ms: None,
         prover: None,
         tezos: vec!["https://t1.tez.example".into()],
         bounds: fc_naming::session::bounds::Bounds::default(),
@@ -82,8 +85,8 @@ fn zero_callers_per_session_admits_none() {
     assert_eq!(machine.running(), 0);
 }
 
-/// Each verified operation's request, with the callers it serves now.
-fn verified_ops(machine: &mut Machine) -> Vec<(u64, Option<String>)> {
+/// Each verified operation's request, with the name it looks up.
+fn verified_ops(machine: &mut Machine) -> Vec<(u64, String)> {
     machine.poll();
     machine
         .take_effects()
@@ -91,9 +94,12 @@ fn verified_ops(machine: &mut Machine) -> Vec<(u64, Option<String>)> {
         .filter_map(|emitted| match emitted.effect {
             Effect::Request {
                 id,
-                request: Request::Verified(VerifiedOp::MyotisRecord { name, .. }),
+                request: Request::Verified(VerifiedOp::MyotisCall { to, data }),
                 ..
-            } => Some((id, name)),
+            } => match universal::asked(&to, &data) {
+                universal::Asked::Contenthash(name) => Some((id, name)),
+                other => panic!("not a content lookup: {other:?}"),
+            },
             _ => None,
         })
         .collect()
@@ -115,7 +121,7 @@ fn a_request_serves_the_callers_waiting_on_its_session() {
     let ops = verified_ops(&mut machine);
     assert_eq!(ops.len(), 1, "{ops:?}");
     let (a, ref name) = ops[0];
-    assert_eq!(name.as_deref(), Some("a.eth"));
+    assert_eq!(name, "a.eth");
     assert_eq!(machine.callers_of(a), vec![first]);
     // A second lookup of the name joins the session; another name has its
     // own.
@@ -130,7 +136,7 @@ fn a_request_serves_the_callers_waiting_on_its_session() {
     let ops = verified_ops(&mut machine);
     assert_eq!(ops.len(), 1, "{ops:?}");
     let (b, ref name) = ops[0];
-    assert_eq!(name.as_deref(), Some("b.eth"));
+    assert_eq!(name, "b.eth");
     assert_eq!(machine.callers_of(a), vec![first, joined]);
     assert_eq!(machine.callers_of(b), vec![other]);
     // The first leaves: the session runs on for the one that joined.
@@ -228,4 +234,107 @@ fn a_provider_regrouping_ends_the_running_lookup() {
         .find(|r| r.caller == caller)
         .expect("the lookup ended");
     assert!(reply.outcome.is_err(), "{reply:?}");
+}
+
+/// Endpoints that name different hashes for the anchor's block: the error
+/// says so, also when a later method of the order fails with its own.
+/// Endpoints that give no hash don't contradict anyone.
+#[test]
+fn a_disagreement_about_the_block_is_named() {
+    let lookup = |order: &[&str], hashes: [Option<&str>; 4]| {
+        let mut config = machine_config();
+        config.rpc = ["a", "b", "c", "d"].map(str::to_owned).to_vec();
+        config.order = order.iter().map(|m| (*m).to_owned()).collect();
+        config.myotis_enabled = true;
+        let mut machine = Machine::new(0, config, Box::new(Mulberry32::new(7)));
+        machine.availability(true);
+        let caller = machine.resolve_content("vitalik.eth");
+        for _ in 0..16 {
+            machine.poll();
+            if let Some(reply) = machine.take_replies().pop() {
+                assert_eq!(reply.caller, caller);
+                return reply.outcome.expect_err("no answer to agree on");
+            }
+            for emitted in machine.take_effects() {
+                let Effect::Request { id, request, .. } = emitted.effect else {
+                    continue;
+                };
+                machine.complete(id, block_answer(&request, hashes));
+            }
+        }
+        panic!("no reply");
+    };
+    let split = |largest, answered| {
+        Some(BlockDisagreement {
+            largest,
+            answered,
+            needed: 3,
+        })
+    };
+    let two_and_two = [Some("aa"), Some("aa"), Some("bb"), Some("bb")];
+    let error = lookup(&["quorum"], two_and_two);
+    assert!(error.message.contains("2 of 4 responses, need ≥3"));
+    assert_eq!(error.block_disagreement, split(2, 4));
+    // Myotis, asked next, fails.
+    let error = lookup(&["quorum", "myotis"], two_and_two);
+    assert!(error.message.starts_with("verified call failed"));
+    assert_eq!(error.block_disagreement, split(2, 4));
+    // One hash in both hex cases, and another block's.
+    let error = lookup(
+        &["quorum"],
+        [Some("aa"), Some("aa"), Some("AA"), Some("AA")],
+    );
+    assert!(error.message.contains("2 of 4 responses, need ≥3"));
+    assert_eq!(error.block_disagreement, None);
+    // Enough of them agree but for the case: the text's rule fails the
+    // anchor, but nobody contradicts that many.
+    let error = lookup(
+        &["quorum"],
+        [Some("aa"), Some("aa"), Some("AA"), Some("bb")],
+    );
+    assert!(error.message.contains("2 of 4 responses, need ≥3"));
+    assert_eq!(error.block_disagreement, None);
+    let another = [Some("aa"), Some("aa"), Some("-bb"), Some("-bb")];
+    assert_eq!(lookup(&["quorum"], another).block_disagreement, None);
+    let another = [Some("aa"), Some("AA"), Some("bb"), Some("-cc")];
+    let error = lookup(&["quorum"], another);
+    assert_eq!(error.block_disagreement, split(2, 3));
+    // Myotis' failure alone, and one hash of the two needed.
+    let error = lookup(&["myotis"], two_and_two);
+    assert_eq!(error.block_disagreement, None);
+    let error = lookup(&["quorum"], [Some("aa"), None, None, None]);
+    assert!(error.message.contains("1 of 1 responses, need ≥2"));
+    assert_eq!(error.block_disagreement, None);
+}
+
+/// Endpoint `a` to `d`'s answer to an anchor's requests: a head, and its
+/// block with that endpoint's hash (a `-` before it: the block before), or no
+/// block. Myotis fails.
+fn block_answer(request: &Request, hashes: [Option<&str>; 4]) -> Answer {
+    let Request::Rpc { endpoint, body } = request else {
+        return Answer::Verified(Verified::Failure("error".into()));
+    };
+    let request: serde_json::Value = serde_json::from_str(body).unwrap();
+    let hash = hashes[usize::from(endpoint.as_bytes()[0] - b'a')];
+    let result = match (request["method"].as_str().unwrap(), hash) {
+        ("eth_blockNumber", _) => serde_json::json!("0x1312d00"),
+        ("eth_getBlockByNumber", None) => serde_json::Value::Null,
+        ("eth_getBlockByNumber", Some(hash)) => serde_json::json!({
+            "number": match hash.strip_prefix('-') {
+                None => request["params"][0].clone(),
+                Some(_) => "0x1312cf7".into(),
+            },
+            "hash": format!("0x{}", hash.trim_start_matches('-').repeat(32)),
+            "parentHash": format!("0x{}", "11".repeat(32)), "timestamp": "0x1",
+            "nonce": "0x0000000000000000", "difficulty": "0x0", "gasLimit": "0x1",
+            "gasUsed": "0x0", "miner": format!("0x{}", "00".repeat(20)),
+            "extraData": "0x", "baseFeePerGas": "0x1", "transactions": [],
+        }),
+        other => panic!("unscripted {other:?}"),
+    };
+    let reply = serde_json::json!({ "jsonrpc": "2.0", "id": request["id"], "result": result });
+    Answer::Rpc {
+        status: 200,
+        body: reply.to_string().into_bytes(),
+    }
 }

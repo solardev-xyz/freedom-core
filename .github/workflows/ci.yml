@@ -210,7 +210,9 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - run: cargo test --locked --workspace --all-features
+      # Every test binary runs, a failing one's included, so one failure
+      # doesn't hide the rest's results.
+      - run: cargo test --locked --no-fail-fast --workspace --all-features
         if: runner.os == 'Windows'
       # Tmpfs mounts in a test profile (design 0013, PRF-9b): at
       # tor-data/state (on the way to arti's lock), at Myotis's lease name,
@@ -228,7 +230,7 @@ jobs:
       # On Linux and macOS with stdio alone, as main spawns a service: the
       # runner leaks a pipe into each step, which confinement's tests would
       # inherit and refuse (design 0010).
-      - run: python3 scripts/stdio-only.py cargo test --locked --workspace --all-features
+      - run: python3 scripts/stdio-only.py cargo test --locked --no-fail-fast --workspace --all-features
         if: runner.os != 'Windows'
       # A profile move's cross-device copy on real mounts (design 0013,
       # "The move"; PRF-9c): a tmpfs at a profile's `freedom/` (a genuine

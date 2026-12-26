@@ -501,3 +501,20 @@ fn another_accounts_file_is_not_read() {
     }
     assert!(matches!(read(&path, 100), Err(Error::NotAFile)));
 }
+
+#[test]
+fn an_owner_the_os_couldn_t_tell_is_its_error_and_only_another_owner_not_a_file() {
+    let (dir, _journal) = two();
+    let path = dir.path().join("j.jsonl");
+    let lookup = read_owned(&path, DEFAULT_MAX_BYTES, |_| {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    });
+    assert!(
+        matches!(lookup, Err(Error::Io(ref e)) if e.kind() == io::ErrorKind::PermissionDenied),
+        "{lookup:?}"
+    );
+    let other = read_owned(&path, DEFAULT_MAX_BYTES, |_| Ok(false));
+    assert!(matches!(other, Err(Error::NotAFile)), "{other:?}");
+    let own = read_owned(&path, DEFAULT_MAX_BYTES, |_| Ok(true)).unwrap();
+    assert_eq!(texts(&own.parsed.records), ONE_TWO);
+}

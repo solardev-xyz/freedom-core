@@ -1560,9 +1560,52 @@ pub fn reply_json(event: &Event) -> Value {
     }
 }
 
+/// The signer each feed or signing rule on in `grants` covers, recorded as
+/// a user's grant through the core records it (design 0015, "The rule's
+/// signer"): the owner of the site's active identity's key in `feeds`, from
+/// keys.json's test keys (the vault's mnemonic). The vectors run the
+/// reference's rules, which cover whatever signer the site has; the core's
+/// cover the signer they were turned on for, which these are. A site with
+/// no identity that can sign keeps the rule with none.
+pub fn with_signers(
+    mut grants: Value,
+    feeds: &fc_swarm_provider::stores::feeds::FeedStore,
+) -> Value {
+    use fc_swarm_provider::machine::SignKey;
+    let text = logic::text_of("keys.json");
+    let index = fc_json::index::Index::new(&text).unwrap();
+    let keys = logic::keys(&index);
+    let Some(entries) = grants.as_object_mut() else {
+        return grants;
+    };
+    for (key, entry) in entries.iter_mut() {
+        let owner = feeds
+            .active_signer(&JsString::from(key.as_str()))
+            .map(|sign| {
+                let signing = match sign {
+                    SignKey::BeeWallet => &keys.bee,
+                    SignKey::Publisher(index) => &keys.publishers[&u64::from(index)],
+                    SignKey::SitePublisher(site) => keys.site(site),
+                };
+                fc_approval::stores::signer_text(&fc_evm::address_of(signing))
+            });
+        for (flag, field) in [("feeds", "feedsSigner"), ("signing", "signingSigner")] {
+            if entry["autoApprove"][flag] == true {
+                entry[field] = owner.clone().map_or(Value::Null, Value::String);
+            }
+        }
+    }
+    grants
+}
+
 /// `swarm-permissions.json` for the world's grants, rules and messaging
-/// grants.
+/// grants, each rule's signer recorded ([`with_signers`]).
 pub fn grants_json(world: &TestWorld) -> Value {
+    with_signers(grants_json_bare(world), &world.feeds)
+}
+
+/// [`grants_json`] as the reference writes it, with no signer.
+fn grants_json_bare(world: &TestWorld) -> Value {
     let mut grants = serde_json::Map::new();
     for key in &world.grants {
         let rule = |flag: &str| world.rules.iter().any(|(k, f)| k == key && *f == flag);
