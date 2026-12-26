@@ -104,11 +104,15 @@
 //!   same handle, and a file with several names through each of the names
 //!   it counts, until pass 2 writes it through the first, so none of those
 //!   names moves meanwhile (one handle keeps only the name it was opened by
-//!   in place, seen on windows-latest). At most one handle per name read is
-//!   held at once,
-//!   [`MAX_ENTRIES`] at worst, plus one per grant. An open that meets a
-//!   handle another process holds with `DELETE`, or without sharing reading,
-//!   is refused, for the next walk.
+//!   in place, seen on windows-latest). The handles held at once are those
+//!   of the names taken under the entries bound ([`MAX_ENTRIES`]: each
+//!   directory on the path, pending, or holding a counted file, and each
+//!   counted name), plus one per grant, plus the marked directories the
+//!   verification keeps (an ancestor of work for pass 2 or 3, under the
+//!   verification's own bound, whether its own check was counted or walked
+//!   through on the way back to a turn's place): two bounds, not one. An
+//!   open that meets a handle another process holds with `DELETE`, or
+//!   without sharing reading, is refused, for the next walk.
 //! - **A file with several names** is changed only when every name is inside
 //!   the grants. As main's own walk counts them (0010, "The recommendation",
 //!   step 2): its names are counted as the walk meets them, each directory's
@@ -129,28 +133,98 @@
 //!   any file with several names decided; the grant's directory only once
 //!   that holds below every grant of the walk. So a directory's entry means
 //!   everything below it is done.
+//! - **Pre-marked before it is listed:** a name made in a directory after
+//!   the walk listed it but before its mark would inherit nothing for G. So
+//!   before the walk lists a directory it pre-marks it: G's entry and the
+//!   label, each inherit-only (`IO`) and marked inherited as T10's are,
+//!   so whatever is made in it from then on inherits both in their final
+//!   forms, while the directory itself stays unmarked until everything
+//!   below it is done, and a walk cut off anywhere leaves it to the next. Just before its mark it is listed
+//!   again, comparing names and file IDs with the first listing: a name
+//!   moved in meanwhile keeps its own descriptor, and is taken as any
+//!   other; the rest aren't opened. Its mark drops the pre-mark's entry.
+//! - **A grant's directory marked by an earlier walk** has its tree
+//!   verified at each walk, at every level: each name opened only to read
+//!   its descriptor, each directory so found marked opened pinned, as pass
+//!   1 opens one, and read in turn, held while anything below it is
+//!   changed. One lacking G's entry or the label (moved in with a
+//!   descriptor of its own, into the grant or a directory in it, during an
+//!   earlier walk or since; or left by an earlier walk's gap), and every
+//!   file with several names, are taken as any other, under the walk's
+//!   bounds. The rest are read and not counted. A directory's entries prove
+//!   what was done below it when it was marked, never that nothing was
+//!   moved in since, nor, for one made under a pre-mark, which inherits
+//!   them, anything at all: the verification is what reaches what such a
+//!   directory holds. Its own bounds (the names it checks,
+//!   [`WalkOptions::max_entries`], counted apart; ten times as many names
+//!   listed; and half the time to the deadline, a second at most, which
+//!   every start with a large grant pays) are shared among the marked
+//!   grants, each a turn, at least one check and one name listed each, and
+//!   end a turn, not the walk: a start checks at most the larger of
+//!   [`WalkOptions::max_entries`] and the marked grants' number, and lists
+//!   at most the larger of ten times as many and two per marked grant, and
+//!   one more (a turn's place met on the last name its share lists is
+//!   checked, and the next name seen). A
+//!   turn starts where the grant's last one stopped
+//!   ([`WalkOptions::cursor`]): the way back there (the names listed before
+//!   that place in each directory on its path, and those directories,
+//!   opened and their descriptors read again, as an object can change)
+//!   costs no share of the checks or names listed anew, only time and the
+//!   walk's ceiling of names listed; a turn that stopped before listing a
+//!   directory whose own name it checked resumes inside it. So each name is
+//!   checked within a bounded number of starts **where its turn can reach
+//!   it**: a place behind more names than its turn's share of the ceiling
+//!   (the first turn's is two names where the ceiling is two per marked
+//!   grant), or more than the turn's time can list, isn't reached, the walk
+//!   says so ([`Walked::unreached`]), and what lies past it isn't verified
+//!   while that lasts; a start doesn't promise every grant a checked name.
+//!   A healthy directory another program holds is left for a later start
+//!   ([`Walked::held_skipped`]). A start whose verification left any of
+//!   that, or a file with several names unconfirmed
+//!   ([`Walked::linked_unconfirmed`]), is ready ([`Walked::ready`]: the
+//!   restricted token serves it) but not finished ([`Walked::finished`]).
 //! - **Resumable:** an entry that already has G's entry and the label is left
-//!   as it is, and a directory that has them is skipped whole, so a walk cut
-//!   off (by main's hello deadline, say) keeps what it did, and the next
-//!   walks only what is left (T14). A walk of a grant whose directory has
-//!   them reads only that directory.
+//!   as it is, and a directory that has them is skipped whole by pass 1, so
+//!   a walk cut off (by main's hello deadline, say) keeps what it did, and
+//!   the next walks only what is left (T14), its grant's directory marked
+//!   once it is done, and verified from then on.
 //! - **Bounded** as main's walk is (0010, "The recommendation"): at most
-//!   [`MAX_ENTRIES`] names read below the grants' directories together, at
-//!   most [`MAX_LEVELS`] levels below each. Past either it stops,
-//!   unfinished. A grant with more entries than that is finished by later
-//!   walks, which skip what the earlier ones finished. The relaunch also
-//!   gives it a deadline ([`WalkOptions::deadline`], T14), which stops it
-//!   the same way.
+//!   [`MAX_ENTRIES`] names taken below the grants' directories together (a
+//!   name a second listing reads again isn't taken again, nor one found
+//!   done already, so a walk resuming a wide directory goes past what the
+//!   last one did), at most
+//!   [`MAX_LEVELS`] levels below each. Past either it stops, unfinished. A
+//!   grant with more entries than that is finished by later walks, which
+//!   skip what the earlier ones finished, **except** where the names a walk
+//!   takes again at every start fill the bound before it changes anything:
+//!   each name of a file with several names is counted and held at every
+//!   start until pass 2 decides it, so enough of them before the bound
+//!   stop each start at the same place. The walk reports a stop at the
+//!   bound having changed nothing ([`Walked::no_change_at_bound`]): no
+//!   evidence of progress, not proof that none is possible. The relaunch
+//!   also gives it a deadline ([`WalkOptions::deadline`], T14), checked at
+//!   every name read and at each linked file pass 2 takes, which stops it
+//!   the same way. The deadline is cooperative: an OS call under way, a
+//!   read back or a restore finishes late, and the grants' opens and the
+//!   cursor's read and write aren't gated by it.
 //! - **A volume without persistent ACLs** (FAT, exFAT) is left alone and
 //!   counted ([`Walked::without_acls`]): a token protects nothing there, and
 //!   the report says so under `files`' gap `acl_grants` (T11).
 //!
 //! It returns a [`Walked`] for the report, and changes nothing else. Each
 //! write is read back, and counts only if it then has both. What it can't
-//! cover: a file another process moves into a grant after its walk (a rename
-//! keeps the file's own DACL), or makes in a directory the walk has listed
-//! but not yet marked, has no entry for G, and the relaunched service can't
-//! open it.
+//! cover: a file another process moves into a grant after the walk's last
+//! look at its directory (a rename keeps the file's own DACL) has no entry
+//! for G, and the relaunched service can't open it until a later walk's
+//! verification reads it: a later start whose turn reaches it, which isn't
+//! promised to be the next (a grant too large to verify in one, a place
+//! its turn can't reach, [`Walked::unreached`]); so does a name whose
+//! object changed between its listing and its open, which the second
+//! listing may take for unchanged; and a file with several names made
+//! during the walk after pass 2 is left to the process that made it, as the
+//! race model leaves a link. A file with several names whose names a start
+//! didn't all reach is skipped, and reported apart from one with a name
+//! outside ([`Walked::linked_unconfirmed`]).
 
 use std::fmt;
 use std::path::Path;
@@ -161,6 +235,24 @@ use sha2::{Digest, Sha256};
 
 #[cfg(windows)]
 mod walk;
+
+/// The alternate data stream, on the first grant's directory (the
+/// relaunch's is the service's own data directory), where the walk keeps
+/// the verification's place in each marked grant between starts
+/// ([`WalkOptions::cursor`]): a stream, not a file, so the directory's
+/// listing, which the service and its tests read as its store, holds
+/// nothing more.
+pub const WALK_CURSOR: &str = "freedom-acl-walk";
+
+/// The path of [`WALK_CURSOR`] on the directory at `dir`, for a test or a
+/// tool that reads it; the walk itself opens it through the directory's
+/// handle.
+pub fn walk_cursor(dir: &Path) -> std::path::PathBuf {
+    let mut text = dir.as_os_str().to_owned();
+    text.push(":");
+    text.push(WALK_CURSOR);
+    std::path::PathBuf::from(text)
+}
 
 /// G's first hash input, its domain: a new derivation would change it.
 pub const GRANT_DOMAIN: &str = "freedom-sandbox/1";
@@ -301,9 +393,11 @@ pub struct Grant<'a> {
     pub sid: GrantSid,
 }
 
-/// What [`walk`] did, for the report (T11). Each entry it reads is counted
+/// What [`walk`] did, for the report (T11). Each entry it lists is counted
 /// once, as changed, skipped or refused: each grant's directory, each name
 /// below it, and a file with several names once per grant it is met in.
+/// The names a marked grant's verification reads, and those a second
+/// listing finds new, count only where they are changed or refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Walked {
     /// Entries this walk wrote: each gained G's entry, the Low label, or
@@ -316,15 +410,53 @@ pub struct Walked {
     /// The reparse points among `skipped`.
     pub reparse_points: u64,
     /// The files with a name outside the grants among `skipped`, once per
-    /// grant each was met in.
+    /// grant each was met in: every grant's tree was read whole this start,
+    /// so each name not counted is outside them.
     pub linked_outside: u64,
+    /// The files with several names among `skipped` whose names this start
+    /// didn't all count while some grant's tree wasn't read whole (a
+    /// verification turn stopped partway, a held directory left for later,
+    /// a refusal): the rest may be inside the grants, unread, so they are
+    /// skipped as outside links are, and counted apart from them, once per
+    /// grant each was met in.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub linked_unconfirmed: u64,
     /// Entries it couldn't open, read or write, and grants whose directory
     /// it couldn't use. The first one's why is [`Walked::refusal`].
     pub refused: u64,
     /// Grants left alone because their volume keeps no ACLs (FAT, exFAT).
     pub without_acls: u64,
-    /// Every grant done: everything below each one walked with nothing
-    /// refused, and each grant's directory then marked, or marked already.
+    /// Marked grants whose verification couldn't reach where its last turn
+    /// stopped within this start's bounds: what lies past that place isn't
+    /// verified while that lasts (the cursor is kept).
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unreached: u64,
+    /// Marked grants whose verification turn stopped before its end this
+    /// start (at its bounds, or before reading any name): the rest waits
+    /// for a later start, from the place kept.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub turns_left: u64,
+    /// Healthy marked directories another program held, left unverified
+    /// for a later start.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub held_skipped: u64,
+    /// The walk stopped at its entries bound having changed nothing. It
+    /// shows no progress, not that none is possible: files with several
+    /// names counted at every start can fill the bound before anything
+    /// changes, and stop each start at the same place, while a turn's
+    /// place may still move.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_change_at_bound: bool,
+    /// Every grant's directory marked, or marked already, with nothing
+    /// refused and no bound reached: the restricted token can serve this
+    /// start ([`crate::confine::relaunch`] launches on it), whatever its
+    /// verification left for later.
+    pub ready: bool,
+    /// [`Walked::ready`], and everything the start knew of verified: no
+    /// verification turn left partway (`turns_left`), no place out of reach
+    /// (`unreached`), no held directory left (`held_skipped`), no file with
+    /// several names left unconfirmed (`linked_unconfirmed`: a name of it
+    /// unread may be inside the grants).
     pub finished: bool,
     /// Why it stopped before the end, if it did.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -333,6 +465,10 @@ pub struct Walked {
     /// path.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 /// Why [`walk`] stopped before the end.
@@ -365,6 +501,27 @@ pub struct WalkOptions {
     /// write: a walk cut off halfway.
     #[doc(hidden)]
     pub stop_after: Option<u64>,
+    /// The read back of the write made once this many entries have been
+    /// written fails: the test seam for a write that doesn't read back.
+    #[doc(hidden)]
+    pub fail_readback: Option<u64>,
+    /// Writing back what an entry held before a write that didn't read back
+    /// fails too: the test seam for that refusal.
+    #[doc(hidden)]
+    pub fail_restore: bool,
+    /// Whether the verification of the marked grants keeps, between
+    /// starts, the place in each grant it got to ([`walk`]'s module docs),
+    /// in the stream [`WALK_CURSOR`] on the first grant's directory, opened
+    /// through the handle the walk accepted that directory by: read at the
+    /// walk's start, bounded, written at its end only while a place is
+    /// kept, removed once none is. Nothing is read or written where the
+    /// first grant is refused. `false`: each walk verifies from the start.
+    /// The relaunch keeps it: the first grant is the service's own data
+    /// directory.
+    pub cursor: bool,
+    /// The cursor's write fails: the test seam for a stream left behind.
+    #[doc(hidden)]
+    pub fail_cursor_write: bool,
 }
 
 impl Default for WalkOptions {
@@ -374,6 +531,10 @@ impl Default for WalkOptions {
             max_levels: MAX_LEVELS,
             deadline: None,
             stop_after: None,
+            fail_readback: None,
+            fail_restore: false,
+            cursor: false,
+            fail_cursor_write: false,
         }
     }
 }
@@ -395,8 +556,15 @@ pub fn walk_with(grants: &[Grant<'_>], options: &WalkOptions) -> Walked {
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hook {
-    /// Everything below a directory is done, and its own write is next.
+    /// A directory's pre-mark is next.
+    Premark,
+    /// A directory is pre-marked, and its listing is next.
+    Listing,
+    /// Everything below a directory is done, and its second listing and
+    /// then its own write are next.
     DirectoryWrite,
+    /// A directory's second listing is done, and its own write is next.
+    Mark,
     /// A pending directory's write is next (pass 3).
     PendingWrite,
     /// Pass 2 reaches a file with several names, held since pass 1.
@@ -404,6 +572,19 @@ pub enum Hook {
     /// A file with several names: its write is next (pass 2), its link count
     /// read again.
     LinkedWrite,
+    /// A marked grant's verification found a name lacking G's entry or the
+    /// label (or a file with several names), and is about to take it as
+    /// pass 1 takes it: its names, the name last.
+    Repair,
+}
+
+/// The line the cursor stream ([`WALK_CURSOR`]) keeps for `grant`, its
+/// verification's place the names `at`: a test seam, for a stream a test
+/// writes.
+#[doc(hidden)]
+#[cfg(windows)]
+pub fn cursor_line(grant: &Grant<'_>, at: &[&std::ffi::OsStr]) -> String {
+    walk::cursor_line(grant, at)
 }
 
 /// [`walk_with`], calling `hook` at each [`Hook`] point with the grant's
@@ -426,6 +607,9 @@ pub fn walk_with_hook(
 struct Form {
     ace: String,
     label: String,
+    /// A directory's: the inherit-only entry its pre-mark adds while the
+    /// walk lists it ([`Forms::premark`]), which writing the form drops.
+    premark: Option<String>,
 }
 
 /// The [`Form`] for each kind of entry.
@@ -436,6 +620,15 @@ struct Forms {
     directory: Form,
     /// A file below it.
     file: Form,
+    /// A directory's pre-mark, written before the walk lists it: G's entry
+    /// and the label, each inherit-only (`IO`), so everything made in it
+    /// from then on inherits them in the forms above, while the directory
+    /// itself isn't marked ([`premarking`]). Marked inherited (`ID`), as
+    /// every entry the walk writes is: a DACL written with no entry so
+    /// marked and without `AI` isn't kept as written, its entries that
+    /// match the parent's inheritable ones marked inherited (seen on
+    /// windows-latest, in the runner's temporary directory).
+    premark: Form,
 }
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -446,10 +639,16 @@ impl Forms {
         let form = |flags: &str| Form {
             ace: format!("(A;{flags};{GRANT_MASK:#x};;;{g})"),
             label: format!("(ML;{flags};NW;;;LW)"),
+            premark: None,
         };
+        let premark = form("OICIIOID");
         Forms {
-            directory: form("OICIID"),
+            directory: Form {
+                premark: Some(premark.ace.clone()),
+                ..form("OICIID")
+            },
             file: form("ID"),
+            premark,
         }
     }
 }
@@ -492,7 +691,12 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
     // A NULL DACL grants everyone everything, G included.
     let null = dacl_flags.contains("NO_ACCESS_CONTROL");
     let ace = unmarked(&form.ace);
-    let dacl_done = null || dacl_entries.iter().any(|entry| unmarked(entry) == ace);
+    // The pre-mark's entry goes as the form is written.
+    let premark = form.premark.as_deref().map(unmarked);
+    let held = |entry: &&str| premark.as_deref() == Some(unmarked(entry).as_str());
+    let dacl_done = null
+        || (dacl_entries.iter().any(|entry| unmarked(entry) == ace)
+            && !dacl_entries.iter().any(held));
     let (label_flags, labels) = match part(b'S') {
         Some(body) => sddl_entries(body)?,
         None => ("", Vec::new()),
@@ -510,10 +714,12 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
             sddl.push_str("AR");
         }
         sddl.push_str(dacl_flags);
-        for entry in &dacl_entries {
+        for entry in dacl_entries.iter().filter(|entry| !held(entry)) {
             sddl.push_str(entry);
         }
-        sddl.push_str(&form.ace);
+        if !dacl_entries.iter().any(|entry| unmarked(entry) == ace) {
+            sddl.push_str(&form.ace);
+        }
     }
     if !label_done {
         // A NULL SACL (`NO_ACCESS_CONTROL`) holds no label; the new one does.
@@ -526,6 +732,16 @@ fn plan(current: &str, form: &Form) -> Result<Plan, Malformed> {
         dacl: !dacl_done,
         label: !label_done,
     })
+}
+
+/// What the directory whose DACL and label read back as `current` needs
+/// for the pre-mark `premark` ([`Forms::premark`]): nothing where it has
+/// both, or the parts to write, G's inherit-only entry merged last into the
+/// DACL as [`plan`] merges, and the label replaced by the inherit-only one.
+/// A NULL DACL stays, as [`plan`] leaves it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn premarking(current: &str, premark: &Form) -> Result<Plan, Malformed> {
+    plan(current, premark)
 }
 
 /// What writing `before` back takes (an entry's DACL and label as Windows
@@ -848,6 +1064,15 @@ mod tests {
         }
     }
 
+    /// The relaunch's cursor is a stream on the directory it names.
+    #[test]
+    fn the_walk_cursor_is_a_stream_on_its_directory() {
+        assert_eq!(
+            walk_cursor(Path::new("C:\\data\\colibri")),
+            Path::new("C:\\data\\colibri:freedom-acl-walk")
+        );
+    }
+
     /// A random G reads its 16 bytes as four little-endian words.
     #[test]
     fn a_random_g_is_its_bytes() {
@@ -912,6 +1137,52 @@ mod tests {
                 true
             ))
         );
+    }
+
+    /// A directory's pre-mark: G's entry and the label, inherit-only,
+    /// merged as the mark is; once there, nothing more. The mark written
+    /// over it drops the pre-mark's entry and replaces its label, so a
+    /// marked directory reads as if it had never had one.
+    #[test]
+    fn a_directory_s_premark_goes_with_its_mark() {
+        let forms = Forms::spelled(&g());
+        let io = format!("(A;OICIIOID;0x1301df;;;{G})");
+        assert_eq!(forms.premark.ace, io);
+        assert_eq!(forms.premark.label, "(ML;OICIIOID;NW;;;LW)");
+        assert_eq!(forms.directory.premark.as_deref(), Some(io.as_str()));
+        assert_eq!(forms.file.premark, None);
+        let current = "D:AI(A;OICIID;FA;;;SY)(A;OICIID;FA;;;BA)";
+        assert_eq!(
+            premarking(current, &forms.premark),
+            Ok(write(
+                format!("{}{io}S:(ML;OICIIOID;NW;;;LW)", ar(current)),
+                true,
+                true
+            ))
+        );
+        let premarked = format!("{current}{io}S:(ML;OICIIOID;NW;;;LW)");
+        assert_eq!(premarking(&premarked, &forms.premark), Ok(Plan::Done));
+        let mark = format!("(A;OICIID;0x1301df;;;{G})");
+        assert_eq!(
+            plan(&premarked, &forms.directory),
+            Ok(write(
+                format!("{}{mark}S:(ML;OICIID;NW;;;LW)", ar(current)),
+                true,
+                true
+            ))
+        );
+        // The mark there, the pre-mark's entry still beside it: only the
+        // DACL, without it.
+        let both = format!("{current}{mark}{io}S:(ML;OICIID;NW;;;LW)");
+        assert_eq!(
+            plan(&both, &forms.directory),
+            Ok(write(format!("{}{mark}", ar(current)), true, false))
+        );
+        let marked = format!("{current}{mark}S:(ML;OICIID;NW;;;LW)");
+        assert_eq!(plan(&marked, &forms.directory), Ok(Plan::Done));
+        // A file never carries one: an inherit-only entry on it is left.
+        let file = format!("D:AI(A;ID;FA;;;SY){io}(A;ID;0x1301df;;;{G})S:(ML;ID;NW;;;LW)");
+        assert_eq!(plan(&file, &forms.file), Ok(Plan::Done));
     }
 
     /// A directory's entry goes last too, after explicit and inherited

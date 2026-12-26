@@ -20,6 +20,8 @@ use std::time::{Duration, SystemTime};
 
 use serde_json::{Value, json};
 
+mod common;
+
 const BIN: &str = env!("CARGO_BIN_EXE_freedom-cored");
 
 struct Dirs {
@@ -1642,4 +1644,45 @@ fn a_radicle_home_made_after_the_layout_check_goes_with_the_profile() {
         other => panic!("the start that waited went on: {other:?}"),
     }
     assert!(!home.exists(), "no orphan once the gate is released");
+}
+
+/// A forget file the OS won't read (its mode `000` on Unix, a handle that
+/// shares nothing on Windows) isn't a malformed one: it may still name
+/// items to forget. `forget-list` is refused (`storage`, `forget_unread`),
+/// the file left as it is, neither renamed aside nor saved over; once it
+/// reads, its items are listed.
+#[test]
+fn a_forget_file_the_os_wont_read_is_left_as_it_is() {
+    let (backend, recorded) = backend();
+    let d = dirs();
+    std::fs::create_dir_all(&d.app).unwrap();
+    let file = d.app.join("profile-registry.json.forget");
+    let text = serde_json::to_string_pretty(&json!({ "version": 1, "deleted": [
+        { "id": "gone", "dir": s(&d.app.join("Profiles").join("gone")),
+          "items": [{ "backend": backend, "policy": "unattended", "item": hex('a') }] },
+    ] }))
+    .unwrap();
+    std::fs::write(&file, &text).unwrap();
+    let Some(held) = common::Unreadable::make(&file) else {
+        return;
+    };
+    let out = run(&["profile", "forget-list", "--app-root", s(&d.app)]);
+    assert_eq!(code(&out), 74, "{out:?}");
+    assert_eq!(json_of(&out), json!({ "error": "forget_unread" }));
+    drop(held);
+    let names: Vec<String> = std::fs::read_dir(&d.app)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.starts_with("profile-registry.json.forget"))
+        .collect();
+    assert_eq!(names, ["profile-registry.json.forget"]);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    let listed = forget_list(&d);
+    let expected = if recorded {
+        json!([{ "policy": "unattended", "item": hex('a') }])
+    } else {
+        json!([])
+    };
+    assert_eq!(listed["items"], expected, "{listed}");
+    assert!(listed.get("set_aside").is_none(), "{listed}");
 }
