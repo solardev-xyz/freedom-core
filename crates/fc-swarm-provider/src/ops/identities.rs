@@ -38,6 +38,18 @@
 //! | `hasFeedGrant` | `key` |
 //! | `assertFeedGrantable` | `key` |
 //! | `getEthereumWalletIdentityReferences` | `wallet_index?` |
+//! | `getFeedSigningIdentity` | `key`, `name` |
+//!
+//! `getFeedSigningIdentity` is the core's own (design 0015, "The approved
+//! owner"; no reference function): the identity a write of feed `name`
+//! signs with, as `updateFeed` and `writeFeedEntry` resolve it (the
+//! identity the feed was made under while the site still has it, else the
+//! active one), `{ identityId, owner }`; `null` for no such feed. `owner`
+//! is the key's address, checksummed as the identity reads give owners,
+//! or `null` where the identity can't sign: no identity, a mode that can't
+//! (`ethereum-wallet`), no key it names, or a vault that is locked or
+//! can't derive the key. Main names a fixed feed's publisher from it, not
+//! from `listFeeds`' stored owner, which can name another key.
 //!
 //! `origin` and `key` are a site's permission key, a string, taken as main
 //! gives it (the stores don't normalize it again). Every other member is
@@ -54,7 +66,10 @@
 //! defers waits for the hold's end ([`super::Waiting::Change`]). A user's
 //! change of the active identity or of the feed grant lets go of what a
 //! permission manifest managed (`notifyManifestMutation`, the reference's
-//! `detachManagedLater`), once the change is made.
+//! `detachManagedLater`), once the change is made. While the site is
+//! unsettled (design 0015, D17: a change of it waits for a hold, or its
+//! manifest journal waits), a change that isn't a revoke is refused rather
+//! than ordered after what waits; a revoke is never refused.
 
 use fc_json::{JsString, JsValue};
 
@@ -66,8 +81,20 @@ use crate::machine::SignKey;
 use crate::machine::keeper::{ChangeAnswer, ChangeError, Ran};
 use crate::site_keys::SiteKey;
 use crate::stores::feeds::{FeedChange, FeedStore, Owners, Source};
-use crate::stores::{Thrown, spread};
+use crate::stores::manifests::{Projection, Skip};
+use crate::stores::{StoreError, Thrown, spread};
 use crate::value::Value;
+
+/// What a user's change of a site's feed identity or grant reads while
+/// another change of the site waits for a signature (design 0015, D17):
+/// it is refused, to try again once that one is made.
+pub const SITE_WAITS: &str =
+    "Another change of this site's Swarm feed access waits for a signature; try again";
+
+/// What it reads while the site's manifest journal waits to be written and
+/// can't be yet (design 0015, D17).
+pub const JOURNAL_WAITS: &str =
+    "This site's last Swarm permission change waits to be written; try again";
 
 /// `FEED_GRANT_REFUSED`: the chrome's feed grant, refused for every site.
 pub const FEED_GRANT_REFUSED: &str = "Swarm feed access is granted only from its own prompt";
@@ -135,11 +162,15 @@ pub enum Op {
     EthereumWalletReferences {
         wallet_index: JsValue,
     },
+    FeedSigningIdentity {
+        key: JsString,
+        name: JsString,
+    },
 }
 
 /// Main's own ops' names, forbidden to the chrome on their name alone
 /// ([`super::Call::parse`]).
-pub(crate) const MAIN_OPS: [&str; 9] = [
+pub(crate) const MAIN_OPS: [&str; 10] = [
     "getOriginIdentityStateWithOwners",
     "previewAppScopedIdentity",
     "createAppScopedIdentityAt",
@@ -149,6 +180,7 @@ pub(crate) const MAIN_OPS: [&str; 9] = [
     "hasFeedGrant",
     "assertFeedGrantable",
     "getEthereumWalletIdentityReferences",
+    "getFeedSigningIdentity",
 ];
 
 impl Op {
@@ -165,7 +197,8 @@ impl Op {
             | Op::Preview { .. }
             | Op::HasFeedGrant { .. }
             | Op::AssertFeedGrantable { .. }
-            | Op::EthereumWalletReferences { .. } => true,
+            | Op::EthereumWalletReferences { .. }
+            | Op::FeedSigningIdentity { .. } => true,
             Op::CreateAppScopedIdentity { .. }
             | Op::EnsureAntWalletIdentity { .. }
             | Op::ActivateFeedIdentity { .. }
@@ -293,6 +326,13 @@ impl Op {
                     wallet_index: m.js("wallet_index")?,
                 }
             }
+            "getFeedSigningIdentity" => {
+                only(&["key", "name"])?;
+                Op::FeedSigningIdentity {
+                    key: m.string("key")?,
+                    name: m.string("name")?,
+                }
+            }
             other => return Err(invalid(format!("swarm.identities has no op {other}"))),
         })
     }
@@ -308,6 +348,7 @@ impl Op {
                 | Op::ActivateFeedIdentity { .. }
                 | Op::StateWithOwners { .. }
                 | Op::Preview { .. }
+                | Op::FeedSigningIdentity { .. }
         )
     }
 
@@ -329,11 +370,28 @@ impl Op {
             | Op::Activate { key, .. }
             | Op::GrantFeedAccess { key }
             | Op::HasFeedGrant { key }
-            | Op::AssertFeedGrantable { key } => Some(key),
+            | Op::AssertFeedGrantable { key }
+            | Op::FeedSigningIdentity { key, .. } => Some(key),
         }
     }
 
-    /// The change it makes, if it makes one.
+    /// Whether it makes a change of the feed store (the user's): the ops
+    /// [`Op::change`] builds one for.
+    pub(crate) fn changes(&self) -> bool {
+        matches!(
+            self,
+            Op::CreateAppScopedIdentity { .. }
+                | Op::EnsureAntWalletIdentity { .. }
+                | Op::ActivateFeedIdentity { .. }
+                | Op::RevokeFeedAccess { .. }
+                | Op::CreateAt { .. }
+                | Op::Ensure { .. }
+                | Op::Activate { .. }
+                | Op::GrantFeedAccess { .. }
+        )
+    }
+
+    /// The change it makes, if it makes one ([`Op::changes`]).
     fn change(&self) -> Option<FeedChange> {
         let user = Source::User;
         Some(match self {
@@ -402,6 +460,9 @@ impl Op {
         match self {
             Op::Preview { key, options } => {
                 store.preview_app_scoped_identity(key, options, now_ms, owners)
+            }
+            Op::FeedSigningIdentity { key, name } => {
+                Ok(feed_signing_identity(store, key, name, owners))
             }
             _ => match self.key() {
                 Some(key) => store.origin_identity_state_with_owners(key, owners),
@@ -498,6 +559,11 @@ impl Run {
         }
     }
 
+    /// Whether it makes a user's change of the feed store.
+    pub(crate) fn changes(&self) -> bool {
+        self.op.changes()
+    }
+
     /// Whether it only takes access away: the chrome's `revoke-feed-access`.
     pub(crate) fn narrows(&self) -> bool {
         matches!(self.op, Op::RevokeFeedAccess { .. })
@@ -514,6 +580,41 @@ impl Run {
             });
         }
         if let Some(change) = self.op.change() {
+            // Checked immediately before its write: a store it needs unread
+            // by now refuses it (design 0015).
+            if let Err(unready) = super::detach_ready(stores) {
+                return Step::Done(Outcome::Refused(unready));
+            }
+            if let Some(refused) = unsettled(&change, stores) {
+                return Step::Done(Outcome::Thrown(refused));
+            }
+            if let FeedChange::GrantFeedAccess { key, .. } = &change {
+                // D17: checked against the user's narrowings of the site's
+                // feed access numbered after the request came (a disconnect,
+                // a revoke): one that came later wins, as in the reference's
+                // order it takes the grant away after it. With no such
+                // order known (the narrowings overflowed), tried again.
+                match stores.grants.admits(key, Projection::FeedGrant) {
+                    None => {}
+                    Some(Skip::Later) => return done(Ok(JsValue::Undefined)),
+                    Some(Skip::Undone) => {
+                        return Step::Done(Outcome::Thrown(Thrown::coded(
+                            super::CHANGED_WAITS,
+                            "busy",
+                        )));
+                    }
+                }
+                // A feed grant only once a revoke the site owes, recorded
+                // before the request came, is made.
+                if super::settle_debt(stores.keeper, stores.grants, stores.io, key, stores.now_ms)
+                    .is_err()
+                {
+                    return Step::Done(Outcome::Thrown(Thrown::coded(
+                        super::DEBT_WAITS,
+                        "storage",
+                    )));
+                }
+            }
             let io = &mut *stores.io;
             let mut write = |text: &str| io.write_feeds(text);
             return match stores
@@ -528,16 +629,6 @@ impl Run {
             };
         }
         self.owners(cx, stores)
-    }
-
-    /// What it waits for: a hold's end doesn't move it (its change, if
-    /// deferred, comes back through [`Run::changed`]).
-    pub(crate) fn waiting(&self) -> Step {
-        match self.phase {
-            Phase::Start => Step::Ended,
-            Phase::Change => Step::Wait(Waiting::Change),
-            Phase::Owners { .. } => Step::Wait(Waiting::Answers),
-        }
     }
 
     pub(crate) fn changed(
@@ -561,8 +652,42 @@ impl Run {
     ) -> Step {
         let answer = match answer {
             Ok(answer) => answer,
+            // A revoke its store can't take (a hand-made file in a shorter
+            // form), or whose write fails: owed durably instead, the site's
+            // feed access withheld until it is made (D17), so the user can
+            // always take it away and it stands though the write didn't.
+            Err(ChangeError::Store(StoreError::Full) | ChangeError::Write(_))
+                if self.narrows()
+                    && self.op.key().is_some_and(|key| stores.grants.owe_feed(key)) =>
+            {
+                ChangeAnswer {
+                    value: JsValue::Undefined,
+                    detach: Some(crate::stores::manifests::Projection::FeedGrant),
+                }
+            }
             Err(error) => return Step::Done(Outcome::Thrown(change_thrown(error))),
         };
+        // Main's direct feed grant, made: numbered with the op, so an older
+        // take-back (a disconnect's detach waiting behind a check) leaves
+        // it (Codex's eighth review of #704).
+        if let (Op::GrantFeedAccess { .. }, Some(key)) = (&self.op, self.op.key()) {
+            stores
+                .grants
+                .widened(key, crate::stores::manifests::Projection::FeedGrant);
+        }
+        // The user's revoke, numbered as it stands, before the detach
+        // replays a journal decided before it (design 0015, D17). While the
+        // feed store isn't known to be the file's (a load that left the
+        // file in place), a revoke that found no grant in memory is owed
+        // all the same, so the file's grant goes once it is known.
+        if let (true, Some(key)) = (self.narrows(), self.op.key()) {
+            stores.grants.narrowing(key);
+            if !stores.keeper.known() && !stores.grants.owe_feed(key) {
+                return Step::Done(Outcome::Thrown(change_thrown(ChangeError::Write(
+                    JsString::from(super::DEBT_WAITS),
+                ))));
+            }
+        }
         if let (Some(projection), Some(key)) = (answer.detach, self.op.key()) {
             super::manifest::detach(stores, key, projection);
         }
@@ -649,6 +774,44 @@ impl Run {
             .collect();
         Step::Asks(asks)
     }
+}
+
+/// `getFeedSigningIdentity`'s answer ([`Op::FeedSigningIdentity`]): the
+/// identity a write of feed `name` of site `key` signs with, as the feed
+/// write resolves it (`feed_identity`, then `resolveSwarmSigner`'s key),
+/// and that key's owner; `null` for no such feed. An identity that can't
+/// sign, or an owner the vault doesn't give, reads `owner: null` (the
+/// owners the vault fails, and those not asked yet, alike: an owner not
+/// asked yet is asked, and the answer read again).
+fn feed_signing_identity(
+    store: &FeedStore,
+    key: &JsString,
+    name: &JsString,
+    owners: &mut impl Owners,
+) -> JsValue {
+    let Some(feed) = store.feed(key, name) else {
+        return JsValue::Null;
+    };
+    let identity = store.feed_identity(key, &feed);
+    let identity_id = identity
+        .as_ref()
+        .and_then(|identity| identity.get("id"))
+        .filter(|id| id.truthy())
+        .cloned()
+        .unwrap_or(JsValue::Null);
+    let owner = match crate::methods::writes::signer_key(identity.as_ref()) {
+        Ok(SignKey::BeeWallet) => owners.bee_wallet(),
+        Ok(SignKey::Publisher(index)) => owners.publisher(f64::from(index)),
+        Ok(SignKey::SitePublisher(site)) => owners.site_publisher(site),
+        Err(_) => Ok(None),
+    };
+    let owner = owner.ok().flatten().map_or(JsValue::Null, |owner| {
+        JsValue::String(JsString::from(owner))
+    });
+    let mut answer = JsValue::Object(Vec::new());
+    answer.set("identityId", identity_id);
+    answer.set("owner", owner);
+    answer
 }
 
 fn done(answer: Result<JsValue, Thrown>) -> Step {
@@ -745,5 +908,133 @@ impl Owners for Recorded {
     fn wallets(&mut self) -> Result<Vec<JsValue>, Thrown> {
         self.note(OwnerKey::Accounts);
         Ok(Vec::new())
+    }
+}
+
+/// Why a user's `change` of a site's feed identity or grant is refused,
+/// if it is (design 0015, D17): another change of the site waits for a
+/// signature (`busy`), or its manifest journal waits and can't be replayed
+/// now (`storage`; it is replayed first when it can). A revoke only takes
+/// access away, and is never refused.
+fn unsettled(change: &FeedChange, stores: &mut Stores<'_>) -> Option<Thrown> {
+    if matches!(change, FeedChange::RevokeFeedAccess { .. }) {
+        return None;
+    }
+    let key = change.key()?.clone();
+    if stores.keeper.waits(&key) {
+        return Some(Thrown::coded(SITE_WAITS, "busy"));
+    }
+    if stores.grants.unsettled(&key)
+        && !(super::manifest::recover(stores) && !stores.grants.unsettled(&key))
+    {
+        return Some(Thrown::coded(JOURNAL_WAITS, "storage"));
+    }
+    // Its detach, inline, replays any waiting journal first: while one
+    // can't be (another site's, the grants still main's), the change is
+    // refused before it is made, rather than made with its detach lost
+    // (Codex's eighth review of #704).
+    if !super::manifest::recover(stores) {
+        return Some(Thrown::coded(JOURNAL_WAITS, "storage"));
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Eighth look: [`Op::changes`] names exactly the ops [`Op::change`]
+    /// builds a feed-store change for, eight of them. The match lists every
+    /// variant without a wildcard, so a new one fails to compile until it is
+    /// classified here and in the list.
+    #[test]
+    fn the_changes_predicate_matches_the_change_builder() {
+        let key = JsString::from("https://a.example");
+        let object = JsValue::Object(Vec::new());
+        let all = [
+            Op::GetAllOrigins,
+            Op::HasFeedIdentity {
+                origin: key.clone(),
+            },
+            Op::GetIdentityMode {
+                origin: key.clone(),
+            },
+            Op::GetOriginIdentities {
+                origin: key.clone(),
+            },
+            Op::CreateAppScopedIdentity {
+                origin: key.clone(),
+                options: object.clone(),
+            },
+            Op::EnsureAntWalletIdentity {
+                origin: key.clone(),
+                options: object.clone(),
+            },
+            Op::ActivateFeedIdentity {
+                origin: key.clone(),
+                identity_id: JsValue::String(JsString::from("bee-wallet")),
+            },
+            Op::SetFeedIdentity,
+            Op::RevokeFeedAccess {
+                origin: key.clone(),
+            },
+            Op::StateWithOwners { key: key.clone() },
+            Op::Preview {
+                key: key.clone(),
+                options: object.clone(),
+            },
+            Op::CreateAt {
+                key: key.clone(),
+                index: JsValue::Number(0.0),
+                options: object.clone(),
+            },
+            Op::Ensure {
+                key: key.clone(),
+                options: object.clone(),
+            },
+            Op::Activate {
+                key: key.clone(),
+                identity_id: JsValue::String(JsString::from("bee-wallet")),
+            },
+            Op::GrantFeedAccess { key: key.clone() },
+            Op::HasFeedGrant { key: key.clone() },
+            Op::AssertFeedGrantable { key: key.clone() },
+            Op::EthereumWalletReferences {
+                wallet_index: JsValue::Number(0.0),
+            },
+            Op::FeedSigningIdentity {
+                key: key.clone(),
+                name: JsString::from("blog"),
+            },
+        ];
+        for op in &all {
+            match op {
+                Op::GetAllOrigins
+                | Op::HasFeedIdentity { .. }
+                | Op::GetIdentityMode { .. }
+                | Op::GetOriginIdentities { .. }
+                | Op::CreateAppScopedIdentity { .. }
+                | Op::EnsureAntWalletIdentity { .. }
+                | Op::ActivateFeedIdentity { .. }
+                | Op::SetFeedIdentity
+                | Op::RevokeFeedAccess { .. }
+                | Op::StateWithOwners { .. }
+                | Op::Preview { .. }
+                | Op::CreateAt { .. }
+                | Op::Ensure { .. }
+                | Op::Activate { .. }
+                | Op::GrantFeedAccess { .. }
+                | Op::HasFeedGrant { .. }
+                | Op::AssertFeedGrantable { .. }
+                | Op::EthereumWalletReferences { .. }
+                | Op::FeedSigningIdentity { .. } => {}
+            }
+            assert_eq!(op.changes(), op.change().is_some(), "{op:?}");
+            // The keeper's classifier agrees on each change built.
+            if let Some(change) = op.change() {
+                assert!(change.users(), "{op:?}");
+            }
+        }
+        assert_eq!(all.iter().filter(|op| op.changes()).count(), 8);
     }
 }

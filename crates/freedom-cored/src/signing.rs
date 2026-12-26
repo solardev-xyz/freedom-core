@@ -503,24 +503,40 @@ pub(crate) fn storage_sign_in(
     fc_evm::sign_message(key, message.as_bytes()).map_err(|e| SignInFailed::Vault(evm_error(e)))
 }
 
+/// What [`chunk_signature`] made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChunkSigned {
+    /// The signature, and the key's owner.
+    Signed([u8; 65], [u8; 20]),
+    /// Nothing: the key derived has this owner, not the one expected.
+    OtherOwner([u8; 20]),
+}
+
 /// A page's SOC inside `swarm.request` (design 0015, `Need::Sign`): its
 /// public work first (fc-swarm's preparation, whose digest covers the
-/// chunk the core computed), then the key derived only to sign that digest
-/// and take its address. The signature and the owner.
+/// chunk the core computed), then the key derived only to take its address
+/// and, where that is the owner the request `expect`s (design 0015, "The
+/// rule's signer": a vault replaced since derives another), sign that
+/// digest. The signature and the owner, or the other owner, nothing signed.
 pub(crate) fn chunk_signature(
     state: &VaultState,
     key: SignKey,
+    expect: Option<[u8; 20]>,
     identifier: &[u8; 32],
     span: u64,
     payload: &[u8],
-) -> Result<([u8; 65], [u8; 20]), ErrorBody> {
+) -> Result<ChunkSigned, ErrorBody> {
     let key = chunk_key(key)?;
     let prepared = fc_swarm::prepare_soc(identifier, Some(span), payload)
         .map_err(|e| invalid(e.to_string()))?;
     let derived = derive(state, key)?;
+    let owner = fc_evm::address_of(derived.signing_key());
+    if expect.is_some_and(|expect| expect != owner) {
+        return Ok(ChunkSigned::OtherOwner(owner));
+    }
     let signature =
         fc_evm::sign_digest(derived.signing_key(), &prepared.digest()).map_err(evm_error)?;
-    Ok((signature, fc_evm::address_of(derived.signing_key())))
+    Ok(ChunkSigned::Signed(signature, owner))
 }
 
 /// `{ domain, types, message }`, exactly.
