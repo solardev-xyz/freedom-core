@@ -1050,6 +1050,16 @@ struct WordsParams {
     words: u8,
 }
 
+/// `host.lifecycle` (design 0018): where the app is.
+#[derive(Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase", deny_unknown_fields)]
+enum LifecycleParams {
+    /// It left the screen at this time, in Unix milliseconds.
+    Background { left_at_ms: u64 },
+    /// Braces, so that serde refuses more members here too.
+    Active {},
+}
+
 #[derive(Deserialize)]
 struct MnemonicParams<'a> {
     #[serde(borrow)]
@@ -1172,6 +1182,18 @@ fn imported_seed(
 fn params<'a, T: Deserialize<'a>>(raw: Option<&'a str>) -> Result<T, ErrorBody> {
     serde_json::from_str(raw.unwrap_or("{}"))
         .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
+}
+
+/// Whatever ends the loop, no job of its goes on to a commit: [`Vault::shutdown`]
+/// has revoked them where it ran, but a panic drops the vault without it, and
+/// in an app its threads run on.
+impl Drop for Vault {
+    fn drop(&mut self) {
+        let bee = self.bee_jobs.values().map(|r| &r.control);
+        for control in bee.chain(self.running.as_ref().map(|r| &r.control)) {
+            control.abandon();
+        }
+    }
 }
 
 impl Vault {
@@ -2249,7 +2271,8 @@ impl Vault {
     pub fn handles(method: &str) -> bool {
         matches!(
             method,
-            "vault.status"
+            "host.lifecycle"
+                | "vault.status"
                 | "vault.lock"
                 | "vault.touch"
                 | "vault.unlock"
@@ -2315,6 +2338,22 @@ impl Vault {
                 self.state.touch(now);
                 Ok(json_result(id, &serde_json::json!({})))
             }
+            // Design 0018, "Suspension". Locks here where it has to: the
+            // word that the app left can come after its five minutes.
+            "host.lifecycle" => params::<LifecycleParams>(raw).map(|p| {
+                let locked = match p {
+                    LifecycleParams::Background { left_at_ms } => {
+                        let (now, gone) = self.clock.now_and_ago(left_at_ms);
+                        self.state.away(gone, now)
+                    }
+                    LifecycleParams::Active {} => self.state.back(self.now_ms()),
+                };
+                if let Some(locked) = locked {
+                    out.push(Out::Send(locked_event(locked)));
+                    self.revoke(&mut out);
+                }
+                json_result(id, &serde_json::json!({}))
+            }),
             "keys.generate_mnemonic" => self.generate(id, raw),
             "keys.validate_mnemonic" => params::<MnemonicParams>(raw).and_then(|p| {
                 let mnemonic = secret(p.mnemonic_b64)?;
@@ -2674,11 +2713,18 @@ impl Vault {
     }
 
     /// Locks for shutdown: wipes everything and revokes all work that
-    /// hasn't committed, with a reply. Committed work may still be running
+    /// hasn't committed, with a reply: the Bee thread's too, which a lock
+    /// leaves alone. Committed work may still be running
     /// ([`Vault::committing`]); the loop waits for its reply.
     pub fn shutdown(&mut self) -> Vec<Out> {
         let mut out = Vec::new();
         self.lock_now(LockReason::Shutdown, &mut out);
+        for (id, running) in &mut self.bee_jobs {
+            if !running.answered && running.control.abandon() {
+                running.answered = true;
+                out.push(Out::Send(error_payload(*id, &cancelled())));
+            }
+        }
         out
     }
 
@@ -2699,6 +2745,10 @@ impl Vault {
         self.running
             .as_ref()
             .is_some_and(|r| !r.answered && r.control.committed())
+            || self
+                .bee_jobs
+                .values()
+                .any(|r| !r.answered && r.control.committed())
     }
 
     fn lock_now(&mut self, reason: LockReason, out: &mut Vec<Out>) {
@@ -6051,6 +6101,119 @@ pub(crate) mod tests {
         vault.clock.sleep(Duration::from_secs(3 * 24 * 60 * 60));
         assert!(locked_auto(&vault.tick()));
         assert!(!vault.state.is_unlocked());
+    }
+
+    /// A shutdown revokes the Bee thread's work as the vault worker's: what
+    /// hasn't claimed is answered and never will, what has is waited for.
+    #[test]
+    fn a_shutdown_revokes_the_bee_threads_jobs() {
+        let mut vault = unlocked();
+        let (_, waiting) = vault.bee_job(1).unwrap();
+        let (_, claimed) = vault.bee_job(2).unwrap();
+        assert!(claimed.commit());
+        // A lock leaves both: their password isn't the vault's.
+        vault.lock();
+        assert!(!waiting.abandoned());
+
+        let answers: Vec<serde_json::Value> = vault
+            .shutdown()
+            .into_iter()
+            .map(|out| match out {
+                Out::Send(payload) => serde_json::from_slice(&payload).unwrap(),
+                _ => panic!("not an answer"),
+            })
+            .collect();
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        assert_eq!(answers[0]["id"], 1);
+        assert_eq!(answers[0]["error"]["code"], "cancelled");
+        assert!(!waiting.commit());
+        assert!(vault.committing());
+        // Late, or not at all: it was answered.
+        assert!(vault.bee_done(1, None).is_empty());
+        assert_eq!(
+            vault
+                .bee_done(2, Some(Zeroizing::new(b"{}".to_vec())))
+                .len(),
+            1
+        );
+        assert!(!vault.committing());
+    }
+
+    /// A panic drops the vault without a shutdown: its jobs are revoked all
+    /// the same.
+    #[test]
+    fn a_dropped_vault_revokes_its_jobs() {
+        let mut vault = unlocked();
+        let (_, bee) = vault.bee_job(1).unwrap();
+        let (_, claimed) = vault.bee_job(2).unwrap();
+        assert!(claimed.commit());
+        let job = JobControl::new(Instant::now() + Duration::from_secs(60));
+        vault.running = Some(Running {
+            job: 1,
+            request: 3,
+            kind: RunningKind::Verify,
+            attempt: None,
+            ticket: vault.state.ticket(),
+            deadline: Instant::now() + Duration::from_secs(60),
+            control: Arc::clone(&job),
+            answered: false,
+        });
+        drop(vault);
+        assert!(!bee.commit() && !job.commit());
+        assert!(claimed.committed());
+    }
+
+    /// Design 0018: the app is suspended for five minutes, and so is the
+    /// core. Its first event after that finds the vault locked, whichever it
+    /// is: the timer, the app's word that it is back, or its word that it
+    /// left, where the suspension came before the core took it.
+    #[test]
+    fn five_minutes_in_the_background_lock_it() {
+        let shell = Context::shell();
+        let lifecycle = |vault: &mut Vault, params: serde_json::Value| {
+            vault.request(1, "host.lifecycle", Some(&params.to_string()), &shell)
+        };
+        let left = |minutes: u64| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            let ago = Duration::from_secs(minutes * 60);
+            let at = u64::try_from((now - ago).as_millis()).unwrap();
+            serde_json::json!({ "state": "background", "left_at_ms": at })
+        };
+        let back = serde_json::json!({ "state": "active" });
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+
+        let mut vault = unlocked();
+        assert!(!locked_auto(&lifecycle(&mut vault, left(0))));
+        vault.clock.sleep(minutes(4));
+        assert!(!locked_auto(&vault.tick()));
+        assert!(!locked_auto(&lifecycle(&mut vault, back.clone())));
+        // Five minutes in all, but not in one go.
+        vault.clock.sleep(minutes(2));
+        assert!(!locked_auto(&vault.tick()));
+        lifecycle(&mut vault, left(0));
+        vault.clock.sleep(minutes(5));
+        assert!(locked_auto(&vault.tick()));
+        assert!(!vault.state.is_unlocked());
+
+        let mut vault = unlocked();
+        lifecycle(&mut vault, left(0));
+        vault.clock.sleep(minutes(5));
+        assert!(locked_auto(&lifecycle(&mut vault, back.clone())));
+        assert!(!vault.state.is_unlocked());
+
+        // Taken after the suspension: too late, and just in time.
+        let mut vault = unlocked();
+        assert!(locked_auto(&lifecycle(&mut vault, left(5))));
+        assert!(!vault.state.is_unlocked());
+        assert!(!locked_auto(&lifecycle(&mut vault, back)));
+
+        let mut vault = unlocked();
+        assert!(!locked_auto(&lifecycle(&mut vault, left(4))));
+        assert!(!locked_auto(&vault.tick()));
+        vault.clock.sleep(minutes(1));
+        assert!(locked_auto(&vault.tick()));
     }
 
     /// The one payload a request answered with.

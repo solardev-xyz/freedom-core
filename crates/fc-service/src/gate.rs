@@ -1727,11 +1727,11 @@ mod tests {
                     open_descriptor_identity(descriptor),
                     file_identity(file.lock_path()),
                 );
-                // macOS's fdesc reports its own device for a `/dev/fd`
+                // Apple's fdesc reports its own device for a `/dev/fd`
                 // entry, with the file's inode; Linux's names the file's.
-                #[cfg(target_os = "macos")]
+                #[cfg(target_vendor = "apple")]
                 assert_eq!(open.1, named.1);
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(not(target_vendor = "apple"))]
                 assert_eq!(open, named);
             }
         }

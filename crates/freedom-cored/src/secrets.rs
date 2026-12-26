@@ -99,6 +99,7 @@ use fc_keystore::{
 };
 use fc_store::fsx::{self, Done};
 
+use crate::gate::{Held, holding};
 use crate::rng::OsRng;
 
 pub mod bee;
@@ -664,8 +665,9 @@ impl Secrets {
 
     /// Starts the drain's thread, and drains once if the file holds
     /// records. After `core.hello`'s reply: main runs `shell.keystore` from
-    /// then on.
-    pub fn start_drain(self: &Arc<Self>) -> std::io::Result<()> {
+    /// then on. The drain writes the secrets file, so the thread keeps `gate`
+    /// until it ends.
+    pub fn start_drain(self: &Arc<Self>, gate: Held) -> std::io::Result<()> {
         if self.drain.lock().is_ok_and(|drain| drain.is_some()) {
             self.poke();
             return Ok(());
@@ -674,14 +676,14 @@ impl Secrets {
         let secrets: Weak<Secrets> = Arc::downgrade(self);
         std::thread::Builder::new()
             .name("secrets".into())
-            .spawn(move || {
+            .spawn(holding(gate, move || {
                 while woken.recv().is_ok() {
                     let Some(secrets) = secrets.upgrade() else {
                         return;
                     };
                     secrets.drain();
                 }
-            })?;
+            }))?;
         if let Ok(mut drain) = self.drain.lock() {
             *drain = Some(wake);
         }

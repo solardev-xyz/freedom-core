@@ -826,6 +826,24 @@ fn a_hand_off_past_its_claim_time_answers_deadline() {
     assert!(m.handed().is_empty(), "{:?}", m.handed());
 }
 
+/// A shutdown revokes a hand-off that hasn't claimed its answer: main gets
+/// `cancelled` before the core goes, not silence (design 0018's review).
+#[test]
+fn a_shutdown_answers_the_hand_off_at_work() {
+    let mut m = Main::new("secret-service");
+    m.start(&[]);
+    m.unlock();
+    m.write("op-0", None).unwrap();
+    m.hold_at("before-bee-handoff-file");
+    let params = m.handoff_params(RUN);
+    let handoff = m.send("nodes.bee_handoff", params);
+    m.wait_held(handoff);
+    m.send("core.shutdown", json!({}));
+    let reply = m.response(handoff, Duration::from_secs(10)).unwrap();
+    assert_eq!(reply["error"]["code"], "cancelled", "{reply}");
+    assert_eq!(m.core().exit_code(Duration::from_secs(10)), 0);
+}
+
 /// Review of #570, round 1: `run/` and `run/ant-handoff/` are managed
 /// directories, as main's `openDir` manages them: ones already there,
 /// open to other accounts, are narrowed to 0700 before a hand-off is made

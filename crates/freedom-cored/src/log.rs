@@ -1,4 +1,5 @@
-//! JSON-lines logging to stderr, which main forwards to its own log.
+//! JSON-lines logging to stderr, which main forwards to its own log, or to
+//! the app the engine runs in (design 0018).
 //!
 //! - **Never log request or response bodies,** or parser messages that may
 //!   quote them: only fixed categories, method names, IDs, durations and
@@ -22,8 +23,18 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 /// are dropped, never written blocking.
 static INITIALIZED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Starts the writer thread. Before this, lines are written directly.
+/// Starts the writer thread, to stderr. Before this, lines are written
+/// directly.
 pub fn init() {
+    init_to(|line| {
+        let _ = std::io::stderr().lock().write_all(line);
+    });
+}
+
+/// Starts the writer thread, which hands `write` one line at a time, its
+/// newline included. A second call replaces the first's: a process has one
+/// log.
+pub fn init_to(mut write: impl FnMut(&[u8]) + Send + 'static) {
     INITIALIZED.store(true, Ordering::Relaxed);
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(QUEUE);
     let (done_tx, done_rx) = mpsc::channel();
@@ -32,14 +43,15 @@ pub fn init() {
         .spawn(move || {
             for line in rx {
                 let dropped = DROPPED.swap(0, Ordering::Relaxed);
-                let mut stderr = std::io::stderr().lock();
                 if dropped > 0 {
-                    let _ = writeln!(
-                        stderr,
-                        r#"{{"level":"warn","msg":"log lines dropped","count":{dropped}}}"#
+                    write(
+                        format!(
+                            "{{\"level\":\"warn\",\"msg\":\"log lines dropped\",\"count\":{dropped}}}\n"
+                        )
+                        .as_bytes(),
                     );
                 }
-                let _ = stderr.write_all(&line);
+                write(&line);
             }
             let _ = done_tx.send(());
         });

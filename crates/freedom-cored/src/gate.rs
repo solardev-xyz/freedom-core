@@ -103,6 +103,25 @@ impl Gate {
     }
 }
 
+/// The gate as the engine holds it: the event loop's share, and one for each
+/// thread that writes the profile's files, for as long as it may write. The
+/// OS lock goes with the last of them.
+///
+/// A process that ends takes its threads with it. An engine that ends inside
+/// an app doesn't (design 0018): a job past the exit's drain runs on, and
+/// until it is done the next engine on that directory waits here, as it
+/// would for another process.
+pub type Held = std::sync::Arc<Gate>;
+
+/// A thread's `body`, keeping `gate` until it has returned (or unwound) and
+/// everything it captured is dropped: a database closes under the gate too.
+pub fn holding(gate: Held, body: impl FnOnce() + Send + 'static) -> impl FnOnce() + Send + 'static {
+    move || {
+        body();
+        drop(gate);
+    }
+}
+
 /// Qualifies storage, then takes the gate for `identity_dir`, retrying on
 /// contention for up to 5 s.
 pub fn acquire(identity_dir: &Path, lock_dir: &Path) -> Result<Gate, GateError> {

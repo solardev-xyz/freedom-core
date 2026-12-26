@@ -38,6 +38,9 @@
 //! `addr`), `unix` (a connect to the socket at `path`) and `exec` (`path`
 //! run with no argument, its stdin, stdout and stderr pipes). It answers
 //! `{ ok: true }`, or `{ ok: false, errno, kind }` with the OS's error.
+//!
+//! `test.panic` panics on the event loop's thread, which answers it itself:
+//! an app must survive that (design 0018).
 
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -54,7 +57,7 @@ use crate::serve::Event;
 use crate::transport::{self, Allowance, Credit, Link, Out, Reply};
 
 /// The methods this thread answers.
-pub const METHODS: &[&str] = &["test.large", "test.keystore", "test.probe"];
+pub const METHODS: &[&str] = &["test.large", "test.keystore", "test.probe", "test.panic"];
 
 /// The largest `bytes` asked for: past the cap, to see `too_large`.
 const MAX_TEST_BYTES: usize = 2 * fc_protocol::frame::MAX_MESSAGE;

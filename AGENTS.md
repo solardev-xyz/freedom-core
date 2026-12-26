@@ -55,6 +55,6 @@ cargo deny check
 
 ## Layout
 
-- `crates/fc-*`: library crates. The binary `freedom-cored` arrives with the desktop skeleton.
+- `crates/fc-*`: library crates. `freedom-cored` is the engine: a program for the desktop, and a library a phone app links (design 0018).
 - `vectors/`: golden test vectors generated from freedom-browser's JS, plus their generator.
 - `docs/`: design documents.

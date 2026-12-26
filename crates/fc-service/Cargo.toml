@@ -14,15 +14,16 @@ license.workspace = true
 [lints]
 workspace = true
 
-# Desktop only: the services never run on iOS or Android, where the crate is
-# empty and pulls in nothing.
-[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
+# Not on Android, where the crate is empty and pulls in nothing. No service
+# runs on iOS, but the engine an app links there takes the gate and the
+# storage checks from here (design 0018).
+[target.'cfg(not(target_os = "android"))'.dependencies]
 fc-protocol = { path = "../fc-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = { version = "0.11", default-features = false }
 
-[target.'cfg(all(unix, not(any(target_os = "ios", target_os = "android"))))'.dependencies]
+[target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std", "thread"] }
 
 # Confinement (design 0010): Landlock and seccomp, pinned exactly (D6), and
@@ -35,8 +36,8 @@ libc = "0.2"
 seccompiler = { version = "=0.5.0", default-features = false }
 
 # Seatbelt, libproc's thread count and executable path (design 0010,
-# "macOS"): fc-sys's.
-[target.'cfg(target_os = "macos")'.dependencies]
+# "macOS"), and the fail-stop (`exit.rs`): fc-sys's.
+[target.'cfg(target_vendor = "apple")'.dependencies]
 fc-sys = { path = "../fc-sys" }
 
 [target.'cfg(windows)'.dependencies]
