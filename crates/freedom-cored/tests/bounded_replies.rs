@@ -14,7 +14,7 @@ mod common;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use common::{Core, dirs, spawn_env};
+use common::{Core, default_grant_root, dirs, spawn_env};
 use serde_json::{Value, json};
 
 const ABANDON: &str =
@@ -36,6 +36,23 @@ fn unknown(reread: Value) -> Value {
     json!({ "reply_too_large": true, "state": "unknown", "reread": reread })
 }
 
+/// `files` written into the Freedom root a core in `data` will name,
+/// before it starts. On Windows its start gives every file there the entry
+/// its restricted token reads through (design 0010's walk, in fc-service's
+/// `confine::acl`); a file made while the walk runs, in a directory it has
+/// listed but not yet marked, gets none, and the core can't read it.
+fn seed(data: &std::path::Path, files: &[(&str, &Value)]) {
+    let root = default_grant_root(data);
+    std::fs::create_dir_all(&root).unwrap();
+    for (name, value) in files {
+        std::fs::write(
+            root.join(name),
+            serde_json::to_string_pretty(value).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
 fn site(n: u32) -> (String, Value) {
     let key = format!("https://s{n}.example");
     let entry = json!({
@@ -53,6 +70,8 @@ fn site(n: u32) -> (String, Value) {
 #[test]
 fn nothing_the_core_sends_ends_it() {
     let (_root, data, locks) = dirs();
+    let sites: serde_json::Map<String, Value> = (0..3).map(site).collect();
+    seed(&data, &[("dapp-permissions.json", &Value::Object(sites))]);
     let mut core = spawn_env(
         "serve",
         &data,
@@ -64,13 +83,6 @@ fn nothing_the_core_sends_ends_it() {
             ("FREEDOM_CORED_TEST_EVENT_LIMIT", "10"),
         ],
     );
-    std::fs::create_dir_all(&core.grant_root).unwrap();
-    let sites: serde_json::Map<String, Value> = (0..3).map(site).collect();
-    std::fs::write(
-        core.grant_root.join("dapp-permissions.json"),
-        serde_json::to_string_pretty(&Value::Object(sites)).unwrap(),
-    )
-    .unwrap();
     core.store_moved = vec!["vault_meta"];
     core.grant_moved = vec!["dapp"];
     core.hello();
@@ -185,15 +197,11 @@ fn page() -> Value {
 
 fn page_core(env: &[(&str, &str)], grants: Option<&Value>) -> (tempfile::TempDir, Core) {
     let (root, data, locks) = dirs();
-    let mut core = spawn_env("serve", &data, &locks, &[], env);
-    std::fs::create_dir_all(&core.grant_root).unwrap();
-    if let Some(grants) = grants {
-        std::fs::write(
-            core.grant_root.join("dapp-permissions.json"),
-            serde_json::to_string_pretty(grants).unwrap(),
-        )
-        .unwrap();
+    match grants {
+        Some(grants) => seed(&data, &[("dapp-permissions.json", grants)]),
+        None => seed(&data, &[]),
     }
+    let mut core = spawn_env("serve", &data, &locks, &[], env);
     core.grant_moved = vec!["dapp"];
     assert_eq!(core.hello_fragments()["result"]["protocol"], 2);
     (root, core)
@@ -366,8 +374,6 @@ fn a_connect_already_granted_past_the_limit_is_answered_state_unknown() {
 #[test]
 fn a_swarm_identity_change_past_a_frame_is_answered_state_unknown() {
     let (_root, data, locks) = dirs();
-    let mut core = spawn_env("serve", &data, &locks, &[], &[]);
-    std::fs::create_dir_all(&core.grant_root).unwrap();
     let feed = json!({
         "topic": "2d8b6efca0db6410add40ecd6bda25b3ee2d614a8e6c12933931d91cca63c3e4",
         "owner": "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0",
@@ -387,16 +393,14 @@ fn a_swarm_identity_change_past_a_frame_is_answered_state_unknown() {
     let grants = json!({ SITE: { "origin": SITE, "connectedAt": 1_767_225_540_123_u64,
         "lastUsed": 1_767_225_540_123_u64,
         "autoApprove": { "publish": false, "feeds": true, "signing": true, "messaging": false } } });
-    for (name, value) in [
-        ("swarm-feeds.json", &feeds),
-        ("swarm-permissions.json", &grants),
-    ] {
-        std::fs::write(
-            core.grant_root.join(name),
-            serde_json::to_string_pretty(value).unwrap(),
-        )
-        .unwrap();
-    }
+    seed(
+        &data,
+        &[
+            ("swarm-feeds.json", &feeds),
+            ("swarm-permissions.json", &grants),
+        ],
+    );
+    let mut core = spawn_env("serve", &data, &locks, &[], &[]);
     core.grant_moved = vec!["swarm"];
     core.store_moved = vec!["swarm_stores"];
     assert!(core.hello()["result"].is_object());

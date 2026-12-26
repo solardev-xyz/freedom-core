@@ -108,6 +108,7 @@ fn storage_reads() {
                 params: handoff.params.clone(),
                 key: handoff.key.clone(),
                 approval: None,
+                approved_owner: None,
             };
             let ran = run(&mut world, &node, &call);
             played += 1;
@@ -198,6 +199,7 @@ fn the_status_reads_the_batches_then_the_owner() {
             params: fc_swarm_provider::value::Value::Undefined,
             key: js(get(case, "origin")),
             approval: None,
+            approved_owner: None,
         };
         let ran = run(&mut world, &node, &call);
         let got: Vec<Form> = ran.calls.iter().map(|l| l.call.form).collect();
@@ -529,6 +531,7 @@ fn describes() {
                 params: typed(get(step, "params")),
                 key: js(get(mark, "key")),
                 approval: None,
+                approved_owner: None,
             };
             let request = Request::describe(&call, &mut world);
             let played = play(&mut world, &node, request, &call.key, &chain);
@@ -625,6 +628,7 @@ fn adds() {
                 params: typed(get(step, "params")),
                 key: js(get(mark, "key")),
                 approval: None,
+                approved_owner: None,
             };
             let request = Request::describe(&described, &mut world);
             let description = play(&mut world, &node, request, &described.key, &chain);
@@ -648,6 +652,7 @@ fn adds() {
                 params: handoff.params.clone(),
                 key: handoff.key.clone(),
                 approval,
+                approved_owner: None,
             };
             let chain: Vec<_> = after.iter().filter_map(|e| e.get("chain")).collect();
             let request = Request::start(&call, &mut world).unwrap();
@@ -808,6 +813,7 @@ fn the_connect_fails_by_class() {
             params: typed(get(step, "params")),
             key: origin.clone(),
             approval: Some(Approval::User),
+            approved_owner: None,
         };
         let request = Request::start(&call, &mut world).unwrap();
         let answers = Answers {
@@ -875,6 +881,7 @@ fn an_unrecorded_claim_asks_the_node_nothing() {
             params: typed(get(step, "params")),
             key: origin.clone(),
             approval: Some(Approval::User),
+            approved_owner: None,
         };
         let request = Request::start(&call, &mut world).unwrap();
         let answers = Answers {
@@ -944,6 +951,7 @@ fn sign_ins() {
             params: handoff.params.clone(),
             key: handoff.key.clone(),
             approval,
+            approved_owner: None,
         };
         let request = Request::start(&call, &mut world).unwrap();
         let answers = Answers {
@@ -1041,6 +1049,7 @@ fn a_sign_in_under_another_key_is_the_key_mismatch() {
         params: typed(get(step, "params")),
         key: origin.clone(),
         approval: Some(Approval::User),
+        approved_owner: None,
     };
     let request = Request::start(&call, &mut world).unwrap();
     let answers = Answers {
@@ -1095,6 +1104,7 @@ fn an_add_without_an_approval_is_refused_before_any_ask() {
             params: typed(get(step, "params")),
             key: origin.clone(),
             approval: None,
+            approved_owner: None,
         };
         let mut request = Request::start(&call, &mut world).unwrap();
         assert_eq!(
@@ -1131,6 +1141,7 @@ fn a_sign_in_without_an_approval_is_refused_before_any_ask() {
             params: typed(get(step, "params")),
             key: js(get(case, "origin")),
             approval: None,
+            approved_owner: None,
         };
         let mut request = Request::start(&call, &mut world).unwrap();
         assert_eq!(

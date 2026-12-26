@@ -263,8 +263,19 @@ pub fn parse(bytes: &[u8]) -> Parsed {
 }
 
 /// Reads a journal without changing it: a regular file the user owns,
-/// opened without following a symlink, of at most `max_bytes`.
+/// opened without following a symlink, of at most `max_bytes`. An owner
+/// the OS couldn't tell is its error ([`Error::Io`]), not
+/// [`Error::NotAFile`]: only a confirmed other owner is the file's damage.
 pub fn read(path: &Path, max_bytes: u64) -> Result<Read, Error> {
+    read_owned(path, max_bytes, owned_by_user)
+}
+
+/// [`read`], with `owned` telling the open file's owner.
+fn read_owned(
+    path: &Path,
+    max_bytes: u64,
+    owned: impl FnOnce(&File) -> io::Result<bool>,
+) -> Result<Read, Error> {
     let file = match fsx::open_regular(path, false)? {
         fsx::Regular::File(file) => file,
         fsx::Regular::Other => return Err(Error::NotAFile),
@@ -276,7 +287,7 @@ pub fn read(path: &Path, max_bytes: u64) -> Result<Read, Error> {
             });
         }
     };
-    if !owned_by_user(&file) {
+    if !owned(&file)? {
         return Err(Error::NotAFile);
     }
     if file.metadata()?.len() > max_bytes {
@@ -290,26 +301,23 @@ pub fn read(path: &Path, max_bytes: u64) -> Result<Read, Error> {
     })
 }
 
-/// 0001's owner rule, as [`crate::file::read_file`] applies it.
-fn owned_by_user(file: &File) -> bool {
+/// 0001's owner rule, as [`crate::file::read_file`] applies it: whether
+/// the user owns `file`, or the OS's error telling it.
+fn owned_by_user(file: &File) -> io::Result<bool> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        file.metadata()
-            .is_ok_and(|m| m.uid() == rustix::process::getuid().as_raw())
+        Ok(file.metadata()?.uid() == rustix::process::getuid().as_raw())
     }
     #[cfg(windows)]
     {
         use std::os::windows::io::AsHandle;
-        matches!(
-            fc_sys::windows::owned_by_current_user(file.as_handle()),
-            Ok(true)
-        )
+        fc_sys::windows::owned_by_current_user(file.as_handle())
     }
     #[cfg(not(any(unix, windows)))]
     {
         let _ = file;
-        true
+        Ok(true)
     }
 }
 
