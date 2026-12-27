@@ -273,7 +273,8 @@ impl Secrets {
     /// the committed key (`opened`, or opened now) in one write named
     /// `steps[1]`; otherwise a new key, as every first secret (the
     /// `pending` write `steps[0]`, `create`, then the commit, which carries
-    /// the put). A definitive `unavailable` from that `create` drops its
+    /// the put). Without a durable `pending` write there is no `create`
+    /// ([`Secrets::write_pending`]). A definitive `unavailable` from that `create` drops its
     /// `pending` item and is remembered ([`Secrets::create_key`]). With
     /// `drop`, that entry leaves in the same write, after the put, so the
     /// key never stands empty in between. The result is the file as
@@ -325,7 +326,7 @@ impl Secrets {
                 if (gate.abandoned)() {
                     return Err(Error::Abandoned);
                 }
-                self.write(&pending, steps[0], &|| true)?;
+                self.write_pending(&pending, steps[0])?;
                 if !pending.forget_list().is_empty() {
                     self.poke();
                 }

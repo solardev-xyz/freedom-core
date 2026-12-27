@@ -719,6 +719,25 @@ fn a_crash_at_each_step_of_an_adoption_leaves_it_to_the_next_start() {
     }
 }
 
+/// Design 0013, "The failure contract": an adoption whose new key's record
+/// can't be flushed makes no key-store item and is a `storage` error. The
+/// line stays, and the next start adopts it.
+#[test]
+fn no_item_is_made_before_an_adoption_s_record_is_durable() {
+    let mut m = Main::new("secret-service");
+    let password = unadopted(&mut m);
+    m.start(&[(FAIL, "bee-adopt-pending-flush")]);
+    let reply = adopt_line(&mut m);
+    assert_eq!(reply["error"]["code"], "storage", "{reply}");
+    assert_eq!(m.keychain.calls, Vec::<String>::new());
+    assert!(m.entries().is_empty());
+    assert_eq!(line_password(&m.config()), password);
+    m.start(&[]);
+    assert_adopted(&adopt_line(&mut m));
+    assert_eq!(handed(&mut m), password);
+    assert_eq!(m.keychain.items.len(), 1);
+}
+
 /// Parameters are checked before anything runs: `data_dir` as for
 /// `nodes.bee_handoff`, and exactly one form, `{ record, password_b64 }` or
 /// `{ from_config: true }`; both together, a member of the other form, a
