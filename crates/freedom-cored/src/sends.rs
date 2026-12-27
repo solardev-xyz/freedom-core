@@ -743,6 +743,11 @@ impl Sends {
         outs
     }
 
+    /// Whether request `id` is still open here.
+    pub fn has(&self, id: u64) -> bool {
+        self.open.contains_key(&id)
+    }
+
     /// A cancel of request `id`: it ends if nothing of it is signed yet, and
     /// goes on otherwise. A page's is its own request's to end.
     pub fn cancel(&mut self, id: u64, vault: &mut Vault) -> Vec<Out> {

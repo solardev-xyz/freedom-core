@@ -60,6 +60,9 @@
 //! checks of a name-revalidated method, and a name that no longer answers
 //! its IPNS key ends the binding: the request, and the document's later
 //! ones, answer as a keyless document's would.
+//!
+//! **A phone that signs for a desktop** ([`remote`], design 0023): a paired
+//! desktop's request, run as a page's under a document only the core makes.
 
 mod answer;
 pub mod connect;
@@ -67,6 +70,7 @@ mod deadline;
 mod methods;
 pub mod names;
 pub mod prompt;
+pub mod remote;
 mod request;
 pub mod send;
 pub mod sign;

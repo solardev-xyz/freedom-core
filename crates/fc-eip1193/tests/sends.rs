@@ -74,6 +74,27 @@ fn load() -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
+/// A recorded request's params as the core pays them, and whether they are
+/// the page's own. The one page that names another network than its own
+/// (0012's deviation `send-network`: the reference pays all the same) leaves
+/// the name out here, once its request as it stands was refused.
+pub fn params_of(name: &str, recorded: &Value) -> (Option<Value>, bool) {
+    let mut params = recorded.get("params").cloned();
+    let named = params
+        .as_mut()
+        .and_then(|params| params.get_mut(0)?.as_object_mut()?.shift_remove("chainId"));
+    assert_eq!(
+        named.is_some(),
+        name == "send-page-fields-ignored",
+        "{name}"
+    );
+    (params, named.is_none())
+}
+
+/// What a page hears that names another network than chain 1, its own.
+pub const OTHER_NETWORK: &str =
+    "The transaction is for another network than chain 1, the one in use. Switch networks first.";
+
 /// `world` as main sends it, each network with its native symbol.
 pub fn world_of(file: &Value, scenario: &Value) -> Value {
     let world = &scenario["world"];
@@ -176,8 +197,18 @@ fn every_prompted_send_replays() {
             requests += 1;
             let what = format!("{id} #{i}");
             let mut params = json!({ "method": recorded["method"], "world": world });
-            if let Some(p) = recorded.get("params") {
-                params["params"] = p.clone();
+            let (theirs, whole) = params_of(id, recorded);
+            if !whole {
+                params["params"] = recorded["params"].clone();
+                let request = Request::parse(&params.to_string()).unwrap();
+                let Step::Send(send) = start(&request, key, |key| lookup(&grants, key)) else {
+                    panic!("{what}: not a send")
+                };
+                let refused = json!({ "error": { "code": -32602, "message": OTHER_NETWORK } });
+                assert_eq!(send.form().unwrap_err().as_str(), refused.to_string());
+            }
+            if let Some(p) = theirs {
+                params["params"] = p;
             }
             let request = Request::parse(&params.to_string()).unwrap();
             let effects: Vec<Value> = recorded["effects"]

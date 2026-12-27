@@ -226,6 +226,40 @@ impl OpenAct {
     }
 }
 
+/// `swarm.describe` of a `swarm_openAct` (swarm-permissions.js's
+/// `describeActRequest`): the share as the prompt shows it, in its canonical
+/// form and never the page's text, and whether the site's grant for this
+/// publisher answers.
+pub(crate) fn describe<W: World>(cx: &Cx<'_, W>, params: &Value) -> Result<Value, Outcome> {
+    permitted(cx)?;
+    let share = validate(params)?;
+    let mut shown = vec![
+        ("publisher", Value::str(&publisher_hex(&share.publisher))),
+        (
+            "address",
+            Value::str(&fc_evm::checksum_address(&act_address(&share.publisher)?)),
+        ),
+        ("granted", Value::Bool(cx.act_grant(&share.publisher))),
+        ("reference", Value::str(&share.reference)),
+        ("historyAddress", Value::str(&hex(&share.history))),
+    ];
+    if let Some(timestamp) = share.timestamp {
+        shown.push(("timestamp", Value::int(timestamp)));
+    }
+    if share.path.is_some() {
+        // As the page wrote it: what is asked of the node is encoded.
+        shown.push(("path", params.get("path").clone()));
+    }
+    Ok(Value::object(shown))
+}
+
+/// The address of a publisher's key (ethers' `computeAddress`).
+fn act_address(publisher: &[u8; 33]) -> Result<[u8; 20], Failure> {
+    let key = k256::ecdsa::VerifyingKey::from_sec1_bytes(publisher)
+        .map_err(|_| Failure::internal_error())?;
+    Ok(fc_evm::address_of_public(&key))
+}
+
 /// The read's guard, on the live facts just asked (page-swarm.js's
 /// `guardEffect`, with the site's grant for this publisher as the rule):
 /// the name still binds the key; for a request the grant answered

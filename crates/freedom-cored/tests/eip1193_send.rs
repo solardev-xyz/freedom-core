@@ -328,8 +328,18 @@ fn every_prompted_send_replays_through_the_core() {
                 node.gas_price = 0;
             }
             let mut body = json!({ "method": recorded["method"], "world": world });
-            if let Some(params) = recorded.get("params") {
-                body["params"] = params.clone();
+            let (params, whole) = logic::params_of(name, recorded);
+            if !whole {
+                body["params"] = recorded["params"].clone();
+                request(&mut core, id - 5, key, &body);
+                let Next::Done(refused) = next(&mut core, id - 5, &mut node) else {
+                    panic!("{what}: a prompt")
+                };
+                let error = json!({ "code": -32602, "message": logic::OTHER_NETWORK });
+                assert_eq!(refused["result"]["error"], error, "{refused}");
+            }
+            if let Some(params) = params {
+                body["params"] = params;
             }
             request(&mut core, id, key, &body);
             let mut shown = effects.iter().filter(|e| e["effect"] == "prompt");

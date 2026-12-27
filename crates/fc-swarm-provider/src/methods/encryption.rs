@@ -114,6 +114,21 @@ impl Encryption {
     }
 }
 
+/// `swarm.describe` of a `swarm_deriveSharedSecrets`: the keys as the prompt
+/// shows them, in lowercase hex, each as whole as the page gave it.
+pub(crate) fn describe<W: World>(cx: &Cx<'_, W>, params: &Value) -> Result<Value, Outcome> {
+    permitted(cx)?;
+    public_keys(params)?;
+    let keys: Vec<_> = match params.get("publicKeys") {
+        Value::Array(keys) => keys.iter().flatten().filter_map(sec1).collect(),
+        _ => Vec::new(),
+    };
+    let keys = keys
+        .iter()
+        .map(|key| Value::str(&format!("0x{}", hex(key))));
+    Ok(Value::object([("publicKeys", Value::array(keys))]))
+}
+
 /// shared-secrets-request.js's `validateSharedSecretsRequest(params)`: the
 /// page's keys, in its order, compressed.
 fn public_keys(params: &Value) -> Result<Vec<[u8; 33]>, Failure> {

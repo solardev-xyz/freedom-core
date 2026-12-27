@@ -130,7 +130,7 @@ use fc_eip1193::connect::{self, Ask, Connected, Decided, Grant};
 use fc_eip1193::names::{self, Binding, Document, Ended};
 use fc_eip1193::{
     Answer, Budget, Connect, Crossed, Decision, PromptId, Prompts, Recheck, Request, Step, Switch,
-    send, sign,
+    remote, send, sign,
 };
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::{self, PageContext};
@@ -1851,7 +1851,12 @@ impl Connects {
                 vec![error(id, internal())]
             }
             Pending::Look(paying) => match text.ok_or(Crossed).and_then(Recheck::parse) {
-                Ok(recheck) => self.looked(id, held, paying, &recheck, false, vault),
+                Ok(mut recheck) => {
+                    // A desktop's request comes from no tab, so there is none
+                    // for the Agent to have lost (design 0023).
+                    recheck.agent |= held.key == remote::KEY;
+                    self.looked(id, held, paying, &recheck, false, vault)
+                }
                 Err(Crossed) => vec![error(id, crossed())],
             },
             Pending::Recheck(connected) => match text.ok_or(Crossed).and_then(Recheck::parse) {
@@ -2061,6 +2066,11 @@ impl Connects {
         };
         outs.extend(self.pump());
         outs
+    }
+
+    /// Whether request `id` is still open here.
+    pub fn has(&self, id: u64) -> bool {
+        self.open.contains_key(&id)
     }
 
     /// Main cancelled page request `id`.
