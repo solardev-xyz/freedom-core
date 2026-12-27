@@ -2177,8 +2177,8 @@ checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
 
 [[package]]
 name = "libgit2-sys"
-version = "0.18.7+1.9.6"
-source = "git+https://github.com/solardev-xyz/git2-rs?rev=39fe2663a093959ad166f0325409d7d8f921cbfa#39fe2663a093959ad166f0325409d7d8f921cbfa"
+version = "0.18.9+1.9.8"
+source = "git+https://github.com/solardev-xyz/git2-rs?rev=125b1f1f6fa86cf8f44515653892f03221642b7e#125b1f1f6fa86cf8f44515653892f03221642b7e"
 dependencies = [
  "cc",
  "libc",
@@ -2195,7 +2195,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 [[package]]
 name = "libradicle"
 version = "0.8.0"
-source = "git+https://github.com/solardev-xyz/libradicle?rev=f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77#f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77"
+source = "git+https://github.com/solardev-xyz/libradicle?rev=79bc181294e645b97c369e84ff61a5c7a64acd6a#79bc181294e645b97c369e84ff61a5c7a64acd6a"
 dependencies = [
  "dunce",
  "ed25519-dalek",
