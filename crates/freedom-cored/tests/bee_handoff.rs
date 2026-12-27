@@ -168,6 +168,48 @@ fn a_key_store_gone_keeps_the_line_and_one_that_doesnt_answer_refuses() {
     assert_eq!(reply["error"]["data"]["reason"], "no_service", "{reply}");
 }
 
+/// Design 0013, "The failure contract": where the record of a new key's item
+/// can't be flushed, the key store is asked for none, and the hand-off or
+/// the identity write is a `storage` error that changes nothing of Bee's
+/// and holds nothing. The next try goes through, in the same process or
+/// after a restart, with an item of its own.
+#[test]
+fn no_item_is_made_before_its_record_is_durable() {
+    for restart in [false, true] {
+        let mut m = Main::new("secret-service");
+        m.start(&[(FAIL, "bee-mint-pending-flush")]);
+        let reply = m.handoff(RUN);
+        assert_eq!(reply["error"]["code"], "storage", "{reply}");
+        let unflushed = m.no_item_made();
+        assert!(m.handed().is_empty());
+        if restart {
+            m.start(&[]);
+        }
+        let (path, _) = handed_off(&m.handoff(RUN));
+        m.done(&path);
+        m.made_another_item(&unflushed);
+
+        let mut m = Main::new("secret-service");
+        m.start(&[(FAIL, "bee-stage-pending-flush")]);
+        m.unlock();
+        let refused = m.write("op-1", None).unwrap();
+        assert_eq!(refused["error"]["code"], "storage", "{refused}");
+        let unflushed = m.no_item_made();
+        assert!(!m.keystore().exists() && !m.bee.join("config.yaml").exists());
+        assert!(antd_lock_free(&m.bee));
+        if restart {
+            m.start(&[]);
+            m.unlock();
+        }
+        let written = m.write("op-2", None).unwrap();
+        assert_eq!(written["result"]["status"], "installed", "{written}");
+        let (path, password) = handed_off(&m.handoff(RUN));
+        assert!(m.opens(&password));
+        m.done(&path);
+        m.made_another_item(&unflushed);
+    }
+}
+
 /// Design 0013, 5.4c: the entry for a keystore is the name bound to
 /// `swarm.key` as the core reads it now. Another keystore in its place has
 /// no entry (`not_found`, and nothing removed); the keystore back, its

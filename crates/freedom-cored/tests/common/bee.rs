@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use fc_keystore::{EntryName, SecretsFile};
+use fc_keystore::{EntryName, Policy, SecretsFile};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
@@ -28,6 +28,8 @@ pub const ABANDON: &str =
 pub const BACKEND: &str = "FREEDOM_CORED_TEST_KEYSTORE_BACKEND";
 pub const DEADLINE: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_DEADLINE_MS", "1500");
 pub const CRASH: &str = "FREEDOM_CORED_TEST_SECRETS_CRASH";
+/// The writes of the secrets file to fail, or, with `-flush`, their flush.
+pub const FAIL: &str = "FREEDOM_CORED_TEST_SECRETS_FAIL";
 pub const HOLD: &str = "FREEDOM_CORED_TEST_STEP_HOLD";
 pub const RUN: &str = "run-aaaaaaaa";
 pub const OTHER_RUN: &str = "run-bbbbbbbb";
@@ -276,6 +278,31 @@ impl Main {
                 ))
             })
             .collect()
+    }
+
+    /// Checks that a `create` was never asked for, though the secrets file
+    /// names its item as `pending`: that item's id.
+    pub fn no_item_made(&self) -> String {
+        assert_eq!(self.keychain.calls, Vec::<String>::new());
+        assert!(self.entries().is_empty());
+        let (_, item) = self.secrets().pending(Policy::Unattended).unwrap();
+        item.hex()
+    }
+
+    /// Checks that a later try made one item, that it isn't `unflushed`, and
+    /// that nothing waits for `unflushed`: its record went into `forget`.
+    pub fn made_another_item(&self, unflushed: &str) {
+        let made: Vec<&String> = self.keychain.items.keys().collect();
+        assert_eq!(made.len(), 1);
+        assert_ne!(made[0], unflushed);
+        let file = self.secrets();
+        assert_eq!(file.pending(Policy::Unattended), None);
+        assert!(
+            file.forget_list()
+                .iter()
+                .any(|f| f.item().hex() == unflushed)
+                || self.keychain.calls.iter().any(|op| op == "forget")
+        );
     }
 
     /// The names in the hand-off directory, sorted.
