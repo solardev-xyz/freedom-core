@@ -120,7 +120,7 @@ fn evm_error(error: fc_evm::Error) -> ErrorBody {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum KeyRef {
+pub(crate) enum KeyRef {
     Account(u32),
     BeeWallet,
     Publisher(u32),
@@ -437,7 +437,7 @@ fn device(operation: Operation, after: After, reply: Reply) -> Done {
 
 /// Derives a chunk key now; it wipes on drop. An account's is
 /// [`VaultKey::derive`]'s: its index doesn't say where it is.
-fn derive(state: &VaultState, key: KeyRef) -> Result<Secp256k1Key, ErrorBody> {
+pub(crate) fn derive(state: &VaultState, key: KeyRef) -> Result<Secp256k1Key, ErrorBody> {
     let derived = match key {
         KeyRef::Account(_) => return Err(crate::vault::internal()),
         KeyRef::Publisher(origin) => state.publisher(origin),

@@ -239,6 +239,10 @@ pub struct Method {
     /// streams (design 0009). On an older connection it is unknown; the
     /// core now speaks only protocol 2, so it serves every row.
     pub since: u32,
+    /// Whether an app's engine serves it before it has all that the app
+    /// before it kept (design 0021, "What has been taken"). The stores aren't
+    /// loaded until then, so what reads or writes one isn't early.
+    pub early: bool,
 }
 
 const fn row(name: &'static str, callers: Callers, mutates: bool, deadline: Deadline) -> Method {
@@ -249,10 +253,18 @@ const fn row(name: &'static str, callers: Callers, mutates: bool, deadline: Dead
         deadline,
         served: Served::Everywhere,
         since: crate::PROTOCOL_VERSION,
+        early: false,
     }
 }
 
 impl Method {
+    const fn early(self) -> Method {
+        Method {
+            early: true,
+            ..self
+        }
+    }
+
     const fn only(self, host: Host) -> Method {
         Method {
             served: Served::Only(host),
@@ -282,18 +294,18 @@ use Host::{App as APP, Process as PROCESS};
 /// Every method, in `core.hello`'s capability order, then the `chain.*`
 /// methods. A row that only one host serves says so.
 pub const METHODS: &[Method] = &[
-    row("core.hello", SHELL, false, NOW),
-    row("core.shutdown", SHELL, false, NOW),
+    row("core.hello", SHELL, false, NOW).early(),
+    row("core.shutdown", SHELL, false, NOW).early(),
     // Design 0018, "Suspension": the app went to the background, or is back.
-    row("host.lifecycle", SHELL, false, NOW),
-    row("vault.status", CS, false, NOW),
-    row("vault.lock", CS, false, NOW),
-    row("vault.touch", CS, false, NOW),
+    row("host.lifecycle", SHELL, false, NOW).early(),
+    row("vault.status", CS, false, NOW).early(),
+    row("vault.lock", CS, false, NOW).early(),
+    row("vault.touch", CS, false, NOW).early(),
     // Design 0019: what became of a request whose answer never came.
-    row("vault.refresh", CS, false, VAULT).only(APP),
+    row("vault.refresh", CS, false, VAULT).only(APP).early(),
     // Design 0019, "A vault whose key is gone".
-    row("vault.recover", CS, true, VAULT).only(APP),
-    row("vault.discard", CS, true, VAULT).only(APP),
+    row("vault.recover", CS, true, VAULT).only(APP).early(),
+    row("vault.discard", CS, true, VAULT).only(APP).early(),
     row("vault.unlock", CS, false, VAULT).only(PROCESS),
     row("vault.verify_password", CS, false, VAULT).only(PROCESS),
     row("vault.change_password", CS, true, VAULT).only(PROCESS),
@@ -301,8 +313,8 @@ pub const METHODS: &[Method] = &[
     row("vault.export_mnemonic", CS, false, VAULT).only(PROCESS),
     row("vault.export_private_key", CS, false, VAULT).only(PROCESS),
     // Each host has its own form of these two (design 0019).
-    row("vault.create", CS, true, VAULT),
-    row("vault.import", CS, true, VAULT),
+    row("vault.create", CS, true, VAULT).early(),
+    row("vault.import", CS, true, VAULT).early(),
     row("vault.reconcile", SHELL, false, VAULT).only(PROCESS),
     // Design 0013, "The re-wrap" and API: the vault password in the core's
     // key store. Enroll is main's own (`shell`), with the password it
@@ -310,24 +322,36 @@ pub const METHODS: &[Method] = &[
     // prompt, which main's own work never has. The secrets file isn't the
     // vault, and nothing reconciles them: not 0001's mutations.
     row("quick_unlock.enroll", SHELL, false, VAULT).only(PROCESS),
-    row("quick_unlock.unlock", CHROME, false, VAULT),
-    row("quick_unlock.export_mnemonic", CHROME, false, VAULT),
-    row("quick_unlock.export_private_key", CHROME, false, VAULT),
-    row("quick_unlock.status", CHROME, false, NOW),
+    row("quick_unlock.unlock", CHROME, false, VAULT).early(),
+    row("quick_unlock.export_mnemonic", CHROME, false, VAULT).early(),
+    row("quick_unlock.export_private_key", CHROME, false, VAULT).early(),
+    row("quick_unlock.status", CHROME, false, NOW).early(),
     row("quick_unlock.disable", CHROME, false, VAULT).only(PROCESS),
     // Design 0019, "Deleting a wallet": the system asks the user.
-    row("quick_unlock.delete", CHROME, true, VAULT).only(APP),
+    row("quick_unlock.delete", CHROME, true, VAULT)
+        .only(APP)
+        .early(),
     // Design 0019, "The backup copy": on the vault's worker, for a list has
     // to come after a copy that is being made.
-    row("wallet_copy.list", CS, false, VAULT).only(APP),
-    row("wallet_copy.make", CS, true, VAULT).only(APP),
-    row("wallet_copy.delete", CS, true, VAULT).only(APP),
+    row("wallet_copy.list", CS, false, VAULT).only(APP).early(),
+    row("wallet_copy.make", CS, true, VAULT).only(APP).early(),
+    row("wallet_copy.delete", CS, true, VAULT).only(APP).early(),
+    row("old_wallet.list", CS, false, VAULT).only(APP).early(),
+    row("old_wallet.delete", CS, true, VAULT).only(APP).early(),
+    // Design 0021, "What has been taken".
+    row("old_app.status", CHROME, false, VAULT)
+        .only(APP)
+        .early(),
+    row("old_app.take", CHROME, true, VAULT).only(APP).early(),
+    row("old_app.finish", CHROME, false, VAULT)
+        .only(APP)
+        .early(),
     // Design 0013, "RPC API keys" (PRF-5h): the keys reach only main; the
     // chrome sees presence, and sets or removes a key.
-    row("secrets.rpc_api_keys", SHELL, false, VAULT),
-    row("secrets.rpc_api_key_status", CS, false, VAULT),
-    row("secrets.set_rpc_api_key", CS, true, VAULT),
-    row("secrets.remove_rpc_api_key", CS, true, VAULT),
+    row("secrets.rpc_api_keys", SHELL, false, VAULT).early(),
+    row("secrets.rpc_api_key_status", CS, false, VAULT).early(),
+    row("secrets.set_rpc_api_key", CS, true, VAULT).early(),
+    row("secrets.remove_rpc_api_key", CS, true, VAULT).early(),
     // Design 0013, "Callers of the store methods" (PRF-5c-1): a write the
     // chrome causes today with no check in main between is the chrome's
     // too; one that follows main's own check (a device read, the phone's
@@ -349,7 +373,11 @@ pub const METHODS: &[Method] = &[
     row("accounts.mark_safe_deployed", SHELL, true, VAULT),
     row("accounts.set_active", CS, true, VAULT),
     row("accounts.rename", CS, true, VAULT),
-    row("accounts.remove", CS, true, VAULT),
+    // Design 0021: a phone hides an account, whose index is then never
+    // another's, and has its list in the user's order.
+    row("accounts.set_hidden", CS, true, VAULT).only(APP),
+    row("accounts.reorder", CS, true, VAULT).only(APP),
+    row("accounts.remove", CS, true, VAULT).only(PROCESS),
     // freedom-browser #1566: which account the core signs as, read only,
     // so main asks rather than reads vault-meta.json itself.
     row("accounts.resolve", CS, false, VAULT),
@@ -368,13 +396,17 @@ pub const METHODS: &[Method] = &[
     // the secrets file. Main's own, as the hand-off.
     row("nodes.adopt_bee_password", SHELL, false, KEYSTORE).only(PROCESS),
     // Design 0020: what the nodes in an app's own process should be.
-    row("nodes.identities", CS, false, VAULT).only(APP),
-    row("keys.generate_mnemonic", CS, false, NOW),
-    row("keys.validate_mnemonic", CS, false, NOW),
+    row("nodes.identities", CS, false, VAULT).only(APP).early(),
+    // Design 0021, "The nodes until then": the user's own answer.
+    row("nodes.use_wallet", CHROME, false, VAULT)
+        .only(APP)
+        .early(),
+    row("keys.generate_mnemonic", CS, false, NOW).early(),
+    row("keys.validate_mnemonic", CS, false, NOW).early(),
     // freedom-browser #1107: the address an import would give.
-    row("keys.preview_import", CS, false, NOW),
-    row("keys.addresses", CS, false, NOW),
-    row("keys.radicle_did", CS, false, NOW),
+    row("keys.preview_import", CS, false, NOW).early(),
+    row("keys.addresses", CS, false, NOW).early(),
+    row("keys.radicle_did", CS, false, NOW).early(),
     // Design 0012: a page signs as `page`, with its `PageContext`, and an
     // authorization is checked when one is present (APR-3). A `sign.*`
     // request may drive a Ledger (design 0016, LDG-2): the `device` class.
@@ -390,14 +422,14 @@ pub const METHODS: &[Method] = &[
     row("ledger.accounts", CS, true, DEVICE),
     row("ledger.add", CS, true, DEVICE),
     row("typed_data.hash", CS, false, NOW),
-    row("naming.configure", CS, false, NOW),
-    row("naming.availability", CS, false, NOW),
-    row("naming.resolve_content", CS, false, SESSION),
-    row("naming.resolve_address", CS, false, SESSION),
-    row("naming.resolve_reverse", CS, false, SESSION),
-    row("naming.resolve_tezos", CS, false, SESSION),
-    row("naming.invalidate_content", CS, false, NOW),
-    row("naming.invalidate_tezos", CS, false, NOW),
+    row("naming.configure", CS, false, NOW).early(),
+    row("naming.availability", CS, false, NOW).early(),
+    row("naming.resolve_content", CS, false, SESSION).early(),
+    row("naming.resolve_address", CS, false, SESSION).early(),
+    row("naming.resolve_reverse", CS, false, SESSION).early(),
+    row("naming.resolve_tezos", CS, false, SESSION).early(),
+    row("naming.invalidate_content", CS, false, NOW).early(),
+    row("naming.invalidate_tezos", CS, false, NOW).early(),
     // Design 0012, API: approval tokens and Safe approvals (APR-3). From
     // APR-7 a page mints no token: the core mints the page kinds itself, on
     // an approve answer to its own `approval.request`.
@@ -533,10 +565,10 @@ pub const METHODS: &[Method] = &[
     // EIP-1193 request, run by the core's dispatcher; no other caller
     // reaches it.
     row("eip1193.request", PAGE, false, STEPS),
-    row("dweb.open", SHELL, false, SESSION),
+    row("dweb.open", SHELL, false, SESSION).early(),
     // Design 0009: verified fetches, whose bodies stream; protocol 2 only.
-    row_v2("dweb.verify", SHELL, false, HEAD),
-    row_v2("dweb.forget", SHELL, false, NOW),
+    row_v2("dweb.verify", SHELL, false, HEAD).early(),
+    row_v2("dweb.forget", SHELL, false, NOW).early(),
     // Design 0015 (SWM-4, D5): a page's `window.swarm` request, run by the
     // core's swarm thread under the `swarm` deadline; no other caller
     // reaches it. Its answer is whole: the bodies that stream are its own
@@ -566,13 +598,13 @@ pub const METHODS: &[Method] = &[
     row("swarm.identities", CS, false, NOW),
     row("swarm.history", CS, false, NOW),
     row("swarm.manifest", SHELL, false, NOW),
-    row("chain.configure", CS, false, NOW),
-    row("chain.availability", CS, false, NOW),
-    row("chain.request", CS, false, SESSION),
-    row("chain.fee_quote", CS, false, SESSION),
-    row("chain.fee_reference", CS, false, SESSION),
-    row("chain.broadcast", CS, false, SESSION),
-    row("chain.html", CS, false, SESSION),
+    row("chain.configure", CS, false, NOW).early(),
+    row("chain.availability", CS, false, NOW).early(),
+    row("chain.request", CS, false, SESSION).early(),
+    row("chain.fee_quote", CS, false, SESSION).early(),
+    row("chain.fee_reference", CS, false, SESSION).early(),
+    row("chain.broadcast", CS, false, SESSION).early(),
+    row("chain.html", CS, false, SESSION).early(),
 ];
 
 /// The row for `name`, if the core serves it on any host.
@@ -684,6 +716,11 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("wallet_copy.list", READ),
         ("wallet_copy.make", CHANGE),
         ("wallet_copy.delete", CHANGE),
+        ("old_wallet.list", READ),
+        ("old_wallet.delete", CHANGE),
+        ("old_app.status", READ),
+        ("old_app.take", CHANGE),
+        ("old_app.finish", CHANGE),
         // Reads keep the store in order as they go (a legacy key moved
         // to the secrets store, the first list's default, a prepared
         // transaction cached): maintenance, not the effect asked for, so
@@ -707,12 +744,15 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("accounts.mark_safe_deployed", named(&["index", "chain_id"])),
         ("accounts.set_active", named(&["index"])),
         ("accounts.rename", named(&["index"])),
+        ("accounts.set_hidden", named(&["index"])),
+        ("accounts.reorder", CHANGE),
         ("accounts.remove", named(&["index"])),
         ("accounts.resolve", READ),
         ("nodes.write_identity", CHANGE),
         ("nodes.op_status", READ),
         ("nodes.seal_radicle_key", CHANGE),
         ("nodes.identities", READ),
+        ("nodes.use_wallet", CHANGE),
         ("nodes.bee_handoff", CHANGE),
         ("nodes.bee_handoff_done", CHANGE),
         ("nodes.adopt_bee_password", CHANGE),
@@ -1635,7 +1675,15 @@ mod tests {
                 "wallet_copy.list",
                 "wallet_copy.make",
                 "wallet_copy.delete",
+                "old_wallet.list",
+                "old_wallet.delete",
+                "old_app.status",
+                "old_app.take",
+                "old_app.finish",
+                "accounts.set_hidden",
+                "accounts.reorder",
                 "nodes.identities",
+                "nodes.use_wallet",
             ]
         );
         assert!(matches!(
@@ -1654,6 +1702,7 @@ mod tests {
                 "vault.reconcile",
                 "quick_unlock.enroll",
                 "quick_unlock.disable",
+                "accounts.remove",
                 "nodes.write_identity",
                 "nodes.op_status",
                 "nodes.seal_radicle_key",
@@ -1686,6 +1735,80 @@ mod tests {
     /// every caller gets `unknown_method` at either version, and
     /// `schema.json` doesn't list it. The core's Swarm machine still signs
     /// its own SOCs, through no method of its own.
+    /// Design 0021, "What has been taken": what an app's engine serves while
+    /// the stores aren't loaded. None of these reads or writes one.
+    #[test]
+    fn what_works_before_the_old_app_is_taken_over() {
+        let early: Vec<&str> = METHODS
+            .iter()
+            .filter(|row| row.early)
+            .map(|row| row.name)
+            .collect();
+        assert_eq!(
+            early,
+            [
+                "core.hello",
+                "core.shutdown",
+                "host.lifecycle",
+                "vault.status",
+                "vault.lock",
+                "vault.touch",
+                "vault.refresh",
+                "vault.recover",
+                "vault.discard",
+                "vault.create",
+                "vault.import",
+                "quick_unlock.unlock",
+                "quick_unlock.export_mnemonic",
+                "quick_unlock.export_private_key",
+                "quick_unlock.status",
+                "quick_unlock.delete",
+                "wallet_copy.list",
+                "wallet_copy.make",
+                "wallet_copy.delete",
+                "old_wallet.list",
+                "old_wallet.delete",
+                "old_app.status",
+                "old_app.take",
+                "old_app.finish",
+                "secrets.rpc_api_keys",
+                "secrets.rpc_api_key_status",
+                "secrets.set_rpc_api_key",
+                "secrets.remove_rpc_api_key",
+                "nodes.identities",
+                "nodes.use_wallet",
+                "keys.generate_mnemonic",
+                "keys.validate_mnemonic",
+                "keys.preview_import",
+                "keys.addresses",
+                "keys.radicle_did",
+                "naming.configure",
+                "naming.availability",
+                "naming.resolve_content",
+                "naming.resolve_address",
+                "naming.resolve_reverse",
+                "naming.resolve_tezos",
+                "naming.invalidate_content",
+                "naming.invalidate_tezos",
+                "dweb.open",
+                "dweb.verify",
+                "dweb.forget",
+                "chain.configure",
+                "chain.availability",
+                "chain.request",
+                "chain.fee_quote",
+                "chain.fee_reference",
+                "chain.broadcast",
+                "chain.html",
+            ]
+        );
+        assert!(
+            METHODS
+                .iter()
+                .all(|row| !row.early || row.served.on(Host::App))
+        );
+    }
+
     #[test]
     fn swarm_sign_soc_is_unknown() {
         assert!(method("swarm.sign_soc").is_none());

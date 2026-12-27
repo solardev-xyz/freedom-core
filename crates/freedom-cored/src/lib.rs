@@ -60,6 +60,8 @@ mod ledger;
 mod log;
 mod naming;
 mod nodes;
+mod old_app;
+mod old_wallet;
 mod payments;
 mod payments_store;
 mod phone;

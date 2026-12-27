@@ -101,7 +101,7 @@ impl Kind {
 }
 
 /// `parseName(value)`.
-fn name(value: Option<&JsValue>) -> Option<JsString> {
+pub(crate) fn name(value: Option<&JsValue>) -> Option<JsString> {
     let trimmed = js::trim(value?.as_js_string()?);
     let mut cut = Vec::new();
     let mut buffer = [0; 2];

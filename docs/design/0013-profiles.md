@@ -298,7 +298,8 @@ freedom-cored profile open --app-root <dir> --lock-dir <dir>
   - `accounts.record_address_check`: a matched record stays matched (`recordAddressCheck`);
   - `accounts.add_safe`: main's predicted address, owners and threshold, under `addSafeWallet`'s checks (the preset, duplicate owners, owners that exist, aren't Safes and, for devices, are matched);
   - `accounts.mark_safe_deployed`: `{ verified: true }`, after main's verified read;
-  - `accounts.set_active`, `accounts.rename`, `accounts.remove`.
+  - `accounts.set_active`, `accounts.rename`, `accounts.remove`;
+  - in an app, `accounts.set_hidden` and `accounts.reorder` in place of `accounts.remove`: a record can be `hidden` there ([0021](0021-what-the-old-app-left.md#the-stores), "Accounts").
 
   Device, phone and Safe records are public data main supplies.
 - <a id="accounts-at-a-path"></a>**Accounts at a path:** a mnemonic record with a `path` has its key there, for wallets that came from elsewhere (MetaMask, MEW).

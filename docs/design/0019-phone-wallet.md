@@ -95,7 +95,7 @@ In an app the vault has these methods. A method that isn't here is unknown there
 | `vault.refresh` **new** | [finishes what a write left and looks again](#after-an-answer-that-never-came). Answers as `vault.status` |
 | `quick_unlock.unlock`, `quick_unlock.export_mnemonic`, `quick_unlock.export_private_key` | as on desktop; iOS asks each time |
 | `vault.create { words, policy, copy }` | makes a wallet. Answers `{ addresses, copy }`, never the words. `copy` in the request says whether the user wants a backup; in the answer it is the wallet's copy, `{ id, place, address, made_at_ms }`, or `null` |
-| `vault.import { mnemonic_b64, passphrase_b64?, policy, copy }` or `{ from_copy, policy }` | makes one from a phrase or from a copy |
+| `vault.import { mnemonic_b64, passphrase_b64?, policy, copy }` or `{ from_copy, policy }` | makes one from a phrase or from a copy. Also from [what the old app left](0021-what-the-old-app-left.md#the-old-wallet) |
 | `vault.recover { fingerprint, … }` **new** | [a vault whose key is gone](#a-vault-whose-key-is-gone): the same wallet with a new key. The rest as `vault.import` |
 | `vault.discard { fingerprint }` **new** | the same case, without a phrase: removes the vault |
 | `quick_unlock.delete { fingerprint }` **new** | removes a wallet that opens |

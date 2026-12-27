@@ -13,15 +13,21 @@
 //!   wrote from the phrase. That one goes with the first job that has the
 //!   phrase ([`AppNodes::keep`]), or once its vault has
 //!   ([`AppNodes::leaves`], [`AppNodes::settle`]).
+//! - **The Radicle key that such an app kept** (design 0021) is an identity
+//!   others know. The node goes on with it, until the core keeps the same one
+//!   for the wallet, or the user leaves it ([`AppNodes::use_wallet`]).
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use fc_keys::freedom::FreedomKeys;
+use fc_keystore::{KeyStoreError, OldItem, Place};
 use fc_store::fsx::{self, Done};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use crate::old_app;
+use crate::old_wallet::OldApp;
 use crate::secrets::nodes::{Key, Node};
 use crate::secrets::{self, Secrets};
 use crate::vault::OpError;
@@ -41,6 +47,12 @@ const LOOKS: usize = 5;
 /// What a node starts with.
 pub enum Start {
     Wallet(Key),
+    /// Radicle's of the app before this core, and the wallet's, where the
+    /// core keeps one, which is another.
+    Old {
+        key: Key,
+        wallets: Option<Key>,
+    },
     Own,
     AfterUnlock,
 }
@@ -98,14 +110,21 @@ pub struct AppNodes {
     /// Ant's.
     swarm: PathBuf,
     secrets: Arc<Secrets>,
+    old_app: Arc<OldApp>,
 }
 
 impl AppNodes {
-    pub fn new(dir: PathBuf, swarm: PathBuf, secrets: Arc<Secrets>) -> Arc<AppNodes> {
+    pub fn new(
+        dir: PathBuf,
+        swarm: PathBuf,
+        secrets: Arc<Secrets>,
+        old_app: Arc<OldApp>,
+    ) -> Arc<AppNodes> {
         Arc::new(AppNodes {
             dir,
             swarm,
             secrets,
+            old_app,
         })
     }
 
@@ -113,12 +132,16 @@ impl AppNodes {
     /// so the vault is looked at again afterwards: a key is only ever that of
     /// the wallet that is there.
     pub fn start(&self, node: Node) -> Result<Start, OpError> {
+        let mut old = match node {
+            Node::Swarm => None,
+            Node::Radicle => self.old_radicle()?,
+        };
         for _ in 0..LOOKS {
             let Some(vault) = crate::vault::vault_digest(&self.dir)? else {
                 // Ant's own is the deleted wallet's until that is taken off.
                 return match node {
                     Node::Swarm if self.leaving()?.is_some() => Err(OpError::Storage("leaving")),
-                    _ => Ok(Start::Own),
+                    _ => Ok(old.map_or(Start::Own, |key| Start::Old { key, wallets: None })),
                 };
             };
             let key = self
@@ -126,7 +149,13 @@ impl AppNodes {
                 .node_key(node, &vault)
                 .map_err(OpError::Secrets)?;
             if crate::vault::vault_digest(&self.dir)?.as_ref() == Some(&vault) {
-                return Ok(key.map_or(Start::AfterUnlock, Start::Wallet));
+                return Ok(match (old.take(), key) {
+                    (Some(key), wallets) if wallets.as_ref() != Some(&key) => {
+                        Start::Old { key, wallets }
+                    }
+                    (_, Some(key)) => Start::Wallet(key),
+                    (_, None) => Start::AfterUnlock,
+                });
             }
         }
         Err(OpError::Storage("changing"))
@@ -145,12 +174,15 @@ impl AppNodes {
                             .map_err(|_| OpError::Secrets(secrets::Error::EntryRefused))?;
                         serde_json::json!({ "from": "wallet", "address": address.to_string() })
                     }
-                    Node::Radicle => {
-                        let did =
-                            fc_keys::multiformats::did_key(&fc_keys::public_key_of_secret(&key));
-                        serde_json::json!({ "from": "wallet", "did": did })
-                    }
+                    Node::Radicle => serde_json::json!({ "from": "wallet", "did": did(&key) }),
                 },
+                Start::Old { key, wallets } => {
+                    let mut identity = serde_json::json!({ "from": "old_app", "did": did(&key) });
+                    if let Some(key) = wallets {
+                        identity["wallet"] = did(&key).into();
+                    }
+                    identity
+                }
             };
             answer.insert(node.name().to_owned(), identity);
         }
@@ -160,10 +192,7 @@ impl AppNodes {
     /// Sees to it that the wallet's node keys are kept for `vault`, which a
     /// job has open, and then takes the old app's file off.
     pub fn keep(&self, vault: &str, keys: &FreedomKeys) {
-        let kept = [
-            keys.bee_wallet.to_secret_bytes(),
-            keys.radicle.to_secret_bytes(),
-        ];
+        let kept = node_keys(keys);
         if let Err(error) = self.secrets.keep_node_keys(vault, &kept) {
             crate::log::warn(
                 "could not keep the nodes' keys; the next unlock tries again",
@@ -171,20 +200,100 @@ impl AppNodes {
             );
             return;
         }
-        // It is the other place that has the key. So the entries are on the
-        // disk first, whoever wrote them.
+        // They are the other places that have the keys. So the entries are on
+        // the disk first, whoever wrote them.
+        let [_, radicle] = &kept;
         let gone = fsx::sync_dir(&self.dir)
             .map_err(|e| storage(&e))
-            .and_then(|()| match address(&keys.bee_wallet.address().to_string()) {
-                Some(ours) => self.forget_file(&ours),
-                None => Err(OpError::Internal),
+            .and_then(|()| {
+                let file = match address(&keys.bee_wallet.address().to_string()) {
+                    Some(ours) => self.forget_file(&ours),
+                    None => Err(OpError::Internal),
+                };
+                self.forget_radicle(radicle).and(file)
             });
         if gone.is_err() {
             crate::log::warn(
-                "could not remove the old app's identity file; the next unlock tries again",
+                "could not remove the old app's keys of the nodes; the next unlock tries again",
                 serde_json::json!({}),
             );
         }
+    }
+
+    /// The Radicle key the old app kept, unless the user has left it.
+    fn old_radicle(&self) -> Result<Option<Key>, OpError> {
+        // The old app, too, took another length for none.
+        let Some(key) = self
+            .old_item()?
+            .and_then(|bytes| bytes.as_slice().try_into().ok())
+            .map(Zeroizing::new)
+        else {
+            return Ok(None);
+        };
+        Ok((!old_app::radicle_left(&self.dir)?).then_some(key))
+    }
+
+    fn old_item(&self) -> Result<Option<Zeroizing<Vec<u8>>>, OpError> {
+        match self.old_app.get(OldItem::RadicleKey, Place::Device) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(KeyStoreError::NotFound) => Ok(None),
+            Err(error) => Err(OpError::Secrets(secrets::Error::KeyStore(error))),
+        }
+    }
+
+    /// Removes it if it is `ours`, which the core keeps by now.
+    fn forget_radicle(&self, ours: &Key) -> Result<(), OpError> {
+        let is_ours = |bytes: Zeroizing<Vec<u8>>| bytes.as_slice() == ours.as_slice();
+        if !self.old_item()?.is_some_and(is_ours) {
+            return Ok(());
+        }
+        self.old_app
+            .remove(OldItem::RadicleKey, Place::Device)
+            .map_err(|error| OpError::Secrets(secrets::Error::KeyStore(error)))
+    }
+
+    /// Before the vault with digest `vault` is deleted: takes the Radicle key
+    /// off that the old app kept for it, or the node would go on as the
+    /// deleted wallet's. The core keeps the same one first, so a deletion
+    /// that fails has cost nothing. `keys`: the wallet's, where the job has
+    /// them. Otherwise it goes by the one that is kept, and where none is, the
+    /// item stays, for nothing says whose it is.
+    pub fn leaves_radicle(&self, vault: &str, keys: Option<&FreedomKeys>) -> Result<(), OpError> {
+        let Some(old) = self.old_item()? else {
+            return Ok(());
+        };
+        if let Some(kept) = keys.map(node_keys)
+            && kept[1].as_slice() == old.as_slice()
+        {
+            self.secrets
+                .keep_node_keys(vault, &kept)
+                .map_err(OpError::Secrets)?;
+            fsx::sync_dir(&self.dir).map_err(|e| storage(&e))?;
+        }
+        match self
+            .secrets
+            .node_key(Node::Radicle, vault)
+            .map_err(OpError::Secrets)?
+        {
+            Some(ours) => self.forget_radicle(&ours),
+            None => Ok(()),
+        }
+    }
+
+    /// `nodes.use_wallet`: the user leaves the old app's Radicle identity for
+    /// the wallet's. The item stays, for whoever wants it back.
+    pub fn use_wallet(
+        &self,
+        may: impl FnOnce() -> Result<(), OpError>,
+    ) -> Result<serde_json::Value, OpError> {
+        if crate::vault::vault_digest(&self.dir)?.is_none() {
+            return Err(OpError::NoVault);
+        }
+        if self.old_radicle()?.is_some() {
+            may()?;
+            old_app::leave_radicle(&self.dir)?;
+        }
+        self.identities()
     }
 
     /// The address of the node of the vault with digest `vault`, by the key
@@ -336,6 +445,19 @@ pub fn address(text: &str) -> Option<Address> {
 
 fn address_of(key: &[u8; 32]) -> Option<Address> {
     address(&fc_keys::address_of_secret(key).ok()?.to_string())
+}
+
+/// The keys of [`Node::ALL`].
+fn node_keys(keys: &FreedomKeys) -> crate::secrets::nodes::Keys {
+    [
+        keys.bee_wallet.to_secret_bytes(),
+        keys.radicle.to_secret_bytes(),
+    ]
+}
+
+/// The identity of the Radicle node with secret seed `key`.
+fn did(key: &Key) -> String {
+    fc_keys::multiformats::did_key(&fc_keys::public_key_of_secret(key))
 }
 
 fn storage(error: &std::io::Error) -> OpError {

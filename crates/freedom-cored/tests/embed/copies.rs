@@ -18,6 +18,14 @@ pub struct Copies {
 }
 
 impl Copies {
+    /// Another phone's, of the same account.
+    pub fn of_the_account(phone: &Copies) -> Copies {
+        Copies {
+            icloud: Arc::clone(&phone.icloud),
+            ..Copies::default()
+        }
+    }
+
     fn items(&self, place: Place) -> &Items {
         match place {
             Place::Device => &self.device,
@@ -94,10 +102,7 @@ impl CopyStore for Copies {
 
 /// A new phone of the same account.
 fn another(phone: &Memory) -> Arc<Memory> {
-    let copies = Copies {
-        icloud: Arc::clone(&phone.copies.icloud),
-        ..Copies::default()
-    };
+    let copies = Copies::of_the_account(&phone.copies);
     Arc::new(Memory {
         copies: Arc::new(copies),
         ..Memory::default()
@@ -142,7 +147,7 @@ fn ids(list: &Value, member: &str) -> Vec<String> {
 fn logged_nothing(shell: &Shell) {
     for line in shell.app.lines.lock().unwrap().iter() {
         assert!(!line.contains("abandon"), "{line}");
-        assert!(!line.contains("0x"), "{line}");
+        assert!(!has_an_address(line), "{line}");
     }
 }
 

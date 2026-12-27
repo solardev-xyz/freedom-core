@@ -33,8 +33,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use fc_keystore::{
-    Capabilities, CopyStore, ItemId, KeyStore, KeyStoreError, Label, Place, Policy, Reason, Sealed,
-    WrapKey,
+    Capabilities, CopyStore, ItemId, KeyStore, KeyStoreError, Label, OldAppStore, OldItem, Place,
+    Policy, Reason, Sealed, WrapKey,
 };
 use fc_protocol::frame::MAX_PAYLOAD;
 /// Which key a page's grants are under. The app calls it itself: it is asked
@@ -45,6 +45,7 @@ use zeroize::Zeroizing;
 use crate::copies::Copies;
 use crate::exit::Exit;
 use crate::keystore::{Keys, unavailable};
+use crate::old_wallet::OldApp;
 use crate::{app_nodes, log, nodes, serve};
 
 /// How long the engine waits for `core.hello`, as `serve` does (0001).
@@ -85,6 +86,8 @@ pub struct Stores {
     pub keys: Arc<Keys>,
     /// The backup copies of the user's wallets, whichever profile made them.
     pub copies: Arc<Copies>,
+    /// What the app before this core kept there (design 0021).
+    pub old_app: Arc<OldApp>,
 }
 
 impl Stores {
@@ -95,6 +98,7 @@ impl Stores {
         Stores {
             keys: Arc::new(crate::keystore::ios::Keychain),
             copies: Arc::new(crate::keystore::ios::WalletCopies),
+            old_app: Arc::new(crate::keystore::ios::OldItems),
         }
     }
 
@@ -104,6 +108,7 @@ impl Stores {
         Stores {
             keys: Arc::new(NoKeys),
             copies: Arc::new(NoKeys),
+            old_app: Arc::new(NoKeys),
         }
     }
 }
@@ -137,6 +142,15 @@ impl CopyStore for NoKeys {
         Err(unavailable("unsupported"))
     }
     fn remove(&self, _: ItemId, _: Place) -> Result<(), KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+}
+
+impl OldAppStore for NoKeys {
+    fn get(&self, _: OldItem, _: Place) -> Result<Zeroizing<Vec<u8>>, KeyStoreError> {
+        Err(unavailable("unsupported"))
+    }
+    fn remove(&self, _: OldItem, _: Place) -> Result<(), KeyStoreError> {
         Err(unavailable("unsupported"))
     }
 }
@@ -224,6 +238,9 @@ pub use crate::secrets::nodes::Node;
 pub enum NodeStart {
     /// The wallet's key.
     Wallet(NodeKey),
+    /// Radicle's of the app before this core (design 0021): the node goes on
+    /// with it.
+    Kept(NodeKey),
     /// There is no wallet: the identity in the node's own folder.
     Own,
     /// There is one, and its key isn't kept: after the next unlock.
@@ -460,6 +477,7 @@ impl Engine {
         }
         match start {
             Ok(app_nodes::Start::Wallet(key)) => Ok(NodeStart::Wallet(NodeKey(key))),
+            Ok(app_nodes::Start::Old { key, .. }) => Ok(NodeStart::Kept(NodeKey(key))),
             Ok(app_nodes::Start::Own) => Ok(NodeStart::Own),
             Ok(app_nodes::Start::AfterUnlock) => Ok(NodeStart::AfterUnlock),
             Err(error) if error.is_key_store() => Err(NodeStartError::Unavailable),
@@ -532,6 +550,7 @@ fn run(
         }),
         keys: stores.keys,
         copies: stores.copies,
+        old_app: stores.old_app,
         nodes: Arc::clone(&nodes),
     };
     // A panic on the loop's thread drops its state, the vault with it, and

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rusqlite::{Connection, OpenFlags};
 use serde_json::{Value, json};
 
-use super::{Error, Schema, open};
+use super::{Error, Schema, open, open_made};
 
 // The DDL each reference module runs, byte for byte: the template literal
 // of `migrateDatabase` in freedom-browser's src/main/payment-history.js
@@ -156,6 +156,28 @@ fn another_version_is_refused() {
 /// Every connection syncs each commit (`synchronous` FULL, 2), on a new
 /// database and on reopening an existing WAL one, whatever the build's
 /// default.
+/// SQLite takes an empty file and one of one byte for a new database.
+#[test]
+fn only_one_that_was_made_is_opened_as_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("made.sqlite");
+    for text in [None, Some(""), Some("{"), Some("{}")] {
+        if let Some(text) = text {
+            std::fs::write(&path, text).unwrap();
+        }
+        assert!(open_made(&path, &PAYMENTS).is_err(), "{text:?}");
+        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), text);
+    }
+    std::fs::remove_file(&path).unwrap();
+    drop(open(&path, &PAYMENTS).unwrap());
+    assert!(open_made(&path, &PAYMENTS).is_ok());
+    let other = Schema {
+        version: PAYMENTS.version + 1,
+        ddl: PAYMENTS.ddl,
+    };
+    assert!(matches!(open_made(&path, &other), Err(Error::Version(_))));
+}
+
 #[test]
 fn every_connection_syncs_each_commit() {
     let dir = tempfile::tempdir().unwrap();
