@@ -200,6 +200,15 @@ fn dbus_name(error: &secret_service::Error) -> Option<String> {
             Some(name.as_str().to_owned())
         }
         secret_service::Error::Zbus(zbus::Error::FDO(fdo)) => Some(fdo.name().as_str().to_owned()),
+        // A zbus error that secret-service gets through `fdo::Error`, as a
+        // proxy's property read gives it (`Item::delete` reads `Locked`
+        // first). zbus 5 named it `org.freedesktop.zbus.Error`. zbus 6
+        // passes on the name of a D-Bus error it holds, so an item gone
+        // between the search and its delete would answer `NoSuchObject`, and
+        // a `forget` would count that done though another match may remain.
+        // It keeps zbus 5's answer: no name, so `backend`/`status`, which a
+        // `forget` retries.
+        secret_service::Error::ZbusFdo(zbus::fdo::Error::ZBus(_)) => None,
         secret_service::Error::ZbusFdo(fdo) => Some(fdo.name().as_str().to_owned()),
         _ => None,
     }
@@ -429,6 +438,22 @@ mod tests {
             assert!(no_service(&reply(name)), "{name}");
         }
         assert!(!no_service(&reply("org.freedesktop.Secret.Error.IsLocked")));
+        // The same replies through a property read, as `Item::delete`'s look
+        // at `Locked` gets them: `fdo::Error::ZBus`, which keeps zbus 5's
+        // answer, `backend`/`status`, whatever name it holds.
+        for name in [
+            "org.freedesktop.Secret.Error.NoSuchObject",
+            "org.freedesktop.DBus.Error.UnknownObject",
+            "org.freedesktop.Secret.Error.IsLocked",
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+        ] {
+            let secret_service::Error::Zbus(inner) = reply(name) else {
+                unreachable!()
+            };
+            let error = secret_service::Error::ZbusFdo(zbus::fdo::Error::ZBus(inner));
+            assert_eq!(code(&answer(&error)), ("backend", Some("status")), "{name}");
+            assert!(!no_service(&error), "{name}");
+        }
     }
 
     /// By name: an object that isn't there is `not_found`; a method the
@@ -499,5 +524,20 @@ mod tests {
         assert_eq!(relayed(unknown).err(), Some(backend("status")));
         let gone = named("org.freedesktop.Secret.Error.NoSuchObject");
         assert!(matches!(relayed(gone), Ok(Taken::Done)));
+        // An item gone between the search and its delete: `Item::delete`'s
+        // read of `Locked` meets `NoSuchObject` through the property proxy,
+        // `fdo::Error::ZBus`. Not done: another match may remain, so the
+        // record stays and the forget is tried again.
+        let message = zbus::message::Message::error_for_serial(
+            ":1.42",
+            std::num::NonZeroU32::new(7).unwrap(),
+            "org.freedesktop.Secret.Error.NoSuchObject",
+        )
+        .build(&("gone",))
+        .unwrap();
+        let vanished = answer(&secret_service::Error::ZbusFdo(zbus::fdo::Error::ZBus(
+            zbus::Error::from(message),
+        )));
+        assert_eq!(relayed(vanished).err(), Some(backend("status")));
     }
 }

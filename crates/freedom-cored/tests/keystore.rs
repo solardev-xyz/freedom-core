@@ -1301,8 +1301,11 @@ fn every_op() -> Vec<Vec<String>> {
 /// No Secret Service is `unavailable`/`no_service`, the definitive answer
 /// (design 0013, T2), for every op: no session bus named and none at
 /// `$XDG_RUNTIME_DIR/bus`; a socket nothing listens on; a `unixexec:`
-/// address, whose program the helper's seccomp program won't start (the
-/// marker it would write never appears); and, where `dbus-daemon` is
+/// address, a transport this build doesn't have (zbus 6 without its
+/// `unixexec` feature), so its program is never started (the marker it
+/// would write never appears: the seccomp program that would refuse it is
+/// what `the_helper_refuses_children_and_starts_threads_on_linux` checks);
+/// and, where `dbus-daemon` is
 /// installed, a bus of the test's own with no Secret Service on it and
 /// nothing it may start for one.
 #[cfg(target_os = "linux")]
