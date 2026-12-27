@@ -28,6 +28,8 @@ pub const ABANDON: &str =
 pub const BACKEND: &str = "FREEDOM_CORED_TEST_KEYSTORE_BACKEND";
 pub const DEADLINE: (&str, &str) = ("FREEDOM_CORED_TEST_KEYSTORE_DEADLINE_MS", "1500");
 pub const CRASH: &str = "FREEDOM_CORED_TEST_SECRETS_CRASH";
+/// The writes of the secrets file to fail, or, with `-flush`, their flush.
+pub const FAIL: &str = "FREEDOM_CORED_TEST_SECRETS_FAIL";
 pub const HOLD: &str = "FREEDOM_CORED_TEST_STEP_HOLD";
 pub const RUN: &str = "run-aaaaaaaa";
 pub const OTHER_RUN: &str = "run-bbbbbbbb";
