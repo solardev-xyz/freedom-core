@@ -22,7 +22,7 @@ const crypto = require('node:crypto');
 const VERSION = 1;
 const AAD_LABEL = 'freedom-secrets/1';
 const POLICIES = ['unattended', 'user_presence'];
-const BACKENDS = ['macos-keychain', 'secret-service', 'dpapi'];
+const BACKENDS = ['macos-keychain', 'secret-service', 'dpapi', 'ios-keychain'];
 const MAX_ITEMS = 4;
 const MAX_ENTRIES = 32;
 const MAX_NAME_BYTES = 64;
@@ -195,6 +195,7 @@ function entriesOf(state) {
 const mk = 'macos-keychain';
 const ss = 'secret-service';
 const dp = 'dpapi';
+const ios = 'ios-keychain';
 const key = (backend, item, pending = null, sealed = null) => ({ backend, item, sealed, pending });
 const pend = (backend, item) => ({ backend, item });
 const fr = (backend, policy, item) => ({ backend, policy, item });
@@ -286,6 +287,13 @@ S.twoKeys = {
     'quick-unlock': entry('unattended', 'k1', 'n1', 'correct horse battery staple', QB),
   },
 };
+// A phone's (design 0019): the wallet's credential under a key that asks for
+// the user, and nothing else.
+S.phone = {
+  keys: { user_presence: key(ios, ITEM.A) },
+  forget: [],
+  entries: { 'quick-unlock': entry('user_presence', 'k1', 'n1', 'a password the core made', QB) },
+};
 S.maxEntries = {
   keys: { unattended: key(mk, ITEM.A) },
   forget: [],
@@ -370,6 +378,7 @@ const FILES = [
   { id: 'dpapi', state: S.dpapi, opens: [open('bee-password', { keystore_sha256: KEYSTORE1 }, 'k3', { secret: 'bee-keystore-password' })] },
   { id: 'dpapi-pending', state: S.dpapiPendingAgain, opens: [] },
   { id: 'copied-from-another-os', state: S.copied, opens: [open('bee-password', { keystore_sha256: KEYSTORE1 }, 'k1', { secret: 'bee-keystore-password' })] },
+  { id: 'a-phones', state: S.phone, opens: [open('quick-unlock', QB, 'k1', { secret: 'a password the core made' })] },
   { id: 'max-entries', state: S.maxEntries, opens: [open('e31', {}, 'k1', { secret: 'secret 31' })] },
 ];
 

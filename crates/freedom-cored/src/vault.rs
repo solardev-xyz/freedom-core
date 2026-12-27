@@ -53,6 +53,7 @@ use fc_keys::freedom::{self, FreedomKeys};
 use fc_keys::{Mnemonic, Secp256k1Key, WalletPath, WordCount, multiformats};
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::{self, Context};
+use fc_protocol::methods::Host;
 use fc_protocol::secret::{SecretBytes, SecretResponse};
 use fc_store::fsx::{self, Done};
 use fc_vault::format::{self, SealParams};
@@ -65,6 +66,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::accounts::{DEVICE_GONE, ON_DEVICE, SAFE_SIGNS};
 use crate::approvals::{Approvals, Clocks};
 use crate::clock::Clock;
+use crate::copies::{self, Copies};
 use crate::journal;
 use crate::nodes::{self, NodeSpec};
 use crate::rng::OsRng;
@@ -79,8 +81,6 @@ pub(crate) const MAX_VAULT_BYTES: u64 = 1 << 20;
 /// this one keeps the vault within [`MAX_VAULT_BYTES`] however its JSON
 /// escapes it, so a vault written is a vault that opens.
 const MAX_PASSPHRASE_BYTES: usize = 64 << 10;
-/// Total budget for a KDF method, from admission (design 0001).
-const KDF_DEADLINE: Duration = Duration::from_secs(30);
 /// Queued KDF requests before `busy`.
 const MAX_QUEUED: usize = 32;
 /// Most indices per `keys.addresses` request.
@@ -116,6 +116,10 @@ const MSG_NOT_REGULAR: &str = "The vault file is not a regular file. Freedom onl
 const MSG_CHANGED_SAVE: &str = "The vault changed while it was being saved; nothing was replaced";
 const MSG_CHANGED_DELETE: &str =
     "The vault changed while it was being deleted; nothing was removed";
+const MSG_OTHER_VAULT: &str = "The vault isn't the one asked about; nothing changed";
+const MSG_KEY_PRESENT: &str = "The vault still has its key; nothing changed";
+const MSG_OTHER_WALLET: &str = "The phrase is another wallet's; nothing changed";
+const MSG_NO_RECORD: &str = "Nothing says whose the vault is; nothing changed";
 const MSG_INVALID_PASSPHRASE: &str = "Passphrase contains a character that cannot be used";
 const MSG_LONG_PASSPHRASE: &str = "Passphrase is too long";
 /// The reference's refusal to export a key the vault doesn't have
@@ -173,6 +177,9 @@ pub enum Out {
     SafeLedger(u64, Box<fc_ledger::Operation>),
 }
 
+/// Where a backup copy is: its id, and the place.
+type CopyAt = (fc_keystore::ItemId, fc_keystore::Place);
+
 /// Why a vault operation failed. Mapped to a code and the method's JS
 /// message by [`OpError::body`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +206,23 @@ pub enum OpError {
     VaultChanged {
         deleting: bool,
     },
+    /// The vault isn't the one the request names (design 0019): nothing
+    /// happened.
+    OtherVault,
+    /// The vault's key is there after all, the phrase is another wallet's,
+    /// or nothing says whose the vault is (design 0019, "A vault whose key
+    /// is gone"): nothing happened.
+    KeyPresent,
+    OtherWallet,
+    NoRecord,
+    /// A backup copy's (design 0019, "The backup copy").
+    Copy(copies::Error),
+    /// Why no wallet was made, after its backup copy was: that stays, and
+    /// this names it.
+    CopyLeft(Box<(OpError, CopyAt)>),
+    /// The vault opened, and its account records couldn't be written (design
+    /// 0019, "A phone's vault methods").
+    Records(&'static str),
     /// Quick unlock's secrets file or key store (design 0013, PRF-1c).
     Secrets(secrets::Error),
     /// The loop abandoned the job before its commit point (it already
@@ -221,6 +245,7 @@ impl OpError {
         match error {
             secrets::Error::Abandoned => OpError::Abandoned,
             secrets::Error::VaultStorage(kind) => OpError::Storage(kind),
+            secrets::Error::KeyPresent => OpError::KeyPresent,
             error => OpError::Secrets(error),
         }
     }
@@ -234,6 +259,16 @@ impl OpError {
             fc_vault::Error::VersionMismatch(version) => OpError::VersionMismatch(version),
             _ => OpError::Internal,
         }
+    }
+
+    /// This error, of a job that has made the backup copy `at` and leaves it
+    /// behind.
+    pub(crate) fn leaving(self, at: CopyAt) -> OpError {
+        crate::log::warn(
+            "a backup copy may be left without its wallet",
+            copies::named(at),
+        );
+        OpError::CopyLeft(Box::new((self, at)))
     }
 
     /// `short_no_vault`: verify and the exports say "No vault found".
@@ -276,6 +311,22 @@ impl OpError {
                 },
             )
             .with_data(serde_json::json!({ "kind": "changed" })),
+            OpError::OtherVault => ErrorBody::new(ErrorCode::VaultChanged, MSG_OTHER_VAULT),
+            OpError::KeyPresent => ErrorBody::new(ErrorCode::KeyPresent, MSG_KEY_PRESENT),
+            OpError::OtherWallet => ErrorBody::new(ErrorCode::OtherWallet, MSG_OTHER_WALLET),
+            OpError::NoRecord => ErrorBody::new(ErrorCode::NoRecord, MSG_NO_RECORD),
+            OpError::Copy(error) => error.body(),
+            OpError::CopyLeft(left) => {
+                let (error, at) = &**left;
+                let body = error.body(short_no_vault);
+                let mut data = match body.data.clone() {
+                    Some(serde_json::Value::Object(data)) => data,
+                    _ => serde_json::Map::new(),
+                };
+                data.insert("copy".into(), copies::named(*at));
+                body.with_data(data.into())
+            }
+            OpError::Records(kind) => crate::accounts::storage(kind),
             OpError::Invalid(message) => ErrorBody::new(ErrorCode::InvalidArgument, *message),
             OpError::Secrets(error) => secrets_body(*error),
             OpError::LockHeld => ErrorBody::new(ErrorCode::LockHeld, "The Radicle home is in use"),
@@ -334,7 +385,8 @@ pub struct Commit {
 /// What a worker job produced.
 pub enum JobOutput {
     /// unlock: the prepared secrets and public addresses.
-    Unlocked(Result<(Prepared, Addresses), OpError>),
+    /// With the fingerprint of the vault it read, on a phone.
+    Unlocked(Result<(Prepared, Addresses, Option<String>), OpError>),
     /// verify, the export password checks, delete (`commit` = file
     /// removed).
     Checked {
@@ -342,9 +394,9 @@ pub enum JobOutput {
         commit: Option<Commit>,
     },
     /// create and import: the new vault was written (`commit`), and is ready
-    /// to install. `phrase` is returned for create's backup display.
+    /// to install.
     Written {
-        result: Result<(Prepared, Addresses, Option<Mnemonic>), OpError>,
+        result: Result<Box<NewVault>, OpError>,
         commit: Option<Commit>,
     },
     /// change_password: written (`commit`) or not.
@@ -366,8 +418,12 @@ pub enum JobOutput {
     /// A password check the throttle refused: what the file says, before
     /// `throttled` (#82).
     Prechecked(Result<(), OpError>),
+    /// `vault.refresh`: the vault file as it is now, once no journal stands.
+    Refreshed(FileSnapshot),
     /// An RPC-key method's answer (design 0013, "RPC API keys").
     RpcKeys(Result<RpcAnswer, ErrorBody>),
+    /// A `wallet_copy.*` method's answer (design 0019).
+    Copies(Result<serde_json::Value, OpError>),
 }
 
 /// What `vault.reconcile` found for a committed create or import.
@@ -394,12 +450,15 @@ enum ReconcileOp {
 }
 
 impl JobOutput {
-    /// The vault file after a committed change, if this job made one.
-    fn committed_file(&self) -> Option<Option<String>> {
+    /// The vault file after a committed change, if this job made one, or as
+    /// `vault.refresh` found it.
+    fn file(&self) -> Option<FileSnapshot> {
         match self {
             JobOutput::Checked { commit, .. }
             | JobOutput::Written { commit, .. }
-            | JobOutput::Changed { commit, .. } => commit.as_ref().map(|c| c.file.clone()),
+            | JobOutput::Changed { commit, .. } => commit.as_ref().map(|c| Ok(c.file.clone())),
+            JobOutput::Refreshed(file) => Some(file.clone()),
+            JobOutput::Unlocked(Ok((.., Some(file)))) => Some(Ok(Some(file.clone()))),
             // Unlock and reconcile are read-only; node writes don't touch the
             // vault file.
             JobOutput::Unlocked(_)
@@ -407,12 +466,15 @@ impl JobOutput {
             | JobOutput::NodeWritten(_)
             | JobOutput::OpStatus(_)
             | JobOutput::Prechecked(_)
-            | JobOutput::RpcKeys(_) => None,
+            | JobOutput::RpcKeys(_)
+            | JobOutput::Copies(_) => None,
         }
     }
 }
 
 enum Kind {
+    /// `vault.refresh` (design 0019, "After an answer that never came").
+    Refresh,
     Unlock {
         password: SecretBytes,
     },
@@ -449,6 +511,22 @@ enum Kind {
         quick: bool,
         meta: Option<bool>,
     },
+    /// `vault.create` and `vault.import` on a phone (design 0019).
+    Make {
+        phrase: Phrase,
+        policy: fc_keystore::Policy,
+    },
+    /// `vault.recover` on a phone (design 0019): the vault with this
+    /// fingerprint.
+    Recover {
+        fingerprint: String,
+        phrase: Phrase,
+        policy: fc_keystore::Policy,
+    },
+    /// `vault.discard` on a phone (design 0019).
+    Discard {
+        fingerprint: String,
+    },
     Reconcile {
         op: ReconcileOp,
         before: Option<String>,
@@ -481,11 +559,33 @@ enum Kind {
         account: u32,
     },
     QuickDisable,
+    /// `quick_unlock.delete` (design 0019): the vault with this
+    /// fingerprint.
+    QuickDelete {
+        fingerprint: String,
+    },
     /// A `secrets.*` RPC-key method (design 0013, "RPC API keys").
     RpcKeys(RpcJob),
     /// An `accounts.*` method (design 0013, "`vault-meta.json`"): run on
     /// the event loop when it reaches the queue's head ([`Vault::start_next`]).
     Accounts(crate::accounts::Op),
+    /// The `wallet_copy.*` methods (design 0019, "The backup copy").
+    CopyList {
+        after: Option<CopyAt>,
+    },
+    CopyMake,
+    CopyDelete {
+        at: CopyAt,
+        address: String,
+    },
+}
+
+/// The phrase of a wallet a phone makes, and whether it gets a backup copy.
+enum Phrase {
+    New(WordCount, bool),
+    Given(Mnemonic, bool),
+    /// Out of the copy named, which is its backup then.
+    Copied(CopyAt),
 }
 
 /// What an RPC-key job does.
@@ -528,8 +628,12 @@ impl Kind {
             | Kind::ExportMnemonic { .. }
             | Kind::ExportPrivateKey { .. }
             | Kind::QuickEnroll { .. } => true,
-            Kind::Create { .. }
+            Kind::Refresh
+            | Kind::Create { .. }
             | Kind::Import { .. }
+            | Kind::Make { .. }
+            | Kind::Recover { .. }
+            | Kind::Discard { .. }
             | Kind::Reconcile { .. }
             | Kind::NodeWrite { .. }
             | Kind::OpStatus { .. }
@@ -537,8 +641,12 @@ impl Kind {
             | Kind::QuickExportMnemonic
             | Kind::QuickExportPrivateKey { .. }
             | Kind::QuickDisable
+            | Kind::QuickDelete { .. }
             | Kind::RpcKeys(_)
-            | Kind::Accounts(_) => false,
+            | Kind::Accounts(_)
+            | Kind::CopyList { .. }
+            | Kind::CopyMake
+            | Kind::CopyDelete { .. } => false,
         }
     }
 
@@ -579,16 +687,24 @@ impl Kind {
             | Kind::ExportPrivateKey { .. }
             | Kind::QuickEnroll { .. } => true,
             Kind::Reconcile { op, .. } => *op != ReconcileOp::Delete,
-            Kind::Create { .. }
+            Kind::Refresh
+            | Kind::Create { .. }
             | Kind::Import { .. }
+            | Kind::Make { .. }
+            | Kind::Recover { .. }
+            | Kind::Discard { .. }
             | Kind::NodeWrite { .. }
             | Kind::OpStatus { .. }
             | Kind::QuickUnlock
             | Kind::QuickExportMnemonic
             | Kind::QuickExportPrivateKey { .. }
             | Kind::QuickDisable
+            | Kind::QuickDelete { .. }
             | Kind::RpcKeys(_)
-            | Kind::Accounts(_) => false,
+            | Kind::Accounts(_)
+            | Kind::CopyList { .. }
+            | Kind::CopyMake
+            | Kind::CopyDelete { .. } => false,
         }
     }
 }
@@ -671,6 +787,7 @@ impl JobControl {
 
 /// What the loop must remember about the running job.
 enum RunningKind {
+    Refresh,
     Unlock,
     Verify,
     ChangePassword,
@@ -679,6 +796,7 @@ enum RunningKind {
     ExportPrivateKey(u32),
     Create,
     Import,
+    Make,
     Reconcile {
         install: bool,
     },
@@ -690,6 +808,10 @@ enum RunningKind {
     QuickExportPrivateKey(u32),
     QuickDisable,
     RpcKeys,
+    /// The list and the deletion of a copy, which need no vault, and the
+    /// making of one, which does.
+    Copies,
+    CopyMake,
     /// A password check the throttle refused, checking the file first.
     /// `ready_at`: when the throttle allows the next attempt (clock ms).
     Precheck {
@@ -727,12 +849,17 @@ impl RunningKind {
                 result: Err(error),
                 commit: None,
             },
-            RunningKind::Create | RunningKind::Import => |error| JobOutput::Written {
-                result: Err(error),
-                commit: None,
-            },
+            RunningKind::Create | RunningKind::Import | RunningKind::Make => {
+                |error| JobOutput::Written {
+                    result: Err(error),
+                    commit: None,
+                }
+            }
             RunningKind::Precheck { .. } => |error| JobOutput::Prechecked(Err(error)),
-            RunningKind::Reconcile { .. }
+            RunningKind::Refresh => |error| JobOutput::Refreshed(Err(error)),
+            RunningKind::CopyMake => |error| JobOutput::Copies(Err(error)),
+            RunningKind::Copies
+            | RunningKind::Reconcile { .. }
             | RunningKind::NodeWrite
             | RunningKind::OpStatus
             | RunningKind::RpcKeys => return None,
@@ -786,6 +913,9 @@ pub struct Vault {
     /// home.
     radicle_gates: journal::RadicleGates,
     file: FileSnapshot,
+    /// The fingerprint of the vault whose secrets `state` holds, or last
+    /// held: a phone's only.
+    opened: Option<String>,
     state: VaultState,
     throttle: Throttle,
     auto_lock_ms: u64,
@@ -804,10 +934,17 @@ pub struct Vault {
     queue: VecDeque<Pending>,
     running: Option<Running>,
     next_job: u64,
+    /// Who runs the core: the vault's methods aren't the same in an app
+    /// (design 0019).
+    host: Host,
+    /// The total budget of a KDF method, from admission (design 0001):
+    /// [`fc_protocol::methods::vault_ms`].
     kdf_deadline: Duration,
     /// The secrets file and the key store, for quick unlock (design 0013):
     /// `None` until serve sets it.
     secrets: Option<Arc<Secrets>>,
+    /// An app's store of backup copies (design 0019).
+    copies: Option<Arc<Copies>>,
     /// The RPC API keys, once `core.hello` names `rpc_api_keys` in
     /// `store_moved` (design 0013, "RPC API keys"): `None` before, and every
     /// `secrets.*` RPC-key method answers `not_moved`.
@@ -946,6 +1083,88 @@ struct ImportParams<'a> {
     /// As create's.
     #[serde(default)]
     user_knows_password: Option<bool>,
+}
+
+/// `vault.create` on a phone (design 0019, "A phone's vault methods"). A
+/// member of desktop's form is refused here.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MakeParams {
+    words: u8,
+    policy: String,
+    copy: bool,
+}
+
+/// `vault.import` on a phone, and `vault.recover`, which names its vault.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TakeParams<'a> {
+    #[serde(default)]
+    fingerprint: Option<String>,
+    #[serde(borrow, default)]
+    mnemonic_b64: Option<&'a RawValue>,
+    #[serde(borrow, default)]
+    passphrase_b64: Option<&'a RawValue>,
+    #[serde(default)]
+    copy: Option<bool>,
+    #[serde(default)]
+    from_copy: Option<CopyName>,
+    policy: String,
+}
+
+impl TakeParams<'_> {
+    /// A phrase, and whether it gets a copy, or the name of a copy.
+    fn phrase(&self) -> Result<Phrase, ErrorBody> {
+        match (
+            self.mnemonic_b64,
+            self.passphrase_b64,
+            self.copy,
+            &self.from_copy,
+        ) {
+            (Some(words), passphrase, Some(copy), None) => {
+                Ok(Phrase::Given(imported_seed(words, passphrase)?, copy))
+            }
+            (None, None, None, Some(name)) => Ok(Phrase::Copied(name.at()?)),
+            _ => Err(invalid_parameters()),
+        }
+    }
+}
+
+/// A backup copy, as a request names it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyName {
+    id: String,
+    place: String,
+}
+
+impl CopyName {
+    fn at(&self) -> Result<CopyAt, ErrorBody> {
+        fc_keystore::ItemId::parse(&self.id)
+            .zip(fc_keystore::Place::parse(&self.place))
+            .ok_or_else(invalid_parameters)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyListParams {
+    #[serde(default)]
+    after: Option<CopyName>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyDeleteParams {
+    id: String,
+    place: String,
+    address: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FingerprintParams {
+    fingerprint: String,
 }
 
 #[derive(Deserialize)]
@@ -1180,8 +1399,11 @@ fn imported_seed(
 /// Parses method params from the frame's slice; a missing params object
 /// counts as `{}`.
 fn params<'a, T: Deserialize<'a>>(raw: Option<&'a str>) -> Result<T, ErrorBody> {
-    serde_json::from_str(raw.unwrap_or("{}"))
-        .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
+    serde_json::from_str(raw.unwrap_or("{}")).map_err(|_| invalid_parameters())
+}
+
+fn invalid_parameters() -> ErrorBody {
+    ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters")
 }
 
 /// Whatever ends the loop, no job of its goes on to a commit: [`Vault::shutdown`]
@@ -1197,11 +1419,12 @@ impl Drop for Vault {
 }
 
 impl Vault {
-    pub fn new(dir: PathBuf, lock_dir: PathBuf, auto_lock_ms: u64) -> Self {
+    pub fn new(host: Host, dir: PathBuf, lock_dir: PathBuf, auto_lock_ms: u64) -> Self {
         Vault {
             // Replaced by the startup snapshot before core.hello is answered,
             // and no vault request is accepted before that.
             file: Err(OpError::Storage("not_ready")),
+            opened: None,
             accounts: crate::accounts::Store::new(dir.clone()),
             dir,
             lock_dir,
@@ -1217,8 +1440,12 @@ impl Vault {
             queue: VecDeque::new(),
             running: None,
             next_job: 1,
-            kdf_deadline: crate::testhooks::kdf_deadline(KDF_DEADLINE),
+            host,
+            kdf_deadline: crate::testhooks::kdf_deadline(Duration::from_millis(
+                fc_protocol::methods::vault_ms(host),
+            )),
             secrets: None,
+            copies: None,
             rpc_keys: None,
             safe_pending: Arc::new(crate::safe_pending::SafePending::new()),
             intents: crate::intents::IntentStore::new(),
@@ -1238,6 +1465,11 @@ impl Vault {
         self.secrets = Some(secrets);
     }
 
+    /// An app's backup copies.
+    pub fn set_copies(&mut self, copies: Option<Arc<Copies>>) {
+        self.copies = copies;
+    }
+
     /// The node directories `serve`'s arguments name (design 0017, C1).
     pub fn set_node_roots(&mut self, roots: nodes::NodeRootArgs) {
         self.node_roots = roots;
@@ -1248,9 +1480,18 @@ impl Vault {
         self.radicle_gates = gates;
     }
 
+    /// The vault file as it is now. On a phone the account records have to
+    /// be that vault's.
+    fn set_file(&mut self, file: FileSnapshot) {
+        if self.host == Host::App {
+            self.accounts.set_vault(file.clone().ok());
+        }
+        self.file = file;
+    }
+
     /// Installs the startup snapshot.
     pub fn set_snapshot(&mut self, file: FileSnapshot) {
-        self.file = file;
+        self.set_file(file);
         // Startup recovery has settled the vault and metadata journal: the
         // records as it left it (G20), taken before a pending hello is
         // answered. A hello before it took them `Pending` while the journal
@@ -2275,6 +2516,9 @@ impl Vault {
                 | "vault.status"
                 | "vault.lock"
                 | "vault.touch"
+                | "vault.refresh"
+                | "vault.recover"
+                | "vault.discard"
                 | "vault.unlock"
                 | "vault.verify_password"
                 | "vault.change_password"
@@ -2290,6 +2534,10 @@ impl Vault {
                 | "quick_unlock.export_private_key"
                 | "quick_unlock.status"
                 | "quick_unlock.disable"
+                | "quick_unlock.delete"
+                | "wallet_copy.list"
+                | "wallet_copy.make"
+                | "wallet_copy.delete"
                 | "nodes.write_identity"
                 | "nodes.op_status"
                 | "nodes.seal_radicle_key"
@@ -3110,6 +3358,34 @@ impl Vault {
     /// Validates a KDF request's parameters and pre-checks, then queues it.
     fn enqueue(&mut self, id: u64, method: &str, raw: Option<&str>) -> Result<(), ErrorBody> {
         let kind = match method {
+            "vault.refresh" => Kind::Refresh,
+            "vault.recover" => {
+                let p = params::<TakeParams>(raw)?;
+                let phrase = p.phrase()?;
+                let policy = self.policy_asked(&p.policy, &phrase)?;
+                Kind::Recover {
+                    fingerprint: named_vault(p.fingerprint.ok_or_else(invalid_parameters)?)?,
+                    phrase,
+                    policy,
+                }
+            }
+            "wallet_copy.list" => {
+                let after = params::<CopyListParams>(raw)?.after;
+                Kind::CopyList {
+                    after: after.map(|name| name.at()).transpose()?,
+                }
+            }
+            "wallet_copy.make" => Kind::CopyMake,
+            "wallet_copy.delete" => {
+                let CopyDeleteParams { id, place, address } = params(raw)?;
+                Kind::CopyDelete {
+                    at: CopyName { id, place }.at()?,
+                    address,
+                }
+            }
+            "vault.discard" => Kind::Discard {
+                fingerprint: named_vault(params::<FingerprintParams>(raw)?.fingerprint)?,
+            },
             "vault.unlock" => Kind::Unlock {
                 password: secret(params::<PasswordParams>(raw)?.password_b64)?,
             },
@@ -3135,6 +3411,20 @@ impl Vault {
                     current: secret(p.password_b64)?,
                     new: secret(p.new_password_b64)?,
                 }
+            }
+            "vault.create" if self.host == Host::App => {
+                let p = params::<MakeParams>(raw)?;
+                let words = word_count(p.words).ok_or_else(|| {
+                    ErrorBody::new(ErrorCode::InvalidArgument, "Invalid word count")
+                })?;
+                self.make(Phrase::New(words, p.copy), &p.policy)?
+            }
+            "vault.import" if self.host == Host::App => {
+                let p = params::<TakeParams>(raw)?;
+                if p.fingerprint.is_some() {
+                    return Err(invalid_parameters());
+                }
+                self.make(p.phrase()?, &p.policy)?
             }
             "vault.create" => {
                 let p = params::<CreateParams>(raw)?;
@@ -3248,6 +3538,9 @@ impl Vault {
                 account: params::<AccountParams>(raw)?.account,
             },
             "quick_unlock.disable" => Kind::QuickDisable,
+            "quick_unlock.delete" => Kind::QuickDelete {
+                fingerprint: named_vault(params::<FingerprintParams>(raw)?.fingerprint)?,
+            },
             _ if RPC_KEY_METHODS.contains(&method) => Kind::RpcKeys(self.rpc_job(method, raw)?),
             _ if crate::accounts::METHODS.contains(&method) => {
                 Kind::Accounts(self.accounts.op(method, raw)?)
@@ -3274,6 +3567,35 @@ impl Vault {
             deadline: Instant::now() + self.kdf_deadline,
         });
         Ok(())
+    }
+
+    /// A phone's `vault.create` or `vault.import`, at admission (design
+    /// 0019, "Making a wallet"): never over a vault, and the metadata is the
+    /// core's to write. The job checks both again.
+    fn make(&self, phrase: Phrase, policy: &str) -> Result<Kind, ErrorBody> {
+        let policy = self.policy_asked(policy, &phrase)?;
+        if self.vault_exists()? {
+            return Err(OpError::Exists { import: false }.body(false));
+        }
+        Ok(Kind::Make { phrase, policy })
+    }
+
+    /// The policy a phone's app names for a new key, where the core can keep
+    /// one and writes the metadata. A copy from iCloud Keychain, which only
+    /// a phone with a passcode has, opens no wallet that nothing guards.
+    fn policy_asked(
+        &self,
+        policy: &str,
+        phrase: &Phrase,
+    ) -> Result<fc_keystore::Policy, ErrorBody> {
+        let policy = fc_keystore::Policy::parse(policy).ok_or_else(invalid_parameters)?;
+        if matches!(phrase, Phrase::Copied((_, fc_keystore::Place::ICloud)))
+            && policy != fc_keystore::Policy::UserPresence
+        {
+            return Err(invalid_parameters());
+        }
+        self.quick_offered()?;
+        Ok(policy)
     }
 
     /// `quick_unlock: true` on create or import, at admission: refused
@@ -3309,6 +3631,14 @@ impl Vault {
             );
             Err(secrets_body(secrets::Error::KeyStore(why)))
         }
+    }
+
+    /// What an app's jobs keep keys and copies in.
+    fn stores(&self) -> Result<Stores, OpError> {
+        self.secrets
+            .clone()
+            .zip(self.copies.clone())
+            .ok_or(OpError::Internal)
     }
 
     /// Admission check from the snapshot; the job checks again at run time.
@@ -3454,10 +3784,22 @@ impl Vault {
     fn job_for(&self, kind: Kind, control: Arc<JobControl>) -> (RunningKind, Job) {
         type Run = Box<dyn FnOnce(&Path, &JobControl) -> JobOutput + Send>;
         let (kind, run): (RunningKind, Run) = match kind {
+            Kind::Refresh => {
+                let secrets = self.secrets.clone();
+                (
+                    RunningKind::Refresh,
+                    Box::new(move |dir, _control| {
+                        JobOutput::Refreshed(job_refresh(dir, secrets.as_deref()))
+                    }),
+                )
+            }
             Kind::Unlock { password } => (
                 RunningKind::Unlock,
                 Box::new(move |dir, control| {
-                    JobOutput::Unlocked(job_unlock(dir, &password, control))
+                    JobOutput::Unlocked(
+                        job_unlock(dir, &password, control)
+                            .map(|(prepared, addresses)| (prepared, addresses, None)),
+                    )
                 }),
             ),
             Kind::Verify { password } => (
@@ -3593,6 +3935,90 @@ impl Vault {
                     }),
                 )
             }
+            Kind::Make { phrase, policy } => {
+                let stores = self.stores();
+                (
+                    RunningKind::Make,
+                    Box::new(move |dir, control| {
+                        written(stores.and_then(|stores| {
+                            Making::new(dir, &stores, control).job_make(phrase, policy)
+                        }))
+                    }),
+                )
+            }
+            Kind::Recover {
+                fingerprint,
+                phrase,
+                policy,
+            } => {
+                let stores = self.stores();
+                (
+                    RunningKind::Make,
+                    Box::new(move |dir, control| {
+                        written(stores.and_then(|stores| {
+                            Making::new(dir, &stores, control).job_recover(
+                                &fingerprint,
+                                phrase,
+                                policy,
+                            )
+                        }))
+                    }),
+                )
+            }
+            Kind::CopyMake => {
+                let stores = self.stores();
+                (
+                    RunningKind::CopyMake,
+                    Box::new(move |dir, control| {
+                        JobOutput::Copies(
+                            stores.and_then(|stores| {
+                                Making::new(dir, &stores, control).job_copy_make()
+                            }),
+                        )
+                    }),
+                )
+            }
+            Kind::CopyList { after } => {
+                let stores = self.stores();
+                (
+                    RunningKind::Copies,
+                    Box::new(move |dir, control| {
+                        JobOutput::Copies(stores.and_then(|(_, copies)| {
+                            let abandoned = || control.abandoned();
+                            copies::list(&*copies, after, &whose(dir), &abandoned)
+                        }))
+                    }),
+                )
+            }
+            Kind::CopyDelete { at, address } => {
+                let stores = self.stores();
+                (
+                    RunningKind::Copies,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Copies(stores.and_then(|(_, copies)| {
+                            copies::delete(&*copies, at, &address, &|| committing(control))
+                        }))
+                    }),
+                )
+            }
+            Kind::Discard { fingerprint } => {
+                let secrets = self.secrets.clone();
+                (
+                    RunningKind::Delete,
+                    Box::new(move |dir, control| {
+                        job_discard(dir, &fingerprint, secrets.as_deref(), control)
+                    }),
+                )
+            }
+            Kind::QuickDelete { fingerprint } => {
+                let secrets = self.secrets.clone();
+                (
+                    RunningKind::Delete,
+                    Box::new(move |dir, control| {
+                        job_quick_delete(dir, &fingerprint, secrets.as_deref(), control)
+                    }),
+                )
+            }
             Kind::QuickUnlock | Kind::QuickExportMnemonic | Kind::QuickExportPrivateKey { .. } => {
                 let (running, reason) = match kind {
                     Kind::QuickExportMnemonic => (
@@ -3606,15 +4032,22 @@ impl Vault {
                     _ => (RunningKind::QuickUnlock, fc_keystore::Reason::QuickUnlock),
                 };
                 let secrets = self.secrets.clone();
+                let owns_meta = self.host == Host::App;
                 (
                     running,
                     Box::new(move |dir, control| {
-                        JobOutput::Unlocked(job_quick_unlock(
-                            dir,
-                            secrets.as_deref(),
-                            reason,
-                            control,
-                        ))
+                        JobOutput::Unlocked(
+                            job_quick_unlock(dir, secrets.as_deref(), reason, control).and_then(
+                                |(prepared, addresses, fingerprint)| {
+                                    if owns_meta {
+                                        crate::accounts::own_meta(dir, &fingerprint, &addresses)
+                                            .map_err(|e| OpError::Records(secrets::io_kind(&e)))?;
+                                    }
+                                    let file = owns_meta.then_some(fingerprint);
+                                    Ok((prepared, addresses, file))
+                                },
+                            ),
+                        )
                     }),
                 )
             }
@@ -3762,9 +4195,9 @@ impl Vault {
     fn job_finished(&mut self, job: u64, finished: Finished) -> Vec<Out> {
         let mut out = Vec::new();
         let output = finished.0;
-        // The snapshot follows our own commits.
-        if let Some(file) = output.committed_file() {
-            self.file = Ok(file);
+        // The snapshot follows our own commits, and what a refresh found.
+        if let Some(file) = output.file() {
+            self.set_file(file);
         }
         let Some(mut running) = self.running.take_if(|r| r.job == job) else {
             return out;
@@ -3807,7 +4240,7 @@ impl Vault {
                 };
                 let reply = match result {
                     Err(error) => Err(error.body(false)),
-                    Ok((prepared, addresses)) => {
+                    Ok((prepared, addresses, _)) => {
                         match self
                             .state
                             .install(running.ticket, prepared, self.auto_lock_ms, now)
@@ -3848,14 +4281,21 @@ impl Vault {
                 if result.is_ok() {
                     self.throttle.verified();
                 }
+                // Not even an unlock from before stays without its records.
+                if matches!(result, Err(OpError::Records(_)))
+                    && let Some(locked) = self.state.lock(LockReason::Auto)
+                {
+                    out.push(Out::Send(locked_event(locked)));
+                }
                 let reply = match result {
                     Err(error) => Err(error.body(false)),
-                    Ok((prepared, addresses)) => {
+                    Ok((prepared, addresses, file)) => {
                         match self
                             .state
                             .install(running.ticket, prepared, self.auto_lock_ms, now)
                         {
                             Ok(epoch) => {
+                                self.opened = file;
                                 out.push(Out::Send(event_payload(
                                     "vault.unlocked",
                                     &serde_json::json!({ "epoch": epoch.get() }),
@@ -3876,7 +4316,8 @@ impl Vault {
                                     }
                                     _ => {
                                         // `afterUnlock`'s migration; the
-                                        // exports migrate nothing.
+                                        // exports migrate nothing. On a
+                                        // phone the job saw to the file.
                                         self.accounts.migrate_unlock(&addresses);
                                         Ok(json_result(
                                             request,
@@ -3921,13 +4362,20 @@ impl Vault {
             (kind, JobOutput::Written { result, commit }) => {
                 let reply = match result {
                     Err(error) => Err(error.body(false)),
-                    Ok((prepared, addresses, phrase)) => {
+                    Ok(made) => {
+                        let NewVault {
+                            prepared,
+                            addresses,
+                            phrase,
+                            copy,
+                        } = *made;
                         // Create and import unlock, as in JS, unless a lock
                         // happened meanwhile; the vault is written either way.
                         if let Ok(epoch) =
                             self.state
                                 .install(running.ticket, prepared, self.auto_lock_ms, now)
                         {
+                            self.opened = commit.as_ref().and_then(|c| c.file.clone());
                             out.push(Out::Send(event_payload(
                                 "vault.unlocked",
                                 &serde_json::json!({ "epoch": epoch.get() }),
@@ -3938,13 +4386,14 @@ impl Vault {
                             (RunningKind::Create, Some(phrase)) => {
                                 create_reply(request, &addresses, &phrase, durable)
                             }
-                            _ => Ok(json_result(
-                                request,
-                                &durability(
-                                    serde_json::json!({ "addresses": addresses }),
-                                    commit.as_ref(),
-                                ),
-                            )),
+                            (kind, _) => {
+                                let mut answer = serde_json::json!({ "addresses": addresses });
+                                if matches!(kind, RunningKind::Make) {
+                                    answer["copy"] =
+                                        copy.map_or(serde_json::Value::Null, |copy| copy.json());
+                                }
+                                Ok(json_result(request, &durability(answer, commit.as_ref())))
+                            }
                         }
                     }
                 };
@@ -3971,6 +4420,32 @@ impl Vault {
             }
             (RunningKind::RpcKeys, JobOutput::RpcKeys(answer)) => {
                 (Outcome::NotTried, answer.map(|a| rpc_reply(request, &a)))
+            }
+            (RunningKind::Copies | RunningKind::CopyMake, JobOutput::Copies(result)) => {
+                let reply = result
+                    .map(|answer| json_result(request, &answer))
+                    .map_err(|error| error.body(false));
+                (Outcome::NotTried, reply)
+            }
+            // What `vault.status` answers from here on.
+            (RunningKind::Refresh, JobOutput::Refreshed(file)) => {
+                // A write unlocks what it made. Where recovery had to set it
+                // aside, the secrets of a vault that isn't there go too, and
+                // one without its records waits for the unlock that gives it
+                // some.
+                let lost = match file {
+                    Ok(found) if found != self.opened => Some(LockReason::Delete),
+                    Ok(Some(_)) if self.state.is_unlocked() && !self.accounts.is_the_vaults() => {
+                        Some(LockReason::Auto)
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = lost
+                    && let Some(locked) = self.state.lock(reason)
+                {
+                    out.push(Out::Send(locked_event(locked)));
+                }
+                (Outcome::NotTried, self.status(request))
             }
             (RunningKind::OpStatus, JobOutput::OpStatus(result)) => {
                 let reply = result
@@ -4176,6 +4651,18 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D:
 }
 
 /// A vault fingerprint: 64 lowercase hex digits (SHA-256).
+/// The vault a phone's request names.
+fn named_vault(fingerprint: String) -> Result<String, ErrorBody> {
+    if is_fingerprint(&fingerprint) {
+        Ok(fingerprint)
+    } else {
+        Err(ErrorBody::new(
+            ErrorCode::InvalidArgument,
+            "Invalid parameters",
+        ))
+    }
+}
+
 fn is_fingerprint(value: &str) -> bool {
     value.len() == 64
         && value
@@ -4242,7 +4729,9 @@ fn throttle_outcome(output: &JobOutput) -> Outcome {
         | JobOutput::NodeWritten(_)
         | JobOutput::OpStatus(_)
         | JobOutput::Prechecked(_)
-        | JobOutput::RpcKeys(_) => return Outcome::NotTried,
+        | JobOutput::Refreshed(_)
+        | JobOutput::RpcKeys(_)
+        | JobOutput::Copies(_) => return Outcome::NotTried,
     };
     match result {
         Ok(_) => Outcome::Success,
@@ -4291,6 +4780,7 @@ pub(crate) fn secrets_body(error: secrets::Error) -> ErrorBody {
                 .with_data(serde_json::json!({ "kind": kind, "file": "secrets" }))
         }
         secrets::Error::VaultStorage(kind) => OpError::Storage(kind).body(false),
+        secrets::Error::KeyPresent => OpError::KeyPresent.body(false),
         secrets::Error::Abandoned | secrets::Error::Internal => internal(),
     }
 }
@@ -4780,6 +5270,28 @@ fn addresses_of(prepared_from: &Mnemonic) -> Result<Addresses, OpError> {
     })
 }
 
+/// `vault.refresh` (design 0019, "After an answer that never came"), once
+/// recovery has settled the journals: what is on the disk now. The
+/// directory is flushed first: a removal without a journal
+/// ([`Secrets::delete_vault`]) whose flush failed leaves nothing else to
+/// try again, and a power cut could still undo it. What was kept for a
+/// vault that isn't there goes too.
+fn job_refresh(dir: &Path, secrets: Option<&Secrets>) -> FileSnapshot {
+    if crate::testhooks::grant_write_fails("vault", "refresh-flush") {
+        return Err(OpError::Storage("other"));
+    }
+    fsx::sync_dir(dir).map_err(|e| storage(&e))?;
+    let file = snapshot(dir)?;
+    if file.is_none() {
+        // A delete's that couldn't be finished then.
+        crate::accounts::forget_meta(dir);
+    }
+    if let Some(secrets) = secrets {
+        secrets.refresh(file.as_deref());
+    }
+    Ok(file)
+}
+
 fn job_unlock(
     dir: &Path,
     password: &SecretBytes,
@@ -4834,13 +5346,14 @@ fn job_quick_enroll(
 }
 
 /// `quick_unlock.unlock` and the exports: the vault opened with the
-/// password quick unlock holds for it, which stays in the core.
+/// password quick unlock holds for it, which stays in the core. The last
+/// value is the vault's fingerprint.
 fn job_quick_unlock(
     dir: &Path,
     secrets: Option<&Secrets>,
     reason: fc_keystore::Reason,
     control: &JobControl,
-) -> Result<(Prepared, Addresses), OpError> {
+) -> Result<(Prepared, Addresses, String), OpError> {
     if control.abandoned() {
         return Err(OpError::Abandoned);
     }
@@ -4855,7 +5368,7 @@ fn job_quick_unlock(
     }
     let opened = format::open(&contents, password.expose()).map_err(OpError::from_vault)?;
     let addresses = addresses_of(&opened.mnemonic)?;
-    Ok((Prepared::new(opened.mnemonic), addresses))
+    Ok((Prepared::new(opened.mnemonic), addresses, fingerprint))
 }
 
 /// `quick_unlock.disable`: the entry removed, its key into `forget`.
@@ -5050,6 +5563,9 @@ struct VaultClaim<'a> {
     /// none.
     started_from: Option<&'a str>,
     deleting: bool,
+    /// The request named the vault (design 0019): one that is gone by now
+    /// isn't it either.
+    named: bool,
     control: &'a JobControl,
     claimed: std::cell::Cell<bool>,
     refused: std::cell::Cell<Option<OpError>>,
@@ -5061,6 +5577,7 @@ impl<'a> VaultClaim<'a> {
             dir,
             started_from,
             deleting: false,
+            named: false,
             control,
             claimed: std::cell::Cell::new(false),
             refused: std::cell::Cell::new(None),
@@ -5074,6 +5591,13 @@ impl<'a> VaultClaim<'a> {
         }
     }
 
+    fn deleting_named(dir: &'a Path, started_from: &'a str, control: &'a JobControl) -> Self {
+        VaultClaim {
+            named: true,
+            ..VaultClaim::deleting(dir, started_from, control)
+        }
+    }
+
     /// The job's commit claim, right before its rename or unlink. Asked
     /// again before each retry of a rename Windows refused
     /// ([`fsx::rename_while`]), it checks the vault again: the claim itself
@@ -5084,13 +5608,14 @@ impl<'a> VaultClaim<'a> {
             Ok(now)
                 if now.as_deref() == self.started_from
                     // Already gone: what a delete is for.
-                    || (now.is_none() && self.deleting) =>
+                    || (now.is_none() && self.deleting && !self.named) =>
             {
                 if !self.claimed.get() {
                     self.claimed.set(claim(self.control));
                 }
                 return self.claimed.get();
             }
+            Ok(_) if self.named => OpError::OtherVault,
             Ok(_) => OpError::VaultChanged {
                 deleting: self.deleting,
             },
@@ -5134,10 +5659,21 @@ fn job_delete(
     }
     let digest = sha256_hex(contents.as_bytes());
     let gate = VaultClaim::deleting(dir, &digest, control);
-    let removed =
+    removed(remove_vault(dir, &digest, secrets, &gate))
+}
+
+/// The vault with fingerprint `digest` removed, once `gate` lets it, with
+/// its credential and the copies a killed write left.
+fn remove_vault(
+    dir: &Path,
+    digest: &str,
+    secrets: Option<&Secrets>,
+    gate: &VaultClaim<'_>,
+) -> Result<Commit, OpError> {
+    let done =
         match secrets {
             Some(secrets) => secrets
-                .delete_vault(&digest, &|| gate.claim())
+                .delete_vault(digest, &|| gate.claim())
                 .map_err(|error| match error {
                     secrets::Error::Abandoned => gate.refusal(),
                     error => OpError::from_secrets(error),
@@ -5147,25 +5683,107 @@ fn job_delete(
                 Ok(None) => Err(gate.refusal()),
                 Err(e) => Err(storage(&e)),
             },
-        };
-    match removed {
-        Ok(done) => {
-            // Copies a killed write left go with the vault (#81). No other
-            // job runs, so none of them is live. The delete has committed:
-            // a failure here is only logged.
-            if let Err(e) = fsx::remove_temps(dir, VAULT_FILE) {
-                crate::log::warn(
-                    "could not remove the vault's leftover temp files",
-                    serde_json::json!({ "error": e.kind().to_string() }),
-                );
-            }
-            JobOutput::Checked {
-                result: Ok(()),
-                commit: Some(Commit { done, file: None }),
-            }
-        }
-        Err(error) => not_committed(error),
+        }?;
+    // Copies a killed write left go with the vault (#81). No other
+    // job runs, so none of them is live. The delete has committed:
+    // a failure here is only logged.
+    if let Err(e) = fsx::remove_temps(dir, VAULT_FILE) {
+        crate::log::warn(
+            "could not remove the vault's leftover temp files",
+            serde_json::json!({ "error": e.kind().to_string() }),
+        );
     }
+    Ok(Commit { done, file: None })
+}
+
+fn removed(result: Result<Commit, OpError>) -> JobOutput {
+    match result {
+        Ok(commit) => JobOutput::Checked {
+            result: Ok(()),
+            commit: Some(commit),
+        },
+        Err(error) => JobOutput::Checked {
+            result: Err(error),
+            commit: None,
+        },
+    }
+}
+
+/// `quick_unlock.delete` on a phone (design 0019, "Deleting a wallet"):
+/// once the vault's credential has opened it, for which the system asks the
+/// user.
+fn job_quick_delete(
+    dir: &Path,
+    asked: &str,
+    secrets: Option<&Secrets>,
+    control: &JobControl,
+) -> JobOutput {
+    remove_named(dir, asked, secrets, control, |secrets, contents| {
+        let password = secrets
+            .password(asked, fc_keystore::Reason::QuickUnlock)
+            .map_err(OpError::from_secrets)?;
+        if control.abandoned() {
+            return Err(OpError::Abandoned);
+        }
+        format::open(contents, password.expose()).map_err(OpError::from_vault)?;
+        Ok(())
+    })
+}
+
+/// `vault.discard` on a phone (design 0019, "A vault whose key is gone").
+fn job_discard(
+    dir: &Path,
+    asked: &str,
+    secrets: Option<&Secrets>,
+    control: &JobControl,
+) -> JobOutput {
+    remove_named(dir, asked, secrets, control, |secrets, _| {
+        key_is_gone(secrets, asked, control)
+    })
+}
+
+fn key_is_gone(secrets: &Secrets, vault: &str, control: &JobControl) -> Result<(), OpError> {
+    let abandoned = || control.abandoned();
+    secrets
+        .is_gone(vault, &abandoned)
+        .map_err(OpError::from_secrets)
+}
+
+/// The vault a phone's request names, where it is still the one on the
+/// disk.
+fn named(dir: &Path, asked: &str) -> Result<String, OpError> {
+    let contents = read_vault(dir)?.ok_or(OpError::OtherVault)?;
+    if sha256_hex(contents.as_bytes()) == asked {
+        Ok(contents)
+    } else {
+        Err(OpError::OtherVault)
+    }
+}
+
+/// Removes the vault a phone's request names, and no other, once `may` says
+/// so of its contents. Its metadata goes too, once the vault has: a delete
+/// that can't be finished yet may still be set aside, and the wallet then
+/// has its names and accounts.
+fn remove_named(
+    dir: &Path,
+    asked: &str,
+    secrets: Option<&Secrets>,
+    control: &JobControl,
+    may: impl FnOnce(&Secrets, &str) -> Result<(), OpError>,
+) -> JobOutput {
+    removed((|| {
+        if control.abandoned() {
+            return Err(OpError::Abandoned);
+        }
+        let secrets = secrets.ok_or(OpError::Internal)?;
+        may(secrets, &named(dir, asked)?)?;
+        let gate = VaultClaim::deleting_named(dir, asked, control);
+        let commit = remove_vault(dir, asked, Some(secrets), &gate)?;
+        if snapshot(dir) == Ok(None) {
+            crate::accounts::forget_meta(dir);
+        }
+        Ok(commit)
+    })())
 }
 
 /// Seals `mnemonic` under `password` in the JS envelope: the vault file's
@@ -5299,6 +5917,7 @@ fn stage<'a>(
             before,
             &sha256_hex(contents.as_bytes()),
             required,
+            None,
             &|| control.abandoned(),
         )
         .map_err(OpError::from_secrets)
@@ -5382,7 +6001,7 @@ impl NewPair<'_> {
         let password = self.password.as_bytes();
         match self.meta {
             Some(knows) => {
-                let meta = new_meta(knows, addresses)?;
+                let meta = new_meta(knows, addresses, None)?;
                 write_pair(
                     dir, op, before, &contents, mnemonic, password, &meta, staged, control,
                 )
@@ -5393,8 +6012,13 @@ impl NewPair<'_> {
 }
 
 /// `saveNewVaultMeta`'s file: `userKnowsPassword`, `createdAt` (the
-/// core's clock) and the new vault's addresses.
-fn new_meta(user_knows_password: bool, addresses: &Addresses) -> Result<String, OpError> {
+/// core's clock) and the new vault's addresses. A phone's names its vault
+/// too, by the fingerprint `vault_file` (design 0019).
+pub(crate) fn new_meta(
+    user_knows_password: bool,
+    addresses: &Addresses,
+    vault_file: Option<&str>,
+) -> Result<String, OpError> {
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| {
@@ -5410,6 +6034,9 @@ fn new_meta(user_knows_password: bool, addresses: &Addresses) -> Result<String, 
         &addresses.bee_wallet,
     )
     .map_err(|_| OpError::Internal)?;
+    if let Some(fingerprint) = vault_file {
+        meta.set_vault_file(fingerprint);
+    }
     meta.text().ok_or(OpError::Internal)
 }
 
@@ -5516,7 +6143,7 @@ fn job_create(dir: &Path, words: WordCount, new: &NewPair<'_>, control: &JobCont
             &addresses,
             control,
         )?;
-        Ok(((Prepared::new(mnemonic), addresses, Some(phrase)), done))
+        Ok((NewVault::new(mnemonic, addresses, Some(phrase)), done))
     })())
 }
 
@@ -5546,12 +6173,332 @@ fn job_import(
             &addresses,
             control,
         )?;
-        Ok(((Prepared::new(mnemonic), addresses, None), done))
+        Ok((NewVault::new(mnemonic, addresses, None), done))
     })())
 }
 
-/// A written vault's secrets, its addresses, and create's phrase.
-type NewVault = (Prepared, Addresses, Option<Mnemonic>);
+/// The password of a phone's vault: 32 random bytes in hex, as desktop's
+/// Quick Setup makes one (design 0019, "Making a wallet"). It never leaves
+/// the core, but for the secrets file, sealed.
+fn made_password() -> Result<SecretBytes, OpError> {
+    let mut random = Zeroizing::new([0u8; 32]);
+    rand_core::TryRng::try_fill_bytes(&mut OsRng, random.as_mut_slice())
+        .map_err(|_| OpError::Internal)?;
+    let mut password = Zeroizing::new(Vec::with_capacity(64));
+    for byte in random.iter() {
+        for digit in [byte >> 4, byte & 15] {
+            password.push(b"0123456789abcdef"[usize::from(digit)]);
+        }
+    }
+    Ok(SecretBytes::from_bytes(password))
+}
+
+/// The key store and the copies of an app.
+type Stores = (Arc<Secrets>, Arc<Copies>);
+
+/// The backup copy of a wallet that is being made (design 0019).
+enum Backup {
+    None,
+    Wanted(fc_keystore::Place),
+    /// The wallet comes out of this one.
+    There(copies::Shown),
+}
+
+/// What an app's jobs that make a wallet, or its copy, work with.
+struct Making<'a> {
+    dir: &'a Path,
+    secrets: &'a Secrets,
+    copies: &'a Copies,
+    /// When it began, which is what a copy says it was made at.
+    now_ms: u64,
+    control: &'a JobControl,
+}
+
+impl<'a> Making<'a> {
+    fn new(dir: &'a Path, (secrets, copies): &'a Stores, control: &'a JobControl) -> Making<'a> {
+        Making {
+            dir,
+            secrets,
+            copies: &**copies,
+            now_ms: copies::now_ms(),
+            control,
+        }
+    }
+
+    fn going_on(&self) -> Result<(), OpError> {
+        match self.control.abandoned() {
+            true => Err(OpError::Abandoned),
+            false => Ok(()),
+        }
+    }
+
+    /// The phrase, made or read from its copy, with its addresses, and the
+    /// backup it gets, whose text fits.
+    fn phrase(
+        &self,
+        phrase: Phrase,
+        policy: fc_keystore::Policy,
+    ) -> Result<(Mnemonic, Addresses, Backup), OpError> {
+        let place = fc_keystore::Place::of(policy);
+        let backup = |copy| match copy {
+            true => Backup::Wanted(place),
+            false => Backup::None,
+        };
+        let (mnemonic, backup) = match phrase {
+            Phrase::New(words, copy) => {
+                let made = Mnemonic::generate(&mut OsRng, words).map_err(|_| OpError::Internal)?;
+                (made, backup(copy))
+            }
+            Phrase::Given(mnemonic, copy) => (mnemonic, backup(copy)),
+            Phrase::Copied(at) => {
+                let (mnemonic, shown) = copies::take(self.copies, at).map_err(OpError::Copy)?;
+                (mnemonic, Backup::There(shown))
+            }
+        };
+        let addresses = addresses_of(&mnemonic)?;
+        if matches!(backup, Backup::Wanted(_)) {
+            copies::fits(&addresses.user_wallet, self.now_ms, &mnemonic)?;
+        }
+        Ok((mnemonic, addresses, backup))
+    }
+
+    /// `vault.create` and `vault.import` on a phone (design 0019, "Making a
+    /// wallet"), which answer the addresses and never the words.
+    fn job_make(
+        &self,
+        phrase: Phrase,
+        policy: fc_keystore::Policy,
+    ) -> Result<(NewVault, Commit), OpError> {
+        use crate::vault_meta_journal::Op;
+        self.going_on()?;
+        let exists = OpError::Exists { import: false };
+        if read_vault(self.dir)?.is_some() {
+            return Err(exists);
+        }
+        let op = match phrase {
+            Phrase::New(..) => Op::Create,
+            Phrase::Given(..) | Phrase::Copied(_) => Op::Import,
+        };
+        let (mnemonic, addresses, backup) = self.phrase(phrase, policy)?;
+        let meta = |vault: &str| new_meta(false, &addresses, Some(vault));
+        // One came to be meanwhile, from outside: `exists`.
+        let (copy, done) = self.make_vault(
+            op,
+            (None, exists),
+            (&mnemonic, &addresses),
+            policy,
+            meta,
+            backup,
+        )?;
+        let vault = NewVault::new(mnemonic, addresses, None);
+        Ok((NewVault { copy, ..vault }, done))
+    }
+
+    /// `vault.recover` on a phone (design 0019, "A vault whose key is
+    /// gone"): the vault `asked` about written anew from its phrase, with a
+    /// new password under a new key. Its metadata stays, but for the vault
+    /// it names. All that can be checked is, before anything is written.
+    fn job_recover(
+        &self,
+        asked: &str,
+        phrase: Phrase,
+        policy: fc_keystore::Policy,
+    ) -> Result<(NewVault, Commit), OpError> {
+        self.going_on()?;
+        named(self.dir, asked)?;
+        let (mnemonic, addresses, backup) = self.phrase(phrase, policy)?;
+        let mut meta = crate::accounts::meta_of(self.dir, asked)
+            .map_err(|e| storage(&e))?
+            .ok_or(OpError::NoRecord)?;
+        if !meta.is_of_wallet(&addresses.user_wallet, &addresses.bee_wallet) {
+            return Err(OpError::OtherWallet);
+        }
+        key_is_gone(self.secrets, asked, self.control)?;
+        let meta = |vault: &str| {
+            meta.set_vault_file(vault);
+            meta.text().ok_or(OpError::Internal)
+        };
+        let (copy, done) = self.make_vault(
+            crate::vault_meta_journal::Op::Import,
+            (Some(asked), OpError::OtherVault),
+            (&mnemonic, &addresses),
+            policy,
+            meta,
+            backup,
+        )?;
+        let vault = NewVault::new(mnemonic, addresses, None);
+        Ok((NewVault { copy, ..vault }, done))
+    }
+
+    /// A phone's vault, made for `mnemonic` in place of `before`:
+    /// 1. a password nobody sees, and the vault sealed under it, in memory;
+    /// 2. the credential staged, under the policy asked for;
+    /// 3. opened once out of the key store, where the system asks the user,
+    ///    so no wallet rests on a key that was never read;
+    /// 4. its backup copy, where one is wanted;
+    /// 5. the vault, and the metadata `meta` makes for it, as one write.
+    ///
+    /// Until the last nothing is replaced, and what was staged is taken
+    /// back. A copy stays: the error names it. Where another vault than
+    /// `before` is there at the end, the error is `changed`. The copy
+    /// answered is one that is there after all that.
+    fn make_vault(
+        &self,
+        op: crate::vault_meta_journal::Op,
+        (before, changed): (Option<&str>, OpError),
+        (mnemonic, addresses): (&Mnemonic, &Addresses),
+        policy: fc_keystore::Policy,
+        meta: impl FnOnce(&str) -> Result<String, OpError>,
+        backup: Backup,
+    ) -> Result<(Option<copies::Shown>, Commit), OpError> {
+        let password = made_password()?;
+        let password = password.as_bytes();
+        let contents = seal_vault(mnemonic, password)?;
+        let fingerprint = sha256_hex(contents.as_bytes());
+        let meta = meta(&fingerprint)?;
+        let abandoned = || self.control.abandoned();
+        let staged = self
+            .secrets
+            .stage(
+                password,
+                before,
+                &fingerprint,
+                true,
+                Some(policy),
+                &abandoned,
+            )
+            .map_err(OpError::from_secrets)?
+            .ok_or(OpError::Internal)?;
+        // It may have been cancelled, or run out, while the system asked,
+        // and [`copies::make`] asks again right before it adds one.
+        let ready = staged
+            .opens(password)
+            .map_err(OpError::from_secrets)
+            .and_then(|()| self.going_on())
+            .and_then(|()| match backup {
+                Backup::None => Ok((None, false)),
+                Backup::There(shown) => Ok((Some(shown), false)),
+                Backup::Wanted(place) => copies::make(
+                    self.copies,
+                    place,
+                    (&addresses.user_wallet, self.now_ms),
+                    mnemonic,
+                    &|| self.going_on(),
+                )
+                .map(|(shown, new)| (Some(shown), new)),
+            });
+        let (copy, new) = match ready {
+            Ok(ready) => ready,
+            Err(error) => {
+                staged.rolled_back();
+                return Err(error);
+            }
+        };
+        let written = write_pair(
+            self.dir,
+            op,
+            before,
+            &contents,
+            mnemonic,
+            password,
+            &meta,
+            Some(staged),
+            self.control,
+        );
+        match written {
+            Ok(done) => {
+                let copy = copy.and_then(|copy| copies::unless_gone(self.copies, copy));
+                Ok((copy, done))
+            }
+            Err(error) => {
+                let error = match error {
+                    OpError::VaultChanged { .. } => changed,
+                    error => error,
+                };
+                Err(match &copy {
+                    Some(copy) if new => error.leaving((copy.id, copy.place)),
+                    _ => error,
+                })
+            }
+        }
+    }
+
+    /// `wallet_copy.make`: the phrase is taken as an export takes it, for
+    /// which the system asks the user, and the vault stays as it is, locked
+    /// or not.
+    fn job_copy_make(&self) -> Result<serde_json::Value, OpError> {
+        self.going_on()?;
+        let contents = read_vault(self.dir)?.ok_or(OpError::NoVault)?;
+        let fingerprint = sha256_hex(contents.as_bytes());
+        let policy = self
+            .secrets
+            .policy_of(&fingerprint)
+            .map_err(OpError::from_secrets)?;
+        let password = self
+            .secrets
+            .password(&fingerprint, fc_keystore::Reason::Export)
+            .map_err(OpError::from_secrets)?;
+        self.going_on()?;
+        let opened = format::open(&contents, password.expose()).map_err(OpError::from_vault)?;
+        let mnemonic = opened.mnemonic;
+        let addresses = addresses_of(&mnemonic)?;
+        copies::fits(&addresses.user_wallet, self.now_ms, &mnemonic)?;
+        let (shown, _) = copies::make(
+            self.copies,
+            fc_keystore::Place::of(policy),
+            (&addresses.user_wallet, self.now_ms),
+            &mnemonic,
+            &|| committing(self.control),
+        )?;
+        Ok(serde_json::json!({ "copy": shown.json() }))
+    }
+}
+
+/// Claims a job's commit point, for a change that is no vault's.
+fn committing(control: &JobControl) -> Result<(), OpError> {
+    match control.commit() {
+        true => Ok(()),
+        false => Err(OpError::Abandoned),
+    }
+}
+
+/// Whose wallet the vault holds, without opening it: its metadata says so.
+fn whose(dir: &Path) -> copies::Ours {
+    let vault = match read_vault(dir) {
+        Ok(None) => return copies::Ours::None,
+        Ok(Some(contents)) => sha256_hex(contents.as_bytes()),
+        // The list needs no vault.
+        Err(_) => return copies::Ours::Unknown,
+    };
+    match crate::accounts::meta_of(dir, &vault) {
+        Ok(Some(meta)) => match meta.user_wallet() {
+            Some(address) => copies::Ours::Wallet(address.to_owned()),
+            None => copies::Ours::Unknown,
+        },
+        _ => copies::Ours::Unknown,
+    }
+}
+
+/// A vault that was written.
+pub struct NewVault {
+    prepared: Prepared,
+    addresses: Addresses,
+    /// create's, for its backup display on desktop.
+    phrase: Option<Mnemonic>,
+    /// The wallet's backup copy, on a phone.
+    copy: Option<copies::Shown>,
+}
+
+impl NewVault {
+    fn new(mnemonic: Mnemonic, addresses: Addresses, phrase: Option<Mnemonic>) -> NewVault {
+        NewVault {
+            prepared: Prepared::new(mnemonic),
+            addresses,
+            phrase,
+            copy: None,
+        }
+    }
+}
 
 /// `vault.reconcile` (design 0001, "Reconciliation"): whether `op` actually
 /// committed, judged from the vault file as it is now. `before` is the
@@ -5925,7 +6872,7 @@ fn job_node_write(
 fn written(result: Result<(NewVault, Commit), OpError>) -> JobOutput {
     match result {
         Ok((value, commit)) => JobOutput::Written {
-            result: Ok(value),
+            result: Ok(Box::new(value)),
             commit: Some(commit),
         },
         Err(error) => JobOutput::Written {
@@ -6067,6 +7014,7 @@ pub(crate) mod tests {
     /// another seed, as onboarding again gives one.
     pub(crate) fn unlocked_with(mnemonic: &str) -> Vault {
         let mut vault = Vault::new(
+            Host::Process,
             PathBuf::from("/nonexistent"),
             PathBuf::from("/nonexistent-locks"),
             15 * 60 * 1000,

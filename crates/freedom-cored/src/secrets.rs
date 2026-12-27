@@ -135,6 +135,8 @@ pub enum Error {
     ForgetBacklog,
     /// No `quick-unlock` entry for this vault.
     NotEnabled,
+    /// The vault's key is there, where it had to be gone (design 0019).
+    KeyPresent,
     /// A password quick unlock can't hold: over fc-keystore's 1 KiB.
     TooLong,
     /// The entry doesn't open under its key (changed, or another key's).
@@ -170,6 +172,9 @@ pub struct Gate<'a> {
 pub struct Secrets {
     dir: PathBuf,
     store: Arc<dyn KeyStore + Send + Sync>,
+    /// What the store said it can do, asked once, so that no later thread,
+    /// the event loop's least of all, waits for it.
+    offered: Capabilities,
     /// Held across each read-change-write, never across a `forget`.
     file: Mutex<()>,
     view: Mutex<View>,
@@ -207,13 +212,14 @@ fn credential(file: &SecretsFile, fingerprint: &str) -> Option<EntryName> {
 
 /// How a quick-unlock entry is written ([`Secrets::write_entry`]): its
 /// name, binding and secret, the entries the write that puts it also takes
-/// off, and the step names of its `pending` write and of the write that
-/// puts it.
+/// off, the policy whose key has to be gone, if one has, and the step names
+/// of its `pending` write and of the write that puts it.
 struct Writing<'a> {
     name: EntryName,
     binding: Binding,
     secret: &'a [u8],
     drop: Vec<EntryName>,
+    lost: Option<Policy>,
     steps: [&'static str; 2],
 }
 
@@ -264,6 +270,7 @@ impl Secrets {
     pub fn new(dir: PathBuf, store: Arc<dyn KeyStore + Send + Sync>) -> Arc<Secrets> {
         Arc::new(Secrets {
             dir,
+            offered: store.capabilities(),
             store,
             file: Mutex::new(()),
             view: Mutex::new(View::default()),
@@ -280,7 +287,7 @@ impl Secrets {
         if self.gone.get().is_some() {
             return Capabilities::NONE;
         }
-        self.store.capabilities()
+        self.offered
     }
 
     /// The definitive `unavailable` a `create` was answered this start, if
@@ -327,7 +334,7 @@ impl Secrets {
     /// only the first reason is kept. With `calls` held.
     fn remember(&self, policy: Policy, error: &KeyStoreError) {
         if let Some(why) = crate::keystore::definitive(error)
-            && self.store.capabilities().offers(policy)
+            && self.offered.offers(policy)
             && self.gone.set(why).is_ok()
         {
             crate::log::warn(
@@ -347,7 +354,9 @@ impl Secrets {
     /// `policy` (written already), checked to be the key asked for. A
     /// definitive `unavailable` (design 0013, T2) drops that `pending` item
     /// at once, with no `forget` record, and is remembered for the rest of
-    /// the start; the caller then takes the secret's no-key-store path. Any
+    /// the start; the caller then takes the secret's no-key-store path. So
+    /// does an id the OS has an item under already (`duplicate`): that item
+    /// isn't this `create`'s, and a `forget` would remove it. Any
     /// other failure leaves the `pending` item for the next start's settle.
     /// With the file's lock held. The call and the recording of its answer
     /// are one step under `calls` ([`Secrets::call`]).
@@ -378,7 +387,7 @@ impl Secrets {
             self.remember(policy, &error);
             error
         };
-        if crate::keystore::definitive(&error).is_some() {
+        if crate::keystore::made_nothing(&error) {
             let next = pending.drop_pending(policy, item);
             if next != *pending
                 && let Err(dropped) = self.write(&next, &format!("{step}-dropped"), &|| true)
@@ -455,7 +464,7 @@ impl Secrets {
                 crate::vault_meta_journal::Settled::Finished {
                     quick_unlock: true,
                     vault,
-                } => self.keep_only(file, &vault),
+                } => self.keep_only(file, Some(&vault)),
                 _ => file,
             })
         });
@@ -471,10 +480,21 @@ impl Secrets {
         loaded
     }
 
+    /// The start rule for one vault, or none, while the engine runs: a
+    /// phone's `vault.refresh`, once it knows what is on the disk (design
+    /// 0019). A file that doesn't read stays as it is.
+    pub fn refresh(&self, vault: Option<&str>) {
+        if let Ok(_held) = self.lock()
+            && let Ok(file) = self.load()
+        {
+            self.keep_only(file, vault);
+        }
+    }
+
     /// The start rule for one vault: each quick-unlock entry bound to
     /// another digest leaves, in one write. A failed write is logged, and
     /// the file as it was is kept: the next start removes them.
-    fn keep_only(&self, file: SecretsFile, vault: &str) -> SecretsFile {
+    fn keep_only(&self, file: SecretsFile, vault: Option<&str>) -> SecretsFile {
         let Ok(names) = names() else {
             return file;
         };
@@ -482,7 +502,7 @@ impl Secrets {
         for name in names {
             if next
                 .binding(&name)
-                .is_some_and(|binding| binding.get(FINGERPRINT) != Some(vault))
+                .is_some_and(|binding| binding.get(FINGERPRINT) != vault)
                 && let Ok(without) = next.remove(&name)
             {
                 next = without;
@@ -538,6 +558,16 @@ impl Secrets {
         commit: &dyn Fn() -> bool,
     ) -> Result<(), Error> {
         self.write_done(next, step, commit).map(|_| ())
+    }
+
+    /// The write that names a `pending` item, before its `create`. Unless it
+    /// is durable, no item is made: after a power cut nothing would name it.
+    /// The record itself stays, for the next `create` or start to settle.
+    fn write_pending(&self, pending: &SecretsFile, step: &str) -> Result<(), Error> {
+        match self.write_done(pending, step, &|| true)? {
+            Done::Durable => Ok(()),
+            Done::NotDurable => Err(Error::Write("other")),
+        }
     }
 
     /// [`Secrets::write`], saying whether the change is durable: `NotDurable`
@@ -627,9 +657,12 @@ impl Secrets {
                 return;
             }
         };
-        let mut next = file
-            .settle()
-            .drop_foreign(self.store.capabilities().backend);
+        let mut next = file.settle();
+        // With no key store at all, nothing says which records are foreign:
+        // each stays for a start that has one.
+        if let Some(native) = self.offered.backend {
+            next = next.drop_foreign(Some(native));
+        }
         // Either name: a re-wrap killed before its vault's rename leaves the
         // new vault's entry naming no vault, and one killed after it the old
         // vault's (design 0013, "The re-wrap").
@@ -704,11 +737,11 @@ impl Secrets {
 
     /// One pass over the `forget` list: each record forgotten through the
     /// key store, without the file's lock, and dropped under it once done.
-    /// None once the start remembers no key store, and a pass under way
-    /// stops at its next record ([`Secrets::call`]): the records stay for
-    /// the next start.
+    /// None where there is no key store, or once the start remembers none,
+    /// and a pass under way stops at its next record ([`Secrets::call`]):
+    /// the records stay for a start that has one.
     pub fn drain(&self) {
-        if self.gone.get().is_some() {
+        if self.offered.backend.is_none() || self.gone.get().is_some() {
             return;
         }
         let records = match self.lock().and_then(|_held| self.load()) {
@@ -764,20 +797,18 @@ impl Secrets {
     }
 
     /// The policy quick unlock's entries go under, and the backend its keys
-    /// are made in: `UserPresence` where the device offers it, `Unattended`
-    /// otherwise.
-    fn policy(&self) -> Result<(Policy, Backend), Error> {
+    /// are made in: the one `asked` for, or `UserPresence` where the device
+    /// offers it, `Unattended` otherwise.
+    fn policy(&self, asked: Option<Policy>) -> Result<(Policy, Backend), Error> {
         if let Some(gone) = self.gone_error() {
             return Err(gone);
         }
-        let caps = self.store.capabilities();
-        let policy = if caps.offers(Policy::UserPresence) {
-            Policy::UserPresence
-        } else if caps.offers(Policy::Unattended) {
-            Policy::Unattended
-        } else {
-            return Err(Error::KeyStore(crate::keystore::unavailable("unsupported")));
-        };
+        let caps = self.offered;
+        let policy = asked
+            .into_iter()
+            .chain([Policy::UserPresence, Policy::Unattended])
+            .find(|policy| caps.offers(*policy) && asked.is_none_or(|asked| asked == *policy))
+            .ok_or_else(|| Error::KeyStore(crate::keystore::unavailable("unsupported")))?;
         Ok((policy, caps.backend.ok_or(Error::Internal)?))
     }
 
@@ -841,6 +872,7 @@ impl Secrets {
         let mut start = base(&file, dead)?;
         if let Some(sealed) = start.key(policy) {
             match self.open_key(&sealed, Some(Reason::QuickUnlock)) {
+                Ok(_) if writing.lost == Some(policy) => return Err(Error::KeyPresent),
                 Ok(key) => {
                     let next = finish(
                         start
@@ -886,7 +918,7 @@ impl Secrets {
         if (gate.abandoned)() {
             return Err(Error::Abandoned);
         }
-        self.write(&pending, writing.steps[0], &|| true)?;
+        self.write_pending(&pending, writing.steps[0])?;
         if !pending.forget_list().is_empty() {
             self.poke();
         }
@@ -914,7 +946,7 @@ impl Secrets {
         if !(1..=MAX_SECRET_BYTES).contains(&password.len()) {
             return Err(Error::TooLong);
         }
-        let policy = self.policy()?;
+        let policy = self.policy(None)?;
         let [main, next] = names()?;
         let binding = Binding::new([(FINGERPRINT, fingerprint)]).ok_or(Error::Internal)?;
         let _held = self.lock()?;
@@ -926,6 +958,7 @@ impl Secrets {
                 binding,
                 secret: password,
                 drop: vec![next],
+                lost: None,
                 steps: ["pending", "commit"],
             },
             policy,
@@ -952,6 +985,10 @@ impl Secrets {
     ///   always; otherwise (a password change) only when there is a
     ///   credential for `before`: `Ok(None)` then means the vault is written
     ///   alone, and the file is unchanged.
+    /// - **Under** the policy `asked` for (a phone's app names it, design
+    ///   0019), or else the one enroll takes. A phone writes a vault again
+    ///   only when its key is gone, so one that opens after all is
+    ///   [`Error::KeyPresent`].
     ///
     /// The result holds the file's lock until [`Staged::committed`] or
     /// [`Staged::rolled_back`]. A file that doesn't read, a key-store
@@ -964,6 +1001,7 @@ impl Secrets {
         before: Option<&str>,
         after: &str,
         required: bool,
+        asked: Option<Policy>,
         abandoned: &dyn Fn() -> bool,
     ) -> Result<Option<Staged<'a>>, Error> {
         let [main, next] = names()?;
@@ -976,7 +1014,7 @@ impl Secrets {
         if !(1..=MAX_SECRET_BYTES).contains(&password.len()) {
             return Err(Error::TooLong);
         }
-        let policy = self.policy()?;
+        let policy = self.policy(asked)?;
         if before == Some(after) {
             // A vault written again has a fresh salt and nonce: never the
             // digest it replaces.
@@ -992,6 +1030,9 @@ impl Secrets {
             .filter(|other| *other != name && Some(other) != current.as_ref())
             .collect();
         let binding = Binding::new([(FINGERPRINT, after)]).ok_or(Error::Internal)?;
+        let lost = asked
+            .and(current.as_ref())
+            .and_then(|name| file.entry_key(name));
         let not_abandoned = || !abandoned();
         let (file, key) = self.write_entry(
             file,
@@ -1000,6 +1041,7 @@ impl Secrets {
                 binding: binding.clone(),
                 secret: password,
                 drop,
+                lost,
                 steps: ["stage-pending", "stage"],
             },
             policy,
@@ -1038,6 +1080,66 @@ impl Secrets {
                 OpenError::NoEntry | OpenError::OtherBinding => Error::NotEnabled,
                 OpenError::Refused => Error::EntryRefused,
             })
+    }
+
+    /// The policy the credential of the vault with digest `fingerprint` is
+    /// under.
+    pub fn policy_of(&self, fingerprint: &str) -> Result<Policy, Error> {
+        let _held = self.lock()?;
+        let file = self.load()?;
+        credential(&file, fingerprint)
+            .and_then(|name| file.entry_key(&name))
+            .ok_or(Error::NotEnabled)
+    }
+
+    /// `Ok` if the credential of the vault with digest `fingerprint` is gone
+    /// (design 0019, "A vault whose key is gone"): there is none, or the key
+    /// store has no item for it, before and after it kept one made here and
+    /// gave it back. Where the key is there ([`Error::KeyPresent`]), the
+    /// system may ask the user for it. Nothing that was there changes,
+    /// whatever the answer.
+    pub fn is_gone(&self, fingerprint: &str, abandoned: &dyn Fn() -> bool) -> Result<(), Error> {
+        let missing = || match self.password(fingerprint, Reason::QuickUnlock) {
+            Ok(_) => Err(Error::KeyPresent),
+            Err(Error::NotEnabled | Error::KeyStore(KeyStoreError::NotFound)) => Ok(()),
+            Err(error) => Err(error),
+        };
+        missing()?;
+        self.keeps_keys(abandoned)?;
+        missing()
+    }
+
+    /// `Ok` if the key store gives back what it is given: an item of our
+    /// own, made, read and removed.
+    fn keeps_keys(&self, abandoned: &dyn Fn() -> bool) -> Result<(), Error> {
+        let (policy, backend) = self.policy(Some(Policy::Unattended))?;
+        let _held = self.lock()?;
+        let file = self.load()?;
+        let item = ItemId::random(&mut OsRng).map_err(|_| Error::Internal)?;
+        let pending = match file.begin_create(policy, backend, item) {
+            Err(Refused::ForgetBacklog) => {
+                self.drain_held(file)?.begin_create(policy, backend, item)
+            }
+            begun => begun,
+        }
+        .map_err(refused)?;
+        if abandoned() {
+            return Err(Error::Abandoned);
+        }
+        self.write_pending(&pending, "probe-pending")?;
+        let (key, sealed) = self.create_key(&pending, (policy, backend), item, "probe")?;
+        let read = self.open_key(&sealed, None);
+        // One that stays is still `pending`, and the next start removes it.
+        self.call(policy, |store| store.forget(&sealed))?;
+        self.write(&pending.drop_pending(policy, item), "probe", &|| true)?;
+        match read {
+            Ok(read) if read.expose() == key.expose() => Ok(()),
+            // What it says is gone may be there.
+            Ok(_) | Err(Error::KeyStore(KeyStoreError::NotFound)) => {
+                Err(Error::KeyStore(crate::keystore::unavailable("unreliable")))
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// `quick_unlock.disable`: the entry removed (both names), and its key
@@ -1123,6 +1225,19 @@ pub struct Staged<'a> {
 }
 
 impl Staged<'_> {
+    /// Whether the credential gives `password` back, its key fetched from
+    /// the key store as an unlock will fetch it: under `UserPresence` the
+    /// system asks the user (design 0019, "Making a wallet"). Nothing
+    /// changes either way.
+    pub fn opens(&self, password: &[u8]) -> Result<(), Error> {
+        let sealed = self.file.key(self.policy).ok_or(Error::Internal)?;
+        let key = self.secrets.open_key(&sealed, Some(Reason::QuickUnlock))?;
+        match self.file.open(&self.name, &self.binding, &key) {
+            Ok(held) if held.expose() == password => Ok(()),
+            _ => Err(Error::EntryRefused),
+        }
+    }
+
     /// The vault committed: one write leaves only `quick-unlock`, the new
     /// vault's credential. Staged as `quick-unlock.next`, the entry is
     /// sealed again under `quick-unlock` with the key this holds, so no
@@ -1410,7 +1525,7 @@ impl Secrets {
                     return Err(Error::Abandoned);
                 }
                 let pending_step = format!("{step}-pending");
-                self.write(&pending, &pending_step, &|| true)?;
+                self.write_pending(&pending, &pending_step)?;
                 if !pending.forget_list().is_empty() {
                     self.poke();
                 }
@@ -1696,6 +1811,51 @@ mod tests {
         }
     }
 
+    /// Design 0018: an app may open its profile without a key store. That
+    /// says nothing of what is in the OS, so a `create` that was cut off
+    /// and every record stay for a start that has one.
+    #[test]
+    fn a_start_with_no_key_store_drops_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let cut_off = ItemId::from_bytes([8; 16]);
+        let file = with_a_record(dir.path())
+            .begin_create(Policy::Unattended, Backend::SecretService, cut_off)
+            .unwrap();
+        std::fs::write(dir.path().join(SECRETS_FILE), file.text()).unwrap();
+        let mut none = Fake::new(None);
+        Arc::get_mut(&mut none).unwrap().caps = Capabilities::NONE;
+        let secrets = Secrets::new(dir.path().to_owned(), none);
+        secrets.startup(Ok(None));
+        secrets.drain();
+        assert_eq!(on_disk(dir.path()), file.settle());
+        assert_eq!(on_disk(dir.path()).forget_list().len(), 2);
+
+        let store = Fake::new(None);
+        let secrets = Secrets::new(dir.path().to_owned(), store.clone());
+        secrets.startup(Ok(None));
+        secrets.drain();
+        assert_eq!(store.calls(), ["forget", "forget"]);
+        assert!(on_disk(dir.path()).forget_list().is_empty());
+    }
+
+    /// The item under an id that is taken isn't the `create`'s: no record
+    /// has a drain remove it.
+    #[test]
+    fn an_id_that_is_taken_leaves_its_item_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let before = with_a_record(dir.path());
+        let taken = KeyStoreError::Backend(fc_keystore::BackendError::new("duplicate"));
+        let store = Fake::new(Some(taken));
+        let secrets = Secrets::new(dir.path().to_owned(), store.clone());
+        assert_eq!(set(&secrets, 0), Err(Error::KeyStore(taken)));
+        assert_eq!(on_disk(dir.path()), before);
+        // It says nothing of the key store, which the next one asks again,
+        // under another id.
+        *store.fails.lock().unwrap() = None;
+        assert_eq!(set(&secrets, 0), Ok(()));
+        assert_eq!(store.calls(), ["create", "create"]);
+    }
+
     /// A drain pass under way when a `create` records a definitive
     /// `unavailable` makes no further call (Codex's round 1 on #564): the
     /// drain forgets its first record, is held between records (its drop
@@ -1900,7 +2060,7 @@ mod tests {
         assert_eq!(secrets.capabilities(), Capabilities::NONE);
         assert_eq!(
             secrets
-                .stage(b"password", None, "bb", true, &|| false)
+                .stage(b"password", None, "bb", true, None, &|| false)
                 .err(),
             Some(Error::KeyStore(no_service))
         );

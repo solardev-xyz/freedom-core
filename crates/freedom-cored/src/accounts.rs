@@ -301,6 +301,19 @@ fn device_holds(address: &JsValue, held: &[u8; 20]) -> bool {
 pub struct Store {
     dir: PathBuf,
     moved: bool,
+    owner: Owner,
+}
+
+/// Whose file it has to be.
+enum Owner {
+    /// Desktop's, which names no vault.
+    Any,
+    /// On a phone, the vault's with this fingerprint (design 0019, "A
+    /// phone's vault methods"). `None`: there is no vault, and so no
+    /// record.
+    Vault(Option<String>),
+    /// On a phone whose vault couldn't be read.
+    Unknown,
 }
 
 fn invalid() -> ErrorBody {
@@ -318,6 +331,101 @@ pub(crate) fn not_moved() -> ErrorBody {
 pub(crate) fn storage(kind: &str) -> ErrorBody {
     ErrorBody::new(ErrorCode::Storage, "Storage error")
         .with_data(json!({ "kind": kind, "file": STORE }))
+}
+
+/// What an unlock on a phone leaves beside its vault (design 0019, "A
+/// phone's vault methods"): metadata that names it. Run by a job, and no
+/// `accounts.*` runs beside one.
+///
+/// - **With this wallet's `addresses`,** which its phrase gave, it names the
+///   vault from now on: the vault was written anew, and the metadata beside
+///   it got lost.
+/// - **Otherwise,** or where there is none, or none that reads, the vault
+///   gets its own, and what was there is renamed aside: the names and
+///   accounts in it were another wallet's.
+///
+/// A flush that failed is only logged: what a power cut undoes then is
+/// written again by the next unlock.
+pub(crate) fn own_meta(
+    dir: &std::path::Path,
+    fingerprint: &str,
+    addresses: &crate::vault::Addresses,
+) -> std::io::Result<()> {
+    let path = dir.join(vault_meta::FILE_NAME);
+    let recorded = match read_file(&path, vault_meta::MAX_FILE_BYTES) {
+        Read::Bytes(bytes) => VaultMeta::load(&bytes).ok(),
+        Read::Missing | Read::Unreadable => None,
+        Read::Failed(kind) => return Err(kind.into()),
+    };
+    let text = match recorded {
+        Some(meta) if meta.is_of_vault(fingerprint) => return Ok(()),
+        Some(mut meta) if meta.is_of_wallet(&addresses.user_wallet, &addresses.bee_wallet) => {
+            crate::log::warn(
+                "the vault opened beside metadata of this wallet's from another file of it",
+                json!({}),
+            );
+            meta.set_vault_file(fingerprint);
+            meta.text()
+        }
+        _ => {
+            match set_aside(dir, vault_meta::FILE_NAME) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            crate::log::warn(
+                "the vault opened beside metadata that isn't its own: written anew",
+                json!({}),
+            );
+            crate::vault::new_meta(false, addresses, Some(fingerprint)).ok()
+        }
+    }
+    .ok_or_else(|| std::io::Error::other("the metadata's text"))?;
+    if write_file(&path, text.as_bytes(), &GrantWrite(STORE))? == Done::NotDurable {
+        crate::log::warn("vault-meta.json isn't flushed", json!({}));
+    }
+    Ok(())
+}
+
+/// Removes the metadata of a phone's vault that is gone, and what was
+/// renamed aside, whatever is in them (design 0019, "Deleting a wallet"):
+/// where there is no vault, the names and addresses in them are nobody's any
+/// more. That is no part of the delete, so a failure is only logged, and
+/// `vault.refresh` tries again.
+pub(crate) fn forget_meta(dir: &std::path::Path) {
+    for name in std::iter::once(vault_meta::FILE_NAME.to_owned()).chain(names_aside()) {
+        if let Err(e) = fsx::remove(&dir.join(name), || true) {
+            crate::log::warn(
+                "could not remove a deleted vault's metadata",
+                json!({ "error": e.kind().to_string() }),
+            );
+        }
+    }
+}
+
+/// The names [`set_aside`] gives the metadata.
+fn names_aside() -> impl Iterator<Item = String> {
+    let first = format!("{}.unreadable", vault_meta::FILE_NAME);
+    let more = (2..=9).map({
+        let first = first.clone();
+        move |n| format!("{first}-{n}")
+    });
+    std::iter::once(first).chain(more)
+}
+
+/// The metadata, if it names the vault with this fingerprint as its own.
+/// None where there is none, it is another's, or it doesn't read.
+pub(crate) fn meta_of(
+    dir: &std::path::Path,
+    fingerprint: &str,
+) -> std::io::Result<Option<VaultMeta>> {
+    match read_file(&dir.join(vault_meta::FILE_NAME), vault_meta::MAX_FILE_BYTES) {
+        Read::Bytes(bytes) => Ok(VaultMeta::load(&bytes)
+            .ok()
+            .filter(|meta| meta.is_of_vault(fingerprint))),
+        Read::Missing | Read::Unreadable => Ok(None),
+        // It may be this vault's.
+        Read::Failed(kind) => Err(kind.into()),
+    }
 }
 
 /// The reference's error: its message, and its code where it sets one.
@@ -393,7 +501,36 @@ fn origins(params: &JsValue) -> Result<Vec<String>, ErrorBody> {
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Store { dir, moved: false }
+        Store {
+            dir,
+            moved: false,
+            owner: Owner::Any,
+        }
+    }
+
+    /// On a phone: the vault that is there now, or `None` where that isn't
+    /// known.
+    pub fn set_vault(&mut self, vault: Option<Option<String>>) {
+        self.owner = vault.map_or(Owner::Unknown, Owner::Vault);
+    }
+
+    /// The file's records, if they are this vault's. Until an unlock has
+    /// written the vault its own ([`own_meta`]), another's names and accounts
+    /// are never answered, checked against or written over.
+    fn own(&self, meta: VaultMeta) -> Result<VaultMeta, ErrorBody> {
+        match &self.owner {
+            Owner::Any => Ok(meta),
+            Owner::Vault(None) => Ok(VaultMeta::none()),
+            Owner::Vault(Some(vault)) if meta.is_of_vault(vault) => Ok(meta),
+            Owner::Vault(Some(_)) => Err(storage("other_vault")),
+            Owner::Unknown => Err(storage("other")),
+        }
+    }
+
+    /// On a phone: whether the file is that of the vault that is there.
+    pub fn is_the_vaults(&self) -> bool {
+        matches!(&self.owner, Owner::Vault(Some(vault))
+            if matches!(meta_of(&self.dir, vault), Ok(Some(_))))
     }
 
     /// The hello's `store_moved` named `vault_meta`: the core writes the
@@ -443,7 +580,7 @@ impl Store {
             Read::Missing | Read::Unreadable => VaultMeta::none(),
             Read::Failed(_) => return Some(Records::Unread),
         };
-        Some(Records::Read(meta))
+        Some(self.own(meta).map_or(Records::Pending, Records::Read))
     }
 
     /// `getDerivedWallets()` read only, the file as it stands whether moved
@@ -460,7 +597,7 @@ impl Store {
     /// for the swarm thread: a damaged one reads as none, as before the
     /// move; a read the OS failed is `storage`.
     pub fn meta(&self) -> Result<VaultMeta, ErrorBody> {
-        Ok(match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
+        self.own(match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Bytes(bytes) => VaultMeta::load(&bytes).unwrap_or_else(|_| VaultMeta::none()),
             Read::Missing | Read::Unreadable => VaultMeta::none(),
             Read::Failed(kind) => return Err(storage(crate::secrets::io_kind(&kind.into()))),
@@ -641,10 +778,7 @@ impl Store {
         if meta.exists() {
             return "ok";
         }
-        let first = format!("{}.unreadable", vault_meta::FILE_NAME);
-        let kept = std::iter::once(first.clone())
-            .chain((2..=9).map(|n| format!("{first}-{n}")))
-            .any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
+        let kept = names_aside().any(|name| std::fs::symlink_metadata(self.dir.join(name)).is_ok());
         if now || kept { "set_aside" } else { "none" }
     }
 
@@ -659,6 +793,11 @@ impl Store {
 
     /// [`Store::load`], and whether it renamed the file aside.
     fn load_noting(&self) -> Result<(VaultMeta, bool), ErrorBody> {
+        let (meta, aside) = self.load_any()?;
+        Ok((self.own(meta)?, aside))
+    }
+
+    fn load_any(&self) -> Result<(VaultMeta, bool), ErrorBody> {
         let reason = match read_file(&self.path(), vault_meta::MAX_FILE_BYTES) {
             Read::Missing => return Ok((VaultMeta::none(), false)),
             Read::Bytes(bytes) => match VaultMeta::load(&bytes) {
@@ -1116,7 +1255,8 @@ pub fn account_of(meta: &VaultMeta, index: u32) -> Account {
 /// each at a point where no vault job is running.
 #[derive(Debug, Clone)]
 pub enum Records {
-    /// A vault journal remained when it was taken: the files may be a
+    /// A vault journal remained when it was taken, or on a phone the file is
+    /// another vault's: the records may be a
     /// replaced vault's. Every check answers `storage`, as the vault's
     /// reads do, until recovery finishes it and the next snapshot is taken.
     Pending,

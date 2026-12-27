@@ -100,7 +100,9 @@ const COMMIT_DRAIN: Duration = Duration::from_secs(2);
 ///   deadline the core gives a request (the KDF methods'), whose reply main
 ///   waits 45 s for. The core never gives up sooner than main does on a
 ///   short request (20 s), and a main that can no longer run its timers
-///   keeps it waiting no longer than main would wait for a KDF reply.
+///   keeps it waiting no longer than main would wait for a KDF reply. In an
+///   app a KDF method may take longer (`methods::vault_ms`), for the user to
+///   answer iOS; the app takes frames meanwhile like any other.
 const STALL: Duration = Duration::from_secs(30);
 
 /// Who runs the engine.
@@ -110,10 +112,14 @@ pub enum Host {
     Process { parent_pid: Option<u32> },
     /// An app, in the app's own process ([`crate::embed`], design 0018):
     /// over what the app gave. Nothing that would change the whole process
-    /// is done, and the log is the app's already.
+    /// is done, and the log is the app's already. The key store is the app's
+    /// too (design 0019): nothing is asked of `shell.keystore`.
     App {
         input: Box<dyn std::io::Read + Send>,
         output: Box<dyn std::io::Write + Send>,
+        keys: Arc<crate::keystore::Keys>,
+        /// The wallets' backup copies, which no process has.
+        copies: Arc<crate::copies::Copies>,
     },
 }
 
@@ -236,7 +242,8 @@ fn chain_read_is_swarms(tag: u64) -> bool {
 }
 
 /// The methods `core.hello`'s capabilities name: every method this build
-/// implements but the `chain.*` methods (design 0006's `chain.html`
+/// implements for its host ([`capabilities`]) but the `chain.*` methods
+/// (design 0006's `chain.html`
 /// included), which design 0005 doesn't add to them (it adds features
 /// only). Every method, these and the chain methods, is a row of
 /// fc-protocol's method table, which says who may call it (#101); a test
@@ -249,6 +256,9 @@ const CAPABILITIES: &[&str] = &[
     "vault.status",
     "vault.lock",
     "vault.touch",
+    "vault.refresh",
+    "vault.recover",
+    "vault.discard",
     "vault.unlock",
     "vault.verify_password",
     "vault.change_password",
@@ -265,6 +275,10 @@ const CAPABILITIES: &[&str] = &[
     "quick_unlock.export_private_key",
     "quick_unlock.status",
     "quick_unlock.disable",
+    "quick_unlock.delete",
+    "wallet_copy.list",
+    "wallet_copy.make",
+    "wallet_copy.delete",
     // Design 0013: RPC API keys in the core's secrets file (PRF-5h).
     "secrets.rpc_api_keys",
     "secrets.rpc_api_key_status",
@@ -423,6 +437,14 @@ const CAPABILITIES: &[&str] = &[
     "swarm.manifest",
 ];
 
+/// [`CAPABILITIES`], less the methods only the other host's core serves
+/// (design 0019).
+fn capabilities(host: methods::Host) -> impl Iterator<Item = &'static &'static str> {
+    CAPABILITIES
+        .iter()
+        .filter(move |name| methods::method(name).is_some_and(|row| row.served.on(host)))
+}
+
 /// The features in `core.hello`'s capabilities, after the methods (design
 /// 0005):
 /// - `fragments`: fragmented responses with bulk credit (Frames). The core
@@ -453,6 +475,10 @@ const FEATURES: &[&str] = &[
 /// In an app ([`Host::App`], design 0018) steps 3 and 6 are left out: they
 /// change the whole process, which is the app's.
 pub fn run(options: &Options, host: Host) -> Exit {
+    let served = match &host {
+        Host::Process { .. } => methods::Host::Process,
+        Host::App { .. } => methods::Host::App,
+    };
     // 3. Hardening (0001), then the parent's death signal and its check.
     if let Host::Process { parent_pid } = &host {
         hardening::harden();
@@ -507,7 +533,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         Err(exit) => return exit,
     };
     let prepared = setup.prepared;
-    let (input, output, parent_pid, confinement) = match host {
+    let (input, output, parent_pid, confinement, stores) = match host {
         Host::Process { parent_pid } => {
             // 6. Confined, while this is the only thread (C2).
             let mut descriptors = gate.descriptors();
@@ -519,13 +545,19 @@ pub fn run(options: &Options, host: Host) -> Exit {
             };
             // 7. The logging thread, then everything else.
             log::init();
-            (Pipe::Std, Pipe::Std, parent_pid, report.to_json())
+            (Pipe::Std, Pipe::Std, parent_pid, report.to_json(), None)
         }
-        Host::App { input, output } => (
+        Host::App {
+            input,
+            output,
+            keys,
+            copies,
+        } => (
             Pipe::Given(input),
             Pipe::Given(output),
             None,
             serde_json::Value::Null,
+            Some((keys, copies)),
         ),
     };
 
@@ -584,24 +616,29 @@ pub fn run(options: &Options, host: Host) -> Exit {
     ) else {
         return Exit::Internal;
     };
-    // The key store (design 0013): its calls go to main as `shell.keystore`
-    // from the threads that make them, never from this loop, which only
-    // routes main's answers back.
-    let keystore = DesktopKeyStore::new(Arc::clone(&requests), writer.queue.clone());
+    // The key store, which the app gave (design 0019), or main's (design
+    // 0013): its calls go to main as `shell.keystore` from the threads that
+    // make them, never from this loop, which only routes main's answers
+    // back.
+    let (keystore, keys, copies) = match stores {
+        Some((keys, copies)) => (None, keys, Some(copies)),
+        None => {
+            let desktop = DesktopKeyStore::new(Arc::clone(&requests), writer.queue.clone());
+            let keys: Arc<crate::keystore::Keys> = Arc::clone(&desktop) as _;
+            (Some(desktop), keys, None)
+        }
+    };
     // The profile's secrets file over that key store (design 0013): quick
     // unlock's jobs run on the vault worker, its drain on a thread of its
     // own once the hello is answered.
-    let secrets = Secrets::new(
-        gate.identity_dir.clone(),
-        Arc::clone(&keystore) as Arc<dyn fc_keystore::KeyStore + Send + Sync>,
-    );
+    let secrets = Secrets::new(gate.identity_dir.clone(), Arc::clone(&keys));
     #[cfg(feature = "testhooks")]
     let test = if testhooks::test_methods() {
         match testmethods::spawn(
             writer.queue.clone(),
             Arc::clone(&link),
             events_tx.clone(),
-            Arc::clone(&keystore),
+            Arc::clone(&keys),
         ) {
             Ok(test) => Some(test),
             Err(_) => return Exit::Internal,
@@ -656,6 +693,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         })
     };
     let mut core = Core {
+        host: served,
         snapshot_ready: false,
         node_recovery: None,
         pending_hello: None,
@@ -675,11 +713,13 @@ pub fn run(options: &Options, host: Host) -> Exit {
         changes: transport::Changes::default(),
         vault: {
             let mut vault = Vault::new(
+                served,
                 gate.identity_dir.clone(),
                 options.lock_dir.clone(),
                 fc_vault::state::DEFAULT_AUTO_LOCK_MS,
             );
             vault.set_secrets(Arc::clone(&secrets));
+            vault.set_copies(copies);
             vault.set_node_roots(options.node_roots.clone());
             vault.set_radicle_gates(prepared.gates.clone());
             vault
@@ -1032,7 +1072,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
     // No more requests to main, whatever ended the loop; a key-store call
     // still waiting is Unavailable, and lets the writer go.
     core.requests.close();
-    core.keystore.close();
+    core.close_keystore();
     // The dweb thread stops: it hands the writer the frames it made, drops
     // the bodies still queued (main fails them as it closes), and joins its
     // hashing pool.
@@ -1245,6 +1285,9 @@ enum Flow {
 }
 
 struct Core {
+    /// Who runs this core: which of the method table's rows it serves
+    /// (design 0019).
+    host: methods::Host,
     /// Whether the startup snapshot has arrived.
     snapshot_ready: bool,
     /// Startup's node identity recovery outcome, for core.hello.
@@ -1294,8 +1337,8 @@ struct Core {
     /// reply.
     secrets: Arc<Secrets>,
     /// The key store over `shell.keystore` (design 0013), whose answers
-    /// this loop routes.
-    keystore: Arc<DesktopKeyStore>,
+    /// this loop routes. `None` in an app, which gave its own.
+    keystore: Option<Arc<DesktopKeyStore>>,
     naming: naming::Handle,
     chain: chain::Handle,
     /// A page's connects waiting on main (design 0012, APR-5c).
@@ -1327,7 +1370,7 @@ struct Core {
 impl Drop for Core {
     fn drop(&mut self) {
         self.requests.close();
-        self.keystore.close();
+        self.close_keystore();
     }
 }
 
@@ -1597,8 +1640,14 @@ fn loggable(method: &str) -> &'static str {
 /// `Err` is the refusal: a method the table doesn't list is unknown; one it
 /// lists, but not for this caller, is forbidden. The core speaks only
 /// protocol 2, at which the table serves every row.
-fn admitted(method: &str, caller: CallerKind, test_methods: bool) -> Result<(), ErrorBody> {
-    match methods::admit(method, caller, fc_protocol::PROTOCOL_VERSION_STREAMS) {
+/// A core that `host` runs serves only that host's rows (design 0019).
+fn admitted(
+    method: &str,
+    caller: CallerKind,
+    host: methods::Host,
+    test_methods: bool,
+) -> Result<(), ErrorBody> {
+    match methods::admit(method, caller, fc_protocol::PROTOCOL_VERSION_STREAMS, host) {
         Admission::Allowed(_) => Ok(()),
         Admission::Forbidden => {
             if method == "approval.issue"
@@ -1668,7 +1717,7 @@ enum Ahead {
 }
 
 impl Ahead {
-    fn of(frame: &Frame) -> Self {
+    fn of(frame: &Frame, host: methods::Host) -> Self {
         if frame.kind != KIND_JSON {
             return Ahead::Other;
         }
@@ -1687,7 +1736,8 @@ impl Ahead {
                 methods::admit(
                     &method,
                     context.caller,
-                    fc_protocol::PROTOCOL_VERSION_STREAMS
+                    fc_protocol::PROTOCOL_VERSION_STREAMS,
+                    host
                 ),
                 Admission::Allowed(_)
             ) =>
@@ -1706,6 +1756,14 @@ impl Ahead {
 }
 
 impl Core {
+    /// Main's key store takes no more calls. An app's isn't the loop's to
+    /// close: a call that waits for the user returns when they answer.
+    fn close_keystore(&self) {
+        if let Some(keystore) = &self.keystore {
+            keystore.close();
+        }
+    }
+
     /// The swarm thread's ask of the vault under `tag`: answered now, or,
     /// with the test hooks, a signature's held until their release. False
     /// once the thread has gone.
@@ -1751,7 +1809,7 @@ impl Core {
     /// Control traffic doesn't wait ([`Ahead`]).
     fn arrived(&mut self, frame: Frame, credit: transport::Credit) -> Flow {
         if self.waiting() {
-            match Ahead::of(&frame) {
+            match Ahead::of(&frame, self.host) {
                 // What waits before it never ran, and main is closing the
                 // core: dropped.
                 Ahead::Shutdown => {
@@ -2079,7 +2137,9 @@ impl Core {
             // The key store copies its answer out, at most its cap, for the
             // call waiting on it.
             (Owner::KeyStore, outcome) => {
-                self.keystore.deliver(id, outcome, &message);
+                if let Some(keystore) = &self.keystore {
+                    keystore.deliver(id, outcome, &message);
+                }
                 true
             }
             // Answered above.
@@ -2130,7 +2190,7 @@ impl Core {
         let test_methods = self.test.is_some();
         #[cfg(not(feature = "testhooks"))]
         let test_methods = false;
-        if let Err(refusal) = admitted(method, context.caller, test_methods) {
+        if let Err(refusal) = admitted(method, context.caller, self.host, test_methods) {
             return self.error(id, refusal);
         }
         // The loop's own answers, all through `send`: a change's success
@@ -2557,6 +2617,13 @@ impl Core {
                 return Flow::Exit(Exit::Protocol);
             }
         };
+        // Nobody else in an app writes the account records, which name the
+        // vault they belong to (design 0019, "A phone's vault methods").
+        if self.host == methods::Host::App && !stores.contains(&crate::accounts::STORE) {
+            let message = "an app's core.hello names vault_meta in store_moved";
+            let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
+            return Flow::Exit(Exit::Protocol);
+        }
         let user_data_dir = match user_data_dir(&params) {
             Ok(dir) => dir,
             Err(message) => {
@@ -2702,7 +2769,7 @@ impl Core {
             &HelloResult {
                 protocol: fc_protocol::PROTOCOL_VERSION_STREAMS,
                 core_version: env!("CARGO_PKG_VERSION"),
-                capabilities: CAPABILITIES.iter().chain(FEATURES).copied().collect(),
+                capabilities: capabilities(self.host).chain(FEATURES).copied().collect(),
                 node_recovery: &self.node_recovery,
                 store_moved: &self.stores_echo,
                 confinement: &self.confinement,
@@ -3345,10 +3412,13 @@ mod tests {
     #[test]
     fn only_requests_wait_and_shutdown_and_lock_are_seen_ahead() {
         let ahead = |message: serde_json::Value| {
-            Ahead::of(&Frame {
-                kind: KIND_JSON,
-                payload: Zeroizing::new(message.to_string().into_bytes()),
-            })
+            Ahead::of(
+                &Frame {
+                    kind: KIND_JSON,
+                    payload: Zeroizing::new(message.to_string().into_bytes()),
+                },
+                methods::Host::Process,
+            )
         };
         let request = |id: u64, method: &str, caller: &str| {
             serde_json::json!({

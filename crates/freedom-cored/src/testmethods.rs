@@ -52,7 +52,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use zeroize::Zeroizing;
 
-use crate::keystore::client::DesktopKeyStore;
+use crate::keystore::Keys;
 use crate::serve::Event;
 use crate::transport::{self, Allowance, Credit, Link, Out, Reply};
 
@@ -100,7 +100,7 @@ pub fn spawn(
     out: Sender<Out>,
     link: Arc<Link>,
     events: Sender<Event>,
-    keystore: Arc<DesktopKeyStore>,
+    keystore: Arc<Keys>,
 ) -> std::io::Result<Handle> {
     let (tx, rx) = mpsc::channel();
     let tx = Arc::new(tx);
@@ -175,7 +175,7 @@ struct Producer {
     max_backlog: usize,
     /// The key store `test.keystore` calls, and where its calls' replies
     /// come back.
-    keystore: Option<(Arc<DesktopKeyStore>, Weak<Sender<Mail>>)>,
+    keystore: Option<(Arc<Keys>, Weak<Sender<Mail>>)>,
 }
 
 impl Producer {
@@ -191,7 +191,7 @@ impl Producer {
         let spawned = std::thread::Builder::new()
             .name("test-keystore".into())
             .spawn(move || {
-                let text = keystore_call(&keystore, params.as_deref());
+                let text = keystore_call(&*keystore, params.as_deref());
                 let mut payload = Zeroizing::new(Vec::with_capacity(text.len() + 64));
                 let written = RawValue::from_string(text)
                     .and_then(|raw| message::write_result(&mut *payload, id, &raw));
@@ -262,8 +262,8 @@ impl Producer {
 }
 
 /// One `test.keystore` call: its reply's `result`, as JSON text.
-fn keystore_call(keystore: &DesktopKeyStore, params: Option<&str>) -> String {
-    use fc_keystore::{Backend, Blob, ItemId, KeyStore, Label, Policy, Reason, Sealed};
+fn keystore_call(keystore: &Keys, params: Option<&str>) -> String {
+    use fc_keystore::{Backend, Blob, ItemId, Label, Policy, Reason, Sealed};
 
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]

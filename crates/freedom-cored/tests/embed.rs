@@ -5,21 +5,27 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "embed/copies.rs"]
+mod copies;
 
+use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use freedom_cored::embed::{App, End, Engine, OpenError, Profile, SendError};
+use fc_keystore::{
+    Backend, Capabilities, ItemId, KeyStore, KeyStoreError, Label, Policy, Reason, Sealed, WrapKey,
+};
+use freedom_cored::embed::{App, End, Engine, OpenError, Profile, SendError, Stores};
 use serde_json::{Value, json};
 
 use common::{ABANDON_MNEMONIC, READ_TIMEOUT, dirs, spawn};
 
 /// `userWallets[0]` of abandon-12 in vectors/keys.json.
 const WALLET: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
-const PASSWORD: &str = "correct horse battery staple";
 
 /// One engine at a time in a process, so one test at a time.
 fn alone() -> MutexGuard<'static, ()> {
@@ -74,12 +80,16 @@ fn profile(root: &Path) -> Profile {
 
 impl Shell {
     fn open(root: &Path) -> Shell {
+        Shell::over(root, PHONE.stores())
+    }
+
+    fn over(root: &Path, stores: Stores) -> Shell {
         let (sender, calls) = mpsc::channel();
         let app = Arc::new(Calls {
             calls: Mutex::new(sender),
             lines: Mutex::default(),
         });
-        let engine = Engine::open(profile(root), Arc::clone(&app) as Arc<dyn App>).unwrap();
+        let engine = Engine::open(profile(root), stores, Arc::clone(&app) as Arc<dyn App>).unwrap();
         Shell {
             engine: Some(engine),
             app,
@@ -109,6 +119,7 @@ impl Shell {
             match self.calls.recv_timeout(READ_TIMEOUT).unwrap() {
                 Call::Frame(0x01, payload) => {
                     let message: Value = serde_json::from_slice(&payload).unwrap();
+                    assert_ne!(message["method"], "shell.keystore", "{message}");
                     if message["type"] == "response" && message["id"] == id {
                         return Some(message);
                     }
@@ -133,16 +144,47 @@ impl Shell {
             json!({
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"],
-                "grant_root": root, "grant_moved": [], "store_moved": [],
+                "grant_root": root, "grant_moved": [], "store_moved": ["vault_meta"],
             }),
         )
     }
 
     fn hello(&mut self) -> Value {
+        self.waits_for_hello()
+            .unwrap_or_else(|| panic!("ended before the hello"))
+    }
+
+    fn waits_for_hello(&mut self) -> Option<Value> {
         let id = self.begin_hello();
-        let reply = self.answer(id).expect("ended before the hello");
+        let reply = self.answer(id)?;
         assert!(reply["result"].is_object(), "{reply}");
-        reply
+        Some(reply)
+    }
+
+    /// The `chrome` calls most tests make.
+    fn chrome(&mut self, method: &str, params: Value) -> Value {
+        self.call("chrome", method, params)
+    }
+
+    fn opens(&mut self) -> Value {
+        self.chrome("quick_unlock.unlock", json!({}))
+    }
+
+    fn status(&mut self) -> Value {
+        self.chrome("vault.status", json!({}))["result"].clone()
+    }
+
+    /// Waits until no key is left, nor a record of one: a thread of the
+    /// engine's own removes them once the answer is out.
+    fn keeps_no_key(&self, keys: &Memory) {
+        wait_for("the end of the key", || {
+            let secrets = self.file("secrets.json").unwrap_or_default();
+            keys.policies().is_empty() && !secrets.contains("ios-keychain")
+        });
+    }
+
+    fn file(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.join("identity").join(name)).ok()
     }
 
     /// What `App::ended` said, whatever came before it.
@@ -213,12 +255,17 @@ fn b64(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(text)
 }
 
+/// `vault.import` and `vault.create` on a phone (design 0019).
 fn import() -> Value {
-    json!({ "password_b64": b64(PASSWORD), "mnemonic_b64": b64(ABANDON_MNEMONIC) })
+    json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": "user_presence", "copy": false })
 }
 
-fn unlock() -> Value {
-    json!({ "password_b64": b64(PASSWORD) })
+fn create() -> Value {
+    json!({ "words": 12, "policy": "user_presence", "copy": false })
+}
+
+fn code(answer: &Value) -> &str {
+    answer["error"]["code"].as_str().unwrap_or("none")
 }
 
 #[test]
@@ -239,8 +286,1044 @@ fn an_app_runs_the_engine_ends_it_and_runs_it_again() {
         shell.hello();
         let status = shell.call("chrome", "vault.status", json!({}));
         assert_eq!(status["result"]["unlocked"], false, "{status}");
-        let unlocked = shell.call("chrome", "vault.unlock", unlock());
+        let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
         assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+        assert_eq!(shell.close(), End::Closed);
+    }
+}
+
+/// The key store of the phone every test is on but those with their own.
+static PHONE: LazyLock<Arc<Memory>> = LazyLock::new(Arc::default);
+
+/// A phone's key store, in memory: what the app gives the engine.
+#[derive(Default)]
+struct Memory {
+    items: Mutex<BTreeMap<ItemId, (Policy, [u8; 32])>>,
+    /// The reasons a key that asks for the user was opened for.
+    asked: Mutex<Vec<Reason>>,
+    /// The next prompt: says that it is up, and waits for the user.
+    prompt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// How the next ones end, if not with the key.
+    ends: Mutex<VecDeque<Ends>>,
+    /// It says that it keeps what it is given, and doesn't.
+    loses: AtomicBool,
+    /// How often an engine asked what it can do.
+    capabilities: AtomicUsize,
+    copies: Arc<copies::Copies>,
+}
+
+enum Ends {
+    With(KeyStoreError),
+    WithAnotherKey,
+}
+
+impl Memory {
+    /// A prompt that says when it is up and waits for the answer.
+    fn holds(&self) -> (Receiver<()>, Sender<()>) {
+        let (up, is_up) = mpsc::channel();
+        let (answer, answered) = mpsc::channel();
+        *self.prompt.lock().unwrap() = Some((up, answered));
+        (is_up, answer)
+    }
+
+    fn ends(&self, ends: Ends) {
+        self.ends.lock().unwrap().push_back(ends);
+    }
+
+    fn policies(&self) -> Vec<Policy> {
+        let items = self.items.lock().unwrap();
+        items.values().map(|(policy, _)| *policy).collect()
+    }
+
+    fn times_asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+
+    fn stores(self: &Arc<Memory>) -> Stores {
+        Stores {
+            keys: Arc::clone(self) as _,
+            copies: Arc::clone(&self.copies) as _,
+        }
+    }
+}
+
+impl KeyStore for Memory {
+    fn capabilities(&self) -> Capabilities {
+        self.capabilities.fetch_add(1, Ordering::Relaxed);
+        Capabilities {
+            backend: Some(Backend::IosKeychain),
+            unattended: true,
+            user_presence: true,
+        }
+    }
+    fn create(&self, policy: Policy, label: &Label) -> Result<(WrapKey, Sealed), KeyStoreError> {
+        let mut items = self.items.lock().unwrap();
+        let byte = u8::try_from(items.len()).unwrap() + 1;
+        if !self.loses.load(Ordering::Relaxed) {
+            items.insert(label.item(), (policy, [byte; 32]));
+        }
+        let sealed = Sealed::new(Backend::IosKeychain, policy, label.item(), None).unwrap();
+        Ok((WrapKey::take(&mut [byte; 32]), sealed))
+    }
+    fn open(&self, sealed: &Sealed, reason: Option<Reason>) -> Result<WrapKey, KeyStoreError> {
+        let items = self.items.lock().unwrap();
+        let (policy, mut key) = *items.get(&sealed.item()).ok_or(KeyStoreError::NotFound)?;
+        assert_eq!(policy, sealed.policy());
+        drop(items);
+        if policy == Policy::UserPresence {
+            self.asked.lock().unwrap().extend(reason);
+            let prompt = self.prompt.lock().unwrap().take();
+            if let Some((up, answered)) = prompt {
+                up.send(()).unwrap();
+                answered.recv().unwrap();
+            }
+            match self.ends.lock().unwrap().pop_front() {
+                Some(Ends::With(error)) => return Err(error),
+                Some(Ends::WithAnotherKey) => key = [0; 32],
+                None => {}
+            }
+        }
+        Ok(WrapKey::take(&mut key))
+    }
+    fn forget(&self, sealed: &Sealed) -> Result<(), KeyStoreError> {
+        self.items.lock().unwrap().remove(&sealed.item());
+        Ok(())
+    }
+}
+
+/// The engine makes its calls to the key store itself: the app gets no
+/// `shell.keystore`.
+#[test]
+fn the_engine_uses_the_key_store_the_app_gave() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let imported = shell.call("chrome", "vault.import", import());
+    assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+    assert_eq!(keys.policies(), [Policy::UserPresence]);
+    let file = std::fs::read_to_string(root.path().join("identity/secrets.json")).unwrap();
+    assert!(file.contains("ios-keychain"), "{file}");
+
+    // Another start opens it with the key alone.
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(*keys.asked.lock().unwrap(), [Reason::QuickUnlock; 2]);
+    let status = shell.call("chrome", "quick_unlock.status", json!({}));
+    assert_eq!(status["result"]["enabled"], true, "{status}");
+    assert_eq!(shell.close(), End::Closed);
+    // Once by each engine: none of its threads waits for it later.
+    assert_eq!(keys.capabilities.load(Ordering::Relaxed), 2);
+
+    // On a phone the item didn't come along to, it is gone, and nothing is
+    // removed because of it.
+    let elsewhere = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), elsewhere.stores());
+    shell.hello();
+    let refused = shell.call("chrome", "quick_unlock.unlock", json!({}));
+    assert_eq!(
+        refused["error"]["code"], "key_store_unavailable",
+        "{refused}"
+    );
+    assert_eq!(refused["error"]["data"]["reason"], "not_found");
+    assert_eq!(shell.close(), End::Closed);
+    let after = std::fs::read_to_string(root.path().join("identity/secrets.json")).unwrap();
+    assert_eq!(after, file);
+}
+
+/// A prompt can't be taken back. It outlives its engine, whose thread keeps
+/// the profile until the user has answered: the next engine says so, and the
+/// one after that starts locked.
+#[test]
+fn a_prompt_keeps_the_profile_until_it_is_answered() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    shell.call("chrome", "vault.import", import());
+    shell.call("chrome", "vault.lock", json!({}));
+
+    let (is_up, answer) = keys.holds();
+    shell.begin("chrome", "quick_unlock.unlock", json!({}));
+    is_up.recv_timeout(READ_TIMEOUT).unwrap();
+    assert_eq!(shell.close(), End::Closed);
+    let next = Shell::over(root.path(), keys.stores());
+    assert_eq!(next.ended(), End::LockHeld);
+
+    // One that waits when the answer comes gets the profile.
+    let mut shell = Shell::over(root.path(), keys.stores());
+    answer.send(()).unwrap();
+    shell.hello();
+    let status = shell.call("chrome", "vault.status", json!({}));
+    assert_eq!(status["result"]["unlocked"], false, "{status}");
+    let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Without one, nothing is asked of the app either.
+#[test]
+fn an_engine_without_a_key_store_says_so() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut shell = Shell::over(root.path(), Stores::none());
+    shell.hello();
+    let refused = shell.call("chrome", "vault.import", import());
+    assert_eq!(
+        refused["error"]["data"]["reason"], "unsupported",
+        "{refused}"
+    );
+    let status = shell.call("chrome", "vault.status", json!({}));
+    assert_eq!(status["result"]["exists"], false);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Design 0019, "A phone's vault methods": nobody on a phone has the vault's
+/// password, so what takes one is desktop's alone, and what stands in for
+/// `vault.reconcile` is a phone's.
+#[test]
+fn each_host_has_its_own_vault_methods() {
+    const DESKTOP: [(&str, &str); 9] = [
+        ("chrome", "vault.unlock"),
+        ("chrome", "vault.verify_password"),
+        ("chrome", "vault.change_password"),
+        ("chrome", "vault.delete"),
+        ("chrome", "vault.export_mnemonic"),
+        ("chrome", "vault.export_private_key"),
+        ("shell", "vault.reconcile"),
+        ("shell", "quick_unlock.enroll"),
+        ("chrome", "quick_unlock.disable"),
+    ];
+    const PHONE: [&str; 7] = [
+        "vault.refresh",
+        "vault.recover",
+        "vault.discard",
+        "quick_unlock.delete",
+        "wallet_copy.list",
+        "wallet_copy.make",
+        "wallet_copy.delete",
+    ];
+    let offers = |hello: &Value, name: &str| {
+        let all = hello["result"]["capabilities"].as_array().unwrap();
+        all.iter().any(|offered| offered == name)
+    };
+    let _alone = alone();
+    let (root, data, locks) = dirs();
+    let mut shell = Shell::open(root.path());
+    let hello = shell.hello();
+    shell.call("chrome", "vault.import", import());
+    for (caller, method) in DESKTOP {
+        let refused = shell.call(caller, method, json!({ "password_b64": b64("password") }));
+        assert_eq!(refused["error"]["code"], "unknown_method", "{method}");
+        assert!(!offers(&hello, method), "{method}");
+    }
+    assert!(PHONE.iter().all(|method| offers(&hello, method)));
+    assert_eq!(shell.close(), End::Closed);
+
+    let mut process = spawn("serve", &data, &locks, &[]);
+    let hello = process.hello();
+    for (id, method) in (2..).zip(PHONE) {
+        let refused = process.call(id, method, json!({}));
+        assert_eq!(refused["error"]["code"], "unknown_method", "{method}");
+        assert!(!offers(&hello, method), "{method}");
+    }
+    assert!(DESKTOP.iter().all(|(_, method)| offers(&hello, method)));
+    // And a phone's form of a method both have.
+    for (id, method, params) in [
+        (20, "vault.create", create()),
+        (21, "vault.import", import()),
+    ] {
+        let refused = process.call(id, method, params);
+        assert_eq!(refused["error"]["code"], "invalid_argument", "{refused}");
+    }
+}
+
+/// Design 0019, "Making a wallet": the answer has the addresses and never
+/// the words, the key is under the policy asked for and was read once, and the
+/// metadata names its vault. A wallet that is there is never written over.
+#[test]
+fn a_phone_makes_a_wallet_and_answers_its_addresses() {
+    let _alone = alone();
+    for (policy, name, asked) in [
+        (Policy::UserPresence, "user_presence", 1),
+        (Policy::Unattended, "unattended", 0),
+    ] {
+        for (words, made) in [
+            (12, json!({ "words": 12, "policy": name, "copy": false })),
+            (24, json!({ "words": 24, "policy": name, "copy": false })),
+            (
+                12,
+                json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": name, "copy": false }),
+            ),
+            (
+                12,
+                json!({
+                    "mnemonic_b64": b64(ABANDON_MNEMONIC), "passphrase_b64": b64("TREZOR"),
+                    "policy": name, "copy": false,
+                }),
+            ),
+        ] {
+            let (root, ..) = dirs();
+            let keys = Arc::new(Memory::default());
+            let mut shell = Shell::over(root.path(), keys.stores());
+            shell.hello();
+            let given = made["words"].is_null();
+            let method = if given {
+                "vault.import"
+            } else {
+                "vault.create"
+            };
+            let answer = shell.chrome(method, made.clone());
+            let result = answer["result"].as_object().unwrap();
+            assert_eq!(result.keys().collect::<Vec<_>>(), ["addresses", "copy"]);
+            assert_eq!(result["copy"], Value::Null, "{answer}");
+            let wallet = &answer["result"]["addresses"]["user_wallet"];
+            let is_abandon = given && made["passphrase_b64"].is_null();
+            assert_eq!(wallet == WALLET, is_abandon, "{answer}");
+            assert_eq!(keys.policies(), [policy]);
+            assert_eq!(keys.times_asked(), asked);
+
+            let status = shell.status();
+            assert_eq!(status["unlocked"], true, "{status}");
+            let meta: Value =
+                serde_json::from_str(&shell.file("vault-meta.json").unwrap()).unwrap();
+            assert_eq!(meta["vaultFile"], status["fingerprint"], "{meta}");
+            assert_eq!(meta["userKnowsPassword"], false, "{meta}");
+            assert_eq!(&meta["addresses"]["userWallet"], wallet, "{meta}");
+
+            for (method, params) in [("vault.create", create()), ("vault.import", import())] {
+                assert_eq!(code(&shell.chrome(method, params)), "vault_exists");
+            }
+            assert_eq!(shell.status(), status);
+            assert_eq!(keys.policies(), [policy]);
+            assert_eq!(shell.close(), End::Closed);
+
+            let mut shell = Shell::over(root.path(), keys.stores());
+            shell.hello();
+            assert_eq!(&shell.opens()["result"]["addresses"]["user_wallet"], wallet);
+            assert_eq!(shell.file("vault-meta.json").unwrap(), meta_text(&meta));
+            let phrase = shell.chrome("quick_unlock.export_mnemonic", json!({}));
+            let phrase = phrase["result"]["mnemonic_b64"].as_str().unwrap();
+            let phrase = base64::engine::general_purpose::STANDARD
+                .decode(phrase)
+                .unwrap();
+            let phrase = String::from_utf8(phrase).unwrap();
+            assert_eq!(phrase.split(' ').count(), words);
+            assert_eq!(phrase == ABANDON_MNEMONIC, given);
+            assert_eq!(shell.close(), End::Closed);
+        }
+    }
+}
+
+/// The metadata as the core writes it.
+fn meta_text(meta: &Value) -> String {
+    serde_json::to_string_pretty(meta).unwrap()
+}
+
+#[test]
+fn a_phone_takes_no_password_and_wants_a_policy() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let with = |mut params: Value, name: &str, value: Value| {
+        params[name] = value;
+        params
+    };
+    for (method, params) in [("vault.create", create()), ("vault.import", import())] {
+        let mut without = params.clone();
+        without.as_object_mut().unwrap().remove("policy");
+        for refused in [
+            without,
+            with(params.clone(), "policy", json!("none")),
+            with(params.clone(), "policy", Value::Null),
+            with(params.clone(), "password_b64", json!(b64("a password"))),
+            with(params.clone(), "quick_unlock", json!(true)),
+            with(params.clone(), "overwrite", json!(true)),
+        ] {
+            let answer = shell.chrome(method, refused.clone());
+            assert_eq!(code(&answer), "invalid_argument", "{refused}");
+        }
+    }
+    let words = shell.chrome("vault.create", with(create(), "words", json!(13)));
+    assert_eq!(code(&words), "invalid_argument", "{words}");
+    let phrase = with(import(), "mnemonic_b64", json!(b64("abandon abandon")));
+    let phrase = shell.chrome("vault.import", phrase);
+    assert_eq!(code(&phrase), "invalid_mnemonic", "{phrase}");
+    assert_eq!(shell.status()["exists"], false);
+    assert_eq!(keys.policies(), []);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// The key is read once before there is a wallet. Where that fails, or
+/// gives the wrong key, there is none, and nothing of it is left.
+#[test]
+fn no_wallet_rests_on_a_key_that_could_not_be_read() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    for (ends, expected) in [
+        (Ends::With(KeyStoreError::Cancelled), "key_store_cancelled"),
+        (Ends::With(KeyStoreError::NotFound), "key_store_unavailable"),
+        (Ends::WithAnotherKey, "key_store_unavailable"),
+    ] {
+        keys.ends(ends);
+        let refused = shell.chrome("vault.create", create());
+        assert_eq!(code(&refused), expected, "{refused}");
+        assert_eq!(shell.status()["exists"], false);
+        shell.keeps_no_key(&keys);
+        for name in ["identity-vault.json", "vault-meta.json"] {
+            assert_eq!(shell.file(name), None, "{name}");
+        }
+    }
+    let imported = shell.chrome("vault.import", import());
+    assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// An app that ends while iOS asks: what the user answers then makes no
+/// wallet, and the key goes again.
+#[test]
+fn an_answer_after_the_end_makes_no_wallet() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let (is_up, answer) = keys.holds();
+    shell.begin("chrome", "vault.import", import());
+    is_up.recv_timeout(READ_TIMEOUT).unwrap();
+    assert_eq!(keys.policies(), [Policy::UserPresence]);
+    assert_eq!(shell.close(), End::Closed);
+
+    let mut shell = Shell::over(root.path(), keys.stores());
+    answer.send(()).unwrap();
+    shell.hello();
+    assert_eq!(shell.status()["exists"], false);
+    shell.keeps_no_key(&keys);
+    assert_eq!(shell.file("vault-meta.json"), None);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Design 0019, "A phone's vault methods": the names and accounts of
+/// another wallet are never shown for the one that opens.
+#[test]
+fn a_vault_that_opens_has_metadata_of_its_own() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    shell.chrome("vault.import", import());
+    let named = shell.chrome("accounts.rename", json!({ "index": 0, "name": "Mine" }));
+    assert!(named["result"].is_object(), "{named}");
+    let path = root.path().join("identity/vault-meta.json");
+    let mine = std::fs::read_to_string(&path).unwrap();
+    let meta: Value = serde_json::from_str(&mine).unwrap();
+    let changed = |name: &str, value: Value| {
+        let mut meta = meta.clone();
+        meta[name] = value;
+        Some(meta_text(&meta))
+    };
+    let theirs = mine
+        .replace(meta["vaultFile"].as_str().unwrap(), &"00".repeat(32))
+        .replace(WALLET, "0x0000000000000000000000000000000000000001");
+    let mut aside = 0;
+    for (what, file, stays) in [
+        ("its own", Some(mine.clone()), true),
+        (
+            "this wallet's, of another file",
+            changed("vaultFile", json!("00".repeat(32))),
+            true,
+        ),
+        (
+            "this wallet's, of none",
+            changed("vaultFile", Value::Null),
+            true,
+        ),
+        ("none", None, false),
+        ("another's", Some(theirs), false),
+        ("damaged", Some("{".to_owned()), false),
+    ] {
+        for method in ["quick_unlock.unlock", "quick_unlock.export_mnemonic"] {
+            shell.chrome("vault.lock", json!({}));
+            match &file {
+                Some(text) => std::fs::write(&path, text).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            let opened = shell.chrome(method, json!({}));
+            assert!(opened["result"].is_object(), "{what}: {opened}");
+            let after = shell.file("vault-meta.json").unwrap();
+            let list = shell.chrome("accounts.list", json!({}));
+            let name = &list["result"]["wallets"][0]["name"];
+            if stays {
+                assert_eq!(after, mine, "{what}");
+                assert_eq!(name, "Mine", "{list}");
+                continue;
+            }
+            let after: Value = serde_json::from_str(&after).unwrap();
+            assert_eq!(after["vaultFile"], meta["vaultFile"], "{what}");
+            assert_eq!(after["addresses"], meta["addresses"], "{what}");
+            assert_eq!(name, "Main Wallet", "{what}: {list}");
+            if let Some(text) = &file {
+                aside += 1;
+                let kept = match aside {
+                    1 => "vault-meta.json.unreadable".to_owned(),
+                    n => format!("vault-meta.json.unreadable-{n}"),
+                };
+                assert_eq!(shell.file(&kept).as_ref(), Some(text), "{what}");
+            }
+        }
+    }
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Until its own metadata is written, the vault stays locked.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_vault_without_its_metadata_stays_locked() {
+    const FAIL: &str = "FREEDOM_CORED_TEST_GRANT_WRITE_FAIL";
+    let files = tempfile::tempdir().unwrap();
+    let fails = files.path().join("fails");
+    if !in_child(
+        "a_vault_without_its_metadata_stays_locked",
+        &[(FAIL, fails.as_os_str())],
+    ) {
+        return;
+    }
+    let fails = std::path::PathBuf::from(std::env::var_os(FAIL).unwrap());
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    shell.chrome("vault.import", import());
+    shell.chrome("vault.lock", json!({}));
+    std::fs::remove_file(root.path().join("identity/vault-meta.json")).unwrap();
+    std::fs::write(&fails, "vault_meta:rename").unwrap();
+    for method in ["quick_unlock.unlock", "quick_unlock.export_mnemonic"] {
+        let refused = shell.chrome(method, json!({}));
+        assert_eq!(code(&refused), "storage", "{refused}");
+        assert_eq!(shell.status()["unlocked"], false);
+    }
+    std::fs::write(&fails, "").unwrap();
+    assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+
+    // A file there that names another vault: nothing in it is shown for
+    // this one, and an unlock that can't write this one's own ends the one
+    // that stood.
+    shell.chrome("accounts.rename", json!({ "index": 0, "name": "Mine" }));
+    let path = root.path().join("identity/vault-meta.json");
+    let mut meta: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    meta["vaultFile"] = json!("00".repeat(32));
+    meta["addresses"]["userWallet"] = json!("0x0000000000000000000000000000000000000001");
+    meta["derivedWallets"][0]["name"] = json!("Theirs");
+    std::fs::write(&path, meta_text(&meta)).unwrap();
+    let theirs = shell.file("vault-meta.json");
+    for (method, params) in [
+        ("accounts.list", json!({})),
+        ("accounts.active", json!({})),
+        ("accounts.rename", json!({ "index": 0, "name": "Mine" })),
+        ("accounts.add_mnemonic", json!({ "name": "Second" })),
+    ] {
+        let refused = shell.chrome(method, params);
+        assert_eq!(code(&refused), "storage", "{method}: {refused}");
+        assert_eq!(refused["error"]["data"]["kind"], "other_vault", "{refused}");
+    }
+    assert_eq!(shell.file("vault-meta.json"), theirs);
+    assert_eq!(shell.status()["unlocked"], true);
+    std::fs::write(&fails, "vault_meta:rename").unwrap();
+    let refused = shell.chrome("quick_unlock.unlock", json!({}));
+    assert_eq!(code(&refused), "storage", "{refused}");
+    assert_eq!(refused["error"]["data"]["file"], "vault_meta", "{refused}");
+    assert_eq!(shell.status()["unlocked"], false);
+    std::fs::write(&fails, "").unwrap();
+    assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+    let list = shell.chrome("accounts.list", json!({}));
+    assert_eq!(
+        list["result"]["wallets"][0]["name"], "Main Wallet",
+        "{list}"
+    );
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Design 0019, "Deleting a wallet": a delete that can't be finished yet may
+/// still be set aside, and the wallet then has its names and accounts. Its
+/// metadata goes once it is finished.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_delete_that_is_set_aside_leaves_the_accounts() {
+    const FAIL: &str = "FREEDOM_CORED_TEST_GRANT_WRITE_FAIL";
+    let files = tempfile::tempdir().unwrap();
+    let fails = files.path().join("fails");
+    if !in_child(
+        "a_delete_that_is_set_aside_leaves_the_accounts",
+        &[(FAIL, fails.as_os_str())],
+    ) {
+        return;
+    }
+    let fails = std::path::PathBuf::from(std::env::var_os(FAIL).unwrap());
+    for set_aside in [true, false] {
+        let (root, ..) = dirs();
+        let keys = Arc::new(Memory::default());
+        let mut shell = Shell::over(root.path(), keys.stores());
+        shell.hello();
+        shell.chrome("vault.import", import());
+        shell.chrome("accounts.rename", json!({ "index": 0, "name": "Mine" }));
+        let meta = shell.file("vault-meta.json");
+        let vault = shell.status()["fingerprint"].clone();
+        std::fs::write(&fails, "delete_journal:install").unwrap();
+        let deleted = shell.chrome("quick_unlock.delete", json!({ "fingerprint": vault }));
+        assert_eq!(deleted["result"]["durable"], false, "{deleted}");
+        assert_eq!(shell.file("vault-meta.json"), meta);
+        if set_aside {
+            std::fs::remove_file(root.path().join("identity/secrets.json.freedom-new")).unwrap();
+        }
+        std::fs::write(&fails, "").unwrap();
+        let now = shell.chrome("vault.refresh", json!({}));
+        assert_eq!(now["result"]["exists"], set_aside, "{now}");
+        if set_aside {
+            assert_eq!(now["result"]["fingerprint"], vault);
+            assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+            let list = shell.chrome("accounts.list", json!({}));
+            assert_eq!(list["result"]["wallets"][0]["name"], "Mine", "{list}");
+        } else {
+            assert_eq!(shell.file("vault-meta.json"), None);
+            shell.keeps_no_key(&keys);
+        }
+        assert_eq!(shell.close(), End::Closed);
+    }
+}
+
+/// Nobody else in an app writes the account records: a hello that doesn't
+/// say so ends the engine.
+#[test]
+fn an_app_names_vault_meta_in_its_hello() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    let userdata = root.path().join("userData");
+    let id = shell.begin(
+        "shell",
+        "core.hello",
+        json!({
+            "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+            "frames": ["fragment", "stream"],
+            "grant_root": userdata, "grant_moved": [], "store_moved": [],
+        }),
+    );
+    assert_eq!(code(&shell.answer(id).unwrap()), "invalid_argument");
+    assert_eq!(shell.close(), End::Protocol);
+}
+
+/// Design 0019, "Deleting a wallet": the one the user was asked about, once
+/// its key has opened it, with its key and its metadata.
+#[test]
+fn a_delete_takes_the_wallet_it_names_and_no_other() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    let delete = |shell: &mut Shell, fingerprint: &Value| {
+        shell.chrome("quick_unlock.delete", json!({ "fingerprint": fingerprint }))
+    };
+    let other = json!("ab".repeat(32));
+    assert_eq!(code(&delete(&mut shell, &other)), "vault_changed");
+
+    shell.chrome("vault.create", create());
+    let first = shell.status()["fingerprint"].clone();
+    for bad in [json!(null), json!(""), json!("AB".repeat(32)), json!(7)] {
+        assert_eq!(code(&delete(&mut shell, &bad)), "invalid_argument", "{bad}");
+    }
+    let none = shell.call("shell", "quick_unlock.delete", json!({}));
+    assert_eq!(code(&none), "forbidden", "{none}");
+    let asked = keys.times_asked();
+    assert_eq!(code(&delete(&mut shell, &other)), "vault_changed");
+    // For another's the user isn't asked at all.
+    assert_eq!(keys.times_asked(), asked);
+    keys.ends(Ends::With(KeyStoreError::Cancelled));
+    assert_eq!(code(&delete(&mut shell, &first)), "key_store_cancelled");
+    assert_eq!(shell.status()["fingerprint"], first);
+    assert_eq!(shell.status()["unlocked"], true);
+    assert_eq!(keys.policies(), [Policy::UserPresence]);
+
+    let deleted = delete(&mut shell, &first);
+    assert_eq!(deleted["result"], json!({}), "{deleted}");
+    assert_eq!(keys.times_asked(), asked + 2);
+    let status = shell.status();
+    assert_eq!(status["exists"], false, "{status}");
+    assert_eq!(status["unlocked"], false, "{status}");
+    shell.keeps_no_key(&keys);
+    for name in ["identity-vault.json", "vault-meta.json"] {
+        assert_eq!(shell.file(name), None, "{name}");
+    }
+
+    // The request once more, after the user made another wallet.
+    let imported = shell.chrome("vault.import", import());
+    assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(code(&delete(&mut shell, &first)), "vault_changed");
+
+    // The vault went while the user was asked.
+    let second = shell.status()["fingerprint"].clone();
+    let (is_up, answer) = keys.holds();
+    let id = shell.begin(
+        "chrome",
+        "quick_unlock.delete",
+        json!({ "fingerprint": second }),
+    );
+    is_up.recv_timeout(READ_TIMEOUT).unwrap();
+    std::fs::remove_file(root.path().join("identity/identity-vault.json")).unwrap();
+    answer.send(()).unwrap();
+    assert_eq!(code(&shell.answer(id).unwrap()), "vault_changed");
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// `vault.refresh` (design 0019, "After an answer that never came"): a write
+/// that committed and couldn't be finished is `storage`, over a new start
+/// too, until it can be. `vault.status` keeps saying what the start read
+/// until somebody asks again.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_refresh_says_what_became_of_a_write() {
+    let files = tempfile::tempdir().unwrap();
+    let fails = files.path().join("fails");
+    if !in_child(
+        "a_refresh_says_what_became_of_a_write",
+        &[("FREEDOM_CORED_TEST_GRANT_WRITE_FAIL", fails.as_os_str())],
+    ) {
+        return;
+    }
+    let fails =
+        std::path::PathBuf::from(std::env::var_os("FREEDOM_CORED_TEST_GRANT_WRITE_FAIL").unwrap());
+    let refresh = |shell: &mut Shell| shell.call("chrome", "vault.refresh", json!({}));
+    let status = |shell: &mut Shell| shell.call("chrome", "vault.status", json!({}));
+    let storage = |answer: &Value| assert_eq!(answer["error"]["code"], "storage", "{answer}");
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    let none = refresh(&mut shell);
+    assert_eq!(none["result"]["exists"], false, "{none}");
+
+    std::fs::write(&fails, "vault_meta_journal:vault-rename").unwrap();
+    let imported = shell.call("chrome", "vault.import", import());
+    assert_eq!(imported["result"]["durable"], false, "{imported}");
+    storage(&refresh(&mut shell));
+    storage(&status(&mut shell));
+    assert_eq!(shell.close(), End::Closed);
+
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    storage(&status(&mut shell));
+    std::fs::write(&fails, "vault:refresh-flush").unwrap();
+    storage(&status(&mut shell));
+    // Finished now, but not sure to stay.
+    storage(&refresh(&mut shell));
+    std::fs::write(&fails, "").unwrap();
+    storage(&status(&mut shell));
+    let there = refresh(&mut shell);
+    assert_eq!(there["result"]["exists"], true, "{there}");
+    assert_eq!(there["result"]["unlocked"], false, "{there}");
+    let said = status(&mut shell);
+    assert_eq!(said["result"], there["result"]);
+    let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
+    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    let there = refresh(&mut shell);
+    assert_eq!(there["result"]["unlocked"], true, "{there}");
+    assert_eq!(
+        there["result"]["fingerprint"],
+        said["result"]["fingerprint"]
+    );
+    assert_eq!(shell.close(), End::Closed);
+
+    // One that is lost before it is finished leaves no wallet, on the disk
+    // or in the engine.
+    let (root, data, _) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    std::fs::write(&fails, "vault_meta_journal:vault-rename").unwrap();
+    let imported = shell.call("chrome", "vault.import", import());
+    assert_eq!(imported["result"]["durable"], false, "{imported}");
+    std::fs::remove_file(data.join("identity-vault.json.freedom-new")).unwrap();
+    std::fs::write(&fails, "").unwrap();
+    let gone = refresh(&mut shell);
+    assert_eq!(gone["result"]["exists"], false, "{gone}");
+    assert_eq!(gone["result"]["unlocked"], false, "{gone}");
+    assert_eq!(status(&mut shell)["result"], gone["result"]);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// A wallet of [`import`] with an account's name of its own, on a phone that
+/// got the app's files and no Keychain item: the vault's fingerprint, and
+/// the phone's empty key store.
+fn restored(root: &Path, policy: &str) -> (Shell, Value, Arc<Memory>) {
+    let mut shell = Shell::over(root, Arc::new(Memory::default()).stores());
+    shell.hello();
+    let mut params = import();
+    params["policy"] = json!(policy);
+    shell.chrome("vault.import", params);
+    let named = shell.chrome("accounts.rename", json!({ "index": 0, "name": "Mine" }));
+    assert!(named["result"].is_object(), "{named}");
+    let fingerprint = shell.status()["fingerprint"].clone();
+    assert_eq!(shell.close(), End::Closed);
+
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root, keys.stores());
+    shell.hello();
+    let gone = shell.opens();
+    assert_eq!(gone["error"]["data"]["reason"], "not_found", "{gone}");
+    (shell, fingerprint, keys)
+}
+
+fn recover(fingerprint: &Value) -> Value {
+    let mut params = import();
+    params["fingerprint"] = fingerprint.clone();
+    params
+}
+
+fn discard(fingerprint: &Value) -> Value {
+    json!({ "fingerprint": fingerprint })
+}
+
+/// Design 0019, "A vault whose key is gone": the wallet comes back from its
+/// phrase, with its accounts, and only from its own.
+#[test]
+fn a_phone_that_lost_the_key_gets_its_wallet_back() {
+    let _alone = alone();
+    for (before, policy) in [
+        ("user_presence", Policy::UserPresence),
+        ("user_presence", Policy::Unattended),
+        ("unattended", Policy::UserPresence),
+        ("unattended", Policy::Unattended),
+    ] {
+        let (root, ..) = dirs();
+        let (mut shell, first, keys) = restored(root.path(), before);
+        let with = |name: &str, value: Value| {
+            let mut params = recover(&first);
+            params["policy"] = json!(policy.name());
+            params[name] = value;
+            params
+        };
+        for (params, expected) in [
+            (with("fingerprint", json!("ab".repeat(32))), "vault_changed"),
+            (with("fingerprint", json!("ab")), "invalid_argument"),
+            (with("policy", json!("none")), "invalid_argument"),
+            (with("overwrite", json!(true)), "invalid_argument"),
+            (
+                with("passphrase_b64", json!(b64("another"))),
+                "other_wallet",
+            ),
+        ] {
+            let refused = shell.chrome("vault.recover", params);
+            assert_eq!(code(&refused), expected, "{refused}");
+        }
+        assert_eq!(
+            code(&shell.chrome("vault.import", import())),
+            "vault_exists"
+        );
+        assert_eq!(shell.status()["fingerprint"], first);
+        assert_eq!(keys.policies(), []);
+
+        // The user cancels, and tries again.
+        let whole = || with("policy", json!(policy.name()));
+        if policy == Policy::UserPresence {
+            keys.ends(Ends::With(KeyStoreError::Cancelled));
+            let refused = shell.chrome("vault.recover", whole());
+            assert_eq!(code(&refused), "key_store_cancelled", "{refused}");
+            wait_for("the end of the key", || keys.policies().is_empty());
+            assert_eq!(shell.status()["fingerprint"], first);
+        }
+        let back = shell.chrome("vault.recover", whole());
+        assert_eq!(back["result"]["addresses"]["user_wallet"], WALLET, "{back}");
+        assert_eq!(shell.status()["unlocked"], true);
+        let second = shell.status()["fingerprint"].clone();
+        assert_ne!(second, first);
+        assert_eq!(keys.policies(), [policy]);
+        assert_eq!(shell.close(), End::Closed);
+
+        let mut shell = Shell::over(root.path(), keys.stores());
+        shell.hello();
+        assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+        let meta: Value = serde_json::from_str(&shell.file("vault-meta.json").unwrap()).unwrap();
+        assert_eq!(meta["vaultFile"], second, "{meta}");
+        let list = shell.chrome("accounts.list", json!({}));
+        assert_eq!(list["result"]["wallets"][0]["name"], "Mine", "{list}");
+        let secrets: Value = serde_json::from_str(&shell.file("secrets.json").unwrap()).unwrap();
+        assert_eq!(secrets["entries"].as_object().unwrap().len(), 1);
+        assert_eq!(secrets["keys"].as_object().unwrap().len(), 1, "{secrets}");
+        assert_eq!(shell.close(), End::Closed);
+    }
+}
+
+/// A recovery that committed and is lost before it is finished: the old
+/// vault is there again, locked, and can be recovered. One that lost only the
+/// metadata has the wallet, and its accounts from the file it had.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_recovery_that_is_lost_leaves_nothing_unlocked() {
+    const FAIL: &str = "FREEDOM_CORED_TEST_GRANT_WRITE_FAIL";
+    let files = tempfile::tempdir().unwrap();
+    let fails = files.path().join("fails");
+    if !in_child(
+        "a_recovery_that_is_lost_leaves_nothing_unlocked",
+        &[(FAIL, fails.as_os_str())],
+    ) {
+        return;
+    }
+    let fails = std::path::PathBuf::from(std::env::var_os(FAIL).unwrap());
+    for (step, staged) in [
+        ("vault-rename", "identity-vault.json.freedom-new"),
+        ("meta-rename", "vault-meta.json.freedom-new"),
+    ] {
+        let (root, ..) = dirs();
+        let (mut shell, first, keys) = restored(root.path(), "user_presence");
+        std::fs::write(&fails, format!("vault_meta_journal:{step}")).unwrap();
+        let back = shell.chrome("vault.recover", recover(&first));
+        assert_eq!(back["result"]["durable"], false, "{back}");
+        let refused = shell.chrome("vault.refresh", json!({}));
+        assert_eq!(code(&refused), "storage", "{refused}");
+        std::fs::remove_file(root.path().join("identity").join(staged)).unwrap();
+        std::fs::write(&fails, "").unwrap();
+        let now = shell.chrome("vault.refresh", json!({}))["result"].clone();
+        assert_eq!(now["exists"], true, "{now}");
+        assert_eq!(now["unlocked"], false, "{now}");
+        if step == "vault-rename" {
+            assert_eq!(now["fingerprint"], first);
+            // Of the vault that was lost.
+            shell.keeps_no_key(&keys);
+            let back = shell.chrome("vault.recover", recover(&first));
+            assert_eq!(back["result"]["addresses"]["user_wallet"], WALLET, "{back}");
+        } else {
+            assert_ne!(now["fingerprint"], first);
+            assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+        }
+        let list = shell.chrome("accounts.list", json!({}));
+        assert_eq!(list["result"]["wallets"][0]["name"], "Mine", "{list}");
+        assert_eq!(keys.policies(), [Policy::UserPresence]);
+        assert_eq!(shell.close(), End::Closed);
+    }
+}
+
+/// Neither method takes a wallet whose key is there, or where the key store
+/// can't be believed.
+#[test]
+fn a_wallet_with_its_key_is_not_taken_for_a_lost_one() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    shell.chrome("vault.import", import());
+    let first = shell.status()["fingerprint"].clone();
+    let secrets = shell.file("secrets.json");
+    let requests = [
+        ("vault.recover", recover(&first)),
+        ("vault.discard", discard(&first)),
+    ];
+    for (method, params) in &requests {
+        for (ends, expected) in [
+            (None, "key_present"),
+            (Some(KeyStoreError::Cancelled), "key_store_cancelled"),
+            (Some(KeyStoreError::Denied), "key_store_unavailable"),
+            // Missed once, and there when it is looked for again.
+            (Some(KeyStoreError::NotFound), "key_present"),
+        ] {
+            keys.ends.lock().unwrap().extend(ends.map(Ends::With));
+            let refused = shell.chrome(method, params.clone());
+            assert_eq!(code(&refused), expected, "{method}: {refused}");
+        }
+    }
+    // Missed twice, and there for the new wallet: the old one stays.
+    for _ in 0..2 {
+        keys.ends(Ends::With(KeyStoreError::NotFound));
+    }
+    let refused = shell.chrome("vault.recover", recover(&first));
+    assert_eq!(code(&refused), "key_present", "{refused}");
+    assert_eq!(shell.status()["fingerprint"], first);
+    assert_eq!(keys.policies(), [Policy::UserPresence]);
+    assert_eq!(shell.file("secrets.json"), secrets);
+    assert_eq!(shell.close(), End::Closed);
+
+    // It finds nothing, not even what it was given a moment ago.
+    let elsewhere = Arc::new(Memory::default());
+    elsewhere.loses.store(true, Ordering::Relaxed);
+    let mut shell = Shell::over(root.path(), elsewhere.stores());
+    shell.hello();
+    for (method, params) in requests {
+        let refused = shell.chrome(method, params);
+        let data = &refused["error"]["data"];
+        assert_eq!(data["reason"], "unreliable", "{method}: {refused}");
+    }
+    assert_eq!(shell.file("secrets.json"), secrets);
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = Shell::over(root.path(), keys.stores());
+    shell.hello();
+    assert_eq!(shell.opens()["result"]["addresses"]["user_wallet"], WALLET);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Whose a vault is, only metadata that names it says. Without that there
+/// is `vault.discard`, and the phrase makes the wallet anew.
+#[test]
+fn a_lost_vault_nobody_can_name_is_only_discarded() {
+    let _alone = alone();
+    for lost in [true, false] {
+        let (root, ..) = dirs();
+        let (mut shell, first, keys) = restored(root.path(), "user_presence");
+        let dir = root.path().join("identity");
+        let path = dir.join("vault-meta.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let fingerprint = first.as_str().unwrap();
+        for other in [
+            Some(text.replace(fingerprint, &"00".repeat(32))),
+            Some(text.replace("vaultFile", "ofVault")),
+            Some("{".to_owned()),
+            None,
+        ] {
+            match &other {
+                Some(text) => std::fs::write(&path, text).unwrap(),
+                None => std::fs::remove_file(&path).unwrap(),
+            }
+            let refused = shell.chrome("vault.recover", recover(&first));
+            assert_eq!(code(&refused), "no_record", "{refused}");
+            // Left for the user to look at.
+            assert_eq!(shell.file("vault-meta.json"), other);
+        }
+        if lost {
+            // Not even a credential.
+            std::fs::remove_file(dir.join("secrets.json")).unwrap();
+        }
+        // What nothing can be made of goes with the vault.
+        let beside = if lost {
+            "{".to_owned()
+        } else {
+            text.replace("vaultFile", "ofVault")
+        };
+        for name in ["vault-meta.json", "vault-meta.json.unreadable-2"] {
+            std::fs::write(dir.join(name), &beside).unwrap();
+        }
+        let other = discard(&json!("ab".repeat(32)));
+        assert_eq!(code(&shell.chrome("vault.discard", other)), "vault_changed");
+        assert_eq!(shell.status()["exists"], true);
+        let discarded = shell.chrome("vault.discard", discard(&first));
+        assert_eq!(discarded["result"], json!({}), "{discarded}");
+        assert_eq!(keys.times_asked(), 0);
+        assert_eq!(shell.status()["exists"], false);
+        shell.keeps_no_key(&keys);
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            assert!(!name.contains("vault"), "{name}");
+        }
+        let again = shell.chrome("vault.discard", discard(&first));
+        assert_eq!(code(&again), "vault_changed", "{again}");
+        let imported = shell.chrome("vault.import", import());
+        assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
         assert_eq!(shell.close(), End::Closed);
     }
 }
@@ -251,13 +1334,9 @@ fn a_profile_moves_between_the_app_and_the_process() {
     let (root, data, locks) = dirs();
     let mut shell = Shell::open(root.path());
     shell.hello();
-    let created = shell.call(
-        "chrome",
-        "vault.create",
-        json!({ "password_b64": b64(PASSWORD), "words": 12 }),
-    );
-    let wallet = created["result"]["addresses"]["user_wallet"].clone();
-    assert!(wallet.is_string(), "{created}");
+    let created = shell.chrome("vault.create", create());
+    assert!(created["result"].is_object(), "{created}");
+    let made = shell.status()["fingerprint"].clone();
 
     // Held by the app's engine: the process waits its 5 s, and gives up.
     let mut process = spawn("serve", &data, &locks, &[]);
@@ -267,8 +1346,8 @@ fn a_profile_moves_between_the_app_and_the_process() {
     // Free once it ended, its threads included.
     let mut process = spawn("serve", &data, &locks, &[]);
     process.hello();
-    let unlocked = process.call(2, "vault.unlock", unlock());
-    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], wallet);
+    let status = process.call(2, "vault.status", json!({}));
+    assert_eq!(status["result"]["fingerprint"], made, "{status}");
 
     // And the other way round.
     let held = Shell::open(root.path());
@@ -319,13 +1398,13 @@ fn ended_while_a_password_is_being_checked_it_leaves_the_profile_usable() {
         shell.hello();
         // Its thread may run on past the end. It keeps the gate, and the
         // next engine waits for it rather than failing.
-        shell.begin("chrome", "vault.unlock", unlock());
+        shell.begin("chrome", "quick_unlock.unlock", json!({}));
         std::thread::sleep(Duration::from_millis(wait));
         assert_eq!(shell.close(), End::Closed);
     }
     let mut shell = Shell::open(root.path());
     shell.hello();
-    let unlocked = shell.call("chrome", "vault.unlock", unlock());
+    let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
     assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
     assert_eq!(shell.close(), End::Closed);
 }
@@ -345,13 +1424,13 @@ fn a_process_runs_one_engine_at_a_time() {
     // A refusal takes nothing from the engine that runs: the next is
     // refused too, from any thread.
     for _ in 0..3 {
-        let refused = Engine::open(profile(other.path()), Arc::clone(&app));
+        let refused = Engine::open(profile(other.path()), Stores::none(), Arc::clone(&app));
         assert_eq!(refused.unwrap_err(), OpenError::Running);
     }
     std::thread::scope(|scope| {
         for _ in 0..8 {
             scope.spawn(|| {
-                let refused = Engine::open(profile(other.path()), Arc::clone(&app));
+                let refused = Engine::open(profile(other.path()), Stores::none(), Arc::clone(&app));
                 assert_eq!(refused.unwrap_err(), OpenError::Running);
             });
         }
@@ -361,11 +1440,11 @@ fn a_process_runs_one_engine_at_a_time() {
 
     let mut relative = profile(other.path());
     relative.freedom_root = "userData".into();
-    let refused = Engine::open(relative, Arc::clone(&app));
+    let refused = Engine::open(relative, Stores::none(), Arc::clone(&app));
     assert_eq!(refused.unwrap_err(), OpenError::Directory);
     let mut dotted = profile(other.path());
     dotted.bee_root = Some(other.path().join("..").join("bee"));
-    let refused = Engine::open(dotted, app);
+    let refused = Engine::open(dotted, Stores::none(), app);
     assert_eq!(refused.unwrap_err(), OpenError::Directory);
     // Neither refusal kept the place.
     let mut shell = Shell::open(other.path());
@@ -412,10 +1491,10 @@ fn the_app_says_when_it_leaves_and_comes_back() {
     assert_eq!(status["result"]["unlocked"], false);
     // An unlock that ends too late is none.
     assert!(!say(&mut shell, &hour));
-    let reply = shell.call("chrome", "vault.unlock", unlock());
+    let reply = shell.call("chrome", "quick_unlock.unlock", json!({}));
     assert_eq!(reply["error"]["code"], "vault_locked", "{reply}");
     assert!(!say(&mut shell, &active));
-    let reply = shell.call("chrome", "vault.unlock", unlock());
+    let reply = shell.call("chrome", "quick_unlock.unlock", json!({}));
     assert!(reply["result"]["addresses"].is_object(), "{reply}");
     for params in [
         json!({}),
@@ -489,7 +1568,7 @@ fn log_lines_are_json_and_reach_the_app() {
     }
     assert!(lines.iter().any(|line| line.contains("gate taken")));
     let all = lines.concat();
-    assert!(!all.contains("abandon") && !all.contains(&b64(PASSWORD)));
+    assert!(!all.contains("abandon") && !all.contains(&b64(ABANDON_MNEMONIC)));
 }
 
 /// Frames keep coming while the app is slow to take them, and the app may
@@ -570,7 +1649,7 @@ impl App for Closes {
     fn ended(&self, end: End) {
         self.close("ended");
         if let Some((profile, app)) = self.next.lock().unwrap().take() {
-            let engine = Engine::open(profile, app).unwrap();
+            let engine = Engine::open(profile, Stores::none(), app).unwrap();
             let _ = self.opened.lock().unwrap().send((end, engine));
         }
     }
@@ -597,13 +1676,18 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
             next: Mutex::new(Some((profile(root.path()), next))),
             opened: Mutex::new(opened),
         });
-        let engine = Engine::open(profile(root.path()), Arc::clone(&app) as Arc<dyn App>).unwrap();
+        let engine = Engine::open(
+            profile(root.path()),
+            Stores::none(),
+            Arc::clone(&app) as Arc<dyn App>,
+        )
+        .unwrap();
         let hello = json!({
             "type": "request", "id": 1, "method": "core.hello", "context": { "caller": "shell" },
             "params": {
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"],
-                "grant_root": root.path().join("userData"), "grant_moved": [], "store_moved": [],
+                "grant_root": root.path().join("userData"), "grant_moved": [], "store_moved": ["vault_meta"],
             },
         });
         {
@@ -665,11 +1749,11 @@ fn stop_lets_a_sender_go() {
         go: Mutex::new(wait),
         ended: Mutex::new(said),
     });
-    let engine = Engine::open(profile(root.path()), app).unwrap();
+    let engine = Engine::open(profile(root.path()), Stores::none(), app).unwrap();
     let hello = json!({
         "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
         "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
-        "grant_moved": [], "store_moved": [],
+        "grant_moved": [], "store_moved": ["vault_meta"],
     });
     let hello = common::shell_request(1, "core.hello", hello);
     engine
@@ -797,13 +1881,13 @@ fn a_committed_job_keeps_the_gate_past_the_end() {
 
     std::fs::write(&release, b"").unwrap();
     let mut shell = open_when_free(root.path());
-    let unlocked = shell.call("chrome", "vault.unlock", unlock());
+    let unlocked = shell.call("chrome", "quick_unlock.unlock", json!({}));
     assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
     assert_eq!(shell.close(), End::Closed);
     let mut process = spawn("serve", &data, &locks, &[]);
     process.hello();
-    let unlocked = process.call(2, "vault.unlock", unlock());
-    assert_eq!(unlocked["result"]["addresses"]["user_wallet"], WALLET);
+    let status = process.call(2, "vault.status", json!({}));
+    assert_eq!(status["result"]["exists"], true, "{status}");
 }
 
 /// A panic on the loop's thread ends the engine and nothing else: the job
@@ -911,11 +1995,11 @@ fn a_panic_in_a_frame_ends_the_engine() {
             seen: Mutex::new(seen),
         });
         let held = Arc::downgrade(&app);
-        let engine = Engine::open(profile(root.path()), app).unwrap();
+        let engine = Engine::open(profile(root.path()), PHONE.stores(), app).unwrap();
         let hello = json!({
             "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
             "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
-            "grant_moved": [], "store_moved": [],
+            "grant_moved": [], "store_moved": ["vault_meta"],
         });
         let hello = common::shell_request(1, "core.hello", hello);
         engine

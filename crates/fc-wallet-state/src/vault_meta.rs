@@ -500,6 +500,36 @@ impl VaultMeta {
         })
     }
 
+    /// Names the vault the file belongs to, by the fingerprint of its file
+    /// (design 0019; a phone's only, which desktop ignores).
+    pub fn set_vault_file(&mut self, fingerprint: &str) {
+        if let Some(meta) = &mut self.meta {
+            meta.set("vaultFile", string(fingerprint));
+        }
+    }
+
+    /// Whether the file names the vault with this fingerprint as its own.
+    pub fn is_of_vault(&self, fingerprint: &str) -> bool {
+        let meta = self.meta.as_ref();
+        js::equals_str(meta.and_then(|meta| meta.get("vaultFile")), fingerprint)
+    }
+
+    /// Whether the file's addresses are these: the wallet's, and Bee's where
+    /// it has one (design 0019, "A vault whose key is gone").
+    pub fn is_of_wallet(&self, user_wallet: &str, bee_wallet: &str) -> bool {
+        let addresses = self.meta.as_ref().and_then(|meta| meta.get("addresses"));
+        let recorded = |name| addresses.and_then(|addresses| addresses.get(name));
+        let bee = recorded("beeWallet");
+        js::equals_str(recorded("userWallet"), user_wallet)
+            && (!truthy(bee) || js::equals_str(bee, bee_wallet))
+    }
+
+    /// The wallet's address, where the file has it.
+    pub fn user_wallet(&self) -> Option<&str> {
+        let addresses = self.meta.as_ref()?.get("addresses")?;
+        addresses.get("userWallet")?.as_str()
+    }
+
     /// `afterUnlock(addresses)`'s migration: a file without `addresses`
     /// gains the unlock's.
     pub fn migrate_addresses(&mut self, user_wallet: &str, bee_wallet: &str) -> Changed<()> {

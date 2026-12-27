@@ -11,6 +11,7 @@ The code holds users' keys and money. Every rule below exists for that reason.
 3. **No raw private key or seed leaves the core.**
    - **Exceptions:**
      - user-requested backup exports (`vault.export_*`) and the onboarding display of the mnemonic, which are permanent;
+     - on iOS, the user's backup copy of the wallet's phrase, which the core writes to the Keychain (iCloud's, or this phone's where it has no passcode) when the user asks for it, and only there (design 0019, "The backup copy"). It is readable without Face ID by the app, and in plain text on the user's own Mac;
      - Bee's node keystore, which `nodes.write_identity` writes for the Bee node main runs (0001, "Multi-file writes"), in the format the JS reference writes, mode `0600` on Unix (on Windows it inherits its containing directory's ACL; 0001 describes the default profile's guarantee and the limit for alternate roots). Its password is kept in the profile's secrets file under the OS key store (design 0013, 5.4c), and is released to antd at each start only as a one-use `0600` file in the hand-off directory under the profile's Freedom root, which the core removes at `nodes.bee_handoff_done`, once the node has answered or exited. Where no key store keeps it (the core has none that answers for the run, its key-store key is dead, or its forget backlog is full), the core writes it into the node's `config.yaml` (0001, K-3), and where the core has no key store at all main keeps [freedom-browser#946](https://github.com/solardev-xyz/freedom-browser/issues/946)'s path: it seals the password with Electron's keyring where there is one, and removes the line once the seal is verified;
      - the sealed release of the Radicle node key to the Radicle service, through `nodes.seal_radicle_key`: sealed (HPKE) to a key the service makes at each start, and only while the vault is unlocked (design 0008, "Keys"). Main relays only ciphertext.
 
@@ -25,7 +26,7 @@ The code holds users' keys and money. Every rule below exists for that reason.
    - Secret files are written atomically (temp file, fsync, rename) with mode `0600`.
    - A password change keeps the old vault until the new one decrypts.
    - Never store a secret next to the thing it protects. The one exception is Bee's keystore password in `config.yaml`, beside `keys/swarm.key`, where no OS key store keeps it (the core has none that answers for the run, its key is dead, or its forget backlog is full) and main hasn't sealed it with Electron's keyring (design 0013, 5.4c; [freedom-browser#946](https://github.com/solardev-xyz/freedom-browser/issues/946)). No new code may add another.
-   - OS key-store items hold wrapping keys only, one per profile and policy, never shared between profiles.
+   - OS key-store items hold wrapping keys only, one per profile and policy, never shared between profiles. The one exception is the backup copy on iOS (rule 3), which is an item of its own service.
    - Unlock attempts are throttled.
    These rules come from weaknesses found in the desktop JS code.
 5. **The desktop JS implementation is the reference.** Anything that reads or writes user data must reproduce `vectors/` exactly. Never edit a vector to make a test pass. If a vector looks wrong, stop and raise it.

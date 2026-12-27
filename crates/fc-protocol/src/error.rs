@@ -13,6 +13,24 @@ pub enum ErrorCode {
     Throttled,
     NoVault,
     VaultExists,
+    /// The vault isn't the one the request names by its fingerprint (design
+    /// 0019).
+    VaultChanged,
+    /// A phone's vault still has its key (design 0019): it isn't replaced
+    /// or removed as one that lost it.
+    KeyPresent,
+    /// The phrase isn't the vault's (design 0019).
+    OtherWallet,
+    /// Nothing says whose the vault is (design 0019).
+    NoRecord,
+    /// A phone's backup copy (design 0019, "The backup copy") couldn't be
+    /// made, isn't there, can't be read, is another wallet's by now, or
+    /// would be too long.
+    CopyFailed,
+    CopyMissing,
+    CopyUnreadable,
+    CopyChanged,
+    CopyTooLarge,
     UnsupportedVaultVersion,
     CorruptVault,
     InvalidMnemonic,
@@ -274,6 +292,24 @@ mod tests {
                 serde_json::from_value::<ErrorCode>(wire.into()).ok(),
                 Some(code)
             );
+        }
+    }
+
+    /// Design 0019, "Errors".
+    #[test]
+    fn a_phone_s_vault_codes_on_the_wire() {
+        for (code, wire) in [
+            (ErrorCode::VaultChanged, "vault_changed"),
+            (ErrorCode::KeyPresent, "key_present"),
+            (ErrorCode::OtherWallet, "other_wallet"),
+            (ErrorCode::NoRecord, "no_record"),
+            (ErrorCode::CopyFailed, "copy_failed"),
+            (ErrorCode::CopyMissing, "copy_missing"),
+            (ErrorCode::CopyUnreadable, "copy_unreadable"),
+            (ErrorCode::CopyChanged, "copy_changed"),
+            (ErrorCode::CopyTooLarge, "copy_too_large"),
+        ] {
+            assert_eq!(serde_json::to_value(code).ok(), Some(wire.into()));
         }
     }
 

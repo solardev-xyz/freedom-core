@@ -702,7 +702,7 @@ fn random_sequences_keep_every_invariant() {
         let mut next_id = 1u8;
         for _ in 0..30 {
             let policy = Policy::ALL[pick(2) as usize];
-            let backend = Backend::ALL[pick(3) as usize];
+            let backend = Backend::ALL[pick(4) as usize];
             let entry = ["a", "b", "c"][pick(3) as usize];
             let result = match pick(6) {
                 0 => {

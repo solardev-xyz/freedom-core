@@ -147,7 +147,7 @@ fn files_in_form_name_what_fc_keystore_names() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 15 + 48);
+    assert_eq!(checked, 16 + 48);
 }
 
 #[test]
