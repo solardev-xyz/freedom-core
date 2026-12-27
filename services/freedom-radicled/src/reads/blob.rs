@@ -89,8 +89,11 @@ use crate::testhooks;
 ///
 /// libradicle charges the commit and every tree on the way what libgit2
 /// holds of it once parsed (`libradicle::commit_held`, about three times a
-/// commit's size; `libradicle::tree_held`, up to about 4.4 times a tree's,
-/// for a tree of the shortest entries), from its header before it loads
+/// commit's size; `libradicle::tree_held`, up to about 5.7 times a large
+/// tree's, for a tree of the shortest entries: its entry arrays and the set
+/// of names libgit2 1.9.8's parse holds to refuse a tree that names an entry
+/// twice, where 1.9.6's made it 4.4, so a valid wide tree is now `too_large`
+/// sooner under the same bound), from its header before it loads
 /// it, each object and all of them together within this (review of #277,
 /// round 2). The walk holds only objects it has charged, the commit and a
 /// tree or two at once, and frees each as it drops it, since libgit2's
