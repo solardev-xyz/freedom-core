@@ -370,6 +370,67 @@ mod tests {
             assert_eq!(code(&answer(&error)), expected, "{error}");
         }
     }
+    /// The error replies a bus or Secret Service sends, as zbus turns them
+    /// into errors for secret-service: since zbus 6 a name that
+    /// `zbus::fdo::Error` defines comes as its variant (`Error::FDO`), where
+    /// zbus 5 gave a `MethodError`, and any other name still comes as a
+    /// `MethodError`. Each maps by its name, whichever shape it has.
+    #[test]
+    fn a_reply_maps_by_its_name_whichever_shape_zbus_gives_it() {
+        let reply = |name: &str| {
+            let serial = std::num::NonZeroU32::new(7).unwrap();
+            let message = zbus::message::Message::error_for_serial(":1.42", serial, name)
+                .build(&("detail",))
+                .unwrap();
+            secret_service::Error::Zbus(zbus::Error::from(message))
+        };
+        for (name, fdo, expected) in [
+            (
+                "org.freedesktop.DBus.Error.UnknownObject",
+                true,
+                ("not_found", None),
+            ),
+            (
+                "org.freedesktop.Secret.Error.NoSuchObject",
+                false,
+                ("not_found", None),
+            ),
+            (
+                "org.freedesktop.Secret.Error.IsLocked",
+                false,
+                ("denied", Some("locked")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.AccessDenied",
+                true,
+                ("denied", Some("access_denied")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                true,
+                ("backend", Some("status")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.NoReply",
+                true,
+                ("unavailable", Some("disconnected")),
+            ),
+        ] {
+            let error = reply(name);
+            let as_fdo = matches!(error, secret_service::Error::Zbus(zbus::Error::FDO(_)));
+            assert_eq!(as_fdo, fdo, "{name}: {error:?}");
+            assert_eq!(code(&answer(&error)), expected, "{name}");
+        }
+        for name in [
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.NameHasNoOwner",
+            "org.freedesktop.DBus.Error.Spawn.ServiceNotFound",
+        ] {
+            assert!(no_service(&reply(name)), "{name}");
+        }
+        assert!(!no_service(&reply("org.freedesktop.Secret.Error.IsLocked")));
+    }
+
     /// By name: an object that isn't there is `not_found`; a method the
     /// object lacks isn't, nor is any name not listed (Codex round 1 on
     /// #567).

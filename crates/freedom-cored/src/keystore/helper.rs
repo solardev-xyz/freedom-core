@@ -179,7 +179,7 @@ fn refuse_children() -> bool {
 
 /// On Linux, a seccomp program that refuses new processes and nothing else
 /// (fc-service's `children_only`): `RLIMIT_NPROC` counts threads there,
-/// zbus and async-io start some, and the services' denylist would refuse
+/// zbus's runtime starts some, and the services' denylist would refuse
 /// the session bus's local socket. Installed on every thread, while this
 /// is the only one, before the request is read.
 #[cfg(target_os = "linux")]
