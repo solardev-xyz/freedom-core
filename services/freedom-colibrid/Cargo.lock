@@ -59,8 +59,8 @@ dependencies = [
 
 [[package]]
 name = "colibri-stateless"
-version = "3.2.5-dev.717b724"
-source = "git+https://github.com/solardev-xyz/colibri-stateless?rev=dcb0a1e06562759a2ba4a9bffc731cf275ec086e#dcb0a1e06562759a2ba4a9bffc731cf275ec086e"
+version = "3.2.5"
+source = "git+https://github.com/solardev-xyz/colibri-stateless?rev=a2a2a3fff3d09224c3a6592cdeed7dd81939a66b#a2a2a3fff3d09224c3a6592cdeed7dd81939a66b"
 dependencies = [
  "cmake",
  "libc",

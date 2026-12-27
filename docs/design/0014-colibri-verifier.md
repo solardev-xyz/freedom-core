@@ -23,6 +23,11 @@ freedom-core #279 (merged) and #286 (in review) carry the core's side of these r
 - **The decoder** answers `{"result": …}` or `{"error": …}` and checks a proof before it decodes it, so the deviation `checked-decode` is gone.
 - **The vectors** were recorded again from a WASM build of the same code (`scripts/colibri-reference-package.sh`), with the reference patch `skip-fork-schedule`, in worlds captured again live, the checkpoint cases' included (now in freedom-core's fixtures, `vectors/fixtures/colibri/checkpoints/`). They're recorded again at the v3.2.5 tag.
 
+**Amended** for Colibri's v3.2.5 tag (published 2026-12-21):
+- **The pin moves** to upstream's tag `v3.2.5` with the fork's commits upstream doesn't have (solardev-xyz/colibri-stateless `freedom/colibri-3.2.5`). The fork's fixed clock for replays is upstream's now (corpus-core/colibri-stateless#484), reworked: a context reads the verifier's clock once, when it is created, and every time comparison of its request uses that time. The service and the replay fix the clock before they create a context, so neither changes.
+- **The client version stays 197125.** The tag leaves the Rust crate at 3.2.4 (upstream's release workflow writes the tag's version only when it publishes), so a build from the tag would report 197124 and get no ZK sync proof; the fork keeps one commit that sets the crate to 3.2.5, until upstream's tree carries its own version. `colibri.hello`'s `colibri_version` is `3.2.5`.
+- **The vectors** stay as recorded from the WASM build of the fork's `dcb0a1e0` (`scripts/colibri-reference-package.sh`); the native build of the tag replays them unchanged. They're recorded again once the reference installs the published package.
+
 **The references:**
 - **freedom-browser** at `e670715d` (`integration/rust-core`; the files below are unchanged since `f47ac5c1`, the first reading), in `src/main/`:
   - `ens/colibri-runtime.js` (224 lines), `ens/colibri-worker.js` (204), `ens/colibri-worker-host.js` (403) and `ens/colibri-resolver.js` (271): about 1.1k lines;
