@@ -20,9 +20,9 @@ mod path;
 mod secp256k1;
 mod wallet_path;
 
-pub use ed25519::{Ed25519Key, derive_ed25519};
+pub use ed25519::{Ed25519Key, derive_ed25519, public_key_of_secret};
 pub use error::Error;
 pub use mnemonic::{Mnemonic, Seed, WordCount, is_valid_mnemonic};
 pub use path::{ChildIndex, DerivationPath};
-pub use secp256k1::{Address, Secp256k1Key, derive_secp256k1};
+pub use secp256k1::{Address, Secp256k1Key, address_of_secret, derive_secp256k1};
 pub use wallet_path::{WalletPath, WalletPathError};

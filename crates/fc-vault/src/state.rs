@@ -63,6 +63,11 @@ impl Prepared {
         let seed = mnemonic.to_seed();
         Prepared { mnemonic, seed }
     }
+
+    /// The keys of `deriveAllKeys`, derived now; they wipe on drop.
+    pub fn freedom_keys(&self) -> Result<FreedomKeys, Error> {
+        freedom::derive_all(&self.seed).map_err(Error::Keys)
+    }
 }
 
 impl std::fmt::Debug for Prepared {
@@ -236,7 +241,7 @@ impl VaultState {
 
     /// The keys of `deriveAllKeys`, derived now; they wipe on drop.
     pub fn freedom_keys(&self) -> Result<FreedomKeys, Error> {
-        freedom::derive_all(&self.unlocked()?.prepared.seed).map_err(Error::Keys)
+        self.unlocked()?.prepared.freedom_keys()
     }
 
     /// User wallet `account` (`m/44'/60'/{account}'/0/0`), derived now.

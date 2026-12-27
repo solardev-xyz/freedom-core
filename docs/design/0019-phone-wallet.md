@@ -1,6 +1,6 @@
 # 0019: A phone's wallet: its key store and its backup copy
 
-**Status:** proposed. The second step of moving the iOS app onto this core ([0018](0018-engine-in-an-app.md) is the first); the app's side and the user's decisions are in freedom-browser-ios's `docs/freedom-core-migration.md`. **Scope:** how the engine keeps the vault's password on an iPhone, how a wallet is made, opened, recovered and deleted there, and the copy of the recovery phrase in iCloud Keychain. **Not here:** reading the app's old stores, several wallets' order and names, node keys and server keys, which come in a design of their own. Builds on [0001](0001-freedom-cored.md) and [0013](0013-profiles.md) ([5.4a](0013-profiles.md#54a-the-key-store-and-the-quick-unlock-re-wrap-q13a-q13b)), and [amends](#amendments) both, and AGENTS.md's rules 3 and 4.
+**Status:** proposed. The second step of moving the iOS app onto this core ([0018](0018-engine-in-an-app.md) is the first); the app's side and the user's decisions are in freedom-browser-ios's `docs/freedom-core-migration.md`. **Scope:** how the engine keeps the vault's password on an iPhone, how a wallet is made, opened, recovered and deleted there, and the copy of the recovery phrase in iCloud Keychain. **Not here:** the nodes' keys ([0020](0020-app-node-keys.md)), and reading the app's old stores, several wallets' order and names, and server keys, which come in a design of their own. Builds on [0001](0001-freedom-cored.md) and [0013](0013-profiles.md) ([5.4a](0013-profiles.md#54a-the-key-store-and-the-quick-unlock-re-wrap-q13a-q13b)), and [amends](#amendments) both, and AGENTS.md's rules 3 and 4.
 
 **The references:** freedom-core at `720809c` (`main`) with 0018; freedom-browser-ios at `22f7ab3` (`main`).
 
@@ -320,7 +320,7 @@ None is wired into an app before the last: the app switches once.
 ## Later
 
 - **A wallet made without a passcode moves under `user_presence`** once the phone has one. The old credential has to stay until the new one has been opened and gives the same password; today's `quick_unlock.enroll` takes it off first, which is safe only where someone knows the password.
-- **Other secrets under a dead key.** After a restore, the server keys and node keys kept under the old phone's `unattended` key are as lost as the wallet's. The design that brings them to the phone has to say how they leave, since the secrets file keeps a key that has entries. Until then nothing else is kept in a phone's secrets file, or a wallet without a passcode couldn't be recovered.
+- **Other secrets under a dead key.** After a restore, the server keys and node keys kept under the old phone's `unattended` key are as lost as the wallet's, and the secrets file keeps a key that has entries. [0020](0020-app-node-keys.md#a-shared-key-that-is-gone) says how they leave. Until that is in the core, nothing else is kept in a phone's secrets file, or a wallet without a passcode couldn't be recovered.
 
 ## Options weighed
 

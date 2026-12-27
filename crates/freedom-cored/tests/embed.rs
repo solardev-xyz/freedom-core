@@ -7,6 +7,8 @@
 mod common;
 #[path = "embed/copies.rs"]
 mod copies;
+#[path = "embed/nodes.rs"]
+mod nodes;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::Path;
@@ -17,7 +19,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use fc_keystore::{
-    Backend, Capabilities, ItemId, KeyStore, KeyStoreError, Label, Policy, Reason, Sealed, WrapKey,
+    Backend, Capabilities, ItemId, KeyStore, KeyStoreError, Label, Policy, Reason, Sealed,
+    UnavailableReason, WrapKey,
 };
 use freedom_cored::embed::{App, End, Engine, OpenError, Profile, SendError, Stores};
 use serde_json::{Value, json};
@@ -41,10 +44,13 @@ enum Call {
 struct Calls {
     calls: Mutex<Sender<Call>>,
     lines: Mutex<Vec<String>>,
+    /// Every frame there was.
+    frames: Mutex<Vec<Vec<u8>>>,
 }
 
 impl App for Calls {
     fn frame(&self, kind: u8, payload: &[u8]) {
+        self.frames.lock().unwrap().push(payload.to_vec());
         let _ = self
             .calls
             .lock()
@@ -88,6 +94,7 @@ impl Shell {
         let app = Arc::new(Calls {
             calls: Mutex::new(sender),
             lines: Mutex::default(),
+            frames: Mutex::default(),
         });
         let engine = Engine::open(profile(root), stores, Arc::clone(&app) as Arc<dyn App>).unwrap();
         Shell {
@@ -144,7 +151,8 @@ impl Shell {
             json!({
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"],
-                "grant_root": root, "grant_moved": [], "store_moved": ["vault_meta"],
+                "grant_root": root, "grant_moved": [], "swarm_dir": self.root.join("swarm"),
+                "store_moved": ["vault_meta", "rpc_api_keys"],
             }),
         )
     }
@@ -303,13 +311,37 @@ struct Memory {
     asked: Mutex<Vec<Reason>>,
     /// The next prompt: says that it is up, and waits for the user.
     prompt: Mutex<Option<(Sender<()>, Receiver<()>)>>,
+    /// The next look for a key that asks for nobody: the same.
+    slow: Mutex<Option<(Sender<()>, Receiver<()>)>>,
     /// How the next ones end, if not with the key.
     ends: Mutex<VecDeque<Ends>>,
     /// It says that it keeps what it is given, and doesn't.
     loses: AtomicBool,
+    /// The phone is locked.
+    locked: AtomicBool,
+    /// How often it won't find a key that asks for nobody.
+    misses: AtomicUsize,
     /// How often an engine asked what it can do.
     capabilities: AtomicUsize,
+    /// Where the items are kept over the end of the process.
+    file: Option<std::path::PathBuf>,
     copies: Arc<copies::Copies>,
+}
+
+/// The policies of a wallet's key and of the one its nodes' keys are under.
+fn beside_the_nodes(wallets: Policy) -> Vec<Policy> {
+    match wallets {
+        Policy::Unattended => vec![Policy::Unattended],
+        Policy::UserPresence => vec![Policy::Unattended, Policy::UserPresence],
+    }
+}
+
+/// Each item has a key of its own, which another process finds too.
+fn key_of(item: ItemId) -> [u8; 32] {
+    let mut key = [0; 32];
+    key[..16].copy_from_slice(item.as_bytes());
+    key[16..].copy_from_slice(item.as_bytes());
+    key
 }
 
 enum Ends {
@@ -318,11 +350,41 @@ enum Ends {
 }
 
 impl Memory {
+    /// The keys that are kept in `file`, by whichever process.
+    #[cfg(feature = "testhooks")]
+    fn on(file: &Path) -> Arc<Memory> {
+        let text = std::fs::read_to_string(file).unwrap_or("[]".into());
+        let kept: Vec<(String, String)> = serde_json::from_str(&text).unwrap();
+        let items = kept.into_iter().map(|(item, policy)| {
+            let item = ItemId::parse(&item).unwrap();
+            (item, (Policy::parse(&policy).unwrap(), key_of(item)))
+        });
+        Arc::new(Memory {
+            items: Mutex::new(items.collect()),
+            file: Some(file.to_owned()),
+            ..Memory::default()
+        })
+    }
+
+    fn keep(&self, items: &BTreeMap<ItemId, (Policy, [u8; 32])>) {
+        if let Some(file) = &self.file {
+            let kept: Vec<_> = items
+                .iter()
+                .map(|(item, (policy, _))| (item.hex(), policy.name()))
+                .collect();
+            std::fs::write(file, serde_json::to_vec(&kept).unwrap()).unwrap();
+        }
+    }
+
     /// A prompt that says when it is up and waits for the answer.
     fn holds(&self) -> (Receiver<()>, Sender<()>) {
+        Memory::held(&self.prompt)
+    }
+
+    fn held(at: &Mutex<Option<(Sender<()>, Receiver<()>)>>) -> (Receiver<()>, Sender<()>) {
         let (up, is_up) = mpsc::channel();
         let (answer, answered) = mpsc::channel();
-        *self.prompt.lock().unwrap() = Some((up, answered));
+        *at.lock().unwrap() = Some((up, answered));
         (is_up, answer)
     }
 
@@ -332,7 +394,9 @@ impl Memory {
 
     fn policies(&self) -> Vec<Policy> {
         let items = self.items.lock().unwrap();
-        items.values().map(|(policy, _)| *policy).collect()
+        let mut policies: Vec<Policy> = items.values().map(|(policy, _)| *policy).collect();
+        policies.sort_by_key(|policy| policy.name());
+        policies
     }
 
     fn times_asked(&self) -> usize {
@@ -358,18 +422,38 @@ impl KeyStore for Memory {
     }
     fn create(&self, policy: Policy, label: &Label) -> Result<(WrapKey, Sealed), KeyStoreError> {
         let mut items = self.items.lock().unwrap();
-        let byte = u8::try_from(items.len()).unwrap() + 1;
+        let mut key = key_of(label.item());
         if !self.loses.load(Ordering::Relaxed) {
-            items.insert(label.item(), (policy, [byte; 32]));
+            items.insert(label.item(), (policy, key));
+            self.keep(&items);
         }
         let sealed = Sealed::new(Backend::IosKeychain, policy, label.item(), None).unwrap();
-        Ok((WrapKey::take(&mut [byte; 32]), sealed))
+        Ok((WrapKey::take(&mut key), sealed))
     }
     fn open(&self, sealed: &Sealed, reason: Option<Reason>) -> Result<WrapKey, KeyStoreError> {
+        if self.locked.load(Ordering::Relaxed) {
+            let locked = UnavailableReason::new("locked");
+            return Err(KeyStoreError::Unavailable(locked));
+        }
+        let missed = |left: usize| left.checked_sub(1);
+        if sealed.policy() == Policy::Unattended
+            && (self.misses)
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, missed)
+                .is_ok()
+        {
+            return Err(KeyStoreError::NotFound);
+        }
         let items = self.items.lock().unwrap();
         let (policy, mut key) = *items.get(&sealed.item()).ok_or(KeyStoreError::NotFound)?;
         assert_eq!(policy, sealed.policy());
         drop(items);
+        if policy == Policy::Unattended {
+            let slow = self.slow.lock().unwrap().take();
+            if let Some((up, answered)) = slow {
+                up.send(()).unwrap();
+                answered.recv().unwrap();
+            }
+        }
         if policy == Policy::UserPresence {
             self.asked.lock().unwrap().extend(reason);
             let prompt = self.prompt.lock().unwrap().take();
@@ -386,7 +470,9 @@ impl KeyStore for Memory {
         Ok(WrapKey::take(&mut key))
     }
     fn forget(&self, sealed: &Sealed) -> Result<(), KeyStoreError> {
-        self.items.lock().unwrap().remove(&sealed.item());
+        let mut items = self.items.lock().unwrap();
+        items.remove(&sealed.item());
+        self.keep(&items);
         Ok(())
     }
 }
@@ -403,7 +489,7 @@ fn the_engine_uses_the_key_store_the_app_gave() {
     let imported = shell.call("chrome", "vault.import", import());
     assert_eq!(imported["result"]["addresses"]["user_wallet"], WALLET);
     assert_eq!(shell.close(), End::Closed);
-    assert_eq!(keys.policies(), [Policy::UserPresence]);
+    assert_eq!(keys.policies(), beside_the_nodes(Policy::UserPresence));
     let file = std::fs::read_to_string(root.path().join("identity/secrets.json")).unwrap();
     assert!(file.contains("ios-keychain"), "{file}");
 
@@ -488,7 +574,7 @@ fn an_engine_without_a_key_store_says_so() {
 /// `vault.reconcile` is a phone's.
 #[test]
 fn each_host_has_its_own_vault_methods() {
-    const DESKTOP: [(&str, &str); 9] = [
+    const DESKTOP: [(&str, &str); 15] = [
         ("chrome", "vault.unlock"),
         ("chrome", "vault.verify_password"),
         ("chrome", "vault.change_password"),
@@ -498,8 +584,14 @@ fn each_host_has_its_own_vault_methods() {
         ("shell", "vault.reconcile"),
         ("shell", "quick_unlock.enroll"),
         ("chrome", "quick_unlock.disable"),
+        ("chrome", "nodes.write_identity"),
+        ("shell", "nodes.op_status"),
+        ("shell", "nodes.seal_radicle_key"),
+        ("shell", "nodes.bee_handoff"),
+        ("shell", "nodes.bee_handoff_done"),
+        ("shell", "nodes.adopt_bee_password"),
     ];
-    const PHONE: [&str; 7] = [
+    const PHONE: [&str; 8] = [
         "vault.refresh",
         "vault.recover",
         "vault.discard",
@@ -507,6 +599,7 @@ fn each_host_has_its_own_vault_methods() {
         "wallet_copy.list",
         "wallet_copy.make",
         "wallet_copy.delete",
+        "nodes.identities",
     ];
     let offers = |hello: &Value, name: &str| {
         let all = hello["result"]["capabilities"].as_array().unwrap();
@@ -585,7 +678,7 @@ fn a_phone_makes_a_wallet_and_answers_its_addresses() {
             let wallet = &answer["result"]["addresses"]["user_wallet"];
             let is_abandon = given && made["passphrase_b64"].is_null();
             assert_eq!(wallet == WALLET, is_abandon, "{answer}");
-            assert_eq!(keys.policies(), [policy]);
+            assert_eq!(keys.policies(), beside_the_nodes(policy));
             assert_eq!(keys.times_asked(), asked);
 
             let status = shell.status();
@@ -600,7 +693,7 @@ fn a_phone_makes_a_wallet_and_answers_its_addresses() {
                 assert_eq!(code(&shell.chrome(method, params)), "vault_exists");
             }
             assert_eq!(shell.status(), status);
-            assert_eq!(keys.policies(), [policy]);
+            assert_eq!(keys.policies(), beside_the_nodes(policy));
             assert_eq!(shell.close(), End::Closed);
 
             let mut shell = Shell::over(root.path(), keys.stores());
@@ -901,25 +994,33 @@ fn a_delete_that_is_set_aside_leaves_the_accounts() {
     }
 }
 
-/// Nobody else in an app writes the account records: a hello that doesn't
-/// say so ends the engine.
+/// Nobody else in an app writes the account records, and only the app knows
+/// where its Swarm node keeps its files: a hello that doesn't say so ends the
+/// engine.
 #[test]
-fn an_app_names_vault_meta_in_its_hello() {
+fn an_app_names_its_stores_and_its_node_in_its_hello() {
     let _alone = alone();
-    let (root, ..) = dirs();
-    let mut shell = Shell::open(root.path());
-    let userdata = root.path().join("userData");
-    let id = shell.begin(
-        "shell",
-        "core.hello",
-        json!({
-            "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
-            "frames": ["fragment", "stream"],
-            "grant_root": userdata, "grant_moved": [], "store_moved": [],
-        }),
-    );
-    assert_eq!(code(&shell.answer(id).unwrap()), "invalid_argument");
-    assert_eq!(shell.close(), End::Protocol);
+    for (stores, swarm) in [
+        (json!([]), json!("/swarm")),
+        (json!(["vault_meta"]), json!(null)),
+        (json!(["vault_meta"]), json!("swarm")),
+        (json!(["vault_meta"]), json!("/a/../swarm")),
+    ] {
+        let (root, ..) = dirs();
+        let mut shell = Shell::open(root.path());
+        let userdata = root.path().join("userData");
+        let id = shell.begin(
+            "shell",
+            "core.hello",
+            json!({
+                "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                "frames": ["fragment", "stream"], "grant_root": userdata,
+                "grant_moved": [], "store_moved": stores, "swarm_dir": swarm,
+            }),
+        );
+        assert_eq!(code(&shell.answer(id).unwrap()), "invalid_argument");
+        assert_eq!(shell.close(), End::Protocol);
+    }
 }
 
 /// Design 0019, "Deleting a wallet": the one the user was asked about, once
@@ -952,7 +1053,7 @@ fn a_delete_takes_the_wallet_it_names_and_no_other() {
     assert_eq!(code(&delete(&mut shell, &first)), "key_store_cancelled");
     assert_eq!(shell.status()["fingerprint"], first);
     assert_eq!(shell.status()["unlocked"], true);
-    assert_eq!(keys.policies(), [Policy::UserPresence]);
+    assert_eq!(keys.policies(), beside_the_nodes(Policy::UserPresence));
 
     let deleted = delete(&mut shell, &first);
     assert_eq!(deleted["result"], json!({}), "{deleted}");
@@ -1144,7 +1245,7 @@ fn a_phone_that_lost_the_key_gets_its_wallet_back() {
         assert_eq!(shell.status()["unlocked"], true);
         let second = shell.status()["fingerprint"].clone();
         assert_ne!(second, first);
-        assert_eq!(keys.policies(), [policy]);
+        assert_eq!(keys.policies(), beside_the_nodes(policy));
         assert_eq!(shell.close(), End::Closed);
 
         let mut shell = Shell::over(root.path(), keys.stores());
@@ -1155,8 +1256,10 @@ fn a_phone_that_lost_the_key_gets_its_wallet_back() {
         let list = shell.chrome("accounts.list", json!({}));
         assert_eq!(list["result"]["wallets"][0]["name"], "Mine", "{list}");
         let secrets: Value = serde_json::from_str(&shell.file("secrets.json").unwrap()).unwrap();
-        assert_eq!(secrets["entries"].as_object().unwrap().len(), 1);
-        assert_eq!(secrets["keys"].as_object().unwrap().len(), 1, "{secrets}");
+        // Its credential, and its nodes'.
+        assert_eq!(secrets["entries"].as_object().unwrap().len(), 3);
+        let under = secrets["keys"].as_object().unwrap().len();
+        assert_eq!(under, beside_the_nodes(policy).len(), "{secrets}");
         assert_eq!(shell.close(), End::Closed);
     }
 }
@@ -1196,7 +1299,7 @@ fn a_recovery_that_is_lost_leaves_nothing_unlocked() {
         if step == "vault-rename" {
             assert_eq!(now["fingerprint"], first);
             // Of the vault that was lost.
-            shell.keeps_no_key(&keys);
+            wait_for("the end of the key", || keys.policies().is_empty());
             let back = shell.chrome("vault.recover", recover(&first));
             assert_eq!(back["result"]["addresses"]["user_wallet"], WALLET, "{back}");
         } else {
@@ -1205,7 +1308,7 @@ fn a_recovery_that_is_lost_leaves_nothing_unlocked() {
         }
         let list = shell.chrome("accounts.list", json!({}));
         assert_eq!(list["result"]["wallets"][0]["name"], "Mine", "{list}");
-        assert_eq!(keys.policies(), [Policy::UserPresence]);
+        assert_eq!(keys.policies(), beside_the_nodes(Policy::UserPresence));
         assert_eq!(shell.close(), End::Closed);
     }
 }
@@ -1246,7 +1349,7 @@ fn a_wallet_with_its_key_is_not_taken_for_a_lost_one() {
     let refused = shell.chrome("vault.recover", recover(&first));
     assert_eq!(code(&refused), "key_present", "{refused}");
     assert_eq!(shell.status()["fingerprint"], first);
-    assert_eq!(keys.policies(), [Policy::UserPresence]);
+    assert_eq!(keys.policies(), beside_the_nodes(Policy::UserPresence));
     assert_eq!(shell.file("secrets.json"), secrets);
     assert_eq!(shell.close(), End::Closed);
 
@@ -1420,6 +1523,7 @@ fn a_process_runs_one_engine_at_a_time() {
     let app: Arc<dyn App> = Arc::new(Calls {
         calls: Mutex::new(calls),
         lines: Mutex::default(),
+        frames: Mutex::default(),
     });
     // A refusal takes nothing from the engine that runs: the next is
     // refused too, from any thread.
@@ -1667,6 +1771,7 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
         let next = Arc::new(Calls {
             calls: Mutex::new(calls),
             lines: Mutex::default(),
+            frames: Mutex::default(),
         });
         let (opened, wait) = mpsc::channel();
         let app = Arc::new(Closes {
@@ -1688,6 +1793,7 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"],
                 "grant_root": root.path().join("userData"), "grant_moved": [], "store_moved": ["vault_meta"],
+                "swarm_dir": root.path().join("swarm"),
             },
         });
         {
@@ -1754,6 +1860,7 @@ fn stop_lets_a_sender_go() {
         "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
         "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
         "grant_moved": [], "store_moved": ["vault_meta"],
+        "swarm_dir": root.path().join("swarm"),
     });
     let hello = common::shell_request(1, "core.hello", hello);
     engine
@@ -2000,6 +2107,7 @@ fn a_panic_in_a_frame_ends_the_engine() {
             "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
             "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
             "grant_moved": [], "store_moved": ["vault_meta"],
+            "swarm_dir": root.path().join("swarm"),
         });
         let hello = common::shell_request(1, "core.hello", hello);
         engine

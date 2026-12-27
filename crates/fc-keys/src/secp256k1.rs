@@ -162,6 +162,13 @@ impl Secp256k1Key {
 }
 
 /// The Ethereum address of a secp256k1 key.
+/// The address of a raw private key ([`Secp256k1Key::to_secret_bytes`]), if
+/// it is one.
+pub fn address_of_secret(secret: &[u8; 32]) -> Result<Address, Error> {
+    let key = k256::ecdsa::SigningKey::from_slice(secret).map_err(|_| Error::Derivation)?;
+    Ok(address_of(&key))
+}
+
 pub(crate) fn address_of(key: &k256::ecdsa::SigningKey) -> Address {
     let point = key.verifying_key().as_affine().to_sec1_point(false);
     let hash = Keccak256::digest(&point.as_bytes()[1..]);

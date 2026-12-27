@@ -165,7 +165,9 @@ fn what_an_ended_engine_never_read_is_gone() {
     let inlet = Arc::new(Inlet::default());
     inlet.send(0x01, b"a secret").unwrap();
     let calls = Arc::new(Calls::new(Arc::new(Seen::default())));
-    assert_eq!(run(&options, Stores::none(), &inlet, &calls), End::Storage);
+    let nodes = Arc::default();
+    let end = run(&options, Stores::none(), &inlet, &calls, nodes);
+    assert_eq!(end, End::Storage);
     let queue = inlet.queue();
     assert!(queue.closed && queue.frames.is_empty() && queue.bytes == 0);
 }

@@ -353,20 +353,22 @@ pub const METHODS: &[Method] = &[
     // freedom-browser #1566: which account the core signs as, read only,
     // so main asks rather than reads vault-meta.json itself.
     row("accounts.resolve", CS, false, VAULT),
-    row("nodes.write_identity", CS, true, VAULT),
-    row("nodes.op_status", SHELL, false, VAULT),
+    row("nodes.write_identity", CS, true, VAULT).only(PROCESS),
+    row("nodes.op_status", SHELL, false, VAULT).only(PROCESS),
     // Design 0008, "The sealed release": the Radicle node key, sealed to the
     // Radicle service. Main's own: no renderer channel reaches it.
-    row("nodes.seal_radicle_key", SHELL, false, NOW),
+    row("nodes.seal_radicle_key", SHELL, false, NOW).only(PROCESS),
     // Design 0013, 5.4c (PRF-7g): Bee's keystore password handed to antd
     // as a one-use file, and that file removed. Main's own, off the vault
     // queue, under the key-store class. Neither writes 0001's identity
     // data: the secrets file isn't the vault, and nothing reconciles them.
-    row("nodes.bee_handoff", SHELL, false, KEYSTORE),
-    row("nodes.bee_handoff_done", SHELL, false, KEYSTORE),
+    row("nodes.bee_handoff", SHELL, false, KEYSTORE).only(PROCESS),
+    row("nodes.bee_handoff_done", SHELL, false, KEYSTORE).only(PROCESS),
     // PRF-7h: #946's sealed password, or config.yaml's line, adopted into
     // the secrets file. Main's own, as the hand-off.
-    row("nodes.adopt_bee_password", SHELL, false, KEYSTORE),
+    row("nodes.adopt_bee_password", SHELL, false, KEYSTORE).only(PROCESS),
+    // Design 0020: what the nodes in an app's own process should be.
+    row("nodes.identities", CS, false, VAULT).only(APP),
     row("keys.generate_mnemonic", CS, false, NOW),
     row("keys.validate_mnemonic", CS, false, NOW),
     // freedom-browser #1107: the address an import would give.
@@ -710,6 +712,7 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("nodes.write_identity", CHANGE),
         ("nodes.op_status", READ),
         ("nodes.seal_radicle_key", CHANGE),
+        ("nodes.identities", READ),
         ("nodes.bee_handoff", CHANGE),
         ("nodes.bee_handoff_done", CHANGE),
         ("nodes.adopt_bee_password", CHANGE),
@@ -1632,6 +1635,7 @@ mod tests {
                 "wallet_copy.list",
                 "wallet_copy.make",
                 "wallet_copy.delete",
+                "nodes.identities",
             ]
         );
         assert!(matches!(
@@ -1650,11 +1654,19 @@ mod tests {
                 "vault.reconcile",
                 "quick_unlock.enroll",
                 "quick_unlock.disable",
+                "nodes.write_identity",
+                "nodes.op_status",
+                "nodes.seal_radicle_key",
+                "nodes.bee_handoff",
+                "nodes.bee_handoff_done",
+                "nodes.adopt_bee_password",
             ]
         );
         for (here, other) in [(Host::App, Host::Process), (Host::Process, Host::App)] {
             for name in only(here) {
-                assert_eq!(method(name).map(|m| m.deadline), Some(Deadline::Vault));
+                if here == Host::App {
+                    assert_eq!(method(name).map(|m| m.deadline), Some(Deadline::Vault));
+                }
                 for caller in [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell] {
                     assert_ne!(super::admit(name, caller, V2, here), Admission::Unknown);
                     assert_eq!(super::admit(name, caller, V2, other), Admission::Unknown);
