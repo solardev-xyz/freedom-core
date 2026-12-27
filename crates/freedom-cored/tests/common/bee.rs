@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use fc_keystore::{EntryName, SecretsFile};
+use fc_keystore::{EntryName, Policy, SecretsFile};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 
@@ -278,6 +278,31 @@ impl Main {
                 ))
             })
             .collect()
+    }
+
+    /// Checks that a `create` was never asked for, though the secrets file
+    /// names its item as `pending`: that item's id.
+    pub fn no_item_made(&self) -> String {
+        assert_eq!(self.keychain.calls, Vec::<String>::new());
+        assert!(self.entries().is_empty());
+        let (_, item) = self.secrets().pending(Policy::Unattended).unwrap();
+        item.hex()
+    }
+
+    /// Checks that a later try made one item, that it isn't `unflushed`, and
+    /// that nothing waits for `unflushed`: its record went into `forget`.
+    pub fn made_another_item(&self, unflushed: &str) {
+        let made: Vec<&String> = self.keychain.items.keys().collect();
+        assert_eq!(made.len(), 1);
+        assert_ne!(made[0], unflushed);
+        let file = self.secrets();
+        assert_eq!(file.pending(Policy::Unattended), None);
+        assert!(
+            file.forget_list()
+                .iter()
+                .any(|f| f.item().hex() == unflushed)
+                || self.keychain.calls.iter().any(|op| op == "forget")
+        );
     }
 
     /// The names in the hand-off directory, sorted.
