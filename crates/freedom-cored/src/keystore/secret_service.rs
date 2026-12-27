@@ -439,20 +439,47 @@ mod tests {
         }
         assert!(!no_service(&reply("org.freedesktop.Secret.Error.IsLocked")));
         // The same replies through a property read, as `Item::delete`'s look
-        // at `Locked` gets them: `fdo::Error::ZBus`, which keeps zbus 5's
-        // answer, `backend`/`status`, whatever name it holds.
-        for name in [
-            "org.freedesktop.Secret.Error.NoSuchObject",
-            "org.freedesktop.DBus.Error.UnknownObject",
-            "org.freedesktop.Secret.Error.IsLocked",
-            "org.freedesktop.DBus.Error.ServiceUnknown",
+        // at `Locked` gets them: the property proxy turns the call's error
+        // into an `fdo::Error` (`zbus::fdo::Error::from`). A name that
+        // `fdo::Error` defines becomes its variant and answers by its name.
+        // Any other name stays a `zbus::Error` inside `fdo::Error::ZBus`,
+        // which keeps zbus 5's answer, `backend`/`status`, so a forget whose
+        // item went between its search and its delete is tried again.
+        for (name, wrapped, expected, service) in [
+            (
+                "org.freedesktop.Secret.Error.NoSuchObject",
+                true,
+                ("backend", Some("status")),
+                false,
+            ),
+            (
+                "org.freedesktop.Secret.Error.IsLocked",
+                true,
+                ("backend", Some("status")),
+                false,
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownObject",
+                false,
+                ("not_found", None),
+                false,
+            ),
+            (
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                false,
+                ("unavailable", Some("disconnected")),
+                true,
+            ),
         ] {
             let secret_service::Error::Zbus(inner) = reply(name) else {
                 unreachable!()
             };
-            let error = secret_service::Error::ZbusFdo(zbus::fdo::Error::ZBus(inner));
-            assert_eq!(code(&answer(&error)), ("backend", Some("status")), "{name}");
-            assert!(!no_service(&error), "{name}");
+            let fdo = zbus::fdo::Error::from(inner);
+            let as_zbus = matches!(fdo, zbus::fdo::Error::ZBus(zbus::Error::MethodError(..)));
+            assert_eq!(as_zbus, wrapped, "{name}: {fdo:?}");
+            let error = secret_service::Error::ZbusFdo(fdo);
+            assert_eq!(code(&answer(&error)), expected, "{name}");
+            assert_eq!(no_service(&error), service, "{name}");
         }
     }
 
@@ -535,7 +562,7 @@ mod tests {
         )
         .build(&("gone",))
         .unwrap();
-        let vanished = answer(&secret_service::Error::ZbusFdo(zbus::fdo::Error::ZBus(
+        let vanished = answer(&secret_service::Error::ZbusFdo(zbus::fdo::Error::from(
             zbus::Error::from(message),
         )));
         assert_eq!(relayed(vanished).err(), Some(backend("status")));
