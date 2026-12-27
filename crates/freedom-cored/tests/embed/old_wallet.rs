@@ -21,6 +21,9 @@ pub struct OldApp {
     items: Mutex<BTreeMap<(Place, OldItem), Vec<u8>>>,
     /// Reading or removing this item fails.
     fails: Mutex<Option<(OldItem, KeyStoreError)>>,
+    /// After so many removals the next one fails.
+    cut_off: Mutex<Option<usize>>,
+    removed: Mutex<Vec<OldItem>>,
 }
 
 impl OldApp {
@@ -85,6 +88,11 @@ impl OldAppStore for OldApp {
     }
     fn remove(&self, item: OldItem, place: Place) -> Result<(), KeyStoreError> {
         self.may(item)?;
+        let mut removed = self.removed.lock().unwrap();
+        if *self.cut_off.lock().unwrap() == Some(removed.len()) {
+            return Err(KeyStoreError::Denied);
+        }
+        removed.push(item);
         self.lose(place, item);
         Ok(())
     }
@@ -330,6 +338,98 @@ fn a_deletion_that_was_cut_off_goes_on() {
     let refused = shell.chrome("old_wallet.delete", at(Place::ICloud, WALLET));
     assert_eq!(refused["error"]["data"]["reason"], "denied", "{refused}");
     assert_eq!(old.there(Place::ICloud), ITEMS);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// The app ends after each removal that a deletion makes: what is left says
+/// whose it is for as long as anything can be read.
+#[test]
+fn a_deletion_takes_the_key_last() {
+    let _alone = alone();
+    let incomplete = |place: Place| {
+        let failed = json!([{ "place": place.name(), "reason": "incomplete" }]);
+        json!({ "wallets": [], "failed": failed })
+    };
+    for place in Place::ALL {
+        for removals in 0..=ITEMS.len() {
+            let keys = Arc::new(Memory::default());
+            let (root, mut shell) = phone(&keys);
+            let old = &keys.old_app;
+            old.put(place, TWELVE);
+            *old.cut_off.lock().unwrap() = Some(removals);
+            let answer = shell.chrome("old_wallet.delete", at(place, WALLET));
+            let is_whole = removals == ITEMS.len();
+            let expected = if is_whole {
+                "none"
+            } else {
+                "key_store_unavailable"
+            };
+            assert_eq!(code(&answer), expected, "{answer}");
+            assert_eq!(*old.removed.lock().unwrap(), ITEMS[..removals]);
+            assert_eq!(old.there(place), ITEMS[removals..]);
+            assert_eq!(shell.close(), End::Closed);
+
+            *old.cut_off.lock().unwrap() = None;
+            let mut shell = Shell::over(root.path(), keys.stores());
+            shell.hello();
+            let none = json!({ "wallets": [], "failed": [] });
+            let expected = match removals {
+                0 => json!({ "wallets": [at(place, WALLET)], "failed": [] }),
+                1 => incomplete(place),
+                2 if place == Place::ICloud => incomplete(place),
+                _ => none.clone(),
+            };
+            assert_eq!(list(&mut shell), expected, "{place:?} {removals}");
+            let again = shell.chrome("old_wallet.delete", at(place, WALLET));
+            // From iCloud the others may still come.
+            let waits = removals == 2 && place == Place::ICloud;
+            let expected = if waits { "copy_unreadable" } else { "none" };
+            assert_eq!(code(&again), expected, "{again}");
+            let once = if waits { &ITEMS[..2] } else { &ITEMS };
+            assert_eq!(*old.removed.lock().unwrap(), once);
+            assert_eq!(shell.close(), End::Closed);
+        }
+    }
+}
+
+/// Only what was there when it was looked at goes: another phone may write
+/// its own wallet to iCloud meanwhile.
+#[test]
+fn a_deletion_that_is_repeated_removes_nothing() {
+    let _alone = alone();
+    let keys = Arc::new(Memory::default());
+    let (_root, mut shell) = phone(&keys);
+    let old = &keys.old_app;
+    for place in Place::ALL {
+        let gone = shell.chrome("old_wallet.delete", at(place, WALLET));
+        assert_eq!(gone["result"], json!({}), "{gone}");
+    }
+    assert_eq!(*old.removed.lock().unwrap(), []);
+    // The rest of one, on this phone.
+    old.put(Place::Device, TWELVE);
+    old.lose(Place::Device, OldItem::WalletLevel);
+    old.lose(Place::Device, OldItem::WalletBlob);
+    let gone = shell.chrome("old_wallet.delete", at(Place::Device, WALLET));
+    assert_eq!(gone["result"], json!({}), "{gone}");
+    assert_eq!(*old.removed.lock().unwrap(), [OldItem::WalletKey]);
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// What the list says is unreadable isn't deleted, either.
+#[test]
+fn a_level_nobody_knows_is_no_reason_to_delete() {
+    let _alone = alone();
+    let keys = Arc::new(Memory::default());
+    let (_root, mut shell) = phone(&keys);
+    for place in Place::ALL {
+        for name in ["the Secure Enclave's level", "a level nobody wrote"] {
+            keys.old_app.put(place, name);
+            let refused = shell.chrome("old_wallet.delete", at(place, WALLET));
+            assert_eq!(code(&refused), "copy_unreadable", "{refused}");
+            assert_eq!(refused["error"]["data"]["reason"], "level", "{refused}");
+            assert_eq!(keys.old_app.there(place), ITEMS);
+        }
+    }
     assert_eq!(shell.close(), End::Closed);
 }
 

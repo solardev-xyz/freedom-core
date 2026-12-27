@@ -125,7 +125,9 @@ pub fn is_it(store: &OldApp, address: &str, they_say_so: bool) -> Result<(), OpE
 
 /// `old_wallet.delete`: the three items of the wallet `at`, the key last, so
 /// that what is left says whose it is until nothing can be read any more.
-/// `may` is asked once, right before the first. None is success.
+/// Only those that were there go, for another device may write a wallet of its
+/// own meanwhile. `may` is asked once, right before the first. None is
+/// success.
 pub fn delete(
     store: &OldApp,
     at: &At,
@@ -133,25 +135,31 @@ pub fn delete(
 ) -> Result<Value, OpError> {
     let refused = |error| OpError::Copy(Error::Store(error));
     let there = items(store, at.place).map_err(refused)?;
-    match (&there.blob, &there.key) {
-        // One that was cut off before may have taken the level already.
-        (Some(blob), Some(key)) => {
-            let wallet = old::open(blob, key)
-                .map_err(|error| OpError::Copy(Error::Unreadable(error.reason())))?;
+    match (&there.level, &there.blob, &there.key) {
+        (None, None, None) => return Ok(json!({})),
+        (None, None, Some(_)) if is_a_rest(at.place) => {}
+        (level, Some(blob), Some(key)) => {
+            let wallet = match level {
+                Some(level) => old::read(level, blob, key),
+                // One that was cut off before has taken it already.
+                None => old::open(blob, key),
+            }
+            .map_err(|error| OpError::Copy(Error::Unreadable(error.reason())))?;
             if wallet.address != at.address {
                 return Err(OpError::Copy(Error::Changed));
             }
         }
-        (None, key) if there.level.is_none() && (key.is_none() || is_a_rest(at.place)) => {}
         _ => return Err(OpError::Copy(INCOMPLETE)),
     }
     may()?;
-    for item in [
-        OldItem::WalletLevel,
-        OldItem::WalletBlob,
-        OldItem::WalletKey,
+    for (item, is_there) in [
+        (OldItem::WalletLevel, there.level.is_some()),
+        (OldItem::WalletBlob, there.blob.is_some()),
+        (OldItem::WalletKey, there.key.is_some()),
     ] {
-        store.remove(item, at.place).map_err(refused)?;
+        if is_there {
+            store.remove(item, at.place).map_err(refused)?;
+        }
     }
     crate::log::info(
         "the old app's wallet was deleted",

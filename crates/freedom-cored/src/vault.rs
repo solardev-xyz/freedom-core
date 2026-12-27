@@ -1730,7 +1730,8 @@ impl Vault {
         self.phone.configure(root.clone());
         self.approvals.configure_grants(root, moved, wall_ms);
         if self.host == Host::App {
-            if old_app::claims_lost(&self.dir) {
+            self.approvals.remember_lost_claims();
+            if self.approvals.swarm_claims_unread() || old_app::claims_lost(&self.old_place) {
                 self.approvals.lose_swarm_claims();
             }
             self.at_the_start();
@@ -1764,6 +1765,14 @@ impl Vault {
             self.phone.narrowed(&narrowed);
         }
         parted
+    }
+
+    /// Where a vault is gone, takes off what is left of its Swarm node.
+    fn part_from_node(&self) -> Result<(), ErrorBody> {
+        match (&self.app_nodes, &self.file) {
+            (Some(nodes), Ok(None)) => nodes.settle().map_err(|error| error.body(false)),
+            _ => Ok(()),
+        }
     }
 
     /// The hello's `store_moved` named `rpc_api_keys`: the core serves the
@@ -3979,9 +3988,13 @@ impl Vault {
                 self.reply_error(out, pending.id, error);
                 continue;
             }
-            // No wallet is made beside the connections of the one before.
+            // No wallet is made beside the connections of the one before, or
+            // the identity of its node.
             if matches!(pending.kind, Kind::Make { .. })
-                && let Err(error) = self.vault_exists().and_then(|_| self.part_from_sites(out))
+                && let Err(error) = self
+                    .vault_exists()
+                    .and_then(|_| self.part_from_sites(out))
+                    .and_then(|()| self.part_from_node())
             {
                 self.reply_error(out, pending.id, error);
                 continue;
@@ -4341,15 +4354,19 @@ impl Vault {
                     }),
                 )
             }
-            Kind::OldAppStatus => (
-                RunningKind::Answer,
-                Box::new(move |dir, control| {
-                    JobOutput::Answer(match control.abandoned() {
-                        true => Err(OpError::Abandoned),
-                        false => old_app::status(dir),
-                    })
-                }),
-            ),
+            Kind::OldAppStatus => {
+                let place = self.old_place.clone();
+                let claims_unread = self.approvals.swarm_claims_unread();
+                (
+                    RunningKind::Answer,
+                    Box::new(move |_dir, control| {
+                        JobOutput::Answer(match control.abandoned() {
+                            true => Err(OpError::Abandoned),
+                            false => old_app::status(&place, claims_unread),
+                        })
+                    }),
+                )
+            }
             Kind::OldAppTake(store) => {
                 let stores = self.stores();
                 let place = self.old_place.clone();
@@ -6187,12 +6204,14 @@ fn job_discard(
         };
         nodes.leaves_radicle(asked, None)?;
         match (node, nodes.old_identity()?, said) {
+            // The user's word stands, also where something says by now that it
+            // was this wallet's.
+            (_, Some(there), Some((named, false))) if named == there => Ok(()),
             (Some(node), ..) => nodes.leaves(asked, &node),
             (None, None, _) => Ok(()),
             (None, Some(there), Some((named, true))) if named == there => {
                 nodes.leaves(asked, &there)
             }
-            (None, Some(there), Some((named, false))) if named == there => Ok(()),
             (None, Some(there), _) => Err(OpError::WhoseIdentity(there)),
         }
     })
@@ -6258,6 +6277,8 @@ fn remove_named(
         let secrets = secrets.ok_or(OpError::Internal)?;
         let contents = named(dir, asked)?;
         old_app::vault_may_go(dir)?;
+        // What a deletion before this one has left.
+        nodes.map_or(Ok(()), AppNodes::settle)?;
         may(secrets, &contents)?;
         let gate = VaultClaim::deleting_named(dir, asked, control);
         let commit = remove_vault(dir, asked, Some(secrets), &gate);
@@ -7825,6 +7846,52 @@ pub(crate) mod tests {
                 )
             })
             .collect()
+    }
+
+    /// What a phone's core can't read of the storage claims for a while isn't
+    /// lost. What it sets aside is, also for the starts after that.
+    #[test]
+    fn claims_are_lost_with_the_file_that_is_set_aside() {
+        use fc_approval::stores::StoreKind;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let warns = || {
+            let locks = root.join("locks");
+            let mut vault = Vault::new(Host::App, root.to_owned(), locks, 1);
+            vault.old_app_starts(root, false);
+            vault.configure_grants(root.to_owned(), vec![StoreKind::Swarm]);
+            let (grants, _) = vault.swarm_grants();
+            let store = grants.lock().unwrap();
+            store.may_be_claimed(&"ab".repeat(32))
+        };
+        assert!(!warns());
+        // No file a core reads, and it stays where it is.
+        let claims = root.join("swarm-storage-claims.json");
+        std::fs::create_dir(&claims).unwrap();
+        assert!(warns());
+        std::fs::remove_dir(&claims).unwrap();
+        assert!(!warns());
+        // Copies that somebody else has made.
+        for note in ["unreadable-notes", "unreadable-1", "unreadable-10", "old"] {
+            std::fs::write(root.join(format!("swarm-permissions.json.{note}")), "{").unwrap();
+        }
+        for note in ["corrupt", "corrupt-", "corrupt-notes"] {
+            let copy = format!("swarm-storage-claims.json.{note}");
+            std::fs::write(root.join(copy), "{").unwrap();
+        }
+        assert!(!warns());
+        for file in [&claims, &root.join("swarm-permissions.json")] {
+            std::fs::write(file, "{").unwrap();
+            assert!(warns() && !file.exists() && warns());
+            for entry in std::fs::read_dir(root).unwrap() {
+                let path = entry.unwrap().path();
+                let name = path.file_name().unwrap().to_str().unwrap();
+                if name.contains(".corrupt-1") || name.ends_with(".unreadable") {
+                    std::fs::remove_file(&path).unwrap();
+                }
+            }
+            assert!(!warns());
+        }
     }
 
     /// The Bee wallet's storage sign-in (design 0002's amendment): signed

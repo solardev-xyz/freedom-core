@@ -53,12 +53,14 @@ pub struct Page {
 }
 
 impl Page {
-    /// `payment` of page request `id`, or the answer where the account it is
-    /// from isn't the one the page was shown any more.
+    /// `payment` of page request `id`, approved at `approved_at` if the user
+    /// was asked. Or the answer where the account it is from isn't the one the
+    /// page was shown any more, or the yes has expired meanwhile.
     pub fn of(
         id: u64,
         page: &PageContext,
         payment: &Payment,
+        approved_at: Option<u64>,
         vault: &Vault,
     ) -> Result<Page, Answer> {
         let (index, shown, tx, approved) = match payment {
@@ -86,7 +88,11 @@ impl Page {
         let (Some(tx), Some(chain_id)) = (tx, chain_id) else {
             return Err(Answer::unsent("Transaction failed"));
         };
-        let until = vault.approval_ms().saturating_add(TURN_MS);
+        let now = vault.approval_ms();
+        let until = approved_at.unwrap_or(now).saturating_add(TURN_MS);
+        if until <= now {
+            return Err(Answer::unsent(&super::expired().text));
+        }
         Ok(Page {
             id,
             context: Context {

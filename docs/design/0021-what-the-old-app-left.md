@@ -44,7 +44,7 @@ Three generic-password items of the service `com.freedom.wallet`:
 - **`copy: true | false`** is required beside it, since the old items aren't the new wallet's copy. For a wallet from `icloud` the app says that it stays in iCloud Keychain, and sends `true`. For one from `device`, where the phone has a passcode by now, a copy would be the first that leaves the phone. So the app asks.
 - **Two phones that each take the same wallet** end up with one copy, or with two if neither has seen the other's yet. Both have the same address and phrase, and the app shows them as one.
 
-**`old_wallet.delete { place, address }`** removes the three of one place, read again right before, in the order of the table: so until `blob` goes, what is left still says whose it is. A `dek` alone opens nothing. On `device`, where nothing is synchronized, it can only be the rest of such a deletion, and the next call takes it off.
+**`old_wallet.delete { place, address }`** removes the three of one place, read again right before, in the order of the table: so until `blob` goes, what is left still says whose it is. A `dek` alone opens nothing. On `device`, where nothing is synchronized, it can only be the rest of such a deletion, and the next call takes it off. Only the items that were there are removed, and where there are none, nothing is: another phone may write a wallet of its own to iCloud meanwhile. A `level` nobody knows is no wallet of the old app's, and stays.
 
 - **`device`:** the app calls it by itself, but only for the wallet it has now, and [last of all](#in-which-order). If it is another wallet, that is a question of its own, which names the address.
 - **`icloud`:** always a question of its own. It says that phones with the old app lose their wallet. The Keychain can't delete on a condition: an old phone that writes another wallet there in the same moment would lose that one. So the app never offers it by itself. It stands beside the copies, for a user who wants everything gone. Leaving it costs nothing, since the new copy lies in the same place under the same guard.
@@ -62,17 +62,18 @@ An app's `core.hello` says in `old_app` whether there is anything of the old app
 
 | State | What it means |
 |---|---|
-| `open` | The old rows aren't all taken. The hello loads none of [the stores](#the-stores), and starts nothing that works on them. The methods for the vault, the old wallet, the copies, names and chain data work. Each other method answers `old_app_pending`. The table of methods says which is which, and a test lists them |
+| `open` | The old rows aren't all taken. The first hello writes it. A hello that finds it loads none of [the stores](#the-stores), and starts nothing that works on them. The methods for the vault, the old wallet, the copies, names and chain data work. Each other method answers `old_app_pending`. The table of methods says which is which, and a test lists them |
 | `taken` | All are. Written by `old_app.finish`. The engine stays as it is, and the app closes it and opens the next. A hello answers it only where the disk was in the way, as when `done` couldn't be written: then too the stores wait, and the app opens the next engine |
-| `done` | The next hello has read each store that was taken, with the reader `take` used, which moves nothing aside, and found the vault's metadata still to be of `wallet` if `accounts` or `dapp` was. Only then does it write `done`, and load them all as at any start. If one can't be read, the state is `open` again, and that one is no longer in `taken` |
+| `done` | The next hello has read each store that was taken, with the reader `take` used, which moves nothing aside, and found the vault's metadata still to be of `wallet` if one of the wallet's stores was, with as many accounts as were taken. Only then does it write `done`, and load them all as at any start. If one can't be read, the state is `open` again, and that one is no longer in `taken` |
 
 - **So the memory never has to follow a file that is written under it,** and the start that ends the import is the proof that the files are there and can be read.
-- **Without the file** the state is `open` if the app said `old_app: true`, or if there is a vault. Otherwise it is a new install, and the hello writes `done`.
+- **Without the file,** at the first start, the hello writes `open` if the app said `old_app: true`, and otherwise `done`: it is a new install then.
+- **A file that was lost,** or that isn't one of these, is made anew the same way. But if there is a vault, or any of the stores, the hello writes `done`, whatever the app says. They are the core's own then, and it goes on with them. To take over once more would write over them with what the old app still has, which is nothing. If it was lost while the import was open, what wasn't taken stays with the old app's files. The file may have said that claims were lost, so the new one does. An engine that runs makes none: without the file, `old_app.*`, `nodes.use_wallet` and the deletion of a wallet answer `storage`.
 - **`wallet`** is the address of the wallet whose data is taken, or `null` as long as none was there. The first `old_app.take` that finds a vault writes it down. A vault made just before a crash needs no record: the old wallet is still there to compare it with.
 - **One wallet all the way.** From when `wallet` is there until `done`, `quick_unlock.delete` and `vault.discard` answer `old_app_pending`, or the rows of one wallet could end up beside another. If the vault is another's all the same, as after files were moved, each store that depends on it answers `other_wallet`. A vault whose key is lost meanwhile can be recovered, from the old wallet too. And `old_app.finish` needs no vault, so the user can always go on.
-- **`taken`** has the answer each store gave. The same request again gets that answer, and writes nothing.
+- **`taken`** has the answer each store gave. The same rows again, from the first, get that answer, and write nothing. An app that didn't hear one asks `old_app.status`, which works with the wallet locked too. When a store is open again, `without` is emptied, and the user is asked anew.
 - **`done` is for good,** over a restored backup too. An old wallet that is still in the Keychain is then one the user may restore, like a copy, and no longer one the app is waiting for.
-- **A file that isn't one of these** leaves the engine `open`, and every `old_app.*` answers `storage`. It is never written over.
+- **A file that can't be read,** for whatever the disk has, is left alone, and the hello answers `taken`.
 
 **`old_app.status {}`** answers the file.
 
@@ -82,7 +83,7 @@ An app's `core.hello` says in `old_app` whether there is anything of the old app
 
 With `last` the core writes the store whole, over whatever is there. It reads it back, compares, and adds its answer to `taken`. A crash before that means that it is asked for again from its first row, and comes to the same.
 
-It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, counted over all the requests. The core logs the counts and the reasons, and no row.
+It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, counted over all the requests. After 4,096 of a store's the last is `{ row: null, reason: "more" }`. The core logs the counts and the reasons, and no row.
 
 | Store | Rows | Written to |
 |---|---|---|
@@ -104,7 +105,7 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 
 **Accounts.** All indices are kept, hidden ones too, or a new account would get the address of an old one. The core derives each address, which needs the wallet open.
 - **So none is left out here.** A row without its form, a number that is there twice, or a list without its main account first and one account active refuses the request.
-- The old list doesn't say which phrase it goes with. An old wallet with this vault's address does. If there is none that reads, the app has asked the user whether it is the same phrase, and says `same_phrase: true`. Otherwise `other_wallet`, and the app goes on without the list.
+- The old list doesn't say which phrase it goes with. An old wallet with this vault's address does. If there is none that reads, the app has asked the user whether it is the same phrase, and says `same_phrase: true`, in any of the requests. Otherwise `other_wallet`, and the app goes on without the list.
 - A name is cut to 32 characters. `hidden` and the order are new in the file. `accounts.set_hidden { index, hidden }` and `accounts.reorder { indices }` write them. The first account can't be hidden, nor the active one, and a hidden one can't be made active. The order has each account once, the hidden ones too, with the first in its place.
 - **A page sees no hidden account:** it isn't among those a site can be connected to.
 - **Hiding an account disconnects its sites,** as removing one does.
@@ -112,12 +113,12 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 
 **`dapp`.** `account` must be the address of one of the wallet's accounts, by which the core finds its index. If not, it is left (`account`), and the site asks again. If the account is hidden, too (`hidden`).
 - **A connection goes with its wallet.** The old app tied it to an address, the core's file to the account's number. So after a wallet was deleted and another made, a site would see the new one's address without having asked. In an app, therefore:
-  - No wallet is made, whichever way, before the file is without connections. If it can't be written, the request answers `storage`.
+  - No wallet is made, whichever way, before the file is without connections. If it can't be written, the request answers `storage`. So the file is always the core's in an app, and a `core.hello` without `dapp` in `grant_moved` is refused.
   - A deletion takes them along as well, and so does each start that finds no vault. Neither fails if the file can't be written, since the first rule still holds.
   - Without a wallet no site can connect to one.
 - The old app kept no chain for a site: `chain_id` is the site's own where it lives in a contract, and otherwise the one that is selected.
 
-**`swarm`.** A claim binds a batch the user has paid for to one site. So **no claim is left out:** a bad one refuses the request, and `old_app.finish` can't go on without this store. Sites and claims come together, since the core has both in one record. A claim is taken under whatever origin it has, even one no page can have: all it does is to keep the other sites from the batch. It grants no storage, not even to its own site. A bad row of a site is left as elsewhere. Where the old file with the claims doesn't read, and the user has tried again, the request says `claims: "unknown"`. Nobody can say then which batch is whose. So from then on the question whether a site may add a batch says so too, for each batch no claim is known of: another site of the user's may be using it. [`swarm.describe`](0015-window-swarm.md) has `mayBeClaimed: true` then, and otherwise no such member. `old-app.json` keeps it (`claims_lost`), for good.
+**`swarm`.** A claim binds a batch the user has paid for to one site. So **no claim is left out:** a bad one refuses the request, and `old_app.finish` can't go on without this store. Sites and claims come together, since the core has both in one record. A claim is taken under whatever origin it has, even one no page can have: all it does is to keep the other sites from the batch. It grants no storage, not even to its own site. A bad row of a site is left as elsewhere. Of more sites than the file holds, 4,096 with origins of 1 MiB together, those used last are taken, and the others are left (`limit`), for this store has no "go on without". For the same reason more claims than fit are taken for claims that don't read. Where the old file with the claims doesn't read, and the user has tried again, the request says `claims: "unknown"`. Nobody can say then which batch is whose. So from then on the question whether a site may add a batch says so too, for each batch no claim is known of: another site of the user's may be using it. [`swarm.describe`](0015-window-swarm.md) has `mayBeClaimed: true` then, and otherwise no such member. `old-app.json` keeps it (`claims_lost`), for good. It is the same when one of the core's own two files doesn't read at a later start: the copy it is moved aside to says so to each start after that. A file that can't be opened for a while stays where it is, and the next start that reads it doesn't warn any more. But a site that is disconnected meanwhile leaves its claims nowhere, and so does one whose claims can't be written: then an empty file, `swarm-storage-claims.json.lost`, says so from then on. The site's entry stays on disk until that file is there. In all these cases `left` has `{ row: null, reason: "claims" }`, in the answer or in `old_app.status`, so the app keeps the old files.
 
 **`manifests`.** What a manifest manages for a site, what the user has changed by hand, and the receipts. Without them the core couldn't take a grant back when the site's manifest no longer asks for it. What a manifest has set to "Always allow" isn't taken here either. The old file has the reason a manifest gives for a capability as a string, where desktop has `{ why }`: the core writes desktop's.
 
@@ -160,7 +161,8 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 - **Two phones and an old one** on one iCloud Keychain in memory: the old one writes another wallet between the list and the import, before the delete, and after everything.
 - **A crash after every write** of steps 2 to 5, and the whole run once more. The files then equal those of a run without one, byte for byte, the histories row for row, and every answer comes a second time.
 - **Each store:** every reason a row is left, rows in one request and in many, and a request of another store in between. While `open`, each method that isn't on the list answers `old_app_pending`, and no file of a store is read or written. After `done` each method sees what was taken.
-- **A store that can't be read** when the import is to end: for a moment, and for good. The state is `open` again, and nothing was moved or removed.
+- **A store that can't be read** when the import is to end: for a moment, and for good. The state is `open` again, and nothing was moved or removed. The same for a list of accounts that was lost and begun anew.
+- **`old-app.json` lost, empty, or of a later version,** beside each of the stores and beside none.
 - **A wallet deleted and another one made:** no site sees its address unasked, also with a crash in between, and with a disk that doesn't let go of the connections.
 - **A right that was taken back stays so:** feeds, storage, messaging, with a key, a claim and a manifest left behind.
 - **Feeds of all three kinds,** and of a row with two, with owners from the old app's own derivation.
@@ -173,7 +175,7 @@ It then answers `{ taken: n, left: [{ row, reason }] }`, with `row` its number, 
 - **AGENTS.md, rule 3:** the core reads the old app's items on iOS, removes them, and never writes them. Radicle's old key goes the way of 0020's.
 - **0018:** `old_app` in an app's `core.hello`. `embed::Stores` has an `OldApp` beside the others, on iOS only.
 - **0012 and 0019:** in an app, a site's connection goes with the wallet, no wallet is made beside one, and none is made without a wallet.
-- **0015:** `mayBeClaimed` in the answer of `swarm.describe`, only on a phone whose old claims are lost.
+- **0015:** `mayBeClaimed` in the answer of `swarm.describe`, only on a phone where claims are lost.
 - **0019:** `from_old` beside `from_copy`. The non-goal about the old stores is answered here.
 - **0020:** `Kept` in `NodeStart`, and `nodes.use_wallet`.
 - **0013, the vault's metadata:** `hidden` and the order.

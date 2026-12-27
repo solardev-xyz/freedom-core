@@ -9,6 +9,9 @@
 //!   taken, or found that there is nothing to take.
 //! - **It is for good.** What a write left behind is on the disk before
 //!   anything goes by it.
+//! - **The first hello writes the file.** So one that is missing beside a
+//!   vault or a store was lost, and says nothing against them. In a running
+//!   engine nothing goes on without it ([`Progress::here`]).
 //! - **Each store is written whole** ([`take`]), read back, and only then said
 //!   to be taken. So a crash in between means that it is asked for again, and
 //!   comes to the same.
@@ -40,6 +43,9 @@ use histories::History;
 use sites::{Built, Dapp};
 
 const FILE_NAME: &str = "old-app.json";
+/// How many of a store's rows an answer names that weren't taken. Of more, the
+/// app only hears that there are some.
+const MAX_LEFT: usize = 4_096;
 /// What each store answered is in it.
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const VERSION: u32 = 1;
@@ -132,6 +138,9 @@ pub struct Rows {
     store: String,
     rows: Vec<Box<RawValue>>,
     bytes: usize,
+    /// Said by any of the requests, and so of the whole.
+    same_phrase: bool,
+    claims_lost: bool,
 }
 
 /// The most they may have together.
@@ -178,9 +187,10 @@ impl Rows {
             return Err(ErrorBody::new(ErrorCode::TooLarge, "Too many rows"));
         }
         so_far.rows.extend(params.rows);
+        so_far.same_phrase |= params.same_phrase;
+        so_far.claims_lost |= params.claims.is_some();
         if params.last {
-            let claims_lost = params.claims.is_some();
-            return Take::new(&so_far, params.same_phrase, claims_lost).map(Some);
+            return Take::new(&so_far).map(Some);
         }
         *self = so_far;
         Ok(None)
@@ -200,8 +210,9 @@ pub enum Take {
 }
 
 impl Take {
-    fn new(sent: &Rows, same_phrase: bool, claims_lost: bool) -> Result<Take, ErrorBody> {
+    fn new(sent: &Rows) -> Result<Take, ErrorBody> {
         let (rows, store) = (&sent.rows, sent.store.as_str());
+        let (same_phrase, claims_lost) = (sent.same_phrase, sent.claims_lost);
         if (same_phrase && store != ACCOUNTS) || (claims_lost && store != SWARM) {
             return Err(invalid_parameters());
         }
@@ -209,7 +220,7 @@ impl Take {
             ACCOUNTS => Accounts::new(rows, same_phrase).map(Take::Accounts),
             DAPP => Dapp::new(rows).map(Take::Dapp),
             SWARM => {
-                let built = Built::swarm(rows, claims_lost)?;
+                let (built, claims_lost) = Built::swarm(rows, claims_lost)?;
                 Ok(Take::Swarm { built, claims_lost })
             }
             MANIFESTS => Built::manifests(rows).map(Take::Manifests),
@@ -264,25 +275,93 @@ impl Progress {
         };
         serde_json::from_slice::<Progress>(&bytes)
             .ok()
-            .filter(|progress| progress.version == VERSION)
+            .filter(Progress::is_ours)
             .map(Some)
             .ok_or(FORM)
     }
 
+    /// The file, which this engine's hello has written or read. Made anew here
+    /// it would say that nothing was ever taken.
+    fn here(dir: &Path) -> Result<Progress, OpError> {
+        Progress::read(dir)?.ok_or(OpError::Storage("missing"))
+    }
+
+    /// Whether it says what this core writes.
+    fn is_ours(&self) -> bool {
+        let is_store = |name: &String| STORES.contains(&name.as_str());
+        let is_answer = |answer: &Value| answer["taken"].is_u64() && answer["left"].is_array();
+        let mut taken = self.taken.iter();
+        let mut without = self.without.iter();
+        self.version == VERSION
+            && match &self.wallet {
+                Some(address) => fc_evm::parse_address(address).is_ok(),
+                None => !OF_THE_WALLET
+                    .iter()
+                    .any(|name| self.taken.contains_key(*name)),
+            }
+            && taken.all(|(name, answer)| is_store(name) && is_answer(answer))
+            && without.all(|name| {
+                is_store(name) && !NEEDED.contains(&name.as_str()) && !self.taken.contains_key(name)
+            })
+    }
+
     fn write(&self, dir: &Path) -> Result<(), OpError> {
         let text = serde_json::to_string(self).map_err(|_| OpError::Internal)?;
-        // It couldn't be read again.
-        if text.len() > MAX_BYTES {
-            return Err(OpError::Invalid("Too many rows can't be taken"));
-        }
         write(&dir.join(FILE_NAME), &text, "old_app")
     }
 
-    fn answer(&self) -> Value {
+    /// `claims_lost`: a file with them doesn't read any more. The app keeps
+    /// the old files of a store that has something left, so that says it too.
+    fn answer(&self, claims_lost: bool) -> Value {
+        let mut taken = self.taken.clone();
+        if claims_lost
+            && let Some(left) = taken
+                .get_mut(SWARM)
+                .and_then(|answer| answer["left"].as_array_mut())
+            && left.iter().all(|left| left["reason"] != CLAIMS)
+        {
+            left.push(without_claims());
+        }
         serde_json::json!({
             "state": self.state, "wallet": self.wallet,
-            "taken": self.taken, "without": self.without,
+            "taken": taken, "without": self.without,
         })
+    }
+}
+
+/// The reason why the claims are left.
+const CLAIMS: &str = "claims";
+
+fn without_claims() -> Value {
+    serde_json::json!({ "row": null, "reason": CLAIMS })
+}
+
+/// What a hello goes by where there is no file, or none of ours. A vault or a
+/// store is this core's then, and it goes on with them: taken over once more,
+/// they would be written over by what the old app still has, which is nothing.
+/// The file that was lost may have said that claims were.
+fn anew(place: &Place, old_app: bool) -> Progress {
+    let is_there = |path: PathBuf| match path.symlink_metadata() {
+        Ok(_) => true,
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    };
+    let has_its_own = !matches!(vault_digest(&place.vault), Ok(None))
+        || sites::files()
+            .into_iter()
+            .chain([
+                feeds::FILE_NAME,
+                histories::PUBLISHED.file,
+                histories::PAYMENTS.file,
+            ])
+            .any(|name| is_there(place.root.join(name)));
+    let state = match old_app && !has_its_own {
+        true => State::Open,
+        false => State::Taken,
+    };
+    Progress {
+        state,
+        claims_lost: has_its_own,
+        ..Progress::default()
     }
 }
 
@@ -296,25 +375,28 @@ pub fn starts(place: &Place, old_app: bool) -> State {
             serde_json::json!({ "kind": io_kind(&error) }),
         );
     }
+    let mut is_there = true;
     let mut progress = match Progress::read(dir) {
         Ok(Some(progress)) => progress,
-        // A vault without the file isn't a new install's.
-        Ok(None) if old_app || !matches!(vault_digest(dir), Ok(None)) => {
-            return State::Open;
+        Ok(None) => {
+            is_there = false;
+            anew(place, old_app)
         }
-        Ok(None) => Progress {
-            state: State::Taken,
-            ..Progress::default()
-        },
+        Err(FORM) => {
+            crate::log::error("old-app.json isn't one: made anew", serde_json::json!({}));
+            is_there = false;
+            Progress {
+                // It may have said so.
+                claims_lost: true,
+                ..anew(place, old_app)
+            }
+        }
         Err(error) => {
             crate::log::error(
-                "old-app.json doesn't read, and is left as it is",
+                "cannot read old-app.json",
                 serde_json::json!({ "error": format!("{error:?}") }),
             );
-            return match error {
-                FORM => State::Open,
-                _ => State::Taken,
-            };
+            return State::Taken;
         }
     };
     let next = match progress.state {
@@ -324,14 +406,18 @@ pub fn starts(place: &Place, old_app: bool) -> State {
             let wallet = progress.wallet.as_deref();
             progress
                 .taken
-                .retain(|store, _| reads(place, store, wallet));
+                .retain(|store, answer| reads(place, store, answer, wallet));
             match progress.taken.len() == there {
                 true => State::Done,
-                false => State::Open,
+                // The user is asked again what to go on without.
+                false => {
+                    progress.without.clear();
+                    State::Open
+                }
             }
         }
     };
-    let on_the_disk = match progress.state == next {
+    let on_the_disk = match is_there && progress.state == next {
         true if next == State::Open => return State::Open,
         true => fsx::sync_dir(dir).map_err(|error| OpError::Storage(io_kind(&error))),
         false => {
@@ -351,14 +437,19 @@ pub fn starts(place: &Place, old_app: bool) -> State {
 
 /// Whether what was written for `store` reads, by the reader [`take`] used,
 /// and is still beside the vault of `wallet` if it is nothing without it.
-fn reads(place: &Place, store: &str, wallet: Option<&str>) -> bool {
+/// `answer` is what was said then.
+fn reads(place: &Place, store: &str, answer: &Value, wallet: Option<&str>) -> bool {
     let has_its_wallet = || {
         let meta = accounts::read(&place.vault);
         meta.is_some_and(|meta| wallet.is_some() && meta.user_wallet() == wallet)
     };
     let root = &*place.root;
     let reads = match store {
-        ACCOUNTS => true,
+        // An unlock makes the records anew where they are gone, with the main
+        // account only.
+        ACCOUNTS => {
+            accounts::read(&place.vault).is_some_and(|meta| answer["taken"] == meta.records().len())
+        }
         DAPP => sites::dapp(root).is_some(),
         SWARM => sites::swarm(root).is_some(),
         MANIFESTS => sites::manifests_read(root),
@@ -377,9 +468,11 @@ fn reads(place: &Place, store: &str, wallet: Option<&str>) -> bool {
     reads
 }
 
-/// `old_app.status`: the file.
-pub fn status(dir: &Path) -> Result<Value, OpError> {
-    Ok(Progress::read(dir)?.unwrap_or_default().answer())
+/// `old_app.status`: the file. `claims_unread`: this engine couldn't read one
+/// that the claims are in.
+pub fn status(place: &Place, claims_unread: bool) -> Result<Value, OpError> {
+    let lost = claims_unread || sites::lost_claims(&place.root);
+    Ok(Progress::here(&place.vault)?.answer(lost))
 }
 
 /// `old_app.take`, with every row here: what was written of the store, or, if
@@ -392,7 +485,7 @@ pub fn take(
     may: &dyn Fn() -> Result<(), OpError>,
 ) -> Result<Value, OpError> {
     let (dir, name) = (&*place.vault, store.store());
-    let mut progress = Progress::read(dir)?.unwrap_or_default();
+    let mut progress = Progress::here(dir)?;
     if let Some(answer) = progress.taken.get(name) {
         // One before may have failed at the flush.
         fsx::sync_dir(dir).map_err(|error| OpError::Storage(io_kind(&error)))?;
@@ -454,10 +547,17 @@ pub fn take(
         "a store of the old app was taken",
         serde_json::json!({ "store": name, "taken": taken, "left": reasons }),
     );
-    let left: Vec<Value> = left
+    let mut left: Vec<Value> = left
         .iter()
         .map(|left| serde_json::json!({ "row": left.row, "reason": left.reason }))
         .collect();
+    if left.len() > MAX_LEFT {
+        left.truncate(MAX_LEFT);
+        left.push(serde_json::json!({ "row": null, "reason": "more" }));
+    }
+    if name == SWARM && claims_lost {
+        left.push(without_claims());
+    }
     let answer = serde_json::json!({ "taken": taken, "left": left });
     progress.wallet = progress.wallet.or(wallet);
     progress.claims_lost = claims_lost;
@@ -476,34 +576,31 @@ fn wallet(dir: &Path) -> Result<(VaultMeta, String), OpError> {
     Ok((meta, address))
 }
 
-/// Whether claims of the old app's couldn't be read. Where nothing says so,
-/// they could.
-pub fn claims_lost(dir: &Path) -> bool {
-    match Progress::read(dir) {
-        Ok(progress) => progress.is_some_and(|progress| progress.claims_lost),
-        Err(_) => true,
-    }
+/// Whether there may be claims nobody knows of. Only the file can say that
+/// there are none, and only as long as none of the core's own is set aside.
+pub fn claims_lost(place: &Place) -> bool {
+    let has_all = Progress::here(&place.vault).is_ok_and(|progress| !progress.claims_lost);
+    !has_all || sites::lost_claims(&place.root)
 }
 
 /// Whether the vault may be deleted: not while rows of the old app's wait
 /// beside it, or those of one wallet could end up with another.
 pub fn vault_may_go(dir: &Path) -> Result<(), OpError> {
-    match Progress::read(dir)? {
-        Some(progress) if progress.wallet.is_some() && progress.state != State::Done => {
-            Err(OpError::OldAppPending)
-        }
-        _ => Ok(()),
+    let progress = Progress::here(dir)?;
+    match progress.wallet.is_some() && progress.state != State::Done {
+        true => Err(OpError::OldAppPending),
+        false => Ok(()),
     }
 }
 
 /// Whether the user has left the old app's Radicle identity.
 pub fn radicle_left(dir: &Path) -> Result<bool, OpError> {
-    Ok(Progress::read(dir)?.is_some_and(|progress| progress.radicle_left))
+    Ok(Progress::here(dir)?.radicle_left)
 }
 
 /// Writes that down.
 pub fn leave_radicle(dir: &Path) -> Result<(), OpError> {
-    let progress = Progress::read(dir)?.unwrap_or_default();
+    let progress = Progress::here(dir)?;
     Progress {
         radicle_left: true,
         ..progress
@@ -519,11 +616,11 @@ pub fn finish(place: &Place, without: Vec<String>) -> Result<Value, OpError> {
 
 fn finish_of(stores: &[&str], place: &Place, without: Vec<String>) -> Result<Value, OpError> {
     let dir = &*place.vault;
-    let mut progress = Progress::read(dir)?.unwrap_or_default();
+    let mut progress = Progress::here(dir)?;
     if progress.state != State::Open {
         // One before may have failed at the flush.
         fsx::sync_dir(dir).map_err(|error| OpError::Storage(io_kind(&error)))?;
-        return Ok(progress.answer());
+        return status(place, false);
     }
     let is_store = |name: &String| stores.contains(&name.as_str());
     let is_left = |name: &&str| without.iter().filter(|left| *left == name).count() == 1;
@@ -544,7 +641,7 @@ fn finish_of(stores: &[&str], place: &Place, without: Vec<String>) -> Result<Val
     progress.state = State::Taken;
     progress.without = without;
     progress.write(dir)?;
-    Ok(progress.answer())
+    Ok(progress.answer(sites::lost_claims(&place.root)))
 }
 
 #[cfg(test)]
@@ -552,10 +649,62 @@ mod tests {
     use super::*;
 
     const TWO: &[&str] = &["accounts", "swarm"];
+    const ADDRESS: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
+
+    /// Nothing is concluded from a file that says what this core never
+    /// writes.
+    #[test]
+    fn a_file_says_what_we_write_or_nothing() {
+        let good = serde_json::json!({
+            "version": 1, "state": "taken", "wallet": ADDRESS,
+            "taken": {
+                "accounts": { "taken": 1, "left": [] },
+                "swarm": { "taken": 0, "left": [{ "row": 2, "reason": "form" }] },
+            },
+            "without": ["dapp"],
+        });
+        let read = |member: &str, value: Value| {
+            let dir = tempfile::tempdir().unwrap();
+            let mut file = good.clone();
+            file[member] = value;
+            std::fs::write(dir.path().join(FILE_NAME), file.to_string()).unwrap();
+            Progress::read(dir.path()).map(|progress| progress.is_some())
+        };
+        let swarm = |answer: Value| serde_json::json!({ "swarm": answer });
+        let fine = swarm(serde_json::json!({ "taken": 0, "left": [] }));
+        assert!(read("version", 1.into()).unwrap());
+        assert!(read("taken", fine).unwrap());
+        for (member, value) in [
+            ("wallet", "invalid".into()),
+            // Accounts are somebody's.
+            ("wallet", Value::Null),
+            ("taken", swarm(false.into())),
+            (
+                "taken",
+                swarm(serde_json::json!({ "taken": true, "left": [] })),
+            ),
+            ("taken", swarm(serde_json::json!({ "taken": 1 }))),
+            (
+                "taken",
+                serde_json::json!({ "others": good["taken"]["swarm"] }),
+            ),
+            ("without", serde_json::json!(["accounts"])),
+            ("without", serde_json::json!(["swarm"])),
+            ("without", serde_json::json!(["others"])),
+        ] {
+            let answer = read(member, value.clone());
+            assert!(
+                matches!(answer, Err(OpError::Storage("form"))),
+                "{member}: {value}"
+            );
+        }
+    }
 
     fn taken(dir: &Path, stores: &[&str]) {
-        let answer = |name: &&str| ((*name).to_owned(), serde_json::json!({ "taken": 1 }));
+        let answer = serde_json::json!({ "taken": 1, "left": [] });
+        let answer = |name: &&str| ((*name).to_owned(), answer.clone());
         let progress = Progress {
+            wallet: Some(ADDRESS.to_owned()),
             taken: stores.iter().map(answer).collect(),
             ..Progress::default()
         };
@@ -591,10 +740,10 @@ mod tests {
             (&[], &["accounts", "swarm"], false),
         ] {
             taken(dir, there);
-            let before = status(dir).unwrap();
+            let before = status(&place(dir), false).unwrap();
             let finished = finish_of(TWO, &place(dir), names(without));
             assert_eq!(finished.is_ok(), is_all, "{there:?} {without:?}");
-            let after = status(dir).unwrap();
+            let after = status(&place(dir), false).unwrap();
             assert_eq!(after["state"], if is_all { "taken" } else { "open" });
             assert_eq!(after["taken"], before["taken"]);
             // A second one changes nothing, whatever it says.
@@ -606,16 +755,20 @@ mod tests {
         }
     }
 
-    /// What the file says decides, and where there is none, the app and the
-    /// vault do. It says `done` for good.
+    /// What the file says decides. The first start writes it, by what the app
+    /// says. It says `done` for good.
     #[test]
     fn a_start_goes_by_the_file() {
         let new = || tempfile::tempdir().unwrap();
         let file = |dir: &Path| std::fs::read(dir.join(FILE_NAME)).ok();
 
         let dir = new();
-        assert_eq!(starts(&place(dir.path()), true), State::Open);
-        assert_eq!(file(dir.path()), None);
+        for says in [true, false] {
+            assert_eq!(starts(&place(dir.path()), says), State::Open);
+            assert_eq!(status(&place(dir.path()), false).unwrap()["state"], "open");
+        }
+
+        let dir = new();
         assert_eq!(starts(&place(dir.path()), false), State::Done);
         let done = file(dir.path());
         assert!(done.is_some());
@@ -623,22 +776,58 @@ mod tests {
         assert_eq!(file(dir.path()), done);
 
         let dir = new();
+        assert_eq!(starts(&place(dir.path()), true), State::Open);
         std::fs::write(dir.path().join("identity-vault.json"), "{}").unwrap();
         assert_eq!(starts(&place(dir.path()), false), State::Open);
-        assert_eq!(status(dir.path()).unwrap()["state"], "open");
         finish_of(&[ACCOUNTS], &place(dir.path()), names(&[ACCOUNTS])).unwrap();
-        assert_eq!(status(dir.path()).unwrap()["state"], "taken");
+        assert_eq!(status(&place(dir.path()), false).unwrap()["state"], "taken");
         assert_eq!(starts(&place(dir.path()), true), State::Done);
+    }
 
-        for text in ["", "{}", r#"{"version":2,"state":"done"}"#, "[1]"] {
-            let dir = new();
-            std::fs::write(dir.path().join(FILE_NAME), text).unwrap();
-            assert_eq!(starts(&place(dir.path()), false), State::Open, "{text}");
-            let finished = finish(&place(dir.path()), Vec::new());
-            for refused in [status(dir.path()), finished] {
-                assert!(matches!(refused, Err(OpError::Storage("form"))), "{text}");
+    /// Whoever has a vault or a store without the file, or with one that isn't
+    /// ours, goes on with them. Otherwise it is as at the first start.
+    #[test]
+    fn a_file_that_is_lost_costs_nothing() {
+        let texts = [
+            None,
+            Some(""),
+            Some("{}"),
+            Some(r#"{"version":2,"state":"open"}"#),
+            Some("[1]"),
+        ];
+        let stores = sites::files().into_iter().chain([
+            feeds::FILE_NAME,
+            histories::PUBLISHED.file,
+            histories::PAYMENTS.file,
+            "identity-vault.json",
+        ]);
+        for text in texts {
+            let of = |store: Option<&str>, says: bool| {
+                let dir = tempfile::tempdir().unwrap();
+                if let Some(text) = text {
+                    std::fs::write(dir.path().join(FILE_NAME), text).unwrap();
+                }
+                if let Some(store) = store {
+                    std::fs::write(dir.path().join(store), "kept").unwrap();
+                }
+                let state = starts(&place(dir.path()), says);
+                let said = serde_json::to_value(state).unwrap();
+                assert_eq!(
+                    status(&place(dir.path()), false).unwrap()["state"],
+                    said,
+                    "{text:?}"
+                );
+                if let Some(store) = store {
+                    let there = std::fs::read(dir.path().join(store)).unwrap();
+                    assert_eq!(there, b"kept", "{store}");
+                }
+                state
+            };
+            assert_eq!(of(None, true), State::Open, "{text:?}");
+            assert_eq!(of(None, false), State::Done, "{text:?}");
+            for store in stores.clone() {
+                assert_eq!(of(Some(store), true), State::Done, "{text:?} {store}");
             }
-            assert_eq!(file(dir.path()).as_deref(), Some(text.as_bytes()));
         }
     }
 

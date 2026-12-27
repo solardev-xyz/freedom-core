@@ -44,12 +44,16 @@
 //! owner"; no reference function): the identity a write of feed `name`
 //! signs with, as `updateFeed` and `writeFeedEntry` resolve it (the
 //! identity the feed was made under while the site still has it, else the
-//! active one), `{ identityId, owner }`; `null` for no such feed. `owner`
+//! active one), `{ identityId, owner, storedOwner }`; `null` for no such
+//! feed. `owner`
 //! is the key's address, checksummed as the identity reads give owners,
 //! or `null` where the identity can't sign: no identity, a mode that can't
 //! (`ethereum-wallet`), no key it names, or a vault that is locked or
 //! can't derive the key. Main names a fixed feed's publisher from it, not
-//! from `listFeeds`' stored owner, which can name another key.
+//! from `listFeeds`' stored owner, which can name another key: then the
+//! write is refused (`feed_owner_changed`), so main needn't ask for it.
+//! `storedOwner` is that owner in the same form, `null` where the record
+//! names nobody.
 //!
 //! `origin` and `key` are a site's permission key, a string, taken as main
 //! gives it (the stores don't normalize it again). Every other member is
@@ -779,7 +783,8 @@ impl Run {
 /// `getFeedSigningIdentity`'s answer ([`Op::FeedSigningIdentity`]): the
 /// identity a write of feed `name` of site `key` signs with, as the feed
 /// write resolves it (`feed_identity`, then `resolveSwarmSigner`'s key),
-/// and that key's owner; `null` for no such feed. An identity that can't
+/// that key's owner, and the owner its record names, which has to be the same
+/// for the write to go on; `null` for no such feed. An identity that can't
 /// sign, or an owner the vault doesn't give, reads `owner: null` (the
 /// owners the vault fails, and those not asked yet, alike: an owner not
 /// asked yet is asked, and the answer read again).
@@ -808,9 +813,13 @@ fn feed_signing_identity(
     let owner = owner.ok().flatten().map_or(JsValue::Null, |owner| {
         JsValue::String(JsString::from(owner))
     });
+    let stored = crate::methods::feed_write::recorded_owner(&feed).map_or(JsValue::Null, |owner| {
+        JsValue::String(JsString::from(fc_evm::checksum_address(&owner)))
+    });
     let mut answer = JsValue::Object(Vec::new());
     answer.set("identityId", identity_id);
     answer.set("owner", owner);
+    answer.set("storedOwner", stored);
     answer
 }
 

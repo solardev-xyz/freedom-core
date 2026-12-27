@@ -115,6 +115,18 @@ impl Main {
         }
     }
 
+    /// A directory in the way of the rename, under each name a copy could
+    /// get. [`remove`] takes them away.
+    fn block_copies(&self) -> Vec<PathBuf> {
+        let names = (1..=9).map(|n| match n {
+            1 => ASIDE.to_owned(),
+            n => format!("{ASIDE}-{n}"),
+        });
+        let free = names.map(|name| self.path(&name)).filter(|p| !p.exists());
+        free.inspect(|path| std::fs::create_dir_all(path.join("x")).unwrap())
+            .collect()
+    }
+
     /// Every method answers `storage`, naming the store.
     fn refuses_every_request(&mut self) {
         for (method, params) in [
@@ -578,6 +590,12 @@ fn a_failed_write_is_reported_with_the_store_unchanged() {
     assert_eq!(main.bytes().unwrap(), b"{}");
 }
 
+fn remove(blocked: &[PathBuf]) {
+    for path in blocked {
+        std::fs::remove_dir_all(path).unwrap();
+    }
+}
+
 /// Each set-aside is told by the name it went to, the latest one: a
 /// second damaged file goes beside the first's copy, and one whose
 /// set-aside failed is told once it goes (#1086).
@@ -600,11 +618,10 @@ fn the_latest_copy_set_aside_is_the_one_told() {
     );
     // A third whose set-aside fails: nothing answers until it goes.
     let third = format!("{ASIDE}-3");
-    std::fs::create_dir(main.path(&third)).unwrap();
-    std::fs::write(main.path(&third).join("x"), b"x").unwrap();
+    let blocked = main.block_copies();
     main.write(b"{");
     main.refuses_every_request();
-    std::fs::remove_dir_all(main.path(&third)).unwrap();
+    remove(&blocked);
     assert_eq!(told(&mut main), third);
     assert_eq!(std::fs::read(main.path(&third)).unwrap(), b"{");
 }
@@ -616,13 +633,11 @@ fn an_unreadable_file_that_cannot_be_set_aside() {
     let mut main = Main::new(&["safe_pending"]);
     main.start(&[]);
     main.write(b"{\"1\": {");
-    // A directory in the way of the rename.
-    std::fs::create_dir(main.path(ASIDE)).unwrap();
-    std::fs::write(main.path(ASIDE).join("x"), b"x").unwrap();
+    let blocked = main.block_copies();
     main.refuses_every_request();
     assert_eq!(main.bytes().unwrap(), b"{\"1\": {");
     // Once the way is clear, it is set aside and the store starts empty.
-    std::fs::remove_dir_all(main.path(ASIDE)).unwrap();
+    remove(&blocked);
     let reply = main.call(
         "safe_pending.set",
         json!({ "index": 7, "entry": { "a": 1 } }),

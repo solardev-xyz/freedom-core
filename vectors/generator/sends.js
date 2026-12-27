@@ -214,7 +214,9 @@ async function buildWaiting(checkout) {
       const behind = await list.__internals.waitingPaymentBehind(CHAIN, SENDER);
       // The reference looks at the last handoff alone.
       const out = run.slice(0, -1).some(({ outcome }) => outcome !== 'not_sent' && outcome !== 'rejected') || (run.length > 0 && handoffs > run.length && possibly_sent);
-      const deviation = out && ['rejected', 'not_sent'].includes(last.outcome) ? { deviation: 'earlier-handoff' } : {};
+      const refused = last?.outcome === 'not_sent' && before.some(({ outcome }) => outcome === 'rejected');
+      const deviation = out && ['rejected', 'not_sent'].includes(last.outcome) ? { deviation: 'earlier-handoff' }
+        : refused ? { deviation: 'earlier-refusal' } : {};
       cases.push({ ...deviation, held: { before, last, handoffs, possibly_sent, seen, receipt, unconfirmed, signable },
         attention: listed.attention, mined: Boolean(listed.receipt), actions, gap: behind !== null });
     };
@@ -234,6 +236,7 @@ async function buildWaiting(checkout) {
         await add({ before: [{ outcome: first }], last });
       }
     }
+    await add({ before: [{ outcome: 'rejected', class: fees }], last: { outcome: 'not_sent' } });
     await add({ last: { outcome: 'not_sent' }, handoffs: 3, possibly_sent: true });
     await add({ last: { outcome: 'not_sent' }, handoffs: 3, possibly_sent: false });
     for (const seen of [null, 'included', 'absent', 'unknown', 'unverifiable']) {

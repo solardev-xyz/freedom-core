@@ -248,9 +248,6 @@ pub struct Sent {
     /// The hash of the bytes that went out.
     hash: String,
     asset: Option<Asset>,
-    /// It has gone out before, or an earlier version of it has, so the
-    /// history may have its row.
-    earlier: bool,
     /// The site whose rule answered it.
     ruled: Option<String>,
 }
@@ -267,6 +264,11 @@ struct Refusal {
     error: Box<ErrorBody>,
     /// What a page hears, in the reference's words.
     text: String,
+}
+
+/// More than two minutes have gone since the user's yes.
+fn expired() -> Refusal {
+    ErrorBody::new(ErrorCode::NotAuthorized, "confirmation expired").into()
 }
 
 impl From<ErrorBody> for Refusal {
@@ -1029,8 +1031,7 @@ impl Hold<'_> {
         };
         // The phone may have slept since the yes.
         if until <= self.clocks.vault_ms {
-            let error = ErrorBody::new(ErrorCode::NotAuthorized, "confirmation expired");
-            return Err(error.into());
+            return Err(expired());
         }
         let page = context.page.as_ref().ok_or_else(crate::vault::internal)?;
         let payload =
@@ -1150,14 +1151,12 @@ impl Hold<'_> {
                 .ok_or_else(crate::vault::internal)
         };
         let (handoff, hash, raw) = (member("handoffId")?, member("hash")?, member("raw")?);
-        let earlier = record.handoffs > 0;
         Ok(Handed {
             sent: Sent {
                 record,
                 handoff,
                 hash,
                 asset,
-                earlier,
                 ruled: None,
             },
             raw,
@@ -1445,5 +1444,32 @@ mod tests {
             );
         }
         assert_eq!(broadcast(b"", &hash).outcome, "uncertain");
+    }
+
+    /// Nor does any failure say that nothing went out, but the one that does.
+    #[test]
+    fn only_a_failure_that_says_so_sent_nothing() {
+        let hash = format!("0x{}", "ab".repeat(32));
+        let data = |outcome: &str| json!({ "outcome": outcome, "message": "no" });
+        for (error, outcome) in [
+            (json!({ "code": "x", "data": data("not_sent") }), "not_sent"),
+            (json!({ "code": "x", "data": data("rejected") }), "rejected"),
+            (
+                json!({ "code": "x", "data": data("uncertain") }),
+                "uncertain",
+            ),
+            (json!({ "code": "x", "data": data("lost") }), "uncertain"),
+            (json!({ "code": "deadline", "data": {} }), "uncertain"),
+            (json!({ "code": "too_large" }), "uncertain"),
+            (
+                json!({ "code": "cancelled", "message": "not_sent" }),
+                "uncertain",
+            ),
+            (json!(null), "uncertain"),
+        ] {
+            let payload = json!({ "error": error }).to_string();
+            let ended = broadcast(payload.as_bytes(), &hash).outcome;
+            assert_eq!(ended, outcome, "{payload}");
+        }
     }
 }

@@ -709,18 +709,17 @@ fn activate(world: &mut World, request: u64, id: &str) {
 /// under B, is covered. The site-level read says the rule is the site's.
 #[test]
 fn a_feed_made_under_another_identity_isnt_covered_by_the_rule_for_the_active_one() {
-    let feeds = feeds_of(
-        &[site_identity(0), BEE.to_owned()],
-        "bee-wallet",
-        &feed_record("x", "app-scoped:site:0"),
-    );
-    let mut world = World::new(NO_RECORDS, feeds);
-    connect_and_turn_on(&mut world);
-    let bee = owner_now(&mut world);
     let site_key = fc_swarm_provider::machine::SignKey::SitePublisher(
         fc_swarm_provider::site_keys::SiteKey::publisher(SITE_BZZ, 0.0),
     );
-    let a = owner_of(&world, site_key);
+    let a = owner_of(&World::new(NO_RECORDS, site_key_feeds()), site_key);
+    // Its record names A's key, or it would be another wallet's feed.
+    let x = feed_record("x", "app-scoped:site:0").replace(&text(&[0; 20]), &text(&a));
+    let feeds = feeds_of(&[site_identity(0), BEE.to_owned()], "bee-wallet", &x);
+    let mut world = World::new(NO_RECORDS, feeds);
+    connect_and_turn_on(&mut world);
+    let bee = owner_now(&mut world);
+    assert_eq!(owner_of(&world, site_key), a);
     assert_eq!(record(&mut world)["feedsSignerMatches"], true);
     let vault = Arc::clone(&world.vault);
     for (method, params) in [

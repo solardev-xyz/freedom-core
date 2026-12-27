@@ -880,6 +880,61 @@ fn a_broadcast_is_sent_or_rejected() {
     );
 }
 
+/// `exclude_sources` (design 0005, Methods main calls): the same bytes
+/// again, past the light client that took them without a word.
+#[test]
+fn a_broadcast_skips_the_sources_it_excludes() {
+    let (_root, data, locks) = dirs();
+    let mut core = spawn("serve", &data, &locks, &[]);
+    let hello = core.hello_fragments();
+    assert!(
+        hello["result"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("broadcast_exclude_sources")),
+        "{hello}"
+    );
+    let mut chain = snapshot(&["direct"], &["a"], 5000);
+    chain["myotis"] = json!(true);
+    chain["broadcast_order"] = json!(["myotis", "direct"]);
+    configure(&mut core, 2, &[chain]);
+    call(
+        &mut core,
+        3,
+        "chain.availability",
+        json!({ "chain_id": 1, "ready": true }),
+    );
+    let without = |id, excluded: Value| {
+        let mut params = broadcast(id)["params"].clone();
+        params["exclude_sources"] = excluded;
+        request(id, "chain.broadcast", params)
+    };
+    core.send(&without(4, json!(["myotis"])));
+    let (reply, seen) = serve(&mut core, 4, |request| {
+        assert_eq!(request["method"], "shell.rpc", "{request}");
+        Some(rpc_result(&format!("\"{HASH}\"")))
+    });
+    assert_eq!(seen.requests.len(), 1);
+    assert_eq!(reply["result"]["source"], "direct", "{reply}");
+
+    // Only the broadcasters, each once: the read sources aren't any.
+    for (id, excluded) in [
+        (5, json!(["quorum"])),
+        (6, json!(["colibri"])),
+        (7, json!(["myotis", "myotis"])),
+        (8, json!("myotis")),
+        (9, json!(null)),
+    ] {
+        core.send(&without(id, excluded.clone()));
+        let (reply, seen) = serve(&mut core, id, |_| None);
+        assert_eq!(
+            reply["error"]["code"], "invalid_argument",
+            "{excluded}: {reply}"
+        );
+        assert!(seen.requests.is_empty());
+    }
+}
+
 #[test]
 fn a_myotis_refusal_keeps_its_code() {
     // The core offers the form with a code; main sends it to no other core.

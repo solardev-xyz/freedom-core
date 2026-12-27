@@ -354,6 +354,11 @@ pub struct SwarmStore {
     /// There may be claims nobody knows of: a phone's old app had them, and
     /// they didn't read (design 0021, "`swarm`"). In neither file.
     claims_lost: bool,
+    /// On a phone: claims that go without being kept are said to be lost, for
+    /// good.
+    remembers_lost: bool,
+    /// Some went, and the writer hasn't written that down yet.
+    owes_note: bool,
 }
 
 impl Default for SwarmStore {
@@ -363,6 +368,8 @@ impl Default for SwarmStore {
             parked: Parked::default(),
             claims_write: None,
             claims_lost: false,
+            remembers_lost: false,
+            owes_note: false,
         }
     }
 }
@@ -412,6 +419,29 @@ impl SwarmStore {
         self.claims_lost = true;
     }
 
+    /// From now on [`SwarmStore::drop_claims`] is remembered.
+    pub fn remember_lost(&mut self) {
+        self.remembers_lost = true;
+    }
+
+    /// Claims go that nothing keeps. Where that is to be remembered, the
+    /// writer owes a note of it.
+    pub fn drop_claims(&mut self) {
+        self.claims_lost |= self.remembers_lost;
+        self.owes_note |= self.remembers_lost;
+    }
+
+    /// Whether a note that claims are lost is still to be written: before the
+    /// file that may still have them is, at each try.
+    pub fn owes_note(&self) -> bool {
+        self.owes_note
+    }
+
+    /// The note is there for good.
+    pub fn note_written(&mut self) {
+        self.owes_note = false;
+    }
+
     /// Whether a site may have added `batch_id`, and no claim says so.
     pub fn may_be_claimed(&self, batch_id: &str) -> bool {
         self.claims_lost && self.storage_batch_origin(batch_id).is_none()
@@ -422,6 +452,8 @@ impl SwarmStore {
     pub fn keep_parked_of(&mut self, from: &SwarmStore) {
         self.parked = from.parked.clone();
         self.claims_lost |= from.claims_lost;
+        self.remembers_lost |= from.remembers_lost;
+        self.owes_note |= from.owes_note;
     }
 
     /// Whether the last change wrote the parked claims, and in which order;
@@ -522,17 +554,23 @@ impl SwarmStore {
     /// A disconnect (`revokePermission`): whether the key had an entry. Its
     /// batch claims are parked first ([`ClaimsWrite::Before`]): merged into
     /// its parked entry, as `{ batches: { ...parked, ...live } }`. While the
-    /// claims file can't be read they are dropped, which fails closed.
+    /// claims file can't be read they are dropped, which fails closed
+    /// ([`SwarmStore::drop_claims`]).
     pub fn revoke(&mut self, key: &str) -> Applied<bool> {
         let Some(entry) = self.entries.get(key) else {
             return Applied::new(false, Effect::Unchanged);
         };
         let batches = batches_of(Some(entry));
         if has_batches(batches)
-            && let (Some(batches), Parked::Claims(claims)) = (batches.cloned(), &mut self.parked)
+            && let Some(batches) = batches.cloned()
         {
-            claims.park(key, &batches);
-            self.claims_write = Some(ClaimsWrite::Before);
+            match &mut self.parked {
+                Parked::Claims(claims) => {
+                    claims.park(key, &batches);
+                    self.claims_write = Some(ClaimsWrite::Before);
+                }
+                Parked::Unreadable => self.drop_claims(),
+            }
         }
         remove(&mut self.entries, key);
         Applied::new(true, Effect::Narrowing)

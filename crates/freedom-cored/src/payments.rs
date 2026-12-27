@@ -298,6 +298,12 @@ impl Payments {
             .collect())
     }
 
+    /// The rows of an app's own payments ([`codec::of_intents`]).
+    pub fn of_intents(&mut self, intent: Option<&str>) -> Result<Vec<JsValue>, Error> {
+        let found = rows(&self.conn, &codec::of_intents(intent))?;
+        Ok(found.iter().map(record).collect())
+    }
+
     /// `getById(id)`.
     pub fn get_by_id(&mut self, id: &JsValue) -> Result<JsValue, Error> {
         by_id(&self.conn, id)

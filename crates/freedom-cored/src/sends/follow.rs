@@ -181,7 +181,7 @@ impl Sends {
     fn sweep(&mut self, hold: &mut Hold<'_>, now: Now, outs: &mut Vec<Out>) {
         if self.receipts.left.is_none() && self.receipts.due.is_some_and(|due| due <= now.steady) {
             self.receipts.due = None;
-            hold.add_missing_rows(&self.broadcasting());
+            hold.check_rows(&self.broadcasting());
             let since = match self.receipts.swept {
                 true => now.wall.saturating_sub(OLD_MS),
                 false => 0,
@@ -238,7 +238,11 @@ impl Sends {
         let reply = response
             .as_ref()
             .and_then(|response| response.get("result"));
-        let mined = || receipt::mined(reply?.get("result")?);
+        let mined = |row: &Row| {
+            let receipt = reply?.get("result")?;
+            let is_its = receipt::is_of(receipt, &row.hash);
+            is_its.then(|| receipt::mined(receipt)).flatten()
+        };
         match whose {
             Reader::Request(_) => {}
             Reader::Label(Ask { id, read, .. }) => {
@@ -246,13 +250,14 @@ impl Sends {
                 hold.tracked(|tracker, records| tracker.answered(id, answer, now, records));
             }
             Reader::Watched(row) => {
-                let mined = mined();
+                let mined = mined(&row);
                 self.receipts.looked(&row, mined.is_some(), now.steady);
                 hold.mark(&row, mined);
             }
             Reader::Swept(row) => {
                 self.receipts.reading = false;
-                hold.mark(&row, mined());
+                let mined = mined(&row);
+                hold.mark(&row, mined);
             }
         }
         self.follow(&mut hold, &mut outs);
@@ -317,12 +322,15 @@ impl Hold<'_> {
             ("block", JsValue::Number(block as f64)),
             ("hashes", hashes(&payment)),
         ]);
+        let row = self.row_to_end(&record);
         self.write("intents.retire", args)?;
         crate::log::info(
             "a payment was closed by hand",
             json!({ "chain_id": record.chain_id, "block": block }),
         );
-        self.write_settlement(&record, "closed", None, block);
+        if let Some(row) = row {
+            self.end_row(&row, "closed", None, Some(block));
+        }
         Ok(())
     }
 }
@@ -361,6 +369,7 @@ impl Records for Hold<'_> {
             ("hashes", hashes(payment)),
         ]);
         let about = json!({ "chain_id": payment.chain_id, "label": label, "block": block });
+        let row = self.row_to_end(&record);
         let wall_ms = self.clocks.wall_ms;
         if let Err(error) = self.intents.own_write("intents.settle", args, wall_ms) {
             // It may have been replaced meanwhile: the next pass reads it again.
@@ -371,7 +380,9 @@ impl Records for Hold<'_> {
             return;
         }
         crate::log::info("a payment is final", about);
-        self.write_settlement(&record, label, hash.as_deref(), block);
+        if let Some(row) = row {
+            self.end_row(&row, label, hash.as_deref(), Some(block));
+        }
     }
 
     fn keep(&mut self, id: &str, bracket: Option<Bracket>, unread_since: Option<u64>) {

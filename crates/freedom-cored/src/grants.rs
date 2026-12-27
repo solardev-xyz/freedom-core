@@ -14,7 +14,7 @@
 //!   `0600`, its fsync, the rename, the directory's flush). The core's own
 //!   temp files left by a crash are removed at the hello, and a file that
 //!   can't be read is renamed aside once (`<name>.unreadable`), the store
-//!   starting empty.
+//!   starting empty. Where that fails too, the store is unread, as below.
 //! - **A read the OS fails** (no permission, another program's hold on the
 //!   file, a disk error) says nothing about what the file holds, which may
 //!   be whole: it is tried again for a moment (`read_file_patiently`), and
@@ -130,6 +130,14 @@ pub trait StoreFile: Clone + Default {
     /// A claims write that failed: the copy's parked claims put back as
     /// `slot` has them.
     fn keep_claims(_next: &mut Self, _slot: &Self) {}
+    /// Claims that couldn't be kept are lost ([`SwarmStore::drop_claims`]).
+    fn drop_claims(_next: &mut Self) {}
+    /// Whether that is still to be written down, beside the store's file.
+    fn owes_note(_next: &Self) -> bool {
+        false
+    }
+    /// It is written down.
+    fn note_written(_next: &mut Self) {}
     /// Before a change: parked claims that couldn't be read, read again
     /// (main's `loadStorageClaims` tries at each use).
     fn refresh_claims(_slot: &mut Self, _dir: &Path) {}
@@ -179,6 +187,15 @@ impl StoreFile for SwarmStore {
     fn keep_claims(next: &mut Self, slot: &Self) {
         next.keep_parked_of(slot);
     }
+    fn drop_claims(next: &mut Self) {
+        next.drop_claims();
+    }
+    fn owes_note(next: &Self) -> bool {
+        next.owes_note()
+    }
+    fn note_written(next: &mut Self) {
+        next.note_written();
+    }
     fn refresh_claims(slot: &mut Self, dir: &Path) {
         if *slot.parked() == Parked::Unreadable {
             slot.set_parked(load_parked(dir));
@@ -221,8 +238,9 @@ fn found<S: StoreFile>(path: &Path, wall_s: u64, read: fn(&Path, usize) -> Read)
 
 /// What a read found, taken: its store; the empty store for a missing file,
 /// and for a damaged one, renamed aside once in `root`; [`Unread`] where
-/// the OS failed the read, the file left as it is.
-fn taken<S: StoreFile>(root: &Path, found: Found<S>) -> Result<S, Unread> {
+/// the OS failed the read, or that rename, the file left as it is: nothing
+/// is written over what couldn't be kept. `first` as [`load_file`]'s.
+fn taken<S: StoreFile>(root: &Path, found: Found<S>, first: bool) -> Result<S, Unread> {
     match found {
         Found::Missing => Ok(S::default()),
         Found::Store(store) => Ok(store),
@@ -231,11 +249,19 @@ fn taken<S: StoreFile>(root: &Path, found: Found<S>) -> Result<S, Unread> {
             // Renamed aside once, and every site asks again
             // (`file-unreadable`).
             let renamed = set_aside(root, S::KIND.file_name());
-            crate::log::warn(
-                "a permission file can't be read: renamed aside, the store starts empty",
-                serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
-            );
-            Ok(S::default())
+            let is_there = renamed
+                .as_ref()
+                .is_err_and(|error| error.kind() != std::io::ErrorKind::NotFound);
+            if first || !is_there {
+                crate::log::warn(
+                    "a permission file can't be read: renamed aside, the store starts empty",
+                    serde_json::json!({ "store": S::KIND.name(), "renamed": renamed.is_ok() }),
+                );
+            }
+            match is_there {
+                true => Err(Unread),
+                false => Ok(S::default()),
+            }
         }
     }
 }
@@ -278,8 +304,11 @@ fn load_file<S: StoreFile>(
     } else if !first {
         remove_temps::<S>(root);
     }
-    taken(root, found)
+    taken(root, found, first)
 }
+
+/// An empty file beside the claims': on a phone, claims were lost since.
+pub const LOST_CLAIMS_FILE: &str = "swarm-storage-claims.json.lost";
 
 /// The wall clock in seconds (a test build's, where it sets one): x402's
 /// caps expire on it as a reread loads them.
@@ -679,9 +708,21 @@ impl Grants {
         Arc::clone(&self.swarm)
     }
 
-    /// Claims of a phone's old app are lost ([`SwarmStore::lose_claims`]).
+    /// There may be claims nobody knows of ([`SwarmStore::lose_claims`]).
     pub fn lose_swarm_claims(&mut self) {
         self.swarm().lose_claims();
+    }
+
+    /// On a phone: claims that a disconnect can't keep are said to be lost,
+    /// also after the next start ([`LOST_CLAIMS_FILE`]).
+    pub fn remember_lost_claims(&mut self) {
+        self.swarm().remember_lost();
+    }
+
+    /// Whether a file that claims may be in can't be read so far. One that
+    /// was set aside is known by its name.
+    pub fn claims_unread(&self) -> bool {
+        self.unread(StoreKind::Swarm) || *self.swarm().parked() == Parked::Unreadable
     }
 
     /// `swarm-permissions.json` once the core writes it (`swarm` in
@@ -810,8 +851,9 @@ impl Grants {
         }
     }
 
-    /// Whether `kind`'s moved file couldn't be read: the OS failed its read
-    /// at the hello and at every try since. Its store grants nothing, and
+    /// Whether `kind`'s moved file couldn't be read: the OS failed its read,
+    /// or a damaged one's rename, at the hello and at every try since. Its
+    /// store grants nothing, and
     /// nothing writes the file ([module docs](self)).
     pub fn unread(&self, kind: StoreKind) -> bool {
         if kind == StoreKind::Swarm {
@@ -888,7 +930,7 @@ impl Grants {
 
     /// `S`'s moved file read by `read`: its store; the empty store for a
     /// missing file, and for a damaged one, renamed aside once; [`Unread`]
-    /// where the OS fails the read, the file left as it is.
+    /// where the OS fails the read or that rename, the file left as it is.
     fn load_moved<S: StoreFile>(
         &self,
         wall_s: u64,
@@ -1245,6 +1287,7 @@ fn write_slot<S: StoreFile, T>(
             Err(kind) => {
                 claims_failed(kind);
                 S::keep_claims(&mut next, slot);
+                S::drop_claims(&mut next);
             }
         },
         Some((ClaimsWrite::After, _)) | None => {}
@@ -1261,7 +1304,25 @@ fn write_slot<S: StoreFile, T>(
         Ok(text) => text,
         Err(refused) => return (Err(WriteFailure::Bounds(refused)), File::Unchanged),
     };
-    match write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name())) {
+    // That claims are lost is written down first, for good: until then the
+    // entry on disk is all that names them. If it can't be, the file isn't
+    // written either, and the next write tries both again.
+    let noted = if S::owes_note(&next) {
+        let note = path.with_file_name(LOST_CLAIMS_FILE);
+        match write_file(&note, b"", &GrantWrite("lost_claims")).map(flushed) {
+            Ok(Done::Durable) => {
+                S::note_written(&mut next);
+                Ok(())
+            }
+            Ok(Done::NotDurable) => Err(std::io::Error::other("the note wasn't flushed")),
+            Err(e) => Err(e),
+        }
+    } else {
+        Ok(())
+    };
+    let written =
+        noted.and_then(|()| write_file(path, text.as_bytes(), &GrantWrite(S::KIND.name())));
+    match written {
         Ok(done) => {
             let done = flushed(done);
             // A connect's parked entry goes once its entry is written; if
@@ -1884,6 +1945,153 @@ mod tests {
         std::fs::remove_dir_all(&file.path).unwrap();
         grants.configure(dir.path().to_path_buf(), vec![StoreKind::Swarm], 0);
         assert_eq!(connects.len(), 0);
+    }
+
+    /// A damaged file that can't be moved aside may be all there is of it:
+    /// nothing is written over it, by the loop or the swarm thread, and it
+    /// goes aside as soon as it can.
+    #[cfg(unix)]
+    #[test]
+    fn a_damaged_file_that_stays_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let allow = |mode| {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let kinds = [StoreKind::Dapp, StoreKind::Swarm, StoreKind::X402];
+        for kind in kinds {
+            std::fs::write(dir.join(kind.file_name()), "{").unwrap();
+        }
+        allow(0o500);
+        if std::fs::write(dir.join("root"), "").is_ok() {
+            return;
+        }
+        let mut grants = Grants::new();
+        grants.configure(dir.to_path_buf(), kinds.to_vec(), 0);
+        assert!(grants.claims_unread());
+        for (may, name) in [(false, ""), (true, ".unreadable")] {
+            if may {
+                allow(0o700);
+                assert!(grants.reread::<DappStore>(0));
+            }
+            let (handle, file) = (grants.swarm_handle(), grants.swarm_file().unwrap());
+            let thread = write_swarm(&handle, &file, |s| s.connect(SITE, 1));
+            let connected = grants.write::<DappStore, _>(|s| s.connect(SITE, 0, 1, 1));
+            let revoked = grants.write_through::<SwarmStore, _>(|s| s.revoke("https://b.example"));
+            let made = [thread.is_ok(), connected.is_ok(), revoked.is_ok()];
+            assert_eq!(made, [may; 3]);
+            for kind in [StoreKind::Dapp, StoreKind::Swarm] {
+                assert_eq!(grants.unread(kind), !may);
+                let kept = dir.join(format!("{}{name}", kind.file_name()));
+                assert_eq!(std::fs::read(kept).unwrap(), b"{");
+            }
+        }
+        assert!(!grants.claims_unread());
+        assert!(grants.unread(StoreKind::X402));
+    }
+
+    /// What says that there may be claims nobody knows of outlasts a store
+    /// that is read again.
+    #[test]
+    fn lost_claims_stay_lost_when_the_file_reads_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let batch = "1a".repeat(32);
+        claimed(&mut swarm_grants(dir.path()), &batch);
+        let Some(held) =
+            crate::unreadable::Unreadable::make(&dir.path().join("swarm-permissions.json"))
+        else {
+            return;
+        };
+        let mut grants = swarm_grants(dir.path());
+        assert!(grants.claims_unread());
+        grants.lose_swarm_claims();
+        drop(held);
+        assert!(grants.reread::<SwarmStore>(0));
+        assert!(!grants.claims_unread());
+        let handle = grants.swarm_handle();
+        let store = handle.lock().unwrap();
+        assert!(store.storage_batch_origin(&batch).is_some());
+        assert!(!store.may_be_claimed(&batch));
+        assert!(store.may_be_claimed(&"2b".repeat(32)));
+    }
+
+    /// A disconnect whose claims can't be written goes on without them. Only
+    /// where somebody asked for it (a phone) are they said to be lost, before
+    /// the entry goes.
+    #[test]
+    fn a_claim_that_can_not_be_written_is_lost_for_good() {
+        let batch = "1a".repeat(32);
+        for remembers in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut grants = swarm_grants(dir.path());
+            if remembers {
+                grants.remember_lost_claims();
+            }
+            claimed(&mut grants, &batch);
+            let note = dir.path().join(LOST_CLAIMS_FILE);
+            // One that is kept leaves no note.
+            grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
+            grants
+                .write::<SwarmStore, _>(|s| s.connect(SITE, 1))
+                .unwrap();
+            assert!(!note.exists());
+            let claims = dir.path().join(STORAGE_CLAIMS_FILE);
+            std::fs::remove_file(&claims).unwrap();
+            std::fs::create_dir(&claims).unwrap();
+            grants.write::<SwarmStore, _>(|s| s.revoke(SITE)).unwrap();
+            assert_eq!(note.exists(), remembers);
+            let handle = grants.swarm_handle();
+            assert_eq!(handle.lock().unwrap().may_be_claimed(&batch), remembers);
+        }
+    }
+
+    /// A phone that is full: neither the claims, nor the note, nor the file
+    /// without the site can be written. The site is disconnected, but its entry
+    /// stays on disk until the note is there, whoever writes next.
+    #[test]
+    fn an_entry_with_a_claim_stays_on_disk_until_the_note_is_there() {
+        let batch = "1a".repeat(32);
+        for by_the_thread in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut grants = swarm_grants(dir.path());
+            grants.remember_lost_claims();
+            claimed(&mut grants, &batch);
+            let [claims, note, file] = [
+                STORAGE_CLAIMS_FILE,
+                LOST_CLAIMS_FILE,
+                "swarm-permissions.json",
+            ]
+            .map(|name| dir.path().join(name));
+            let on_disk = || std::fs::read_to_string(&file).unwrap().contains(&batch);
+            let _ = std::fs::remove_file(&claims);
+            for blocked in [&claims, &note] {
+                std::fs::create_dir(blocked).unwrap();
+            }
+            let (handle, swarm) = (grants.swarm_handle(), grants.swarm_file().unwrap());
+            let next = |grants: &mut Grants| match by_the_thread {
+                true => settle_swarm(&handle, &swarm).is_ok(),
+                false => grants
+                    .write::<SwarmStore, _>(|s| s.connect("https://b.example", 1))
+                    .is_ok(),
+            };
+            let revoked = grants.write::<SwarmStore, _>(|s| s.revoke(SITE));
+            assert!(matches!(revoked, Err(WriteFailure::Io { applied: true })));
+            assert!(!next(&mut grants));
+            let gone =
+                |store: &SwarmStore| store.entry(SITE).is_none() && store.may_be_claimed(&batch);
+            assert!(gone(&handle.lock().unwrap()));
+            assert!(on_disk() && swarm.behind());
+            std::fs::remove_dir(&note).unwrap();
+            // There, but a power loss could still undo it.
+            FLUSH_FAILS.set(true);
+            assert!(!next(&mut grants));
+            FLUSH_FAILS.set(false);
+            assert!(note.is_file() && on_disk() && swarm.behind());
+            assert!(next(&mut grants));
+            assert!(note.is_file() && !on_disk() && !swarm.behind());
+            assert!(!handle.lock().unwrap().owes_note());
+        }
     }
 
     /// The files in `dir`, sorted.

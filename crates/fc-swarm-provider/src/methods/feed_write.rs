@@ -8,6 +8,11 @@
 //! `keccak256(utf8(key + "/" + name))`, the index, and the identifier
 //! `keccak256(topic ‖ index as 8 bytes, big-endian)`.
 //!
+//! A feed whose record names another owner than the key's address isn't
+//! written (deviation `feed-other-owner`): after a change of the wallet the same
+//! identity is another key, and nobody who reads the feed would look where
+//! its update went.
+//!
 //! In today's order: the params, the feed grant, the feed's record, #89's
 //! refusal, the readiness check, the vault (the owner), the history row,
 //! one `/stamps` read, then, one write to a topic at a time
@@ -48,7 +53,7 @@ use super::writes::{
 use super::{live_of, permitted};
 use crate::chunks::single_owner;
 use crate::machine::node::BodyAbort;
-use crate::machine::params::{feed_name, is_hex, require_params};
+use crate::machine::params::{feed_name, is_hex, require_params, strip_0x};
 use crate::machine::{
     AdmittedRule, Approval, AskId, Closing, Cx, Effect, Event, Failure, Live, NodeCall, Outcome,
     Protocol, ReadyCheck, SignKey, SignSoc, SocKind, Step, StoreWrite, World, fail,
@@ -116,6 +121,8 @@ pub(crate) struct FeedWrite {
     topic: [u8; 32],
     identity: Option<JsValue>,
     key: SignKey,
+    /// Whose the feed is by its record, where that says so.
+    recorded: Option<[u8; 20]>,
     owner: [u8; 20],
     /// The site's feed rule as the request came (for one it approved): the
     /// owner of the feed's own identity, as soon as it is known, must be
@@ -201,6 +208,16 @@ struct Signed {
 
 fn invalid(message: &str, reason: &str) -> Outcome {
     Failure::invalid_params(message, reason).into()
+}
+
+/// Whose `feed` is by its record, taken as a read takes it: without its
+/// `0x`, too, and in any case. `None` where it names nobody.
+pub(crate) fn recorded_owner(feed: &JsValue) -> Option<[u8; 20]> {
+    let Some(JsValue::String(owner)) = feed.get("owner") else {
+        return None;
+    };
+    let digits = strip_0x(owner).as_str().to_ascii_lowercase();
+    fc_evm::parse_address(&format!("0x{digits}")).ok()
 }
 
 impl FeedWrite {
@@ -340,6 +357,7 @@ impl FeedWrite {
             topic,
             identity,
             key: SignKey::BeeWallet,
+            recorded: recorded_owner(feed),
             owner: [0; 20],
             admitted,
             approved,
@@ -372,6 +390,12 @@ impl FeedWrite {
                     Ok(owner) => owner,
                     Err(failure) => return fail(failure),
                 };
+                // Whoever approved it: no reader of the feed would find it.
+                if self.recorded.is_some_and(|owner| owner != self.owner) {
+                    let message = "This feed belongs to another wallet: ";
+                    let message = crate::js::concat(&[&JsString::from(message), &self.name]);
+                    return fail(Failure::invalid_params(message, "feed_owner_changed"));
+                }
                 // The feed's own identity, which this write signs with:
                 // only for the owner the rule was on for as the request
                 // came, or the user approved, refused now, before anything

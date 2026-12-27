@@ -280,30 +280,24 @@ impl Hold<'_> {
             Some(JsValue::Number(_)) => self.couldnt_confirm(intent),
             _ => None,
         };
-        let last = summary
-            .get("lastHandoff")
-            .filter(|last| !matches!(last, JsValue::Null))
-            .map(|last| last.get("outcome").filter(|o| o.get("outcome").is_some()));
-        let class = last
-            .flatten()
-            .and_then(|outcome| outcome.get("reasonClass"))
-            .and_then(JsValue::as_str);
-        let last = last.map(|outcome| waiting::Handoff {
-            outcome: match outcome
-                .and_then(|o| o.get("outcome"))
-                .and_then(JsValue::as_str)
-            {
-                Some("sent") => Some(waiting::Outcome::Sent),
-                Some("rejected") => Some(waiting::Outcome::Rejected),
-                Some("not_sent") => Some(waiting::Outcome::NotSent),
-                Some(_) => Some(waiting::Outcome::Uncertain),
-                // Its broadcast is out; or it has ended and that couldn't be
-                // written, so the payment may be out.
-                None if look.broadcasting.contains(&record.intent) => None,
-                None => Some(waiting::Outcome::Uncertain),
-            },
-            class,
-        });
+        let (intents, _) = self.intents.own_state(self.clocks.wall_ms)?;
+        let ends = intents.handoff_ends(intent).into_iter();
+        let handoffs: Vec<waiting::Handoff> = ends
+            .map(|end| waiting::Handoff {
+                outcome: match end.map(|(outcome, _)| outcome) {
+                    Some("sent") => Some(waiting::Outcome::Sent),
+                    Some("rejected") => Some(waiting::Outcome::Rejected),
+                    Some("not_sent") => Some(waiting::Outcome::NotSent),
+                    Some(_) => Some(waiting::Outcome::Uncertain),
+                    // Its broadcast is out; or it has ended and that couldn't
+                    // be written, so the payment may be out.
+                    None if look.broadcasting.contains(&record.intent) => None,
+                    None => Some(waiting::Outcome::Uncertain),
+                },
+                class: end.and_then(|(_, class)| class),
+            })
+            .collect();
+        let last = waiting::telling(&handoffs);
         let standing = waiting::standing(&Held {
             last,
             handoffs: record.handoffs,

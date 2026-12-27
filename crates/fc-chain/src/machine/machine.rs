@@ -46,8 +46,12 @@ pub enum Call {
     /// `chain.fee_reference`: the evidence for main's fee check (design
     /// 0005, A).
     FeeReference { chain_id: u64 },
-    /// `chain.broadcast`.
-    Broadcast { chain_id: u64, raw: String },
+    /// `chain.broadcast`, without the broadcasters it excludes.
+    Broadcast {
+        chain_id: u64,
+        raw: String,
+        exclude_sources: Vec<String>,
+    },
     /// `chain.html` (design 0006): the `web3:` handler's `html()` read of
     /// `contract`, the address as `ethers.getAddress` gives it (the driver
     /// checks it), interactive for `origin`, and today's checks of the
@@ -87,19 +91,23 @@ impl Call {
                 method.capacity()
                     + params.capacity()
                     + options.origin.as_ref().map_or(0, String::capacity)
-                    + options
-                        .exclude_sources
-                        .iter()
-                        .map(String::capacity)
-                        .sum::<usize>()
+                    + strings(&options.exclude_sources)
             }
             Self::FeeQuote { .. } | Self::FeeReference { .. } => 0,
-            Self::Broadcast { raw, .. } => raw.capacity(),
+            Self::Broadcast {
+                raw,
+                exclude_sources,
+                ..
+            } => raw.capacity() + strings(exclude_sources),
             Self::Html {
                 contract, origin, ..
             } => contract.capacity() + origin.capacity(),
         }
     }
+}
+
+fn strings(list: &[String]) -> usize {
+    list.iter().map(String::capacity).sum()
 }
 
 /// A request's result.
@@ -520,7 +528,11 @@ impl Machine {
             Call::Html {
                 contract, origin, ..
             } => Task::new(async move { Done::Html(html(&req, &contract, origin).await) }),
-            Call::Broadcast { raw, .. } => {
+            Call::Broadcast {
+                raw,
+                exclude_sources,
+                ..
+            } => {
                 let stop_at = deadline_at.saturating_sub(self.ctx.bounds.reconcile_ms);
                 if stop_at <= now {
                     // No room to attempt and reconcile before the deadline:
@@ -536,7 +548,10 @@ impl Machine {
                 let state = Rc::new(RefCell::new(SendState::default()));
                 send = Some(Rc::clone(&state));
                 Task::new(async move {
-                    Done::Broadcast(broadcast(&req, &raw, &state, stop_at, deadline_at).await)
+                    let excluded = &exclude_sources;
+                    Done::Broadcast(
+                        broadcast(&req, &raw, excluded, &state, stop_at, deadline_at).await,
+                    )
                 })
             }
         };

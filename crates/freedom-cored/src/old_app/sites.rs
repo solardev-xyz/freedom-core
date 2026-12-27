@@ -9,11 +9,12 @@
 use std::path::Path;
 
 use fc_approval::stores::{
-    DappStore, MAX_FILE_BYTES, Parked, RadicleStore, STORAGE_CLAIMS_FILE, StoreKind, SwarmStore,
+    DappStore, MAX_FILE_BYTES, MAX_KEYS, Parked, RadicleStore, STORAGE_CLAIMS_FILE, StoreKind,
+    SwarmStore,
 };
 use fc_json::{JsString, JsValue};
 use fc_protocol::error::ErrorBody;
-use fc_store::file::{Read, read_file};
+use fc_store::file::{Read, read_file, set_aside_names};
 use fc_store::fsx::{self, Done};
 use fc_swarm_provider::stores::manifests;
 use fc_swarm_provider::stores::origin::permission_key;
@@ -25,6 +26,7 @@ use serde_json::value::RawValue;
 
 use super::{histories, write};
 use crate::accounts::account_index;
+use crate::grants::LOST_CLAIMS_FILE;
 use crate::secrets::io_kind;
 use crate::swarm::stores::MANIFESTS_HOOKS;
 use crate::vault::{OpError, invalid_parameters};
@@ -44,6 +46,8 @@ pub(super) const ORIGIN: &str = "origin";
 const ACCOUNT: &str = "account";
 /// It is a hidden account.
 const HIDDEN: &str = "hidden";
+/// There are more sites than a file holds, and this one was used before them.
+const LIMIT: &str = "limit";
 
 /// The latest time a file can hold.
 const MAX_MS: u64 = (1 << 53) - 1;
@@ -222,6 +226,10 @@ enum What {
     Radicle(RadicleStore),
 }
 
+/// The most the origins of a store may have together: with what else it says of
+/// 4,096 sites, that fits into its file.
+const MAX_ORIGIN_BYTES: usize = 1024 * 1024;
+
 impl Built {
     fn new(what: What, taken: usize, mut left: Vec<Left>) -> Built {
         left.sort_by_key(|left| left.row);
@@ -232,8 +240,9 @@ impl Built {
     /// site that isn't connected, and with an origin no page has: it only
     /// keeps the others from the batch.
     ///
-    /// With `claims_lost` the rows have none.
-    pub fn swarm(rows: &[Box<RawValue>], claims_lost: bool) -> Result<Built, ErrorBody> {
+    /// With `claims_lost` the rows have none. So it is, too, where there are
+    /// more than a file holds, and the answer says it.
+    pub fn swarm(rows: &[Box<RawValue>], claims_lost: bool) -> Result<(Built, bool), ErrorBody> {
         let mut sites = Vec::new();
         let mut claims = Vec::new();
         let mut batches = std::collections::HashSet::new();
@@ -250,7 +259,23 @@ impl Built {
             }
         }
         let sites = sites.iter().map(|(at, site)| (*at, &**site));
-        let Sorted { rows: sites, left } = Sorted::<SwarmSite>::new(sites)?;
+        let mut sites = Sorted::<SwarmSite>::new(sites)?;
+        // Nobody can go on without this store, so its size can't be a reason
+        // to refuse it.
+        let last_used = |site: &SwarmSite| std::cmp::Reverse(site.last_used_at_ms.0);
+        sites.rows.sort_by_key(|(_, site)| last_used(site));
+        let mut room = MAX_ORIGIN_BYTES;
+        let fitting = sites.rows.iter().take(MAX_KEYS).take_while(|(_, site)| {
+            let fits = room.checked_sub(site.origin.len());
+            room = fits.unwrap_or(0);
+            fits.is_some()
+        });
+        let fitting = fitting.count();
+        for (at, _) in sites.rows.split_off(fitting) {
+            sites.leave(at, LIMIT);
+        }
+        sites.rows.sort_by_key(|(at, _)| *at);
+        let Sorted { rows: sites, left } = sites;
         let mut store = SwarmStore::new();
         for (_, site) in &sites {
             store.connect(&site.origin, site.connected_at_ms.0);
@@ -262,16 +287,18 @@ impl Built {
                 store.grant_storage(&site.origin, at.0);
             }
         }
+        let without_claims = store.clone();
         for claim in &claims {
             let (origin, at) = (&claim.origin, claim.added_at_ms.0);
-            // What isn't there is only lent for the record.
+            // What isn't there is only lent for the record. A grant at 0 is
+            // none.
             let is_connected = store.entry(origin).is_some();
             let has_storage = store.has_storage(origin);
             if !is_connected {
                 store.connect(origin, at);
             }
             if !has_storage {
-                store.grant_storage(origin, at);
+                store.grant_storage(origin, at.max(1));
             }
             let made = store.record_storage_batch(origin, &claim.batch, claim.relay.as_deref(), at);
             if !made.value {
@@ -286,8 +313,14 @@ impl Built {
         }
         // Both files are written as a whole.
         store.take_claims_write();
-        let taken = sites.len() + claims.len();
-        Ok(Built::new(What::Swarm(store), taken, left))
+        // As above: their number can't be a reason either.
+        let fits = store.text().is_ok() && store.claims_text().is_some_and(|text| text.is_ok());
+        let (store, claims, claims_lost) = match fits {
+            true => (store, claims.len(), claims_lost),
+            false => (without_claims, 0, true),
+        };
+        let taken = sites.len() + claims;
+        Ok((Built::new(What::Swarm(store), taken, left), claims_lost))
     }
 
     pub fn manifests(rows: &[Box<RawValue>]) -> Result<Built, ErrorBody> {
@@ -359,6 +392,38 @@ impl Built {
 const DAPP: StoreKind = StoreKind::Dapp;
 const SWARM: StoreKind = StoreKind::Swarm;
 const RADICLE: StoreKind = StoreKind::Radicle;
+
+/// All that is written here.
+pub fn files() -> [&'static str; 5] {
+    [
+        DAPP.file_name(),
+        SWARM.file_name(),
+        STORAGE_CLAIMS_FILE,
+        manifests::FILE_NAME,
+        RADICLE.file_name(),
+    ]
+}
+
+/// Whether a file that claims may have been in was set aside, by any start
+/// ([`crate::grants::Grants::configure`]), or some were lost since. A copy that
+/// nobody can list may be there.
+pub(super) fn lost_claims(root: &Path) -> bool {
+    let is_aside = |entry: std::fs::DirEntry| {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_time = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+        name == LOST_CLAIMS_FILE
+            || set_aside_names(SWARM.file_name()).any(|aside| aside == name)
+            || name
+                .strip_prefix(STORAGE_CLAIMS_FILE)
+                .and_then(|rest| rest.strip_prefix(".corrupt-"))
+                .is_some_and(is_time)
+    };
+    match std::fs::read_dir(root) {
+        Ok(mut entries) => entries.any(|entry| entry.map_or(true, is_aside)),
+        Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+    }
+}
 
 /// As the store has them: 64 lowercase hex characters.
 pub(super) fn is_batch(text: &str) -> bool {

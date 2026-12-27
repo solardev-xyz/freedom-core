@@ -134,7 +134,7 @@ impl Shell {
             id: 0,
             old_app: false,
             moved: Vec::new(),
-            grants: Vec::new(),
+            grants: vec!["dapp"],
         }
     }
 
@@ -272,6 +272,16 @@ fn in_child(name: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
     false
 }
 
+/// What a test's clock says from now on. The engine reads the file whenever it
+/// likes, and one that is empty for a moment is today's date to it.
+#[cfg(feature = "testhooks")]
+fn set_clock(clock: impl AsRef<Path>, at: u64) {
+    let clock = clock.as_ref();
+    let next = clock.with_extension("next");
+    std::fs::write(&next, at.to_string()).unwrap();
+    std::fs::rename(&next, clock).unwrap();
+}
+
 fn wait_for(what: &str, done: impl Fn() -> bool) {
     let until = Instant::now() + READ_TIMEOUT;
     while !done() {
@@ -365,6 +375,8 @@ struct Memory {
     locked: AtomicBool,
     /// How often it won't find a key that asks for nobody.
     misses: AtomicUsize,
+    /// How often it finds one before that.
+    finds: AtomicUsize,
     /// How often an engine asked what it can do.
     capabilities: AtomicUsize,
     /// Where the items are kept over the end of the process.
@@ -484,12 +496,12 @@ impl KeyStore for Memory {
             let locked = UnavailableReason::new("locked");
             return Err(KeyStoreError::Unavailable(locked));
         }
-        let missed = |left: usize| left.checked_sub(1);
-        if sealed.policy() == Policy::Unattended
-            && (self.misses)
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, missed)
+        let one_of = |left: &AtomicUsize| {
+            let one = |left: usize| left.checked_sub(1);
+            left.try_update(Ordering::Relaxed, Ordering::Relaxed, one)
                 .is_ok()
-        {
+        };
+        if sealed.policy() == Policy::Unattended && !one_of(&self.finds) && one_of(&self.misses) {
             return Err(KeyStoreError::NotFound);
         }
         let items = self.items.lock().unwrap();
@@ -1050,12 +1062,13 @@ fn a_delete_that_is_set_aside_leaves_the_accounts() {
 fn an_app_says_in_its_hello_what_only_it_knows() {
     let _alone = alone();
     let meta = || json!(["vault_meta"]);
-    for (stores, swarm, old_app) in [
-        (json!([]), json!("/swarm"), json!(false)),
-        (meta(), json!(null), json!(false)),
-        (meta(), json!("swarm"), json!(false)),
-        (meta(), json!("/a/../swarm"), json!(false)),
-        (meta(), json!("/swarm"), json!(null)),
+    for (stores, grants, swarm, old_app) in [
+        (json!([]), json!(["dapp"]), json!("/swarm"), json!(false)),
+        (meta(), json!(["swarm"]), json!("/swarm"), json!(false)),
+        (meta(), json!(["dapp"]), json!(null), json!(false)),
+        (meta(), json!(["dapp"]), json!("swarm"), json!(false)),
+        (meta(), json!(["dapp"]), json!("/a/../swarm"), json!(false)),
+        (meta(), json!(["dapp"]), json!("/swarm"), json!(null)),
     ] {
         let (root, ..) = dirs();
         let mut shell = Shell::open(root.path());
@@ -1066,7 +1079,7 @@ fn an_app_says_in_its_hello_what_only_it_knows() {
             json!({
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"], "grant_root": userdata,
-                "grant_moved": [], "store_moved": stores, "swarm_dir": swarm,
+                "grant_moved": grants, "store_moved": stores, "swarm_dir": swarm,
                 "old_app": old_app,
             }),
         );
@@ -1844,7 +1857,7 @@ fn it_can_be_closed_and_opened_in_its_own_calls() {
             "params": {
                 "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
                 "frames": ["fragment", "stream"],
-                "grant_root": root.path().join("userData"), "grant_moved": [], "store_moved": ["vault_meta"],
+                "grant_root": root.path().join("userData"), "grant_moved": ["dapp"], "store_moved": ["vault_meta"],
                 "swarm_dir": root.path().join("swarm"), "old_app": false,
             },
         });
@@ -1911,7 +1924,7 @@ fn stop_lets_a_sender_go() {
     let hello = json!({
         "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
         "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
-        "grant_moved": [], "store_moved": ["vault_meta"],
+        "grant_moved": ["dapp"], "store_moved": ["vault_meta"],
         "swarm_dir": root.path().join("swarm"), "old_app": false,
     });
     let hello = common::shell_request(1, "core.hello", hello);
@@ -2158,7 +2171,7 @@ fn a_panic_in_a_frame_ends_the_engine() {
         let hello = json!({
             "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
             "frames": ["fragment", "stream"], "grant_root": root.path().join("userData"),
-            "grant_moved": [], "store_moved": ["vault_meta"],
+            "grant_moved": ["dapp"], "store_moved": ["vault_meta"],
             "swarm_dir": root.path().join("swarm"), "old_app": false,
         });
         let hello = common::shell_request(1, "core.hello", hello);

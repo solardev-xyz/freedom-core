@@ -226,6 +226,30 @@ impl Store {
         RawValue::from_string(text).map_err(|_| crate::vault::internal())
     }
 
+    /// The rows that name the payment `intent`, or without one those that
+    /// name any and don't say how it ended ([`codec::of_intents`]): an app's
+    /// payments read them, and no method does.
+    pub fn of_intents(
+        &mut self,
+        intent: Option<&str>,
+        now_ms: u64,
+    ) -> Result<Vec<serde_json::Value>, ErrorBody> {
+        self.moved()?;
+        let roots = self.roots.as_ref().ok_or_else(crate::vault::internal)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Date.now(), a JS number of milliseconds"
+        )]
+        let now = now_ms as f64;
+        let payments = Store::opened(roots, &mut self.open, || now)?;
+        let rows = payments.of_intents(intent)?;
+        let row = |row: &JsValue| serde_json::from_str(&row.stringify());
+        rows.iter()
+            .map(row)
+            .collect::<Result<_, _>>()
+            .map_err(|_| crate::vault::internal())
+    }
+
     /// The checks `method`'s reference function makes before its first
     /// `getDb()`, in its order: `append`'s three (`insertRow` opens the
     /// database after them), and reading a `null` patch, receipt, info or

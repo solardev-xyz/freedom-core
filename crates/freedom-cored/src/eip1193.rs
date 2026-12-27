@@ -335,6 +335,9 @@ struct Held {
     /// The request's `PageContext`, which a signature's token binds.
     context: PageContext,
     budget: Budget,
+    /// When the user approved its payment, by the vault's clock, which counts
+    /// sleep.
+    approved_at: Option<u64>,
     /// The document's name binding (APR-5f), when its key is a DNS name
     /// over IPNS: each of the request's name checks resolves it.
     binding: Option<Binding>,
@@ -633,6 +636,7 @@ impl Connects {
             page: text,
             context: page.clone(),
             budget: Budget::with_left(self.now_ms(), overall.saturating_sub(waited)),
+            approved_at: None,
             binding,
             keyless,
         })
@@ -945,7 +949,7 @@ impl Connects {
     /// (design 0022): behind the site's others, and then the account's
     /// ([`crate::sends`]).
     fn pay(&mut self, id: u64, mut held: Held, payment: Payment, vault: &mut Vault) -> Vec<Out> {
-        let page = match sends::Page::of(id, &held.context, &payment, vault) {
+        let page = match sends::Page::of(id, &held.context, &payment, held.approved_at, vault) {
             Ok(page) => page,
             Err(answer) => return vec![reply(id, &answer)],
         };
@@ -2013,6 +2017,7 @@ impl Connects {
                             self.go(id, held, Pending::Name(then), vault)
                         }
                         Ok(send::Decided::Judge(judge)) => {
+                            held.approved_at = Some(vault.approval_ms());
                             let chain_id = judge.chain_id();
                             let checks = judge.checks_fee();
                             let left = held.budget.left(self.now_ms());

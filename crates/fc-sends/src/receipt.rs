@@ -14,6 +14,15 @@ pub struct Mined {
     pub gas_price: Option<String>,
 }
 
+/// Whether `receipt` is the one of the transaction `hash`, and of a block. The
+/// reference takes any (deviation `receipt-of`), and one node's mistake would
+/// show a payment as failed that may still go through.
+pub fn is_of(receipt: &JsValue, hash: &str) -> bool {
+    let named = receipt.get("transactionHash").and_then(JsValue::as_str);
+    named.is_some_and(|named| named.eq_ignore_ascii_case(hash))
+        && receipt.get("blockNumber").and_then(quantity).is_some()
+}
+
 /// What `receipt` says, the result of `eth_getTransactionReceipt`. None if
 /// there is none, or it can't be read.
 ///

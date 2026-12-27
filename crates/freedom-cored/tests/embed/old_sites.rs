@@ -20,6 +20,13 @@ fn sites(shell: &mut Shell, store: &str) -> Vec<Value> {
     records.unwrap_or_else(|| panic!("no records of {store}"))
 }
 
+/// What `old-app.json` says of claims nobody knows of.
+fn claims_lost(root: &Path) -> bool {
+    let text = std::fs::read_to_string(root.join("identity/old-app.json")).unwrap();
+    let file: Value = serde_json::from_str(&text).unwrap();
+    file["claims_lost"].as_bool().unwrap()
+}
+
 fn origins(shell: &mut Shell, store: &str) -> Vec<String> {
     let origin = |site: &Value| site["origin"].as_str().unwrap().to_owned();
     sites(shell, store).iter().map(origin).collect()
@@ -304,11 +311,19 @@ fn no_claim_is_lost_on_the_way() {
     assert_eq!(code(&none), "no_vault", "{none}");
     assert_eq!(root_file(root.path(), "swarm-permissions.json"), None);
 
+    // One of several requests says so for all of them.
     let rows = [json!({ "site": site("a.eth", 5) })];
-    let taken = shell.chrome("old_app.take", unknown("swarm", &rows, "unknown"));
+    let mut first = unknown("swarm", &rows, "unknown");
+    first["last"] = json!(false);
+    assert_eq!(code(&shell.chrome("old_app.take", first)), "none");
+    let mut last = takes("swarm", &[]);
+    last["from"] = json!(1);
+    let taken = shell.chrome("old_app.take", last);
+    // So that the app keeps its file.
+    let left = json!([{ "row": null, "reason": "claims" }]);
     assert_eq!(
         taken["result"],
-        json!({ "taken": 1, "left": [] }),
+        json!({ "taken": 1, "left": left }),
         "{taken}"
     );
     let finished = finishes(&mut shell, &["accounts", "dapp", "feeds"]);
@@ -317,7 +332,238 @@ fn no_claim_is_lost_on_the_way() {
     let mut shell = over(root.path(), &keys, true);
     assert_eq!(state(&shell.hello()), "done");
     assert_eq!(origins(&mut shell, "swarm"), ["a.eth"]);
+    assert!(claims_lost(root.path()));
     assert_eq!(shell.close(), End::Closed);
+}
+
+/// The file with a site's claims, or with those of a site that isn't connected
+/// any more, doesn't read one day: it is moved aside, and the app is told to
+/// keep what the old one had.
+#[test]
+fn claims_that_no_longer_read_are_not_forgotten() {
+    let _alone = alone();
+    for file in ["swarm-permissions.json", "swarm-storage-claims.json"] {
+        let (root, ..) = dirs();
+        let keys = Arc::new(Memory::default());
+        let mut shell = over(root.path(), &keys, true);
+        shell.hello();
+        let claim = json!({ "batch": BATCH, "origin": "a.eth", "relay": null, "added_at_ms": 1 });
+        shell.chrome("old_app.take", takes("swarm", &[json!({ "claim": claim })]));
+        finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+        assert_eq!(shell.close(), End::Closed);
+        let left = || {
+            let mut shell = over(root.path(), &keys, true);
+            assert_eq!(state(&shell.hello()), "done");
+            let status = shell.chrome("old_app.status", json!({}));
+            assert_eq!(shell.close(), End::Closed);
+            let swarm = &status["result"]["taken"]["swarm"];
+            assert_eq!(swarm["taken"], 1, "{status}");
+            swarm["left"].clone()
+        };
+        assert_eq!(left(), json!([]), "{file}");
+        let path = root.path().join("userData").join(file);
+        std::fs::write(&path, "{").unwrap();
+        for _ in 0..2 {
+            assert_eq!(left(), json!([{ "row": null, "reason": "claims" }]));
+            assert!(!path.exists());
+        }
+    }
+}
+
+/// A site is disconnected while the file for its claims can't be read. Its
+/// batch isn't anybody's then, and the phone says so also once the file reads.
+#[cfg(unix)]
+#[test]
+fn a_claim_that_could_not_be_kept_is_not_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = over(root.path(), &keys, true);
+    shell.hello();
+    let claim = |batch: &str, origin| json!({ "claim": { "batch": batch, "origin": origin, "relay": null, "added_at_ms": 1 } });
+    let parked = "2b".repeat(32);
+    let rows = [
+        json!({ "site": site("a.eth", 1) }),
+        claim(BATCH, "a.eth"),
+        claim(&parked, "b.eth"),
+    ];
+    shell.chrome("old_app.take", takes("swarm", &rows));
+    finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+    assert_eq!(shell.close(), End::Closed);
+    // The start that reads back what was taken.
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    assert_eq!(shell.close(), End::Closed);
+    let warns = |shell: &mut Shell| {
+        let status = shell.chrome("old_app.status", json!({}));
+        !status["result"]["taken"]["swarm"]["left"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    };
+    let file = root.path().join("userData/swarm-storage-claims.json");
+    let allow = |mode| {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for disconnected in [false, true] {
+        allow(0o000);
+        if std::fs::read(&file).is_ok() {
+            return;
+        }
+        let mut shell = over(root.path(), &keys, true);
+        assert_eq!(state(&shell.hello()), "done");
+        assert!(warns(&mut shell));
+        if disconnected {
+            let what = json!({ "store": "swarm", "key": "a.eth", "what": "grant" });
+            // Refused until the Swarm thread has read its stores.
+            let ends = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let answer = shell.chrome("approval.revoke", what.clone());
+                if answer["result"]["revoked"] == true {
+                    break;
+                }
+                assert_eq!(answer["error"]["code"], "storage", "{answer}");
+                assert!(std::time::Instant::now() < ends, "{answer}");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        allow(0o600);
+        assert_eq!(shell.close(), End::Closed);
+        let mut shell = over(root.path(), &keys, true);
+        assert_eq!(state(&shell.hello()), "done");
+        assert_eq!(warns(&mut shell), disconnected);
+        assert_eq!(shell.close(), End::Closed);
+        let claims = root_file(root.path(), "swarm-storage-claims.json").unwrap();
+        assert!(claims.to_string().contains(&parked), "{claims}");
+    }
+}
+
+/// Nor is one a reason to be stuck, whenever the old app says it was made.
+#[test]
+fn a_claim_has_any_time() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = over(root.path(), &keys, true);
+    shell.hello();
+    let rows = [
+        json!({ "claim": { "batch": BATCH, "origin": "a.eth", "relay": null, "added_at_ms": 0 } }),
+    ];
+    let taken = shell.chrome("old_app.take", takes("swarm", &rows));
+    assert_eq!(
+        taken["result"],
+        json!({ "taken": 1, "left": [] }),
+        "{taken}"
+    );
+    let claims = root_file(root.path(), "swarm-storage-claims.json").unwrap();
+    assert!(claims.to_string().contains(BATCH), "{claims}");
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// More sites than the file holds: those used last come over, and every claim.
+/// The user couldn't go on without this store.
+#[test]
+fn more_sites_than_fit_are_no_reason_to_be_stuck() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = over(root.path(), &keys, true);
+    shell.hello();
+    let row = |at: u32| match at {
+        4097 => {
+            let claim =
+                json!({ "batch": BATCH, "origin": "site-0.eth", "relay": null, "added_at_ms": 1 });
+            json!({ "claim": claim })
+        }
+        at => json!({ "site": site(&format!("site-{at}.eth"), u64::from(at) + 1) }),
+    };
+    let rows: Vec<Value> = (0..4098).map(row).collect();
+    let taken = shell.chrome("old_app.take", takes("swarm", &rows));
+    let expected = json!({ "taken": 4097, "left": [{ "row": 0, "reason": "limit" }] });
+    assert_eq!(taken["result"], expected, "{taken}");
+    finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+    assert_eq!(shell.close(), End::Closed);
+    let claims = root_file(root.path(), "swarm-storage-claims.json").unwrap();
+    assert!(claims.to_string().contains(BATCH), "{claims}");
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    let sites = origins(&mut shell, "swarm");
+    assert_eq!(sites.len(), 4096);
+    assert!(!sites.contains(&"site-0.eth".to_owned()));
+    assert_eq!(shell.close(), End::Closed);
+}
+
+fn taken_in_parts(shell: &mut Shell, rows: &[Value], size: usize) -> Value {
+    let mut answer = Value::Null;
+    for (at, part) in rows.chunks(size).enumerate() {
+        let mut params = takes("swarm", part);
+        params["from"] = json!(at * size);
+        params["last"] = json!((at + 1) * size >= rows.len());
+        answer = shell.chrome("old_app.take", params);
+    }
+    answer
+}
+
+/// Nor are origins that are too long together.
+#[test]
+fn long_origins_are_no_reason_to_be_stuck() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let keys = Arc::new(Memory::default());
+    let mut shell = over(root.path(), &keys, true);
+    shell.hello();
+    // A KiB each, of which the file may have a thousand.
+    let row = |at: u64| json!({ "site": site(&format!("{at:01020}.eth"), at) });
+    let rows: Vec<Value> = (1..=4_096).map(row).collect();
+    let answer = taken_in_parts(&mut shell, &rows, 256);
+    assert_eq!(answer["result"]["taken"], 1_024, "{answer}");
+    let left = answer["result"]["left"].as_array().unwrap();
+    let expected = |at: usize| json!({ "row": at, "reason": "limit" });
+    assert_eq!(*left, (0..3_072).map(expected).collect::<Vec<_>>());
+    finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+    assert_eq!(shell.close(), End::Closed);
+    let mut shell = over(root.path(), &keys, true);
+    assert_eq!(state(&shell.hello()), "done");
+    assert_eq!(shell.close(), End::Closed);
+}
+
+/// Nor are more claims than fit, of sites that are connected or aren't: the
+/// sites come over, and the answer says that the claims didn't.
+#[test]
+fn more_claims_than_fit_are_no_reason_to_be_stuck() {
+    let _alone = alone();
+    let claim = |site: u32, batch: u32| {
+        let batch = format!("{:064x}", u64::from(site) * 10 + u64::from(batch));
+        let origin = format!("site-{site}.eth");
+        json!({ "claim": { "batch": batch, "origin": origin, "relay": null, "added_at_ms": 1 } })
+    };
+    let connected = |at: u32| json!({ "site": site(&format!("site-{at}.eth"), 1) });
+    let many = 0..4_097;
+    let alone_there: Vec<Value> = many.clone().map(|at| claim(at, 0)).collect();
+    let sites: Vec<Value> = (0..4_000).map(connected).collect();
+    let claims = (0..4_000).flat_map(|at| (0..6).map(move |batch| claim(at, batch)));
+    let theirs: Vec<Value> = sites.iter().cloned().chain(claims).collect();
+    for (rows, taken) in [(alone_there, 0), (theirs, 4_000)] {
+        let (root, ..) = dirs();
+        let keys = Arc::new(Memory::default());
+        let mut shell = over(root.path(), &keys, true);
+        shell.hello();
+        let answer = taken_in_parts(&mut shell, &rows, 1_000);
+        let left = json!([{ "row": null, "reason": "claims" }]);
+        assert_eq!(
+            answer["result"],
+            json!({ "taken": taken, "left": left }),
+            "{answer}"
+        );
+        finishes(&mut shell, &["accounts", "dapp", "feeds"]);
+        assert_eq!(shell.close(), End::Closed);
+        let mut shell = over(root.path(), &keys, true);
+        assert_eq!(state(&shell.hello()), "done");
+        assert_eq!(origins(&mut shell, "swarm").len(), taken);
+        assert!(claims_lost(root.path()));
+        assert_eq!(shell.close(), End::Closed);
+    }
 }
 
 /// A site that was connected to one wallet never sees the address of the next,

@@ -132,24 +132,27 @@ impl AppNodes {
     /// so the vault is looked at again afterwards: a key is only ever that of
     /// the wallet that is there.
     pub fn start(&self, node: Node) -> Result<Start, OpError> {
-        let mut old = match node {
-            Node::Swarm => None,
-            Node::Radicle => self.old_radicle()?,
+        // Looked at last, for reading the wallet's may take its time, and it
+        // goes before its vault does.
+        let old = || match node {
+            Node::Swarm => Ok(None),
+            Node::Radicle => self.old_radicle(),
         };
         for _ in 0..LOOKS {
             let Some(vault) = crate::vault::vault_digest(&self.dir)? else {
                 // Ant's own is the deleted wallet's until that is taken off.
                 return match node {
                     Node::Swarm if self.leaving()?.is_some() => Err(OpError::Storage("leaving")),
-                    _ => Ok(old.map_or(Start::Own, |key| Start::Old { key, wallets: None })),
+                    _ => Ok(old()?.map_or(Start::Own, |key| Start::Old { key, wallets: None })),
                 };
             };
             let key = self
                 .secrets
                 .node_key(node, &vault)
                 .map_err(OpError::Secrets)?;
+            let old = old()?;
             if crate::vault::vault_digest(&self.dir)?.as_ref() == Some(&vault) {
-                return Ok(match (old.take(), key) {
+                return Ok(match (old, key) {
                     (Some(key), wallets) if wallets.as_ref() != Some(&key) => {
                         Start::Old { key, wallets }
                     }
@@ -210,7 +213,11 @@ impl AppNodes {
                     Some(ours) => self.forget_file(&ours),
                     None => Err(OpError::Internal),
                 };
-                self.forget_radicle(radicle).and(file)
+                let radicle = self.old_item().and_then(|old| {
+                    let old = old.as_ref().map(|old| old.as_slice());
+                    self.forget_radicle(old, radicle)
+                });
+                radicle.and(file)
             });
         if gone.is_err() {
             crate::log::warn(
@@ -241,10 +248,10 @@ impl AppNodes {
         }
     }
 
-    /// Removes it if it is `ours`, which the core keeps by now.
-    fn forget_radicle(&self, ours: &Key) -> Result<(), OpError> {
-        let is_ours = |bytes: Zeroizing<Vec<u8>>| bytes.as_slice() == ours.as_slice();
-        if !self.old_item()?.is_some_and(is_ours) {
+    /// Removes the item, which holds `old`, if it is `ours`, which the core
+    /// keeps by now.
+    fn forget_radicle(&self, old: Option<&[u8]>, ours: &Key) -> Result<(), OpError> {
+        if old != Some(ours.as_slice()) {
             return Ok(());
         }
         self.old_app
@@ -262,20 +269,23 @@ impl AppNodes {
         let Some(old) = self.old_item()? else {
             return Ok(());
         };
-        if let Some(kept) = keys.map(node_keys)
-            && kept[1].as_slice() == old.as_slice()
-        {
+        if let Some(kept) = keys.map(node_keys) {
+            let [_, ours] = &kept;
+            if ours.as_slice() != old.as_slice() {
+                return Ok(());
+            }
             self.secrets
                 .keep_node_keys(vault, &kept)
                 .map_err(OpError::Secrets)?;
             fsx::sync_dir(&self.dir).map_err(|e| storage(&e))?;
+            return self.forget_radicle(Some(&old), ours);
         }
         match self
             .secrets
             .node_key(Node::Radicle, vault)
             .map_err(OpError::Secrets)?
         {
-            Some(ours) => self.forget_radicle(&ours),
+            Some(ours) => self.forget_radicle(Some(&old), &ours),
             None => Ok(()),
         }
     }
@@ -343,10 +353,10 @@ impl AppNodes {
     /// address `ours`: notes that the old app's file for that node goes with
     /// it. Nothing is removed yet, so a deletion that fails has cost nothing.
     ///
-    /// The one who deletes calls [`AppNodes::settle`] afterwards, and so does
-    /// each start.
+    /// The one who deletes calls [`AppNodes::settle`] before, for a note that
+    /// is still there would go into effect with this vault's end, and
+    /// afterwards. So does each start, and whoever makes a wallet.
     pub fn leaves(&self, vault: &str, ours: &Address) -> Result<(), OpError> {
-        self.settle()?;
         match self.old_identity()? {
             None => return self.flush(),
             Some(there) if there != *ours => return Ok(()),
@@ -414,10 +424,13 @@ impl AppNodes {
         };
         let note = read.map_err(|e| storage(&e))?.and_then(|bytes| {
             let leaving: Leaving = serde_json::from_slice(&bytes).ok()?;
-            Some((leaving.vault, address(&leaving.address)?))
+            let digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+            let is_digest = leaving.vault.len() == 64 && leaving.vault.bytes().all(digit);
+            is_digest.then_some((leaving.vault, address(&leaving.address)?))
         });
         if note.is_none() {
-            // It is written whole, so something else has been at it.
+            // It is written whole, so something else has been at it. Nothing
+            // says whose the file is then, and it stays.
             crate::log::error(
                 "the note of a deletion doesn't read, and is left as it is",
                 serde_json::json!({}),

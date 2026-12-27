@@ -127,12 +127,14 @@ Each start says which of the three it was, and starts nothing for the last. Neit
 - **With `quick_unlock.delete` and `vault.discard`** it goes too, once the vault has. A deletion that fails has cost nothing.
 - **Any other file stays.** It is the node's own, or another wallet's. So does one whose content is broken, which Ant can't use either.
 
-**Whose the file is, a deletion has to know.** `quick_unlock.delete` has the phrase, and with it the address. `vault.discard` can't open the vault. It takes the address of the metadata, if that names this vault and has a valid one, else that of the key that is [kept](#what-the-core-keeps) for this vault's node, if it still opens. Where neither says, and there is a file of this form, `vault.discard` changes nothing and answers `other_wallet` with `data.identity`, the file's address. The app asks the user, and calls again with `identity: { address, delete }`. With `delete: false` the file stays, and is the node's own identity from then on.
+**Whose the file is, a deletion has to know.** `quick_unlock.delete` has the phrase, and with it the address. `vault.discard` can't open the vault. It takes the address of the metadata, if that names this vault and has a valid one, else that of the key that is [kept](#what-the-core-keeps) for this vault's node, if it still opens. Where neither says, and there is a file of this form, `vault.discard` changes nothing and answers `other_wallet` with `data.identity`, the file's address. The app asks the user, and calls again with `identity: { address, delete }`. With `delete: false` the file stays, and is the node's own identity from then on, also where something says by now that it was this wallet's.
 
 **A note joins the two.** Before the vault's deletion, `leaving-node.json` beside the vault gets the vault's fingerprint and the file's address, flushed. If that fails, or the file can't be read, nothing is deleted: `storage`. Afterwards, at each start of the engine and in `vault.refresh`, the note is settled:
 
 - The vault it names is gone: the file goes, if it is still that address's, and then the note.
 - The vault is there: only the note goes.
+
+A deletion settles a note from before it first, and goes on only if that works: the older one would otherwise take effect with this vault's end, whatever the user says now. And no wallet is made beside a note that can't be settled.
 
 Until it is settled, `node_start` answers `storage` for Swarm where there is no vault, for Ant's own identity would be the deleted wallet's. The deletion then answers `durable: false`, for which the app calls `vault.refresh` as it always does.
 

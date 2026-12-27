@@ -491,6 +491,7 @@ fn capabilities(host: methods::Host) -> impl Iterator<Item = &'static &'static s
 ///   only to a core that offers it.
 /// - `exclude_sources`: the core reads `chain.request`'s `exclude_sources`
 ///   (Methods main calls). Main sends it only to a core that offers it.
+/// - `broadcast_exclude_sources`: `chain.broadcast`'s, likewise.
 /// - `colibri_faults`: the core reads Colibri's `fault: true` beside a
 ///   failure or a revert, for its verifier-fault backoff (Colibri). Main
 ///   sends it only to a core that offers it.
@@ -500,6 +501,7 @@ const FEATURES: &[&str] = &[
     "fragments",
     "myotis_refusal_codes",
     "exclude_sources",
+    "broadcast_exclude_sources",
     "colibri_faults",
     "streams",
 ];
@@ -2824,6 +2826,13 @@ impl Core {
         // vault they belong to (design 0019, "A phone's vault methods").
         if self.host == methods::Host::App && !stores.contains(&crate::accounts::STORE) {
             let message = "an app's core.hello names vault_meta in store_moved";
+            let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
+            return Flow::Exit(Exit::Protocol);
+        }
+        // Nor the connections, which end with their wallet (design 0021,
+        // "`dapp`"): the next one would be shown to its sites.
+        if self.host == methods::Host::App && !grants.1.contains(&StoreKind::Dapp) {
+            let message = "an app's core.hello names dapp in grant_moved";
             let _ = self.error(id, ErrorBody::new(ErrorCode::InvalidArgument, message));
             return Flow::Exit(Exit::Protocol);
         }
