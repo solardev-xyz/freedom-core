@@ -35,7 +35,7 @@ fc-service = { path = "../../crates/fc-service" }
 # The sealed release of the node key (0008, "The sealed release"): the
 # service's X25519 key for one start, and opening what the core sealed to it.
 fc-seal = { path = "../../crates/fc-seal" }
-# libradicle at 79bc1812 (#55, on `integration/rust-core` at f6dd07ae:
+# libradicle at 612c6d90 (`integration/rust-core` after #55, on f6dd07ae:
 # libgit2-sys 0.18.9+1.9.8, so `process_init` accepts libgit2 1.9.8 only,
 # and `tree_held` charges the set of names 1.9.8's tree parse holds to
 # refuse a tree that names an entry twice; heartwood unchanged), f6dd07ae
@@ -120,7 +120,7 @@ fc-seal = { path = "../../crates/fc-seal" }
 # "Start, stop and reconciliation"). Pinned by commit until those
 # changes are released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
-libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "79bc181294e645b97c369e84ff61a5c7a64acd6a", features = ["no-spawn"] }
+libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "612c6d90aa99b6760ae39b542ecd1e6c8d874635", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
 # doesn't re-export: the object cache turned off (src/reads.rs, `uncache`),
 # and the probe of it. Already in libradicle's graph, at its version and with
