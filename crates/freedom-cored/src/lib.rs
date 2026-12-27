@@ -77,6 +77,7 @@ mod rpc_keys;
 mod safe;
 mod safe_pending;
 mod secrets;
+mod sends;
 mod serve;
 mod signing;
 mod sqlite;

@@ -500,8 +500,8 @@ fn what_was_paid_is_taken_over() {
     let found = shell.call("shell", "payments.get_recent", json!({}));
     let expected = json!([confirmed, own, row(1, "pending", 1_000)]);
     assert_eq!(found["result"]["payments"], expected, "{found}");
+    // The core's own there: nothing in an app writes the history beside it.
     let pending = shell.call("shell", "payments.pending", json!({}));
-    let pending = pending["result"]["payments"].as_array().unwrap();
-    assert_eq!((pending.len(), &pending[0]["id"]), (1, &json!(1)));
+    assert_eq!(code(&pending), "unknown_method", "{pending}");
     assert_eq!(shell.close(), End::Closed);
 }

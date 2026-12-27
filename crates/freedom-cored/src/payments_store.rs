@@ -132,6 +132,18 @@ impl Store {
         self.roots = Some(Roots { db: root, import });
     }
 
+    /// `not_moved` until the hello names `payments`.
+    pub fn moved(&self) -> Result<(), ErrorBody> {
+        if self.roots.is_some() {
+            return Ok(());
+        }
+        Err(ErrorBody::new(
+            ErrorCode::NotMoved,
+            "main still writes the payment history (payments isn't in store_moved)",
+        )
+        .with_data(serde_json::json!({ "store": "payments" })))
+    }
+
     /// A `payments.*` request: its result, as JSON text.
     pub fn request(
         &mut self,
@@ -143,12 +155,9 @@ impl Store {
         if !METHODS.contains(&method) {
             return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method"));
         }
+        self.moved()?;
         let Some(roots) = &self.roots else {
-            return Err(ErrorBody::new(
-                ErrorCode::NotMoved,
-                "main still writes the payment history (payments isn't in store_moved)",
-            )
-            .with_data(serde_json::json!({ "store": "payments" })));
+            return Err(crate::vault::internal());
         };
         let params = match raw {
             None => JsValue::Object(Vec::new()),

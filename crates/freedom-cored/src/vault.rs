@@ -179,6 +179,10 @@ pub enum Out {
     /// the pending SafeTx or the session's SafeMessage, for the device lane:
     /// [`Vault::safe_ledger_ended`] answers it however it ends.
     SafeLedger(u64, Box<fc_ledger::Operation>),
+    /// A page's payment in an app (design 0022, "Pages"): from its request to
+    /// the payments, and back.
+    Payment(crate::sends::FromPage),
+    Page(crate::sends::ToPage),
 }
 
 /// Where a backup copy is: its id, and the place.
@@ -1026,6 +1030,11 @@ pub struct Vault {
     /// `payments.*` method answers `not_moved`, and the database stays
     /// unopened, until `store_moved` names `payments`.
     payments: crate::payments_store::Store,
+    /// What an app's core knows of the held payments (design 0022), from the
+    /// hello on.
+    tracker: fc_sends::tracker::Tracker,
+    /// The app is in front: `host.lifecycle`'s last word.
+    front: bool,
     /// Bee's keystore password (design 0013, 5.4c): the Bee locks, the
     /// hand-off directory once the hello names the Freedom root, and the
     /// secrets file.
@@ -1558,6 +1567,8 @@ impl Vault {
             safe_pending: Arc::new(crate::safe_pending::SafePending::new()),
             intents: crate::intents::IntentStore::new(),
             payments: crate::payments_store::Store::new(),
+            tracker: fc_sends::tracker::Tracker::default(),
+            front: true,
             bee: crate::bee::Bee {
                 locks: crate::bee::Locks::new(),
                 handoffs: None,
@@ -1644,7 +1655,7 @@ impl Vault {
 
     /// The vault's clock as the approvals read it: the clock's own, or with
     /// the `testhooks` feature a test's (`FREEDOM_CORED_TEST_APPROVAL_CLOCK`).
-    fn approval_ms(&self) -> u64 {
+    pub(crate) fn approval_ms(&self) -> u64 {
         crate::testhooks::approval_clock(self.now_ms())
     }
 
@@ -1660,6 +1671,41 @@ impl Vault {
             vault_ms: self.approval_ms(),
             wall_ms,
         }
+    }
+
+    /// What a payment's one step needs of the vault, now (design 0022).
+    pub fn sends(&mut self) -> crate::sends::Hold<'_> {
+        let clocks = self.clocks();
+        crate::sends::Hold {
+            state: &self.state,
+            approvals: &mut self.approvals,
+            intents: &mut self.intents,
+            payments: &mut self.payments,
+            tracker: &mut self.tracker,
+            clocks,
+            front: self.front,
+            notes: crate::sends::Notes::default(),
+        }
+    }
+
+    /// Whether the core sends the payments itself (design 0022): in an app.
+    pub fn sends_itself(&self) -> bool {
+        self.host == Host::App
+    }
+
+    /// Whether the app is in front, as it last said.
+    pub fn in_front(&self) -> bool {
+        self.front
+    }
+
+    /// When the held payments are looked at next, by the vault's clock.
+    pub fn tracker_due(&self) -> Option<u64> {
+        self.tracker.due()
+    }
+
+    /// What follows a step of [`Vault::sends`]: the events of what it changed.
+    pub fn after_send(&mut self, out: &mut Vec<Out>) {
+        self.after_request(out);
     }
 
     /// How much of what the old app kept is taken over, at an app's hello,
@@ -2771,6 +2817,7 @@ impl Vault {
             // Design 0018, "Suspension". Locks here where it has to: the
             // word that the app left can come after its five minutes.
             "host.lifecycle" => params::<LifecycleParams>(raw).map(|p| {
+                self.front = matches!(p, LifecycleParams::Active {});
                 let locked = match p {
                     LifecycleParams::Background { left_at_ms } => {
                         let (now, gone) = self.clock.now_and_ago(left_at_ms);
@@ -2903,11 +2950,19 @@ impl Vault {
             }
             _ if Approvals::handles(method) => {
                 let clocks = self.clocks();
+                // In an app the core has the payment a replacement is of
+                // (design 0022).
+                let own_record = self.host == Host::App && method == "approval.issue";
+                let params = fc_evm::parse_json(raw.unwrap_or("{}"))
+                    .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
+                    .and_then(|params| match own_record {
+                        true => crate::sends::replacement(&mut self.sends(), params),
+                        false => Ok(params),
+                    });
                 // The vault names the owner of the key a feed or signing rule covers
                 // (design 0015, "The rule's signer").
                 let owners = VaultOwners(&self.state);
-                fc_evm::parse_json(raw.unwrap_or("{}"))
-                    .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
+                params
                     .and_then(|params| {
                         self.approvals
                             .request_with(id, method, &params, context, clocks, &owners)
@@ -5254,7 +5309,7 @@ fn answered(id: u64, answer: &fc_json::JsValue) -> Option<Zeroizing<Vec<u8>>> {
     json_result(id, &raw)
 }
 
-fn json_result<R: Serialize>(id: u64, result: &R) -> Option<Zeroizing<Vec<u8>>> {
+pub(crate) fn json_result<R: Serialize>(id: u64, result: &R) -> Option<Zeroizing<Vec<u8>>> {
     let mut payload = Zeroizing::new(Vec::with_capacity(512));
     message::write_result(&mut *payload, id, result).ok()?;
     // One past a frame is the final writer's: a read's refused

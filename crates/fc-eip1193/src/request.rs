@@ -159,6 +159,12 @@ impl World {
         self.paused
     }
 
+    /// Puts D12's pause as the core knows it in place of main's, where the
+    /// core sends the payments itself (design 0022, "Pages").
+    pub fn replace_paused(&mut self, paused: bool) {
+        self.paused = Some(paused);
+    }
+
     /// The active account's index as main sent it; `undefined` when absent.
     pub(crate) fn active(&self) -> &JsValue {
         static UNDEFINED: JsValue = JsValue::Undefined;

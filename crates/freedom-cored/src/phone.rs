@@ -67,6 +67,7 @@ use fc_approval::phone::{
     PhoneJobs, Record, Refusal, Taken, WaitingRule,
 };
 use fc_approval::standing::AccountKind;
+use fc_chain::machine::ReadOptions;
 use fc_evm::{Transaction, to_hex};
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::Context;
@@ -133,6 +134,8 @@ pub struct ChainRead {
     pub chain_id: u64,
     pub method: &'static str,
     pub params: String,
+    /// Whom it asks, and with what it is answered.
+    pub options: ReadOptions,
     pub deadline_ms: u64,
 }
 
@@ -1266,6 +1269,7 @@ fn read(tag: u64, chain_id: u64, hash: &[u8; 32]) -> Out {
         chain_id,
         method: "eth_getTransactionByHash",
         params: format!(r#"["{}"]"#, to_hex(hash)),
+        options: ReadOptions::default(),
         deadline_ms: READ_DEADLINE_MS,
     })
 }

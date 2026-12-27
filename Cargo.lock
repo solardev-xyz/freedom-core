@@ -909,6 +909,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-sends"
+version = "0.49.0"
+dependencies = [
+ "fc-chain",
+ "fc-evm",
+ "fc-json",
+ "serde_json",
+]
+
+[[package]]
 name = "fc-service"
 version = "0.49.0"
 dependencies = [
@@ -1066,6 +1076,7 @@ dependencies = [
  "fc-protocol",
  "fc-safe",
  "fc-seal",
+ "fc-sends",
  "fc-service",
  "fc-store",
  "fc-swarm",

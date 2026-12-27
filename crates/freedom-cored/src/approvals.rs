@@ -340,7 +340,7 @@ fn approval_error(error: fc_approval::Error) -> ErrorBody {
 }
 
 /// The params object, with exactly the given members.
-fn object<'a>(
+pub(crate) fn object<'a>(
     params: &'a Value,
     required: &[&str],
     optional: &[&str],

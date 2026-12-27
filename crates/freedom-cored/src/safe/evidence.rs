@@ -460,6 +460,7 @@ fn chain_read(safe: &[u8; 20], read: Read, tag: u64, deadline_ms: u64) -> ChainR
         chain_id: CHAIN_ID,
         method: query.method(),
         params,
+        options: fc_chain::machine::ReadOptions::default(),
         deadline_ms,
     }
 }

@@ -74,6 +74,7 @@ use crate::ledger::lane::{Ended, Lane, Turn};
 use crate::ledger::methods::{self as ledger, Finish, Then};
 use crate::requests::{self, Owner, Requests};
 use crate::secrets::Secrets;
+use crate::sends::{self, Sends};
 use crate::swarm::thread as swarm;
 use crate::transport::{self, Allowance, Credits, Link, Pending, Pipe, Route, StreamKey, Watchdog};
 use crate::vault::{FileSnapshot, Finished, NodeRecovery, Out, Vault};
@@ -246,6 +247,15 @@ fn chain_read_is_swarms(tag: u64) -> bool {
     tag & crate::swarm::engine::CHAIN_TAG != 0 && tag & others == 0
 }
 
+/// Whether a chain read's reply is a payment's (design 0022): its tag carries
+/// [`crate::sends::SENDS_TAG`], and none of the others' bits.
+fn chain_read_is_a_payments(tag: u64) -> bool {
+    let others = crate::eip1193::SEND_TAG
+        | crate::safe::evidence::SAFE_TAG
+        | crate::swarm::engine::CHAIN_TAG;
+    tag & crate::sends::SENDS_TAG != 0 && tag & others == 0
+}
+
 /// The methods `core.hello`'s capabilities name: every method this build
 /// implements for its host ([`capabilities`]) but the `chain.*` methods
 /// (design 0006's `chain.html`
@@ -331,6 +341,13 @@ const CAPABILITIES: &[&str] = &[
     "keys.addresses",
     "keys.radicle_did",
     "sign.transaction",
+    "send.start",
+    "send.again",
+    "send.replace",
+    "send.discard",
+    "send.close",
+    "send.fees",
+    "send.list",
     "sign.message",
     "sign.typed_data",
     // Design 0016: a Ledger's discovery and adding, on the device lane
@@ -759,6 +776,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         naming,
         chain,
         connects,
+        sends: Sends::new(),
         ledger,
         dweb: None,
         dweb_start: Some(DwebStart {
@@ -783,7 +801,8 @@ pub fn run(options: &Options, host: Host) -> Exit {
             [
                 core.vault.next_wakeup(),
                 core.outbox.deadline(),
-                core.connects.next_wakeup(),
+                core.connects.next_wakeup(&core.vault),
+                core.sends.next_wakeup(&core.vault),
                 core.ledger.next_wakeup(),
                 core.requests.next_overdue(),
             ]
@@ -828,7 +847,8 @@ pub fn run(options: &Options, host: Host) -> Exit {
         // a busy queue must not postpone either, nor a writer without room.
         if core.hello_done {
             let mut outs = core.vault.tick();
-            outs.extend(core.connects.tick());
+            outs.extend(core.connects.tick(&core.vault));
+            outs.extend(core.sends.tick(&mut core.vault));
             if let Flow::Exit(exit) = core.dispatch(outs) {
                 break exit;
             }
@@ -1009,11 +1029,14 @@ pub fn run(options: &Options, host: Host) -> Exit {
                 past_due,
             }) => {
                 // A page send's reads (APR-5e-1); a Safe method's (design
-                // 0016, SAFE-2), by their tag's bit; or a phone payment's,
-                // whose fixed deadline is no request's.
+                // 0016, SAFE-2) and a payment's (design 0022), by their
+                // tag's bit; or a phone payment's, whose fixed deadline is no
+                // request's.
                 let outs = if tag & crate::eip1193::SEND_TAG != 0 {
                     core.connects
                         .chain_read_done(tag, &payload, past_due, &mut core.vault)
+                } else if chain_read_is_a_payments(tag) {
+                    core.sends.chain_read_done(tag, &payload, &mut core.vault)
                 } else {
                     core.vault.chain_read(tag, &payload, past_due)
                 };
@@ -1059,6 +1082,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
                         chain_id: read.chain_id,
                         method: read.method,
                         params: read.params,
+                        options: read.options,
                         deadline_ms: read.deadline_ms,
                     },
                     None,
@@ -1369,6 +1393,8 @@ struct Core {
     chain: chain::Handle,
     /// A page's connects waiting on main (design 0012, APR-5c).
     connects: Connects,
+    /// An app's payments on their way (design 0022).
+    sends: Sends,
     /// The device lane (design 0016): the Ledger operations of `ledger.*`
     /// and of `sign.*` with a Ledger key, and their `shell.ledger_apdu`s.
     ledger: Lane<Then>,
@@ -2050,6 +2076,7 @@ impl Core {
                 }
                 let mut outs = self.vault.cancel(id);
                 outs.extend(self.connects.cancel(id));
+                outs.extend(self.sends.cancel(id, &mut self.vault));
                 self.dispatch(outs)
             }
             Message::Response { id, outcome } => {
@@ -2261,7 +2288,11 @@ impl Core {
         // past one frame goes bounded, naming what changed (#697). The
         // threads note the requests they answer themselves, and a page's
         // EIP-1193 request is noted once its method is known.
-        if method.starts_with("core.") || ledger::handles(method) || Vault::handles(method) {
+        if method.starts_with("core.")
+            || ledger::handles(method)
+            || Vault::handles(method)
+            || sends::handles(method)
+        {
             self.changes.ask(id, method, params);
         }
         // A permission file the OS failed to read is read again before any
@@ -2285,6 +2316,11 @@ impl Core {
             method if ledger::handles(method) => self.ledger_request(id, method, params),
             method if Vault::handles(method) => {
                 let outs = self.vault.request(id, method, params, context);
+                self.dispatch(outs)
+            }
+            method if sends::handles(method) => {
+                let vault = &mut self.vault;
+                let outs = self.sends.request(id, method, params, context, vault);
                 self.dispatch(outs)
             }
             method if naming::handles(method) => {
@@ -2546,6 +2582,13 @@ impl Core {
             fc_eip1193::Step::Send(send) => {
                 if let Some(refused) = self.dapp_unmoved(id) {
                     return refused;
+                }
+                // An app's core sends it (design 0022), so its records are
+                // the core's too.
+                if self.vault.sends_itself()
+                    && let Err(error) = self.vault.sends().moved()
+                {
+                    return self.error(id, error);
                 }
                 if let Err(answer) = send.form() {
                     return match RawValue::from_string(answer.into_string()) {
@@ -2832,6 +2875,10 @@ impl Core {
         self.vault.set_auto_lock_ms(params.auto_lock_ms);
         if let Some(app) = app {
             self.vault.set_app_nodes(app.swarm_dir);
+            let has = |store| self.stores_echo.contains(&store);
+            if has("intents") && has("payments") {
+                self.sends.begin(&mut self.vault);
+            }
         }
         spawn_adoption(
             params.node_roots.map(NodeRoots::valid).unwrap_or_default(),
@@ -2995,6 +3042,16 @@ impl Core {
                     }
                     _ => Flow::Continue,
                 },
+                // A page's payment in an app (design 0022): each side answers
+                // the other at once, in the same step of the loop.
+                Out::Payment(message) => {
+                    let outs = self.sends.page(message, &mut self.vault);
+                    self.dispatch(outs)
+                }
+                Out::Page(message) => {
+                    let outs = self.connects.payment(message);
+                    self.dispatch(outs)
+                }
                 // A user's Swarm permission change refused while a Swarm
                 // store couldn't be read (design 0015): the swarm thread
                 // reads it again, for the next try.
@@ -3011,6 +3068,7 @@ impl Core {
                             chain_id: read.chain_id,
                             method: read.method,
                             params: read.params,
+                            options: read.options,
                             deadline_ms: read.deadline_ms,
                         },
                         None,
@@ -3493,6 +3551,7 @@ mod tests {
             assert!(
                 matches!(name, "core.hello" | "core.shutdown")
                     || Vault::handles(name)
+                    || sends::handles(name)
                     || naming::handles(name)
                     || chain::handles(name)
                     || dweb::handles(name)

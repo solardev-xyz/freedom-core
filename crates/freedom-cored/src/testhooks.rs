@@ -128,7 +128,8 @@
 //!   file fails at that step as if the OS had failed it (design 0012, "The
 //!   files": a failed write). Read at each write, so a test turns it on
 //!   and off while the core runs; `<store>:<step>-once` fails the step at
-//!   the first such write in the process only. `intents` fails `wallet-intents.jsonl`'s
+//!   the first such write in the process only, and `<store>:<step>-second`
+//!   at the second. `intents` fails `wallet-intents.jsonl`'s
 //!   journal steps: an append's `write` (half the line written), `fsync`,
 //!   `truncate` (its cut back) and `flush`, a compaction's `write`,
 //!   `fsync`, `rename` and `flush`, and the open's `flush`.
@@ -293,6 +294,9 @@
 //!   its estimate and its quote, and fee evidence when less than its own
 //!   15 s is left), as the chain thread's clock can read the request's
 //!   deadline first.
+//! - `FREEDOM_CORED_TEST_SEND_LOOK_MS` is how long the read of an account's
+//!   count and the last look at the page may take together before its payment
+//!   is signed (design 0022).
 //! - `FREEDOM_CORED_TEST_METHODS` enables the `test.*` methods
 //!   (`testmethods`), which make responses of any size. Builds without the
 //!   feature don't compile them, nor this hook.
@@ -517,6 +521,13 @@ pub fn eip1193_check_ms(left: u64) -> u64 {
 pub fn eip1193_read_ms(left: u64) -> u64 {
     millis("FREEDOM_CORED_TEST_EIP1193_READ_EARLY_MS")
         .map_or(left, |early| left.saturating_sub(early).max(1))
+}
+
+/// How long a page's payment may take from its turns to its signature (design
+/// 0022).
+#[cfg(feature = "testhooks")]
+pub fn send_look_ms(left: u64) -> u64 {
+    millis("FREEDOM_CORED_TEST_SEND_LOOK_MS").unwrap_or(left)
 }
 
 #[cfg(feature = "testhooks")]
@@ -993,25 +1004,29 @@ pub fn grant_write_fails(_store: &str, _step: &str) -> bool {
 
 /// [`grant_write_fails`], but true only the first time in the process that
 /// the file lists the step.
-#[cfg(feature = "testhooks")]
 pub fn grant_write_fails_once(store: &str, step: &str) -> bool {
-    static FAILED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    grant_write_fails_nth(store, step, 1)
+}
+
+/// [`grant_write_fails`], but true only the `nth` time in the process that
+/// the step is reached while the file lists it.
+#[cfg(feature = "testhooks")]
+fn grant_write_fails_nth(store: &str, step: &str, nth: u32) -> bool {
+    static REACHED: std::sync::Mutex<std::collections::BTreeMap<String, u32>> =
+        std::sync::Mutex::new(std::collections::BTreeMap::new());
     if !grant_write_fails(store, step) {
         return false;
     }
-    let Ok(mut failed) = FAILED.lock() else {
+    let Ok(mut reached) = REACHED.lock() else {
         return false;
     };
-    let key = format!("{store}:{step}");
-    if failed.contains(&key) {
-        return false;
-    }
-    failed.push(key);
-    true
+    let times = reached.entry(format!("{store}:{step}")).or_default();
+    *times += 1;
+    *times == nth
 }
 
 #[cfg(not(feature = "testhooks"))]
-pub fn grant_write_fails_once(_store: &str, _step: &str) -> bool {
+fn grant_write_fails_nth(_store: &str, _step: &str, _nth: u32) -> bool {
     false
 }
 
@@ -1048,13 +1063,15 @@ impl fc_store::Hooks for SecretsWrite<'_> {
 /// `safe_pending`, `receipts`), and of `wallet-intents.jsonl`'s journal
 /// (`intents`), read at each write; `<store>:<step>-once` fails that step
 /// the first time only in the process (the event loop's write, and not the
-/// swarm thread's after it).
+/// swarm thread's after it), and `<store>:<step>-second` the second time only
+/// (a payment's handoff, and not its commit).
 pub struct GrantWrite<'a>(pub &'a str);
 
 impl fc_store::Hooks for GrantWrite<'_> {
     fn fails(&self, step: fc_store::Step) -> bool {
         grant_write_fails(self.0, step.name())
             || grant_write_fails_once(self.0, &format!("{}-once", step.name()))
+            || grant_write_fails_nth(self.0, &format!("{}-second", step.name()), 2)
     }
 }
 
@@ -1626,6 +1643,11 @@ pub fn eip1193_check_ms(left: u64) -> u64 {
 
 #[cfg(not(feature = "testhooks"))]
 pub fn eip1193_read_ms(left: u64) -> u64 {
+    left
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn send_look_ms(left: u64) -> u64 {
     left
 }
 

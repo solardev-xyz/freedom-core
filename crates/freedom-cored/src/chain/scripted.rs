@@ -75,6 +75,7 @@ impl Scripted {
             chain_id: read.chain_id,
             method: read.method,
             params: read.params,
+            options: read.options,
             deadline_ms: read.deadline_ms,
         });
     }

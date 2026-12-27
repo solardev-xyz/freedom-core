@@ -292,6 +292,9 @@ fc-protocol = { path = "../fc-protocol" }
 # The Safe's setup reads, their decoders and the setup check (design 0016,
 # SAFE-2): the chain thread makes the reads, fc-safe judges their answers.
 fc-safe = { path = "../fc-safe" }
+# What a payment the core sends itself is decided by (design 0022), which
+# sends.rs drives. A logic crate of this workspace.
+fc-sends = { path = "../fc-sends" }
 # The sealed release of the Radicle node key (design 0008), and the key
 # store's answers, sealed to each request's reply key (design 0013).
 fc-seal = { path = "../fc-seal" }
