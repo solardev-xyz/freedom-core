@@ -35,7 +35,11 @@ fc-service = { path = "../../crates/fc-service" }
 # The sealed release of the node key (0008, "The sealed release"): the
 # service's X25519 key for one start, and opening what the core sealed to it.
 fc-seal = { path = "../../crates/fc-seal" }
-# libradicle at f6dd07ae (`integration/rust-core` after #47, #48, #49, #50,
+# libradicle at 612c6d90 (`integration/rust-core` after #55, on f6dd07ae:
+# libgit2-sys 0.18.9+1.9.8, so `process_init` accepts libgit2 1.9.8 only,
+# and `tree_held` charges the set of names 1.9.8's tree parse holds to
+# refuse a tree that names an entry twice; heartwood unchanged), f6dd07ae
+# being `integration/rust-core` after #47, #48, #49, #50,
 # #51, #54 and #53: heartwood at 4d348eb2, heartwood #36's, on #35's, whose
 # reconcile leaves out a COB history heartwood leaves out instead of
 # quarantining; #48: a fresh
@@ -116,7 +120,7 @@ fc-seal = { path = "../../crates/fc-seal" }
 # "Start, stop and reconciliation"). Pinned by commit until those
 # changes are released (deny.toml allows solardev-xyz).
 # src/build_info.rs reports the same commit.
-libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77", features = ["no-spawn"] }
+libradicle = { git = "https://github.com/solardev-xyz/libradicle", rev = "612c6d90aa99b6760ae39b542ecd1e6c8d874635", features = ["no-spawn"] }
 # libgit2's process-wide options, which heartwood's `radicle::git::raw`
 # doesn't re-export: the object cache turned off (src/reads.rs, `uncache`),
 # and the probe of it. Already in libradicle's graph, at its version and with
@@ -195,12 +199,14 @@ radicle-protocol = { git = "https://github.com/solardev-xyz/heartwood", rev = "4
 [target.'cfg(any(target_os = "linux", windows))'.dev-dependencies]
 fc-sys = { path = "../../crates/fc-sys" }
 
-# libgit2-sys from solardev-xyz/git2-rs, branch `freedom/libgit2-sys-0.18.7`:
-# the published 0.18.7+1.9.6, with its libgit2 submodule moved to
-# solardev-xyz/libgit2's branch of the same name, libgit2 v1.9.6 plus two
-# commits. Both are for Windows, where `serve` runs under the restricted
-# token (src/main.rs, `relaunch`):
-# 1. b1cbd17e: libgit2's `p_realpath` calls GetLongPathNameW, which looks
+# libgit2-sys from solardev-xyz/git2-rs, branch `freedom/libgit2-sys-0.18.9`:
+# the published 0.18.9+1.9.8, with its libgit2 submodule moved to
+# solardev-xyz/libgit2's branch of the same name, libgit2 v1.9.8 (the
+# security release for checkout and `git_apply` through symlinks) plus two
+# commits, unchanged from v1.9.6's branch, `freedom/libgit2-sys-0.18.7`.
+# Both are for Windows, where `serve` runs under the restricted token
+# (src/main.rs, `relaunch`):
+# 1. 2ee25742: libgit2's `p_realpath` calls GetLongPathNameW, which looks
 #    up each name that may be a short (8.3) name by listing its parent
 #    directory. The token may traverse the directories above the home but
 #    not list them: they are the user's profile (0010's amendment, K2). So
@@ -208,7 +214,7 @@ fc-sys = { path = "../../crates/fc-sys" }
 #    path ...: Access is denied". The commit keeps GetFullPathNameW's
 #    result when GetLongPathNameW is refused, provided the path exists.
 #    Upstream: the issue https://github.com/libgit2/libgit2/issues/7527.
-# 2. e519d7a7: libgit2's owner check trusts a path that Administrators
+# 2. 42f03588: libgit2's owner check trusts a path that Administrators
 #    owns when the user is an administrator, but it asks
 #    CheckTokenMembership, which counts only enabled groups. The token
 #    holds Administrators deny-only, so a home an elevated process made
@@ -224,7 +230,7 @@ fc-sys = { path = "../../crates/fc-sys" }
 # heartwood's and libradicle's git2 resolve to it too: Cargo.lock has one
 # libgit2-sys.
 [patch.crates-io]
-libgit2-sys = { git = "https://github.com/solardev-xyz/git2-rs", rev = "39fe2663a093959ad166f0325409d7d8f921cbfa" }
+libgit2-sys = { git = "https://github.com/solardev-xyz/git2-rs", rev = "125b1f1f6fa86cf8f44515653892f03221642b7e" }
 
 # The core's workspace lints, copied: workspace lints don't cross workspaces.
 # Except `unsafe_code`, which is `deny` here, as in fc-sys, not `forbid`

@@ -157,11 +157,11 @@ COLIBRI_PIN = "a2a2a3fff3d09224c3a6592cdeed7dd81939a66b"
 # The solardev-xyz/git2-rs commit freedom-radicled builds libgit2-sys from
 # (services/freedom-radicled/Cargo.toml's [patch.crates-io]), and the
 # solardev-xyz/libgit2 commit that commit's libgit2 submodule points at:
-# libgit2 v1.9.6 plus two Windows changes, p_realpath's fallback and the
+# libgit2 v1.9.8 plus two Windows changes, p_realpath's fallback and the
 # owner check's deny-only Administrators. The first fixes the second. A new
 # pin, even of the same version, fails until both are re-checked.
-LIBGIT2_SYS_PIN = "39fe2663a093959ad166f0325409d7d8f921cbfa"
-LIBGIT2_PIN = "e519d7a746296041faf9578809993da59085991f"
+LIBGIT2_SYS_PIN = "125b1f1f6fa86cf8f44515653892f03221642b7e"
+LIBGIT2_PIN = "42f035884762d6d0278d595397633567d9b39b57"
 
 
 NATIVE = {
@@ -223,15 +223,15 @@ NATIVE = {
         # code, under its COPYING, so the source line names the changed
         # libgit2's commit.
         Native(
-            "libgit2 1.9.6 with two changes (C library), with the code it "
-            "bundles, built from libgit2-sys 0.18.7+1.9.6's copy in "
+            "libgit2 1.9.8 with two changes (C library), with the code it "
+            "bundles, built from libgit2-sys 0.18.9+1.9.8's copy in "
             "solardev-xyz/git2-rs",
             "GPL-2.0-only WITH LicenseRef-libgit2-linking-exception (libgit2's own linking exception, in its COPYING); "
             "the code it bundles under the licenses in its COPYING, LibXDiff's "
             "LGPL-2.1-or-later among them",
             "crate:libgit2/COPYING",
-            f"libgit2-sys 0.18.7+1.9.6 git:{LIBGIT2_SYS_PIN}",
-            "libgit2 1.9.6 is in the binary with two changes, both on "
+            f"libgit2-sys 0.18.9+1.9.8 git:{LIBGIT2_SYS_PIN}",
+            "libgit2 1.9.8 is in the binary with two changes, both on "
             "Windows: p_realpath keeps the full path when a parent directory "
             "can't be listed (src/util/win32/posix_w32.c), and the owner "
             "check trusts a path Administrators owns when the token holds "
@@ -239,7 +239,7 @@ NATIVE = {
             "LibXDiff (deps/xdiff, LGPL-2.1-or-later) among them, is "
             "unmodified. Their source is "
             f"https://github.com/solardev-xyz/libgit2 at commit {LIBGIT2_PIN}, "
-            "which libgit2-sys 0.18.7+1.9.6 builds as its libgit2 submodule "
+            "which libgit2-sys 0.18.9+1.9.8 builds as its libgit2 submodule "
             f"(https://github.com/solardev-xyz/git2-rs at commit {LIBGIT2_SYS_PIN}). "
             "freedom-radicled's complete source, to rebuild it against a "
             "modified copy, is https://github.com/solardev-xyz/freedom-core at "

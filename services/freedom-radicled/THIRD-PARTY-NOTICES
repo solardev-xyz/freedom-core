@@ -180,7 +180,7 @@ Crates:
 - lazy_static 1.5.0: MIT OR Apache-2.0
 - lexopt 0.3.2: MIT
 - libc 0.2.189: MIT OR Apache-2.0
-- libgit2-sys 0.18.7+1.9.6: MIT OR Apache-2.0
+- libgit2-sys 0.18.9+1.9.8: MIT OR Apache-2.0
 - libm 0.2.16: MIT
 - libradicle 0.8.0: MIT OR Apache-2.0
 - libz-sys 1.1.33: MIT OR Apache-2.0
@@ -349,18 +349,18 @@ of an executable be told where the source is. Each one's exact source:
 - colored 2.2.0: https://static.crates.io/crates/colored/colored-2.2.0.crate (repository: https://github.com/mackwic/colored)
 
 C libraries that crates above bundle, built into the binary:
-- libgit2 1.9.6 with two changes (C library), with the code it bundles, built from libgit2-sys 0.18.7+1.9.6's copy in solardev-xyz/git2-rs: GPL-2.0-only WITH LicenseRef-libgit2-linking-exception (libgit2's own linking exception, in its COPYING); the code it bundles under the licenses in its COPYING, LibXDiff's LGPL-2.1-or-later among them
-  Source code: libgit2 1.9.6 is in the binary with two changes, both on
+- libgit2 1.9.8 with two changes (C library), with the code it bundles, built from libgit2-sys 0.18.9+1.9.8's copy in solardev-xyz/git2-rs: GPL-2.0-only WITH LicenseRef-libgit2-linking-exception (libgit2's own linking exception, in its COPYING); the code it bundles under the licenses in its COPYING, LibXDiff's LGPL-2.1-or-later among them
+  Source code: libgit2 1.9.8 is in the binary with two changes, both on
   Windows: p_realpath keeps the full path when a parent directory can't
   be listed (src/util/win32/posix_w32.c), and the owner check trusts a
   path Administrators owns when the token holds that group deny-only
   (src/util/fs_path.c). The code it bundles, LibXDiff (deps/xdiff,
   LGPL-2.1-or-later) among them, is unmodified. Their source is
   https://github.com/solardev-xyz/libgit2 at commit
-  e519d7a746296041faf9578809993da59085991f, which libgit2-sys
-  0.18.7+1.9.6 builds as its libgit2 submodule
+  42f035884762d6d0278d595397633567d9b39b57, which libgit2-sys
+  0.18.9+1.9.8 builds as its libgit2 submodule
   (https://github.com/solardev-xyz/git2-rs at commit
-  39fe2663a093959ad166f0325409d7d8f921cbfa). freedom-radicled's complete
+  125b1f1f6fa86cf8f44515653892f03221642b7e). freedom-radicled's complete
   source, to rebuild it against a modified copy, is
   https://github.com/solardev-xyz/freedom-core at the release's
   radicled-v* tag (services/freedom-radicled, with its Cargo.lock;
@@ -1632,7 +1632,7 @@ Apache License
    END OF TERMS AND CONDITIONS
 
 ========================================================================
-Used by: arc-swap 1.9.2 (LICENSE-APACHE), base64 0.21.7 (LICENSE-APACHE), base64 0.22.1 (LICENSE-APACHE), bcrypt-pbkdf 0.10.0 (LICENSE-APACHE), bitflags 1.3.2 (LICENSE-APACHE), bitflags 2.13.1 (LICENSE-APACHE), bstr 1.13.1 (LICENSE-APACHE), cfg-if 1.0.4 (LICENSE-APACHE), core-foundation 0.9.4 (LICENSE-APACHE), core-foundation-sys 0.8.7 (LICENSE-APACHE), critical-section 1.2.0 (LICENSE-APACHE), crossbeam-channel 0.5.16 (LICENSE-APACHE), crossbeam-utils 0.8.22 (LICENSE-APACHE), either 1.17.0 (LICENSE-APACHE), equivalent 1.0.2 (LICENSE-APACHE), errno 0.3.14 (LICENSE-APACHE), fastrand 2.5.0 (LICENSE-APACHE), ff 0.13.1 (LICENSE-APACHE), flate2 1.1.9 (LICENSE-APACHE), form_urlencoded 1.2.3 (LICENSE-APACHE), git2 0.21.0 (LICENSE-APACHE), group 0.13.0 (LICENSE-APACHE), hash32 0.3.1 (LICENSE-APACHE), hashbrown 0.17.1 (LICENSE-APACHE), heapless 0.8.0 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.0 (LICENSE-APACHE), ipconfig 0.3.4 (LICENSE-APACHE), lazy_static 1.5.0 (LICENSE-APACHE), libgit2-sys 0.18.7+1.9.6 (LICENSE-APACHE), libz-sys 1.1.33 (LICENSE-APACHE), linux-raw-sys 0.12.1 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.33 (LICENSE-APACHE), num-bigint-dig 0.8.6 (LICENSE-APACHE), num-integer 0.1.47 (LICENSE-APACHE), num-iter 0.1.46 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), regex-automata 0.4.18 (LICENSE-APACHE), rsa 0.9.10 (LICENSE-APACHE), rustix 1.1.6 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), smallvec 1.15.2 (LICENSE-APACHE), socket2 0.5.10 (LICENSE-APACHE), socket2 0.6.5 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), system-configuration 0.7.0 (LICENSE-APACHE), system-configuration-sys 0.6.0 (LICENSE-APACHE), tempfile 3.27.0 (LICENSE-APACHE), unicode-normalization 0.1.25 (LICENSE-APACHE), url 2.5.9 (LICENSE-APACHE), addr2line 0.27.1 (LICENSE-APACHE), cfg-if 1.0.4 (LICENSE-APACHE), gimli 0.34.0 (LICENSE-APACHE), hashbrown 0.17.1 (LICENSE-APACHE), object 0.39.1 (LICENSE-APACHE), rustc-demangle 0.1.28 (LICENSE-APACHE)
+Used by: arc-swap 1.9.2 (LICENSE-APACHE), base64 0.21.7 (LICENSE-APACHE), base64 0.22.1 (LICENSE-APACHE), bcrypt-pbkdf 0.10.0 (LICENSE-APACHE), bitflags 1.3.2 (LICENSE-APACHE), bitflags 2.13.1 (LICENSE-APACHE), bstr 1.13.1 (LICENSE-APACHE), cfg-if 1.0.4 (LICENSE-APACHE), core-foundation 0.9.4 (LICENSE-APACHE), core-foundation-sys 0.8.7 (LICENSE-APACHE), critical-section 1.2.0 (LICENSE-APACHE), crossbeam-channel 0.5.16 (LICENSE-APACHE), crossbeam-utils 0.8.22 (LICENSE-APACHE), either 1.17.0 (LICENSE-APACHE), equivalent 1.0.2 (LICENSE-APACHE), errno 0.3.14 (LICENSE-APACHE), fastrand 2.5.0 (LICENSE-APACHE), ff 0.13.1 (LICENSE-APACHE), flate2 1.1.9 (LICENSE-APACHE), form_urlencoded 1.2.3 (LICENSE-APACHE), git2 0.21.0 (LICENSE-APACHE), group 0.13.0 (LICENSE-APACHE), hash32 0.3.1 (LICENSE-APACHE), hashbrown 0.17.1 (LICENSE-APACHE), heapless 0.8.0 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.0 (LICENSE-APACHE), ipconfig 0.3.4 (LICENSE-APACHE), lazy_static 1.5.0 (LICENSE-APACHE), libgit2-sys 0.18.9+1.9.8 (LICENSE-APACHE), libz-sys 1.1.33 (LICENSE-APACHE), linux-raw-sys 0.12.1 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.33 (LICENSE-APACHE), num-bigint-dig 0.8.6 (LICENSE-APACHE), num-integer 0.1.47 (LICENSE-APACHE), num-iter 0.1.46 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), regex-automata 0.4.18 (LICENSE-APACHE), rsa 0.9.10 (LICENSE-APACHE), rustix 1.1.6 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), smallvec 1.15.2 (LICENSE-APACHE), socket2 0.5.10 (LICENSE-APACHE), socket2 0.6.5 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), system-configuration 0.7.0 (LICENSE-APACHE), system-configuration-sys 0.6.0 (LICENSE-APACHE), tempfile 3.27.0 (LICENSE-APACHE), unicode-normalization 0.1.25 (LICENSE-APACHE), url 2.5.9 (LICENSE-APACHE), addr2line 0.27.1 (LICENSE-APACHE), cfg-if 1.0.4 (LICENSE-APACHE), gimli 0.34.0 (LICENSE-APACHE), hashbrown 0.17.1 (LICENSE-APACHE), object 0.39.1 (LICENSE-APACHE), rustc-demangle 0.1.28 (LICENSE-APACHE)
 ------------------------------------------------------------------------
 Apache License
                         Version 2.0, January 2004
@@ -2784,7 +2784,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: cfg-if 1.0.4 (LICENSE-MIT), git2 0.21.0 (LICENSE-MIT), libgit2-sys 0.18.7+1.9.6 (LICENSE-MIT), socket2 0.5.10 (LICENSE-MIT), socket2 0.6.5 (LICENSE-MIT), cfg-if 1.0.4 (LICENSE-MIT), rustc-demangle 0.1.28 (LICENSE-MIT)
+Used by: cfg-if 1.0.4 (LICENSE-MIT), git2 0.21.0 (LICENSE-MIT), libgit2-sys 0.18.9+1.9.8 (LICENSE-MIT), socket2 0.5.10 (LICENSE-MIT), socket2 0.6.5 (LICENSE-MIT), cfg-if 1.0.4 (LICENSE-MIT), rustc-demangle 0.1.28 (LICENSE-MIT)
 ------------------------------------------------------------------------
 Copyright (c) 2014 Alex Crichton
 
@@ -8640,7 +8640,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ========================================================================
-Used by: libgit2 1.9.6 with two changes (C library), with the code it bundles, built from libgit2-sys 0.18.7+1.9.6's copy in solardev-xyz/git2-rs (COPYING)
+Used by: libgit2 1.9.8 with two changes (C library), with the code it bundles, built from libgit2-sys 0.18.9+1.9.8's copy in solardev-xyz/git2-rs (COPYING)
 ------------------------------------------------------------------------
 libgit2 is Copyright (C) the libgit2 contributors,
  unless otherwise stated. See the AUTHORS file for details.

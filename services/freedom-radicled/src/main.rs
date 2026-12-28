@@ -147,7 +147,7 @@ fn main() -> ExitCode {
     // Owner validation stays on in every process (`GIT_EOWNER`, "not owned
     // by current user"): a repository another account planted in the home
     // is refused. On Windows, `serve`'s restricted token holds
-    // Administrators deny-only, which libgit2 1.9.6 doesn't count, so it
+    // Administrators deny-only, which libgit2 1.9.8 doesn't count, so it
     // refused a home whose files Administrators owns: one an elevated
     // process made where Administrators is an administrator's default
     // owner (Windows Server's default). The libgit2 fork's second patch
@@ -186,7 +186,7 @@ fn main() -> ExitCode {
         // as a request's error, which 0010's memory cap forbids, or git
         // configuration outside a repository would apply. Each cause is
         // this binary's own and fails again at every start (libgit2 isn't
-        // the 1.9.6 whose allocator libradicle declares; SQLite was used
+        // the 1.9.8 whose allocator libradicle declares; SQLite was used
         // first; libgit2 refused an option), so it is refused as
         // confinement's own policy is: exit 77, which main doesn't restart.
         Err(e) => {

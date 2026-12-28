@@ -4,7 +4,11 @@
 
 /// The libradicle version the pinned commit carries.
 pub const LIBRADICLE_VERSION: &str = "0.8.0";
-/// The pinned commit: `integration/rust-core` after #53 (`dial_seed` takes a
+/// The pinned commit: `integration/rust-core` after #55 (libgit2-sys
+/// 0.18.9+1.9.8, libgit2's security release 1.9.8: `process_init` accepts
+/// libgit2 1.9.8 only, and `tree_held` charges the set of names 1.9.8's tree
+/// parse holds while it refuses a tree that names an entry twice; heartwood
+/// unchanged), on `integration/rust-core` after #53 (`dial_seed` takes a
 /// dropped event subscription as no answer, libradicle #52: heartwood's
 /// emitter drops a full subscriber during a fresh node's first gossip burst,
 /// and the dial answers from the session's state within its deadline, so
@@ -52,7 +56,7 @@ pub const LIBRADICLE_VERSION: &str = "0.8.0";
 /// non-UTF-8 diff decoded lossily, never a panic), #30 (the stop's
 /// `Shutdown` outcome), #22 (the host's repository gate), #23 (the hermetic
 /// test guard) and #28 (`Options::seeding_policy`).
-pub const LIBRADICLE_COMMIT: &str = "f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77";
+pub const LIBRADICLE_COMMIT: &str = "612c6d90aa99b6760ae39b542ecd1e6c8d874635";
 
 #[cfg(test)]
 mod tests {

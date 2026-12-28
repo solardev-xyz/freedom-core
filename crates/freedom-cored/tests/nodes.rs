@@ -115,7 +115,8 @@ fn bee_identity_matches_the_js_files() {
         "{written}"
     );
 
-    // config.yaml: createBeeConfig's template, with a 64-hex password.
+    // config.yaml: createBeeConfig's template (freedom-browser#1626's
+    // resolver host), with a 64-hex password.
     let config = std::fs::read_to_string(bee.join("config.yaml")).unwrap();
     let password = config
         .lines()
@@ -132,7 +133,7 @@ fn bee_identity_matches_the_js_files() {
          mainnet: true\n\
          full-node: false\n\
          skip-postage-snapshot: true\n\
-         resolver-options: https://ethereum.publicnode.com\n\
+         resolver-options: https://ethereum-rpc.publicnode.com\n\
          storage-incentives-enable: false\n\
          data-dir: {}\n\
          password: {password}\n",

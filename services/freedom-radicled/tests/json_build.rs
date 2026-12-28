@@ -72,7 +72,8 @@ fn sizes(home: &Path, rid: RepoId, oids: &[git2::Oid]) -> Vec<u64> {
 /// (`tree_at` keeps its tree while it builds the entries), so a JSON read's
 /// one 32 MiB reservation for its build gives its walk half for each, the
 /// add-on's 16 MiB of items and 16 MiB of loads. Under a root tree of
-/// 118,000 files:
+/// 78,000 files (libradicle #55 charges a tree's set of names too, so a
+/// root of 118,000 alone would be past the loads' half):
 /// - **both near their caps at once:** `tree_at` of a directory with a
 ///   4,000-byte name and 3,600 files is charged more than 12 MiB of loads
 ///   (what libgit2 holds of the commit, the root and the directory, from
@@ -97,7 +98,7 @@ fn a_walks_loads_and_items_share_its_build_reservation() {
         &dirs.home,
         &SEED,
         "trees",
-        118_000,
+        78_000,
         &[(&near, 3_600), (&past, 4_600), ("c", 35_000)],
     );
     // The walk's loads to each directory, as libradicle charges them.
