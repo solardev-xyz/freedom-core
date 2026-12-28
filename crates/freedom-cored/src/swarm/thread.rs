@@ -720,6 +720,13 @@ impl Thread {
                 } else {
                     wire::request_params(text)
                 };
+                // A params check is answered and sent now, before the turn's
+                // sync of the grants' lock: it reads no store, so a write
+                // that holds the lock can't hold it ([`Engine::check`]).
+                if params.as_ref().is_ok_and(|params| params.check) {
+                    self.engine.check(&mut self.wire, id, params, page);
+                    return self.wire.flush();
+                }
                 // A page method that may change state is noted; its reads,
                 // one it doesn't know, and a description answer as reads
                 // (#697).

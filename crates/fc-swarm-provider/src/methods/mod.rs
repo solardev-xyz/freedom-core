@@ -47,13 +47,18 @@ pub(crate) mod writes;
 /// amendment "A request's params before its prompt"): for each method main
 /// asks the user about, the refusal its own request would give for its
 /// params, as the params (and for `swarm_signIn` the page's origin and the
-/// clock) decide it once every check of the state before it has passed: the
-/// connection, the grants, the vault, the node. Each comes from the very
-/// function its machine's start calls, so the two can't differ. It reads no
-/// store, asks nothing and makes nothing. A method that takes no params,
-/// and one main never asks about (the public reads), has nothing to check:
-/// `Ok`.
-pub(crate) fn check<W: World>(cx: &Cx<'_, W>, method: &str, params: &Value) -> Result<(), Outcome> {
+/// clock, `now` in milliseconds) decide it once every check of the state
+/// before it has passed: the connection, the grants, the vault, the node.
+/// Each comes from the very function its machine's start calls, so the two
+/// can't differ. It reads no store, asks nothing and makes nothing. A
+/// method that takes no params, and one main never asks about (the public
+/// reads, `swarm_unsubscribe`), has nothing to check: `Ok`.
+pub(crate) fn check(
+    origin: &JsString,
+    now: u64,
+    method: &str,
+    params: &Value,
+) -> Result<(), Outcome> {
     match method {
         "swarm_publishData" | "swarm_publishFiles" | "swarm_publishChunk" => {
             publish::check_params(method, params)
@@ -72,7 +77,7 @@ pub(crate) fn check<W: World>(cx: &Cx<'_, W>, method: &str, params: &Value) -> R
         "swarm_addBatch" => add_batch::add_params(params)
             .map(drop)
             .map_err(Outcome::from),
-        "swarm_signIn" => storage::check_sign_in(params, cx.origin, cx.world.now()),
+        "swarm_signIn" => storage::check_sign_in(params, origin, now),
         _ => Ok(()),
     }
 }

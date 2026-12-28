@@ -1210,7 +1210,8 @@ fn a_large_act_read_is_a_read() {
 /// each request's own refusal for its params, or `null`, at once. The site
 /// is connected and has no other grant (no storage grant for the sign-in):
 /// the check reads none. It asks main nothing, makes no node call and
-/// holds nothing after it.
+/// holds nothing after it. (The engine's own test holds the grants' lock
+/// and fills every place while it asks: `a_params_check_takes_no_place_store_read_or_lock`.)
 #[test]
 fn a_params_check_asks_nothing() {
     let mut main = swarm_world::main_with(&["swarm"], &[]);
@@ -1265,9 +1266,38 @@ fn a_params_check_asks_nothing() {
             "payload_too_large"
         )
     );
+    // Bytes as their request carries them, a part main holds: its
+    // declared length checked, no part asked for (the answer comes first).
+    let entry = |bytes: u64| {
+        format!(
+            r#"{{"object":[["name",{{"string":"posts"}}],["data",{{"string_bytes":{bytes},"part":0}}]]}}"#
+        )
+    };
+    assert_eq!(
+        checked(&mut main, "swarm_writeFeedEntry", &entry(65_537)),
+        null
+    );
+    let over = checked(&mut main, "swarm_writeFeedEntry", &entry(10_485_761));
+    assert_eq!(
+        over,
+        json!({ "error_typed": { "object": [
+            ["code", { "number": "-32602" }],
+            ["message", { "string": "Payload exceeds maximum size of 10485760 bytes" }],
+            ["data", { "object": [
+                ["reason", { "string": "payload_too_large" }],
+                ["limit", { "number": "10485760" }],
+                ["actual", { "number": "10485761" }],
+            ] }],
+        ] } })
+    );
     // A read main never asks about, with params its request refuses: null.
     assert_eq!(
         checked(&mut main, "swarm_readChunk", r#"{"object":[]}"#),
+        null
+    );
+    // `swarm_unsubscribe`, main's own, has nothing to check either.
+    assert_eq!(
+        checked(&mut main, "swarm_unsubscribe", r#"{"object":[]}"#),
         null
     );
     // An unknown method, as its request answers it.

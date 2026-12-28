@@ -1,21 +1,31 @@
 //! The params check (`swarm.describe`'s `check: "params"`, design 0015's
 //! amendment "A request's params before its prompt") against
-//! vectors/swarm.json's `methods`.
+//! vectors/swarm.json's `methods`. The check is a pure function of the
+//! call, the page's key and the clock ([`check`]): it has no world to read
+//! and no ask to leave open.
 //!
 //! **Each step that reached the core** (main's dispatcher handed it to the
-//! service: [`handoff`]) is checked under the case's world and the step's
-//! clock, as main would ask before its prompt, and the check's answer is
-//! held to the step's own: the case's `core` on its last step where a
-//! deviation changes it, else the step's recorded answer.
+//! service: [`handoff`]) is checked on the step's clock and key, as main
+//! would ask before its prompt, and the check's answer is held to the
+//! step's own: the case's `core` on its last step where a deviation changes
+//! it, else the step's recorded answer.
 //! - **The check refuses:** the request refused with exactly that (code,
-//!   message, data), or with a refusal of the state checked before the
-//!   params, which main's own checks before the prompt give first (a site
-//!   not connected, no storage grant): never a request that went through.
+//!   message, data); never a request that went through. The one other case
+//!   is pinned, step by step: nine SOCs whose owner is one of Freedom's
+//!   keys, which their request refuses `freedom_identity` before it checks
+//!   the signature, and the check with the signature's own refusal.
 //! - **The check passes:** the request went through, or it was refused on
-//!   the state (a grant, a feed, the vault, the node, the chain, the
-//!   rate), never on its params with -32602.
-//! - **A method main never asks about** (the public reads), or that takes
-//!   no params, always passes.
+//!   the state (a grant, a feed, the vault, the node, the chain, the rate),
+//!   never on its params with -32602 for one of the 16 methods checked; six
+//!   such refusals the node or a missing document gave are named.
+//! - **A method main never asks about** (the public reads, whose params
+//!   their request still refuses), or that takes no params, always passes.
+//!
+//! **Each step main's dispatcher refused itself** with -32602 before any
+//! hand-off (its own checks of `openAct`'s, `deriveSharedSecrets`' and
+//! `subscribe`'s params, and `addBatch`'s description), which the harness
+//! above never sees, is checked too, with no grant in play: the check gives
+//! that refusal, or passes where the description refused on the chain.
 //!
 //! The vector records the reference's dispatcher, which prompted first and
 //! refused after: the steps where it showed a prompt and then refused with
@@ -28,7 +38,7 @@ mod common;
 
 use common::*;
 use fc_json::index::{Index, Kind, Value as V};
-use fc_swarm_provider::machine::{Call, Failure, KNOWN_METHODS, Outcome, Request};
+use fc_swarm_provider::machine::{Call, KNOWN_METHODS, Outcome, check};
 use fc_swarm_provider::value::Value;
 
 /// The methods main asks the user about that take params: each has a
@@ -76,28 +86,30 @@ const STATE_REASONS: [&str; 17] = [
     "data_too_large",
 ];
 
-/// A refusal of the state checked before the params: the connection, or
-/// the storage grant a storage method needs first.
-fn before_params(code: f64, reason: Option<&str>) -> bool {
-    code == 4100.0 && matches!(reason, Some("not_connected" | "storage_not_granted"))
-}
-
 /// `publishSingleOwnerChunk` checks its owner against Freedom's keys (the
-/// vault) and the node's readiness before the signature: where the owner
-/// is one of Freedom's keys, the request answers `freedom_identity` (or
-/// `vault_locked` where the addresses aren't known) and the check, which
-/// reads neither, the signature's own refusal. Both refuse it.
-fn owner_first(method: &str, check: &Failure, code: f64, reason: Option<&str>) -> bool {
-    let signature = check.data.as_ref().is_some_and(|data| {
-        data.get("reason").as_js_string().map(|r| r.as_str()) == Some("invalid_signature")
-    });
-    method == "swarm_publishSingleOwnerChunk"
-        && signature
-        && matches!(
-            (code, reason),
-            (4100.0, Some("freedom_identity")) | (-32603.0, Some("vault_locked"))
-        )
-}
+/// vault) and the node's readiness before the signature. These nine SOCs'
+/// owners are Freedom's keys and their signatures don't recover to them:
+/// each request answers 4100 `freedom_identity`, and the check, which reads
+/// neither, the signature's own refusal ([`SIGNATURE_REFUSED`]). Both refuse
+/// it. Every one is prompted. In the vector's order.
+const OWNER_FIRST: [&str; 9] = [
+    "publish-soc-owner-bee-wallet/0",
+    "publish-soc-owner-bee-wallet-locked/0",
+    "publish-soc-owner-bee-wallet-not-in-meta/0",
+    "publish-soc-owner-bee-wallet-no-meta/0",
+    "publish-soc-owner-user-wallet/0",
+    "publish-soc-owner-user-wallet-locked/0",
+    "publish-soc-owner-second-account/0",
+    "publish-soc-owner-device-account/0",
+    "publish-soc-owner-before-readiness/0",
+];
+
+/// What their requests answer, as the vector records it.
+const FREEDOM_IDENTITY: &str = r#"{"code":4100,"message":"The owner is one of Freedom's own identities; use swarm_writeSingleOwnerChunk or a feed method","data":{"reason":"freedom_identity"}}"#;
+
+/// What the check answers them: the signature's refusal, as
+/// `publish-soc-signed-by-another`'s request answers it.
+const SIGNATURE_REFUSED: &str = r#"{"code":-32602,"message":"The signature does not recover to owner for this identifier and chunk","data":{"reason":"invalid_signature"}}"#;
 
 /// Steps refused with a -32602 whose reason a params check also gives, but
 /// which the state gave, in the vector's order: each with whose refusal it
@@ -175,15 +187,32 @@ fn answer_of(answer: V<'_, '_>) -> (bool, Option<(f64, Option<String>)>) {
     (false, Some((code, reason)))
 }
 
+/// The step's recorded error as JSON text, where it is plain JSON.
+fn error_text(answer: V<'_, '_>) -> Option<String> {
+    answer
+        .get("error")
+        .map(|error| error.stringify(fc_json::index::KeyOrder::Property))
+}
+
+/// The check's refusal as the page reads it, as JSON text.
+fn refusal_text(outcome: &Outcome) -> String {
+    let (ok, value) = outcome_value(outcome);
+    assert!(!ok, "{outcome:?}");
+    value.stringify().unwrap()
+}
+
 #[test]
 fn every_step_s_params_check_is_its_own_refusal() {
     let text = text_of("swarm.json");
     let index = Index::new(&text).unwrap();
-    let (mut checked, mut matched, mut state_first, mut passed) = (0, 0, 0, 0);
-    // The steps the reference prompted for and then refused with -32602,
-    // and those of them the check refuses, before any prompt.
+    let (mut checked, mut matched, mut passed) = (0, 0, 0);
+    // The steps the reference prompted for and the core then refuses with
+    // -32602, and those of them the check refuses so, before any prompt.
     let (mut prompted_refused, mut before_prompt) = (0, 0);
+    let mut owner_first = Vec::new();
     let mut state_refused = Vec::new();
+    // The others the check refuses as their request did, by method.
+    let mut unprompted: std::collections::BTreeMap<String, usize> = Default::default();
     for case in get(index.root(), "methods").children() {
         let id = string(get(case, "id"));
         let steps: Vec<_> = get(case, "steps").children().collect();
@@ -210,8 +239,7 @@ fn every_step_s_params_check_is_its_own_refusal() {
                 approval: None,
                 approved_owner: None,
             };
-            let request = Request::check(&call, &mut world);
-            let outcome = request.outcome().unwrap().clone();
+            let outcome = check(&call, world.now);
             checked += 1;
             let want = match core {
                 Some(core) if k + 1 == steps.len() => core,
@@ -222,7 +250,8 @@ fn every_step_s_params_check_is_its_own_refusal() {
             let prompted = step
                 .get("events")
                 .is_some_and(|e| e.children().any(|ev| ev.get("prompt").is_some()));
-            if prompted && error.as_ref().is_some_and(|(code, _)| *code == -32602.0) {
+            let refused_32602 = error.as_ref().is_some_and(|(code, _)| *code == -32602.0);
+            if prompted && refused_32602 {
                 prompted_refused += 1;
             }
             // A method main never asks about, or that takes no params, has
@@ -231,21 +260,23 @@ fn every_step_s_params_check_is_its_own_refusal() {
             if !CHECKED.contains(&name.as_str()) && KNOWN_METHODS.contains(&name.as_str()) {
                 assert_eq!(outcome, Outcome::Result(Value::Null), "{sid}");
             }
+            if OWNER_FIRST.contains(&sid.as_str()) {
+                assert!(prompted, "{sid}");
+                assert_eq!(error_text(want).as_deref(), Some(FREEDOM_IDENTITY), "{sid}");
+                assert_eq!(refusal_text(&outcome), SIGNATURE_REFUSED, "{sid}");
+                owner_first.push(sid);
+                continue;
+            }
             match &outcome {
-                Outcome::Error(failure) => {
+                Outcome::Error(_) => {
                     assert!(!ok, "{sid}: the check refuses what the request did");
-                    let (code, reason) = error.clone().unwrap();
-                    if before_params(code, reason.as_deref())
-                        || owner_first(&name, failure, code, reason.as_deref())
-                    {
-                        state_first += 1;
-                        continue;
-                    }
                     // The very refusal, code, message and data.
                     check_answer(&sid, want, &outcome);
                     matched += 1;
-                    if prompted {
+                    if prompted && refused_32602 {
                         before_prompt += 1;
+                    } else {
+                        *unprompted.entry(name.clone()).or_insert(0) += 1;
                     }
                 }
                 Outcome::Result(value) => {
@@ -271,22 +302,130 @@ fn every_step_s_params_check_is_its_own_refusal() {
             }
         }
     }
-    // Each named state refusal met.
+    assert_eq!(owner_first, OWNER_FIRST, "every pinned SOC, in order");
     assert_eq!(
         state_refused,
         STATE_REFUSED.map(|(sid, _)| sid.to_owned()),
         "every named state refusal"
     );
     // Every step that reached the core, checked: 199 refused as their
-    // request refused them, 9 whose owner the request refused first. Of
-    // the 189 the reference prompted for and the core then refuses with
-    // -32602 (the 186 the vector records, and the 3 a deviation's `core`
-    // refuses: `signed-soc-low-s`, `sign-in-expiry`, `feed-entry-bound`),
-    // 173 are now refused before the prompt (`params-before-prompt`), the
-    // other 16 on the state.
+    // request refused them, the 9 pinned SOCs, 1,093 passed. Of the 189 the
+    // reference prompted for and the core then refuses with -32602 (the 186
+    // the vector records, and the 3 a deviation's `core` refuses:
+    // `signed-soc-low-s`, `sign-in-expiry`, `feed-entry-bound`), 173 are
+    // now refused before the prompt (`params-before-prompt`), the other 16
+    // on the state.
     assert_eq!(
-        (checked, matched, state_first, passed),
+        (checked, matched, owner_first.len(), passed),
         (1301, 199, 9, 1093)
     );
     assert_eq!((prompted_refused, before_prompt), (189, 173));
+    // The other 26 the check refuses as their request did: the upload
+    // statuses' and the subscriptions' (no approval prompt, but their
+    // hand-off), and the method's own five (missing or not a string, and
+    // three names no method has).
+    let unprompted: Vec<_> = unprompted.iter().map(|(m, n)| (m.as_str(), *n)).collect();
+    assert_eq!(
+        unprompted,
+        [
+            ("", 2),
+            ("swarm_ReadChunk", 1),
+            ("swarm_getUploadStatus", 8),
+            ("swarm_mint", 1),
+            ("swarm_subscribe", 13),
+            ("toString", 1),
+        ]
+    );
+}
+
+/// Main's own refusals before any hand-off whose -32602 the state gave: a
+/// PSS mailbox `history` needs, which only the bundled node has.
+const MAIN_STATE_REFUSED: [(&str, &str); 2] = [
+    (
+        "subscribe-pss-history-other-node/0",
+        "the node isn't the bundled one, which has the PSS mailbox",
+    ),
+    (
+        "subscribe-pss-history-other-node-no-grant/0",
+        "the node isn't the bundled one, which has the PSS mailbox",
+    ),
+];
+
+/// The steps main's dispatcher refused itself with -32602, before any
+/// hand-off: its own checks of a request's params (`openAct`,
+/// `deriveSharedSecrets`, `subscribe`'s `history`), and `addBatch`'s
+/// description through the core, which reads the params before the chain.
+/// The check, with no grant in play, gives each that refusal, but where the
+/// state gave it: the description's chain reads, and the PSS mailbox
+/// ([`MAIN_STATE_REFUSED`]).
+#[test]
+fn every_refusal_main_made_before_its_hand_off_is_the_check_s() {
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let mut counts: std::collections::BTreeMap<String, (usize, usize)> = Default::default();
+    for case in get(index.root(), "methods").children() {
+        let id = string(get(case, "id"));
+        let origin = js(get(case, "origin"));
+        let mut now = number(get(case, "clock")) as u64;
+        for (k, step) in get(case, "steps").children().enumerate() {
+            let sid = format!("{id}/{k}");
+            if let Some(clock) = step.get("clock") {
+                now = number(clock) as u64;
+            }
+            let events: Vec<_> = step
+                .get("events")
+                .map(|e| e.children().collect())
+                .unwrap_or_default();
+            let page = step.get("page").is_none_or(|p| p.kind() != Kind::False);
+            let handed = events.iter().any(|e| e.get("service").is_some());
+            let Some((code, reason)) = answer_of(step).1 else {
+                continue;
+            };
+            if handed || !page || code != -32602.0 {
+                continue;
+            }
+            let name = string(get(step, "method"));
+            let call = Call {
+                method: Value::String(js(get(step, "method"))),
+                params: typed(get(step, "params")),
+                key: origin.clone(),
+                approval: None,
+                approved_owner: None,
+            };
+            let outcome = check(&call, now);
+            let tally = counts.entry(name).or_default();
+            match &outcome {
+                Outcome::Error(_) => {
+                    check_answer(&sid, step, &outcome);
+                    tally.0 += 1;
+                }
+                Outcome::Result(_) => {
+                    assert!(
+                        reason
+                            .as_deref()
+                            .is_some_and(|r| STATE_REASONS.contains(&r))
+                            || MAIN_STATE_REFUSED.iter().any(|(s, _)| *s == sid),
+                        "{sid}: main refused its params ({reason:?}), the check didn't"
+                    );
+                    tally.1 += 1;
+                }
+                other => panic!("{sid}: {other:?}"),
+            }
+        }
+    }
+    // Each method's refusals the check gives, and the state's it doesn't:
+    // the description's chain reads (9), the PSS mailbox (2).
+    let counts: Vec<_> = counts
+        .iter()
+        .map(|(m, (refused, state))| (m.as_str(), *refused, *state))
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            ("swarm_addBatch", 23, 9),
+            ("swarm_deriveSharedSecrets", 12, 0),
+            ("swarm_openAct", 24, 0),
+            ("swarm_subscribe", 4, 2),
+        ]
+    );
 }

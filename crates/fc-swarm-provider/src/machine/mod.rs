@@ -1675,6 +1675,47 @@ impl After {
     }
 }
 
+/// `swarm.describe`'s params check (`check: "params"`, design 0015's
+/// amendment "A request's params before its prompt"): the refusal the
+/// method's own request would give for its params, as its params alone
+/// decide it (with the page's key and `now`, the wall clock in
+/// milliseconds, for `swarm_signIn`), or `null` where they pass. Main asks
+/// it once a site is connected and before any prompt, sheet or grant
+/// write, so a request its own params refuse is refused with nothing asked
+/// of the user. The method is read as [`Request::start`] reads it, a
+/// missing or unknown one answered alike. A pure function of its inputs:
+/// it reads no world, asks nothing and makes nothing. `swarm.request`
+/// checks it all again.
+pub fn check(call: &Call, now: u64) -> Outcome {
+    let origin = JsString::from(normalize_origin(call.key.as_str()));
+    let checked = method_of(&call.method).and_then(|method| {
+        methods::check(&origin, now, method.as_str(), &call.params)
+            .map(|()| Outcome::Result(Value::Null))
+    });
+    checked.unwrap_or_else(|outcome| outcome)
+}
+
+/// `executeSwarmMethod`'s checks of the method: a non-empty string, one
+/// of [`KNOWN_METHODS`].
+fn method_of(method: &Value) -> Result<JsString, Outcome> {
+    let method = match method {
+        Value::String(s) if !s.is_empty() => s.clone(),
+        _ => {
+            return Err(Outcome::Error(Failure::bare(
+                INVALID_PARAMS,
+                "Method is required",
+            )));
+        }
+    };
+    if !KNOWN_METHODS.iter().any(|m| method == *m) {
+        return Err(Outcome::Error(Failure::bare(
+            page::UNSUPPORTED_METHOD,
+            crate::js::concat(&[&JsString::from("Unknown method: "), &method]),
+        )));
+    }
+    Ok(method)
+}
+
 /// One `swarm.request`.
 pub struct Request {
     origin: JsString,
@@ -1698,7 +1739,7 @@ impl Request {
             outcome: None,
             after: None,
         };
-        let method = match Self::method_of(&call.method) {
+        let method = match method_of(&call.method) {
             Ok(method) => method,
             Err(outcome) => {
                 request.outcome = Some(outcome);
@@ -1844,61 +1885,6 @@ impl Request {
         };
         request.finish(described.map_or_else(|outcome| outcome, Outcome::Result));
         request
-    }
-
-    /// `swarm.describe`'s params check (`check: "params"`, design 0015's
-    /// amendment "A request's params before its prompt"): the refusal the
-    /// method's own request would give for its params, as its params alone
-    /// decide it, or `null` where they pass. Main asks it once a site is
-    /// connected and before any prompt, sheet or grant write, so a request
-    /// its own params refuse is refused with nothing asked of the user. The
-    /// method is read as [`Request::start`] reads it, its missing or unknown
-    /// name answered alike. It asks nothing, reads no store and makes
-    /// nothing: it ends at once. `swarm.request` checks it all again.
-    pub fn check<W: World>(call: &Call, world: &mut W) -> Request {
-        let mut request = Request {
-            origin: JsString::from(normalize_origin(call.key.as_str())),
-            running: None,
-            asks: Asks::default(),
-            outcome: None,
-            after: None,
-        };
-        let checked = match Self::method_of(&call.method) {
-            Ok(method) => {
-                let origin = request.origin.clone();
-                let cx = Cx {
-                    world,
-                    origin: &origin,
-                    asks: &mut request.asks,
-                };
-                methods::check(&cx, method.as_str(), &call.params)
-                    .map(|()| Outcome::Result(Value::Null))
-            }
-            Err(outcome) => Err(outcome),
-        };
-        request.finish(checked.unwrap_or_else(|outcome| outcome));
-        request
-    }
-
-    /// `executeSwarmMethod`'s checks of the method: a non-empty string, one
-    /// of [`KNOWN_METHODS`].
-    fn method_of(method: &Value) -> Result<JsString, Outcome> {
-        let method = match method {
-            Value::String(s) if !s.is_empty() => s.clone(),
-            _ => {
-                return Err(Outcome::Error(Failure::bare(
-                    INVALID_PARAMS,
-                    "Method is required",
-                )));
-            }
-        };
-        if !KNOWN_METHODS.iter().any(|m| method == *m) {
-            return Err(Outcome::Error(Failure::bare(
-                page::UNSUPPORTED_METHOD,
-                crate::js::concat(&[&JsString::from("Unknown method: "), &method]),
-            )));
-        }
-        Ok(method)
     }
 
     /// Hands the request main's answer (or a part of it) to ask `id`.
