@@ -200,6 +200,15 @@ fn dbus_name(error: &secret_service::Error) -> Option<String> {
             Some(name.as_str().to_owned())
         }
         secret_service::Error::Zbus(zbus::Error::FDO(fdo)) => Some(fdo.name().as_str().to_owned()),
+        // A zbus error that secret-service gets through `fdo::Error`, as a
+        // proxy's property read gives it (`Item::delete` reads `Locked`
+        // first). zbus 5 named it `org.freedesktop.zbus.Error`. zbus 6
+        // passes on the name of a D-Bus error it holds, so an item gone
+        // between the search and its delete would answer `NoSuchObject`, and
+        // a `forget` would count that done though another match may remain.
+        // It keeps zbus 5's answer: no name, so `backend`/`status`, which a
+        // `forget` retries.
+        secret_service::Error::ZbusFdo(zbus::fdo::Error::ZBus(_)) => None,
         secret_service::Error::ZbusFdo(fdo) => Some(fdo.name().as_str().to_owned()),
         _ => None,
     }
@@ -370,6 +379,110 @@ mod tests {
             assert_eq!(code(&answer(&error)), expected, "{error}");
         }
     }
+    /// The error replies a bus or Secret Service sends, as zbus turns them
+    /// into errors for secret-service: since zbus 6 a name that
+    /// `zbus::fdo::Error` defines comes as its variant (`Error::FDO`), where
+    /// zbus 5 gave a `MethodError`, and any other name still comes as a
+    /// `MethodError`. Each maps by its name, whichever shape it has.
+    #[test]
+    fn a_reply_maps_by_its_name_whichever_shape_zbus_gives_it() {
+        let reply = |name: &str| {
+            let serial = std::num::NonZeroU32::new(7).unwrap();
+            let message = zbus::message::Message::error_for_serial(":1.42", serial, name)
+                .build(&("detail",))
+                .unwrap();
+            secret_service::Error::Zbus(zbus::Error::from(message))
+        };
+        for (name, fdo, expected) in [
+            (
+                "org.freedesktop.DBus.Error.UnknownObject",
+                true,
+                ("not_found", None),
+            ),
+            (
+                "org.freedesktop.Secret.Error.NoSuchObject",
+                false,
+                ("not_found", None),
+            ),
+            (
+                "org.freedesktop.Secret.Error.IsLocked",
+                false,
+                ("denied", Some("locked")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.AccessDenied",
+                true,
+                ("denied", Some("access_denied")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                true,
+                ("backend", Some("status")),
+            ),
+            (
+                "org.freedesktop.DBus.Error.NoReply",
+                true,
+                ("unavailable", Some("disconnected")),
+            ),
+        ] {
+            let error = reply(name);
+            let as_fdo = matches!(error, secret_service::Error::Zbus(zbus::Error::FDO(_)));
+            assert_eq!(as_fdo, fdo, "{name}: {error:?}");
+            assert_eq!(code(&answer(&error)), expected, "{name}");
+        }
+        for name in [
+            "org.freedesktop.DBus.Error.ServiceUnknown",
+            "org.freedesktop.DBus.Error.NameHasNoOwner",
+            "org.freedesktop.DBus.Error.Spawn.ServiceNotFound",
+        ] {
+            assert!(no_service(&reply(name)), "{name}");
+        }
+        assert!(!no_service(&reply("org.freedesktop.Secret.Error.IsLocked")));
+        // The same replies through a property read, as `Item::delete`'s look
+        // at `Locked` gets them: the property proxy turns the call's error
+        // into an `fdo::Error` (`zbus::fdo::Error::from`). A name that
+        // `fdo::Error` defines becomes its variant and answers by its name.
+        // Any other name stays a `zbus::Error` inside `fdo::Error::ZBus`,
+        // which keeps zbus 5's answer, `backend`/`status`, so a forget whose
+        // item went between its search and its delete is tried again.
+        for (name, wrapped, expected, service) in [
+            (
+                "org.freedesktop.Secret.Error.NoSuchObject",
+                true,
+                ("backend", Some("status")),
+                false,
+            ),
+            (
+                "org.freedesktop.Secret.Error.IsLocked",
+                true,
+                ("backend", Some("status")),
+                false,
+            ),
+            (
+                "org.freedesktop.DBus.Error.UnknownObject",
+                false,
+                ("not_found", None),
+                false,
+            ),
+            (
+                "org.freedesktop.DBus.Error.ServiceUnknown",
+                false,
+                ("unavailable", Some("disconnected")),
+                true,
+            ),
+        ] {
+            let secret_service::Error::Zbus(inner) = reply(name) else {
+                unreachable!()
+            };
+            let fdo = zbus::fdo::Error::from(inner);
+            let as_zbus = matches!(fdo, zbus::fdo::Error::ZBus(zbus::Error::MethodError(..)));
+            assert_eq!(as_zbus, wrapped, "{name}: {fdo:?}");
+            let error = secret_service::Error::ZbusFdo(fdo);
+            assert_eq!(code(&answer(&error)), expected, "{name}");
+            assert_eq!(no_service(&error), service, "{name}");
+        }
+    }
+
     /// By name: an object that isn't there is `not_found`; a method the
     /// object lacks isn't, nor is any name not listed (Codex round 1 on
     /// #567).
@@ -438,5 +551,20 @@ mod tests {
         assert_eq!(relayed(unknown).err(), Some(backend("status")));
         let gone = named("org.freedesktop.Secret.Error.NoSuchObject");
         assert!(matches!(relayed(gone), Ok(Taken::Done)));
+        // An item gone between the search and its delete: `Item::delete`'s
+        // read of `Locked` meets `NoSuchObject` through the property proxy,
+        // `fdo::Error::ZBus`. Not done: another match may remain, so the
+        // record stays and the forget is tried again.
+        let message = zbus::message::Message::error_for_serial(
+            ":1.42",
+            std::num::NonZeroU32::new(7).unwrap(),
+            "org.freedesktop.Secret.Error.NoSuchObject",
+        )
+        .build(&("gone",))
+        .unwrap();
+        let vanished = answer(&secret_service::Error::ZbusFdo(zbus::fdo::Error::from(
+            zbus::Error::from(message),
+        )));
+        assert_eq!(relayed(vanished).err(), Some(backend("status")));
     }
 }
