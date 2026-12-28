@@ -220,6 +220,89 @@ pub(crate) fn recorded_owner(feed: &JsValue) -> Option<[u8; 20]> {
     fc_evm::parse_address(&format!("0x{digits}")).ok()
 }
 
+/// `handleUpdateFeed`'s checks of its params alone, in its order, before
+/// the feed grant: the feed's name, the reference and its bytes. The params
+/// check (`swarm.describe`'s `check: "params"`) gives the same refusal.
+pub(crate) fn update_params(params: &Value) -> Result<(JsString, JsString, [u8; 32]), Outcome> {
+    require_params(params)?;
+    let name = match params.get("feedId") {
+        Value::String(id) if !id.is_empty() => id.clone(),
+        _ => return Err(invalid("feedId is required", "invalid_params")),
+    };
+    let reference = match params.get("reference") {
+        Value::String(r) if is_hex(r, 64) => r.clone(),
+        _ => {
+            return Err(invalid(
+                "reference must be a 64-character hex string",
+                "invalid_reference",
+            ));
+        }
+    };
+    let bytes = crate::chunks::unhex::<32>(&reference.as_str().to_ascii_lowercase())
+        .ok_or_else(Failure::internal_error)?;
+    Ok((name, reference, bytes))
+}
+
+/// `handleWriteFeedEntry`'s checks of its params alone, in its order,
+/// before the feed grant: the feed's name, the data within its bound
+/// (`feed-entry-bound`), and the explicit index.
+pub(crate) fn entry_params(params: &Value) -> Result<(JsString, Data, Option<f64>), Outcome> {
+    require_params(params)?;
+    let name = feed_name(params.get("name"))
+        .map_err(|m| Failure::invalid_params(m, "invalid_feed_name"))?
+        .clone();
+    let raw = params.get("data");
+    if raw.is_nullish() {
+        return Err(invalid("data is required", "invalid_params"));
+    }
+    let Some(data) = data_of(raw) else {
+        return Err(invalid(
+            "data must be a string, Uint8Array, or ArrayBuffer",
+            "invalid_params",
+        ));
+    };
+    // feed-entry-bound: publishData's limit, where #1233 checks it.
+    let size = data.len();
+    if size > MAX_DATA_BYTES {
+        return Err(Failure::invalid_params_with(
+            format!("Payload exceeds maximum size of {MAX_DATA_BYTES} bytes"),
+            "payload_too_large",
+            vec![
+                ("limit", Value::int(MAX_DATA_BYTES)),
+                ("actual", Value::int(size)),
+            ],
+        )
+        .into());
+    }
+    let explicit = match params.get("index") {
+        Value::Undefined | Value::Null => None,
+        Value::Number(n) if crate::js::is_integer(*n) && *n >= 0.0 => Some(*n),
+        _ => {
+            return Err(invalid(
+                "index must be a non-negative integer",
+                "invalid_params",
+            ));
+        }
+    };
+    Ok((name, data, explicit))
+}
+
+/// A feed entry of no bytes (#1056's `unwritablePayloadError`): refused at
+/// the write, once its index is known, with nothing signed.
+const EMPTY_ENTRY: &str = "A feed entry needs at least 1 byte of data";
+
+/// What the params check (`swarm.describe`'s `check: "params"`) gives for a
+/// `writeFeedEntry`: its params' refusal, else an empty entry's, which its
+/// request gives at the write, once every check of the state before it has
+/// passed ([`FeedWrite::write`]).
+pub(crate) fn check_entry(params: &Value) -> Result<(), Outcome> {
+    let (_, data, _) = entry_params(params)?;
+    if data.len() == 0 {
+        return Err(Failure::invalid_params(EMPTY_ENTRY, "payload_too_large").into());
+    }
+    Ok(())
+}
+
 impl FeedWrite {
     /// `handleUpdateFeed`'s checks.
     pub(crate) fn update<W: World>(
@@ -229,22 +312,7 @@ impl FeedWrite {
         approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        let name = match params.get("feedId") {
-            Value::String(id) if !id.is_empty() => id.clone(),
-            _ => return Err(invalid("feedId is required", "invalid_params")),
-        };
-        let reference = match params.get("reference") {
-            Value::String(r) if is_hex(r, 64) => r.clone(),
-            _ => {
-                return Err(invalid(
-                    "reference must be a 64-character hex string",
-                    "invalid_reference",
-                ));
-            }
-        };
-        let bytes = crate::chunks::unhex::<32>(&reference.as_str().to_ascii_lowercase())
-            .ok_or_else(Failure::internal_error)?;
+        let (name, reference, bytes) = update_params(params)?;
         let feeds = cx.world.feeds();
         if !feeds.has_feed_grant(cx.origin) {
             return Err(feed_not_granted().into());
@@ -272,43 +340,7 @@ impl FeedWrite {
         approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        let name = feed_name(params.get("name"))
-            .map_err(|m| Failure::invalid_params(m, "invalid_feed_name"))?
-            .clone();
-        let raw = params.get("data");
-        if raw.is_nullish() {
-            return Err(invalid("data is required", "invalid_params"));
-        }
-        let Some(data) = data_of(raw) else {
-            return Err(invalid(
-                "data must be a string, Uint8Array, or ArrayBuffer",
-                "invalid_params",
-            ));
-        };
-        // feed-entry-bound: publishData's limit, where #1233 checks it.
-        let size = data.len();
-        if size > MAX_DATA_BYTES {
-            return Err(Failure::invalid_params_with(
-                format!("Payload exceeds maximum size of {MAX_DATA_BYTES} bytes"),
-                "payload_too_large",
-                vec![
-                    ("limit", Value::int(MAX_DATA_BYTES)),
-                    ("actual", Value::int(size)),
-                ],
-            )
-            .into());
-        }
-        let explicit = match params.get("index") {
-            Value::Undefined | Value::Null => None,
-            Value::Number(n) if crate::js::is_integer(*n) && *n >= 0.0 => Some(*n),
-            _ => {
-                return Err(invalid(
-                    "index must be a non-negative integer",
-                    "invalid_params",
-                ));
-            }
-        };
+        let (name, data, explicit) = entry_params(params)?;
         let feeds = cx.world.feeds();
         if !feeds.has_feed_grant(cx.origin) {
             return Err(feed_not_granted().into());
@@ -734,9 +766,8 @@ impl FeedWrite {
             }
             Kind::Entry { data, .. } => {
                 if data.len() == 0 {
-                    let text = "A feed entry needs at least 1 byte of data";
-                    let page = Failure::invalid_params(text, "payload_too_large");
-                    return self.end(cx, Err(Fail::mapped(text, page)));
+                    let page = Failure::invalid_params(EMPTY_ENTRY, "payload_too_large");
+                    return self.end(cx, Err(Fail::mapped(EMPTY_ENTRY, page)));
                 }
                 match data {
                     Data::Inline(bytes) if bytes.len() <= fc_swarm::CHUNK_SIZE => bytes.clone(),

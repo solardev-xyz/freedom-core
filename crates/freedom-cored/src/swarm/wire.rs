@@ -53,6 +53,10 @@ pub struct Params {
     /// `swarm.describe`: main's description of the method's request
     /// before its prompt (#1416's `swarm_addBatch`), not the request.
     pub describe: bool,
+    /// `swarm.describe`'s `check: "params"`: the refusal the request's own
+    /// params would give, or none, before any prompt (design 0015's
+    /// amendment "A request's params before its prompt").
+    pub check: bool,
 }
 
 /// The methods whose request is only ever main's after its prompt or a
@@ -66,6 +70,9 @@ const APPROVAL_REQUIRED: [&str; 2] = ["swarm_addBatch", "swarm_signIn"];
 /// ([`APPROVAL_REQUIRED`]) without one is refused.
 pub fn request_params(text: Option<&str>) -> Result<Params, &'static str> {
     let params = read_params(text)?;
+    if params.check {
+        return Err("swarm.request's params have an unknown member");
+    }
     let needs = matches!(
         &params.method,
         Value::String(name) if APPROVAL_REQUIRED.iter().any(|m| *name == *m)
@@ -85,6 +92,7 @@ fn read_params(text: Option<&str>) -> Result<Params, &'static str> {
     };
     let (mut method, mut params, mut approval, mut deadline_ms) = (None, None, None, None);
     let mut approved_owner = None;
+    let mut check = false;
     for (key, member) in members {
         match key.as_str() {
             "method" => {
@@ -120,6 +128,13 @@ fn read_params(text: Option<&str>) -> Result<Params, &'static str> {
                 }
                 _ => return Err("deadline_ms must be a positive integer"),
             },
+            // `swarm.describe`'s alone: `swarm.request` refuses it.
+            "check" => {
+                if member.as_str() != Some("params") {
+                    return Err("check must be \"params\"");
+                }
+                check = true;
+            }
             _ => return Err("swarm.request's params have an unknown member"),
         }
     }
@@ -133,6 +148,7 @@ fn read_params(text: Option<&str>) -> Result<Params, &'static str> {
         approved_owner,
         deadline_ms,
         describe: false,
+        check,
     })
 }
 
@@ -150,9 +166,10 @@ fn owner_of(text: &str) -> Option<[u8; 20]> {
     Some(owner)
 }
 
-/// `swarm.describe { method, params, deadline_ms }`, read as
+/// `swarm.describe { method, params, deadline_ms, check? }`, read as
 /// `swarm.request`'s are; it has no approval of its own: main describes a
-/// request before its prompt.
+/// request before its prompt. `check: "params"` asks only whether the
+/// request's own params would refuse it.
 pub fn describe_params(text: Option<&str>) -> Result<Params, &'static str> {
     let params = read_params(text)?;
     if params.approval.is_some() {
@@ -894,6 +911,33 @@ mod tests {
                 r#"{"method":{"string":"swarm_addBatch"},"params":{"object":[]}}"#
             ))
             .is_ok()
+        );
+    }
+
+    /// `check: "params"` is `swarm.describe`'s alone, with that one value;
+    /// `swarm.request` refuses it as any other member it doesn't know.
+    #[test]
+    fn a_params_check_is_a_description_s() {
+        let with = |check: &str| {
+            format!(r#"{{"method":{{"string":"swarm_signIn"}},"params":{{"object":[]}}{check}}}"#)
+        };
+        let checked = describe_params(Some(&with(r#","check":"params""#))).unwrap();
+        assert!(checked.describe && checked.check);
+        let described = describe_params(Some(&with(""))).unwrap();
+        assert!(described.describe && !described.check);
+        for bad in [
+            r#","check":"all""#,
+            r#","check":true"#,
+            r#","check":null"#,
+            r#","check":"params","approval":"user""#,
+        ] {
+            assert!(describe_params(Some(&with(bad))).is_err(), "{bad}");
+        }
+        let request =
+            r#"{"method":{"string":"swarm_readChunk"},"params":{"object":[]},"check":"params"}"#;
+        assert_eq!(
+            request_params(Some(request)),
+            Err("swarm.request's params have an unknown member")
         );
     }
 

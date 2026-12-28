@@ -2664,7 +2664,9 @@ impl Engine {
             approved_owner: params.approved_owner,
         };
         let mut world = StepWorld::new(&mut self.shared, io.wall_ms());
-        let started = if params.describe {
+        let started = if params.describe && params.check {
+            Ok(Request::check(&call, &mut world))
+        } else if params.describe {
             Ok(Request::describe(&call, &mut world))
         } else {
             Request::start(&call, &mut world)

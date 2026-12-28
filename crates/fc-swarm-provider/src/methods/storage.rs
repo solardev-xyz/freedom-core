@@ -500,6 +500,15 @@ fn invalid(reason: &str, message: &str) -> Failure {
     Failure::invalid_params(message, reason)
 }
 
+/// `signIn`'s checks of its params and the page's origin, after the storage
+/// grant ([`sign_in_params`]): the params check (`swarm.describe`'s
+/// `check: "params"`) gives the same refusal, on the clock as it reads it.
+pub(crate) fn check_sign_in(params: &Value, origin: &JsString, now: u64) -> Result<(), Outcome> {
+    sign_in_params(params, origin, now)
+        .map(drop)
+        .map_err(Outcome::from)
+}
+
 /// `signIn`'s checks before the owner, in its order: the params' keys,
 /// the nonce, the expiry (main's pattern, then, unlike main, a time
 /// `Date.parse` reads: deviation `sign-in-expiry`; then not past), and the

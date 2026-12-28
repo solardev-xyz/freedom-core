@@ -767,6 +767,63 @@ pub(crate) struct SendPss {
     stage: PssStage,
 }
 
+/// A `sendPss`'s params, read.
+pub(crate) struct PssParams {
+    topic: [u8; 32],
+    targets: JsString,
+    recipient: JsString,
+    message: Vec<u8>,
+}
+
+/// `handleSendPss`'s checks of its params alone, in its order, before the
+/// messaging grant: the topic, the recipient, the targets and the message.
+/// The params check (`swarm.describe`'s `check: "params"`) gives the same
+/// refusal.
+pub(crate) fn pss_params(params: &Value) -> Result<PssParams, Outcome> {
+    require_params(params)?;
+    empty_options(params.get("options"))?;
+    let topic = topic(params.get("topic"))?;
+    let recipient = normalize_address(params.get("recipient"));
+    let compressed = recipient.utf16_len() == 66
+        && recipient.is_well_formed()
+        && matches!(recipient.as_str().get(..2), Some("02" | "03"))
+        && recipient.bytes().all(|b| b.is_ascii_hexdigit());
+    if !compressed {
+        return Err(invalid(
+            "recipient must be a 66-character hex compressed secp256k1 public key",
+            "invalid_recipient",
+        )
+        .into());
+    }
+    let targets = match params.get("targets") {
+        Value::String(t)
+            if t.utf16_len().is_multiple_of(2)
+                && (MIN_TARGET_DEPTH..=MAX_TARGET_DEPTH as usize)
+                    .contains(&(t.utf16_len() / 2))
+                && t.is_well_formed()
+                && t.bytes().all(|b| b.is_ascii_hexdigit()) =>
+        {
+            to_lower(t)
+        }
+        _ => {
+            return Err(invalid(
+                &format!(
+                    "targets must be hex encoding {MIN_TARGET_DEPTH}-{MAX_TARGET_DEPTH} whole bytes"
+                ),
+                "invalid_target",
+            )
+            .into());
+        }
+    };
+    let message = message(params.get("data"), None)?;
+    Ok(PssParams {
+        topic: keccak_utf8(topic.as_str()),
+        targets,
+        recipient: to_lower(&recipient),
+        message,
+    })
+}
+
 impl SendPss {
     pub(crate) fn start<W: World>(
         cx: &mut Cx<'_, W>,
@@ -774,50 +831,20 @@ impl SendPss {
         approval: Option<Approval>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        empty_options(params.get("options"))?;
-        let topic = topic(params.get("topic"))?;
-        let recipient = normalize_address(params.get("recipient"));
-        let compressed = recipient.utf16_len() == 66
-            && recipient.is_well_formed()
-            && matches!(recipient.as_str().get(..2), Some("02" | "03"))
-            && recipient.bytes().all(|b| b.is_ascii_hexdigit());
-        if !compressed {
-            return Err(invalid(
-                "recipient must be a 66-character hex compressed secp256k1 public key",
-                "invalid_recipient",
-            )
-            .into());
-        }
-        let targets = match params.get("targets") {
-            Value::String(t)
-                if t.utf16_len().is_multiple_of(2)
-                    && (MIN_TARGET_DEPTH..=MAX_TARGET_DEPTH as usize)
-                        .contains(&(t.utf16_len() / 2))
-                    && t.is_well_formed()
-                    && t.bytes().all(|b| b.is_ascii_hexdigit()) =>
-            {
-                to_lower(t)
-            }
-            _ => {
-                return Err(invalid(
-                    &format!(
-                        "targets must be hex encoding {MIN_TARGET_DEPTH}-{MAX_TARGET_DEPTH} whole bytes"
-                    ),
-                    "invalid_target",
-                )
-                .into());
-            }
-        };
-        let message = message(params.get("data"), None)?;
+        let PssParams {
+            topic,
+            targets,
+            recipient,
+            message,
+        } = pss_params(params)?;
         if !cx.messaging() {
             return Err(messaging_not_granted().into());
         }
         Ok(SendPss {
             approval,
-            topic: keccak_utf8(topic.as_str()),
+            topic,
             targets,
-            recipient: to_lower(&recipient),
+            recipient,
             message,
             stage: PssStage::Ready(cx.ready(ReadyCheck::Publish)),
         })
@@ -942,6 +969,26 @@ pub(crate) struct SendGsoc {
     stage: GsocStage,
 }
 
+/// `handleSendGsoc`'s checks of its params alone, in its order, before the
+/// messaging grant: no raw address, the topic and the message. The topic's
+/// mining job and the message. The params check (`swarm.describe`'s
+/// `check: "params"`) gives the same refusal.
+pub(crate) fn gsoc_params(params: &Value) -> Result<(MineJob, Vec<u8>), Outcome> {
+    require_params(params)?;
+    empty_options(params.get("options"))?;
+    if !params.get("address").is_nullish() {
+        return Err(invalid(
+            "Sending to a raw GSOC address is not supported: the signing key derives from \
+             the topic. Provide topic instead.",
+            "invalid_address",
+        )
+        .into());
+    }
+    let topic = topic(params.get("topic"))?;
+    let message = message(params.get("data"), Some("invalid_payload"))?;
+    Ok((gsoc_job(topic.as_str()), message))
+}
+
 impl SendGsoc {
     pub(crate) fn start<W: World>(
         cx: &mut Cx<'_, W>,
@@ -949,24 +996,13 @@ impl SendGsoc {
         approval: Option<Approval>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        empty_options(params.get("options"))?;
-        if !params.get("address").is_nullish() {
-            return Err(invalid(
-                "Sending to a raw GSOC address is not supported: the signing key derives from \
-                 the topic. Provide topic instead.",
-                "invalid_address",
-            )
-            .into());
-        }
-        let topic = topic(params.get("topic"))?;
-        let message = message(params.get("data"), Some("invalid_payload"))?;
+        let (job, message) = gsoc_params(params)?;
         if !cx.messaging() {
             return Err(messaging_not_granted().into());
         }
         Ok(SendGsoc {
             approval,
-            job: gsoc_job(topic.as_str()),
+            job,
             message,
             stage: GsocStage::Ready(cx.ready(ReadyCheck::Publish)),
         })
@@ -1166,6 +1202,75 @@ enum Key {
     Gsoc(MineJob),
 }
 
+/// `handleSubscribe`'s checks of its params alone, in its order, before
+/// the messaging grant: the kind, `history`, the topic or the address. The
+/// kind, the key to subscribe to and whether to ask for the PSS mailbox.
+/// The params check (`swarm.describe`'s `check: "params"`) gives the same
+/// refusal.
+fn subscribe_params(params: &Value) -> Result<(SubscriptionKind, Key, bool), Outcome> {
+    require_params(params)?;
+    empty_options(params.get("options"))?;
+    let kind = match params.get("kind") {
+        Value::String(k) if k.is_well_formed() && k.as_str() == "gsoc" => SubscriptionKind::Gsoc,
+        Value::String(k) if k.is_well_formed() && k.as_str() == "pss" => SubscriptionKind::Pss,
+        _ => return Err(invalid("kind must be \"gsoc\" or \"pss\"", "invalid_kind").into()),
+    };
+    let history = match params.get("history") {
+        Value::Undefined => false,
+        Value::Bool(history) => *history && kind == SubscriptionKind::Pss,
+        _ => return Err(invalid("history must be a boolean", "invalid_params").into()),
+    };
+    let has_topic = !params.get("topic").is_nullish();
+    let has_address = !params.get("address").is_nullish();
+    let mut given = None;
+    match kind {
+        SubscriptionKind::Gsoc => {
+            if has_topic == has_address {
+                return Err(invalid(
+                    "Provide either topic or address, not both",
+                    "invalid_params",
+                )
+                .into());
+            }
+            if has_address {
+                let address = hex_string(params.get("address"), 32, "invalid_address", "address")?;
+                given = Some(
+                    crate::chunks::unhex::<32>(&address.as_str().to_ascii_lowercase())
+                        .ok_or_else(Failure::internal_error)?,
+                );
+            }
+        }
+        SubscriptionKind::Pss => {
+            if has_address {
+                return Err(invalid(
+                    "address is only valid for gsoc subscriptions",
+                    "invalid_params",
+                )
+                .into());
+            }
+            if !has_topic {
+                return Err(invalid("topic is required", "invalid_topic").into());
+            }
+        }
+    }
+    let key = match given {
+        Some(address) => Key::Given(address),
+        None => {
+            let topic = topic(params.get("topic"))?;
+            match kind {
+                SubscriptionKind::Pss => Key::Pss(keccak_utf8(topic.as_str())),
+                SubscriptionKind::Gsoc => Key::Gsoc(gsoc_job(topic.as_str())),
+            }
+        }
+    };
+    Ok((kind, key, history))
+}
+
+/// [`subscribe_params`]' refusal, if any.
+pub(crate) fn check_subscribe(params: &Value) -> Result<(), Outcome> {
+    subscribe_params(params).map(drop)
+}
+
 /// `handleSubscribe` and `subscribeForPage`, the socket opened by main, and
 /// page-swarm.js's check after it.
 pub(crate) struct Subscribe {
@@ -1183,64 +1288,7 @@ impl Subscribe {
         _approval: Option<Approval>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        empty_options(params.get("options"))?;
-        let kind = match params.get("kind") {
-            Value::String(k) if k.is_well_formed() && k.as_str() == "gsoc" => {
-                SubscriptionKind::Gsoc
-            }
-            Value::String(k) if k.is_well_formed() && k.as_str() == "pss" => SubscriptionKind::Pss,
-            _ => return Err(invalid("kind must be \"gsoc\" or \"pss\"", "invalid_kind").into()),
-        };
-        let history = match params.get("history") {
-            Value::Undefined => false,
-            Value::Bool(history) => *history && kind == SubscriptionKind::Pss,
-            _ => return Err(invalid("history must be a boolean", "invalid_params").into()),
-        };
-        let has_topic = !params.get("topic").is_nullish();
-        let has_address = !params.get("address").is_nullish();
-        let mut given = None;
-        match kind {
-            SubscriptionKind::Gsoc => {
-                if has_topic == has_address {
-                    return Err(invalid(
-                        "Provide either topic or address, not both",
-                        "invalid_params",
-                    )
-                    .into());
-                }
-                if has_address {
-                    let address =
-                        hex_string(params.get("address"), 32, "invalid_address", "address")?;
-                    given = Some(
-                        crate::chunks::unhex::<32>(&address.as_str().to_ascii_lowercase())
-                            .ok_or_else(Failure::internal_error)?,
-                    );
-                }
-            }
-            SubscriptionKind::Pss => {
-                if has_address {
-                    return Err(invalid(
-                        "address is only valid for gsoc subscriptions",
-                        "invalid_params",
-                    )
-                    .into());
-                }
-                if !has_topic {
-                    return Err(invalid("topic is required", "invalid_topic").into());
-                }
-            }
-        }
-        let key = match given {
-            Some(address) => Key::Given(address),
-            None => {
-                let topic = topic(params.get("topic"))?;
-                match kind {
-                    SubscriptionKind::Pss => Key::Pss(keccak_utf8(topic.as_str())),
-                    SubscriptionKind::Gsoc => Key::Gsoc(gsoc_job(topic.as_str())),
-                }
-            }
-        };
+        let (kind, key, history) = subscribe_params(params)?;
         if !cx.messaging() {
             return Err(messaging_not_granted().into());
         }

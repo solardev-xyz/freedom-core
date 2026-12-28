@@ -425,6 +425,13 @@ fn is_hex_of(text: &JsString, lengths: &[usize]) -> bool {
 }
 
 /// `validateActRequest(params)`, in its order.
+/// `handleOpenAct`'s checks of its params alone, before the ACT grant: the
+/// params check (`swarm.describe`'s `check: "params"`) gives the same
+/// refusal.
+pub(crate) fn check_params(params: &Value) -> Result<(), Outcome> {
+    validate(params).map(drop)
+}
+
 fn validate(params: &Value) -> Result<Share, Outcome> {
     require_params(params)?;
     empty_options(params.get("options"))?;

@@ -1204,3 +1204,86 @@ fn a_large_act_read_is_a_read() {
         main.world(json!({}));
     }
 }
+
+/// `swarm.describe`'s params check (`check: "params"`, design 0015's
+/// amendment "A request's params before its prompt") through the binary:
+/// each request's own refusal for its params, or `null`, at once. The site
+/// is connected and has no other grant (no storage grant for the sign-in):
+/// the check reads none. It asks main nothing, makes no node call and
+/// holds nothing after it.
+#[test]
+fn a_params_check_asks_nothing() {
+    let mut main = swarm_world::main_with(&["swarm"], &[]);
+    connected(&mut main);
+    main.describe = true;
+    let checked = |main: &mut Main, method: &str, params: &str| {
+        let request =
+            format!(r#"{{"method":{{"string":"{method}"}},"params":{params},"check":"params"}}"#);
+        let id = main.request(&page(SITE), &request);
+        // The answer comes first: nothing was asked of main.
+        let message = main.core.recv();
+        assert_eq!(message["type"], "response", "{method}: {message}");
+        assert_eq!(message["id"], id, "{method}: {message}");
+        message["result"].clone()
+    };
+    // The answer in the typed form, as a request's.
+    let error = |code: &str, message: &str, reason: &str| {
+        json!({ "error_typed": { "object": [
+            ["code", { "number": code }],
+            ["message", { "string": message }],
+            ["data", { "object": [["reason", { "string": reason }]] }],
+        ] } })
+    };
+    let null = json!({ "result_typed": { "null": true } });
+    let nonce = |nonce: &str| format!(r#"{{"object":[["nonce",{{"string":"{nonce}"}}]]}}"#);
+    assert_eq!(
+        checked(&mut main, "swarm_signIn", &nonce("abc1234")),
+        error(
+            "-32602",
+            "nonce must be at least 8 alphanumeric characters",
+            "invalid_params"
+        )
+    );
+    assert_eq!(checked(&mut main, "swarm_signIn", &nonce("abcd1234")), null);
+    // A batch ID that isn't one, with no storage grant either.
+    let add = r#"{"object":[["batchId",{"string":"0x12"}]]}"#;
+    assert_eq!(
+        checked(&mut main, "swarm_addBatch", add),
+        error(
+            "-32602",
+            "batchId must be 64 hex characters",
+            "invalid_batch_id"
+        )
+    );
+    // A feed write's empty entry, which its request refuses at the write.
+    let empty = r#"{"object":[["name",{"string":"posts"}],["data",{"string":""}]]}"#;
+    assert_eq!(
+        checked(&mut main, "swarm_writeFeedEntry", empty),
+        error(
+            "-32602",
+            "A feed entry needs at least 1 byte of data",
+            "payload_too_large"
+        )
+    );
+    // A read main never asks about, with params its request refuses: null.
+    assert_eq!(
+        checked(&mut main, "swarm_readChunk", r#"{"object":[]}"#),
+        null
+    );
+    // An unknown method, as its request answers it.
+    let unknown = checked(&mut main, "swarm_nothing", r#"{"object":[]}"#);
+    assert_eq!(
+        unknown["error_typed"]["object"][0],
+        json!(["code", { "number": "4200" }]),
+        "{unknown}"
+    );
+    // `swarm.request` takes no check.
+    main.describe = false;
+    let id = main.request(
+        &page(SITE),
+        r#"{"method":{"string":"swarm_readChunk"},"params":{"object":[]},"check":"params"}"#,
+    );
+    let answer = main.core.response(id);
+    assert_eq!(answer["error"]["code"], "invalid_argument", "{answer}");
+    settled(&mut main);
+}

@@ -477,6 +477,7 @@ fn params(method: &str, params: Value, deadline_ms: Option<u64>) -> Result<Param
         approved_owner: None,
         deadline_ms,
         describe: false,
+        check: false,
     })
 }
 
@@ -1850,6 +1851,7 @@ fn add_until(dir: &std::path::Path, stop: AddStop) -> (Fake, Engine) {
         approved_owner: None,
         deadline_ms: None,
         describe: false,
+        check: false,
     };
     core.request(&mut io, 0, 1, Ok(add), Some(page(None)))
         .unwrap();
@@ -2671,6 +2673,7 @@ fn sixty_four_sign_in_requests_near_a_frame_never_pass_the_pool() {
             approved_owner: None,
             deadline_ms: Some(100_000),
             describe: false,
+            check: false,
         };
         core.request(&mut io, 0, id, Ok(sign_in), Some(page(None)))
             .unwrap();
