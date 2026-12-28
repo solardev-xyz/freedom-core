@@ -1,10 +1,11 @@
 //! Replays vectors/approvals.json's `x402` (design 0012, X402-1), which the
 //! approvals reference's x402 code produced over the pinned @x402 SDK: the
-//! client's default assets (now only V1's asset bound), the cap key of a
-//! paid URL, `tupleFromAccept`, `findCoveringPermission` with its charge,
-//! and each payment payload, byte for byte, under the vector's clock, nonce
-//! and test key, but for the payments the client's default spend controls
-//! refused, which the core now pays (design 0012, `x402-wallet-limits`);
+//! client's default assets, the cap key of a paid URL, `tupleFromAccept`,
+//! `findCoveringPermission` with its charge, and each payment payload, byte
+//! for byte, under the vector's clock, nonce and test key, but for the
+//! payments the client's default spend controls refused, which the core
+//! now pays, keeping those controls only for a cap's payment from a caller
+//! that names no wallet token list (design 0012, `x402-wallet-limits`);
 //! and for a device account (core #392), the typed data its signer is
 //! handed, the device's signature checked, and the payload around it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 
 use fc_approval::phone::check_signature;
 use fc_approval::stores::CapStore;
-use fc_approval::x402::{self, Payment, Requirements, V1_ASSETS, V1_NETWORKS};
+use fc_approval::x402::{self, DEFAULT_ASSETS, Payment, Requirements, V1_ASSETS, V1_NETWORKS};
 use serde_json::Value;
 
 fn x402() -> Value {
@@ -30,9 +31,32 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The client's default assets no longer limit a payment
-/// (`x402-wallet-limits`). What stays of them is a V1 entry's asset: on
-/// each V1 network's chain, the one default asset the SDK lists for it.
+/// The client's default assets, which limit only a cap's payment from a
+/// caller that names no token list now (`x402-wallet-limits`).
+#[test]
+fn default_assets_are_the_sdk_s() {
+    let vectors = x402();
+    let listed: Vec<(u64, String, u64)> = vectors["defaultAssets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["chainId"].as_u64().unwrap(),
+                a["asset"].as_str().unwrap().to_owned(),
+                a["decimals"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    let ours: Vec<(u64, String, u64)> = DEFAULT_ASSETS
+        .iter()
+        .map(|a| (a.chain_id, a.asset.to_owned(), u64::from(a.decimals)))
+        .collect();
+    assert_eq!(ours, listed);
+}
+
+/// A V1 entry's asset: on each V1 network's chain, the one default asset
+/// the SDK lists for it.
 #[test]
 fn v1_assets_are_the_sdk_s_defaults_for_their_chains() {
     let vectors = x402();
@@ -117,6 +141,18 @@ fn covering_as_the_reference_charges() {
     assert_eq!(deviations, 1);
 }
 
+/// Whether the client's old spend controls take a vector's entry, where
+/// the core builds one ([`Payment::within_client_limits`]).
+fn within_client_limits(case: &Value) -> Option<bool> {
+    let requirements = Requirements::parse(&case["requirements"]).ok()?;
+    let payment = Payment::new(
+        requirements,
+        case["accept_index"].as_u64().unwrap() as usize,
+    )
+    .ok()?;
+    Some(payment.within_client_limits().is_ok())
+}
+
 /// The payload the core builds for a vector, signed with its test key, or
 /// why it refuses.
 fn build(case: &Value) -> Result<String, x402::Unpayable> {
@@ -160,6 +196,10 @@ fn payloads_byte_for_byte() {
         let spend_controls = case["js"]["error"]
             .as_str()
             .is_some_and(|error| error.contains("spendControls"));
+        // The old controls, kept for a cap's payment with no token list,
+        // refuse exactly what the reference's did.
+        let kept = within_client_limits(case);
+        assert_eq!(kept, ours.is_ok().then_some(!spend_controls), "{id}");
         if spend_controls {
             assert_eq!(case["core"], "refused", "{id}");
             let payload = ours.unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -465,4 +505,68 @@ fn a_grant_main_refuses_gets_no_token() {
     assert!(binds(&v2, json!({ "cap_amount": "10000", "window_seconds": 0 })).is_err());
     assert_eq!(binds(&v1, Value::Null), Ok(()));
     assert!(binds(&v1, grant("10000")).is_err());
+}
+
+/// Under a cap, the core picks only among entries in the wallet's token
+/// list (`x402-wallet-limits`): a covered entry in another asset is passed
+/// over, before its cap or its amount is read.
+#[test]
+fn a_cap_picks_only_listed_assets() {
+    use serde_json::json;
+
+    let (usdc, other) = (
+        "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "0x1111111111111111111111111111111111111111",
+    );
+    let entry = |asset: &str, amount: &str| {
+        json!({ "scheme": "exact", "network": "eip155:8453", "amount": amount, "asset": asset,
+                "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c", "maxTimeoutSeconds": 60 })
+    };
+    let cap = |asset: &str| {
+        format!(
+            r#""8453:{}": {{"capAmount": "10000000", "spentAmount": "0", "createdAt": 1000, "expiresAt": 9000}}"#,
+            asset.to_lowercase()
+        )
+    };
+    let text = format!(
+        r#"{{"https://paid.example": {{{}, {}}}}}"#,
+        cap(usdc),
+        cap(other)
+    );
+    let store = CapStore::load(text.as_bytes(), 2000).unwrap();
+    let listed = |tuple: &x402::Tuple| tuple.key() == format!("8453:{}", usdc.to_lowercase());
+    let pick = |accepts: &[Value]| {
+        store
+            .covering_among(
+                "https://paid.example",
+                accepts,
+                2000,
+                |_| fc_evm::U256::ZERO,
+                listed,
+            )
+            .map(|(index, _)| index)
+    };
+    // The unlisted asset is first and covered: the listed one is paid.
+    let both = [entry(other, "5000000"), entry(usdc, "5000000")];
+    assert_eq!(
+        store
+            .covering("https://paid.example", &both, 2000)
+            .map(|(i, _)| i),
+        Some(0)
+    );
+    assert_eq!(pick(&both), Some(1));
+    // Only the unlisted one: nothing.
+    assert_eq!(pick(&[entry(other, "5000000")]), None);
+    // An unlisted entry's amount isn't read: it ends no search.
+    assert_eq!(pick(&[entry(other, "0x10"), entry(usdc, "1")]), Some(1));
+    assert_eq!(
+        store
+            .covering(
+                "https://paid.example",
+                &[entry(other, "0x10"), entry(usdc, "1")],
+                2000
+            )
+            .map(|(i, _)| i),
+        None
+    );
 }

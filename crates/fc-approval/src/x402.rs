@@ -32,15 +32,16 @@
 //!
 //! **The client's spend controls are off** (freedom-browser#1590, 0.8.9):
 //! `client.js` calls `setSpendControls(false)`, so neither the library's
-//! default assets nor its $1 a payment limit any entry, and the core applies
-//! neither (design 0012, "x402-wallet-limits"). The user's consent is the
-//! limit: the token's entry, or a cap that covers it, read when the core
-//! signs. Main refuses an `eip155:` entry in an asset outside the wallet's
-//! token list before it asks, which the core can't check: it holds no token
-//! list. A V1 entry, which main leaves to the core (main itself now refuses
-//! one), pays only in its network's USDC, the one asset the old controls
-//! allowed on each of its two networks ([`V1_ASSETS`]), and at any amount
-//! (*inferred*).
+//! default assets nor its $1 a payment limit any entry, and
+//! [`Payment::new`] applies neither (design 0012, `x402-wallet-limits`).
+//! The user's consent is the limit, and the wallet's token list: main
+//! checks a token's entry against it before it asks, and under a cap the
+//! core picks only among entries in the list main sends. A cap's payment
+//! from a caller that sends none keeps the old limits
+//! ([`Payment::within_client_limits`]). A V1 entry, which main leaves to
+//! the core (main itself now refuses one), pays only in its network's
+//! USDC, the one asset the old controls allowed on each of its two networks
+//! ([`V1_ASSETS`]), and at any amount (*inferred*).
 //!
 //! For a Ledger or phone account (core #392) the core holds no key: a
 //! [`Built`] gives the typed data the client hands its signer
@@ -72,8 +73,7 @@ pub const PERMIT2_PROXY: &str = "0x402085c248EeA27D92E8b30b2C58ed07f9E20001";
 pub const V1_NETWORKS: [(&str, u64); 2] = [("base", 8453), ("ethereum", 1)];
 
 /// The asset a V1 entry pays in on each V1 network's chain: its USDC, the
-/// only asset of that chain among `@x402/evm` 2.28.0's `DEFAULT_ASSETS`
-/// (`vectors/approvals.json`'s `x402.defaultAssets`), which the client's
+/// only asset of that chain among [`DEFAULT_ASSETS`], which the client's
 /// spend controls allowed before freedom-browser#1590 turned them off.
 /// Nothing else bounds a V1 entry's asset: main checks the wallet's token
 /// list only on an `eip155:` entry, and leaves a V1 entry to the core
@@ -81,6 +81,60 @@ pub const V1_NETWORKS: [(&str, u64); 2] = [("base", 8453), ("ethereum", 1)];
 pub const V1_ASSETS: [(u64, &str); 2] = [
     (8453, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
     (1, "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
+];
+
+/// One of `@x402/evm`'s default assets, which the client's default spend
+/// controls allowed: its network's chain, its address and its decimals
+/// ([`Payment::within_client_limits`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultAsset {
+    pub chain_id: u64,
+    pub asset: &'static str,
+    pub decimals: u32,
+}
+
+const fn asset(chain_id: u64, asset: &'static str, decimals: u32) -> DefaultAsset {
+    DefaultAsset {
+        chain_id,
+        asset,
+        decimals,
+    }
+}
+
+/// `@x402/evm` 2.28.0's `DEFAULT_ASSETS`, in its order; `vectors/approvals.json`'s
+/// `x402.defaultAssets` is the same list, read from the reference.
+pub const DEFAULT_ASSETS: [DefaultAsset; 31] = [
+    asset(8453, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", 6),
+    asset(84532, "0x036CbD53842c5426634e7929541eC2318f3dCF7e", 6),
+    asset(1, "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48", 6),
+    asset(43114, "0xB97EF9Ef8734C71904D8002F8b6Bc66Dd9c48a6E", 6),
+    asset(4326, "0xFAfDdbb3FC7688494971a79cc65DCa3EF82079E7", 18),
+    asset(143, "0x754704Bc059F8C67012fEd69BC8A327a5aafb603", 6),
+    asset(10143, "0x534b2f3A21130d7a60830c2Df862319e593943A3", 6),
+    asset(988, "0x779Ded0c9e1022225f8E0630b35a9b54bE713736", 6),
+    asset(2201, "0x78Cf24370174180738C5B8E352B6D14c83a6c9A9", 6),
+    asset(137, "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359", 6),
+    asset(42161, "0xaf88d065e77c8cC2239327C5EDb3A432268e5831", 6),
+    asset(421614, "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d", 6),
+    asset(31612, "0xdD468A1DDc392dcdbEf6db6e34E89AA338F9F186", 18),
+    asset(31611, "0x118917a40FAF1CD7a13dB0Ef56C86De7973Ac503", 18),
+    asset(723487, "0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb", 6),
+    asset(72344, "0x33ad9e4BD16B69B5BFdED37D8B5D9fF9aba014Fb", 6),
+    asset(36900, "0x9cb8142aEBBcdc60AF7c97Af897A67A8f3CA71C2", 6),
+    asset(190415, "0x401eCb1D350407f13ba348573E5630B83638E30D", 6),
+    asset(181228, "0x401eCb1D350407f13ba348573E5630B83638E30D", 6),
+    asset(50, "0xfA2958CB79b0491CC627c1557F441eF849Ca8eb1", 6),
+    asset(51, "0xb5AB69F7bBada22B28e79C8FFAECe55eF1c771D4", 6),
+    asset(38833, "0xA5b8BF902b2844dA17d4506cc827F7F1681735E7", 6),
+    asset(14, "0xe7cd86e13AC4309349F30B3435a9d337750fC82D", 6),
+    asset(42220, "0xcebA9300f2b948710d2653dD7B07f33A8B32118C", 6),
+    asset(42220, "0x48065fbBE25f71C9282ddf5e1cD6D6A887483D5e", 6),
+    asset(42220, "0xD2ab3C9A02DBBAB236BfEC45D1d755DF4267F771", 6),
+    asset(11142220, "0x01C5C0122039549AD1493B8220cABEdD739BC44E", 6),
+    asset(1329, "0xe15fC38F6D8c56aF07bbCBe3BAf5708A2Bf42392", 6),
+    asset(1328, "0x4fCF1784B31630811181f670Aea7A7bEF803eaED", 6),
+    asset(5042, "0x3600000000000000000000000000000000000000", 6),
+    asset(5042002, "0x3600000000000000000000000000000000000000", 6),
 ];
 
 /// The largest chain id `@x402/evm`'s `getEvmChainId` takes:
@@ -376,6 +430,26 @@ fn v2_chain(network: &str) -> Option<u64> {
         .filter(|chain| *chain <= MAX_CHAIN_ID)
 }
 
+/// The default asset the spend controls find for `asset` on a network's
+/// chain, compared in lowercase (`findDefaultAsset`).
+fn default_asset(chain_id: u64, asset: &str) -> Option<&'static DefaultAsset> {
+    let lower = asset.to_lowercase();
+    DEFAULT_ASSETS
+        .iter()
+        .find(|entry| entry.chain_id == chain_id && entry.asset.to_lowercase() == lower)
+}
+
+/// A V2 network the spend controls knew: exactly a `DEFAULT_ASSETS` key,
+/// `eip155:<chain>` as the table writes it.
+fn default_network(network: &str) -> bool {
+    network
+        .strip_prefix("eip155:")
+        .and_then(|digits| digits.parse::<u64>().ok().map(|chain| (digits, chain)))
+        .is_some_and(|(digits, chain)| {
+            chain.to_string() == digits && DEFAULT_ASSETS.iter().any(|a| a.chain_id == chain)
+        })
+}
+
 /// The asset a V1 entry may pay in on `chain_id`, compared in lowercase.
 fn v1_asset(chain_id: u64, asset: &str) -> bool {
     V1_ASSETS
@@ -471,6 +545,28 @@ impl<'a> Payment<'a> {
             max_timeout,
             domain,
         })
+    }
+
+    /// `@x402/core`'s default spend controls, which the client applied
+    /// until freedom-browser#1590 turned them off: only a default asset, on
+    /// its network as `DEFAULT_ASSETS` writes it, and at most $1 a payment
+    /// (`convertToTokenAmount("1", decimals)`). The core applies them only
+    /// to a cap's payment from a caller that names no wallet token list
+    /// (design 0012, `x402-wallet-limits`): what such a cap paid before,
+    /// and nothing more.
+    pub fn within_client_limits(&self) -> Result<(), Unpayable> {
+        let text = |field: &str| self.accept.get(field).and_then(Value::as_str).unwrap_or("");
+        let not_default = Unpayable("not one of the client's default assets");
+        if self.requirements.version != 1 && !default_network(text("network")) {
+            return Err(not_default);
+        }
+        let default = default_asset(self.chain_id, text("asset")).ok_or(not_default)?;
+        let limit = format!("1{}", "0".repeat(default.decimals as usize));
+        let limit = U256::parse_decimal(&limit).ok_or(Unpayable("amount: no limit"))?;
+        if self.amount > limit {
+            return Err(Unpayable("amount: above the client's $1 limit"));
+        }
+        Ok(())
     }
 
     /// The entry's cap tuple, if it has one.
@@ -946,6 +1042,45 @@ mod tests {
         assert!(payable(&v1("ethereum", EURC, "10000")).is_err());
         assert!(payable(&v1("polygon", USDC, "10000")).is_err());
         assert!(payable(&v1("base", USDC, "0x10")).is_err());
+        // The old controls, for a cap's payment with no token list: $1.
+        let limited = |amount: &str| {
+            let requirements = v1("base", USDC, amount);
+            Payment::new(Requirements::parse(&requirements).unwrap(), 0)
+                .unwrap()
+                .within_client_limits()
+        };
+        assert_eq!(limited("1000000"), Ok(()));
+        assert!(limited("1000001").is_err());
+    }
+
+    /// The old controls, which only a cap's payment from a caller that
+    /// names no token list still meets: a default asset on its network as
+    /// the table writes it, at most $1 in its decimals.
+    #[test]
+    fn the_client_s_old_limits() {
+        let limited = |edit: &dyn Fn(&mut Value)| {
+            let mut a = accept();
+            edit(&mut a);
+            let requirements = v2(a);
+            Payment::new(Requirements::parse(&requirements).unwrap(), 0)
+                .unwrap()
+                .within_client_limits()
+        };
+        assert_eq!(limited(&|a| a["amount"] = json!("1000000")), Ok(()));
+        assert!(limited(&|a| a["amount"] = json!("1000001")).is_err());
+        assert!(limited(&|a| a["asset"] = json!(DEFAULT_ASSETS[1].asset)).is_err());
+        assert!(limited(&|a| a["network"] = json!("eip155:08453")).is_err());
+        assert!(limited(&|a| a["network"] = json!("eip155:10")).is_err());
+        // 18 decimals: $1 is 10^18.
+        let mega = |amount: &str| {
+            limited(&|a| {
+                a["network"] = json!("eip155:4326");
+                a["asset"] = json!(DEFAULT_ASSETS[4].asset);
+                a["amount"] = json!(amount);
+            })
+        };
+        assert_eq!(mega("1000000000000000000"), Ok(()));
+        assert!(mega("1000000000000000001").is_err());
     }
 
     #[test]

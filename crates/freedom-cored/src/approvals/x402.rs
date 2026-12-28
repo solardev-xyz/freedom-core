@@ -6,9 +6,13 @@
 //!   requirements, accept_index?, grant?, authorization }` (`shell`): the
 //!   paid URL's origin is the cap's key (Q11). With `{ token }`, an
 //!   `x402-payment` token pays exactly the entry (`accept_index`) and the
-//!   grant it binds; with `{ cap: { agent, attributable } }`, the first
-//!   entry an active cap covers is paid (`findCoveringPermission`), never
-//!   for a tab in Agent custody or a request main couldn't attribute. The
+//!   grant it binds; with `{ cap: { agent, attributable, assets? } }`, the
+//!   first entry an active cap covers is paid (`findCoveringPermission`),
+//!   never for a tab in Agent custody or a request main couldn't attribute.
+//!   `assets` is the wallet's token list (`"<chain id>:<address>"`, as
+//!   main's registry keys it): only an entry in one of its assets is a
+//!   candidate. Without it, the cap pays only what `@x402/core`'s default
+//!   spend controls allowed (design 0012, `x402-wallet-limits`). The
 //!   core builds the payload as `@x402/evm` 2.28.0 builds it, and 2.29.0
 //!   alike (`fc_approval::x402`, design 0016's D10), with a nonce from the
 //!   OS's RNG and `validBefore` from the wall clock, and signs it inline.
@@ -419,6 +423,19 @@ enum DeviceKind {
 /// address, as ethers' `getAddress` gives it (any form `isAddress` takes,
 /// as a record stores it and the reference's `paymentDevice` hands it
 /// back).
+/// `cap.assets`: the wallet's token list, each `"<chain id>:<address>"` as
+/// main's `getTokenKey` writes it, compared with an entry's cap key
+/// ([`x402::Tuple::key`]) in lowercase.
+fn token_list(value: &Value) -> Result<std::collections::HashSet<String>, ErrorBody> {
+    let refused = || invalid("cap.assets: expected an array of \"<chain id>:<address>\" strings");
+    value
+        .as_array()
+        .ok_or_else(refused)?
+        .iter()
+        .map(|asset| asset.as_str().map(str::to_lowercase).ok_or_else(refused))
+        .collect()
+}
+
 fn device_of(value: &Value) -> Result<(DeviceKind, String), ErrorBody> {
     let device = object(value, &["kind", "address"], &[])?;
     let kind = match string(device, "kind")? {
@@ -713,6 +730,9 @@ impl Approvals {
         let requirements =
             Requirements::parse(&fields["requirements"]).map_err(|e| invalid(e.to_string()))?;
         let form = object(&fields["authorization"], &[], &["token", "cap"])?;
+        // A cap's payment from a caller that names no token list keeps the
+        // client's old limits (`x402-wallet-limits`).
+        let mut client_limits = false;
         let (authority, index) = match (form.get("token"), form.get("cap")) {
             (Some(_), None) => {
                 let token = Zeroizing::new(string(form, "token")?.to_owned());
@@ -731,7 +751,7 @@ impl Approvals {
                         "accept_index and grant come only with an x402-payment token",
                     ));
                 }
-                let cap = object(cap, &["agent", "attributable"], &[])?;
+                let cap = object(cap, &["agent", "attributable"], &["assets"])?;
                 let flag = |name: &str| {
                     cap[name]
                         .as_bool()
@@ -750,13 +770,26 @@ impl Approvals {
                         "a cap pays only for a request main attributes to a live tab",
                     ));
                 }
+                // The wallet's token list: a cap pays only in one of its
+                // assets, whatever cap a site holds for another (one granted
+                // before a token left the list).
+                let assets = cap.get("assets").map(token_list).transpose()?;
+                client_limits = assets.is_none();
                 // What the open Ledger payments hold counts as spent.
                 let store = self.grants.view::<CapStore>(wall_s);
                 let holds = &self.x402;
                 let (index, _) = store
-                    .covering_beyond(&origin, requirements.accepts, wall_s, |key| {
-                        holds.held(&origin, key)
-                    })
+                    .covering_among(
+                        &origin,
+                        requirements.accepts,
+                        wall_s,
+                        |key| holds.held(&origin, key),
+                        |tuple| {
+                            assets
+                                .as_ref()
+                                .is_none_or(|list| list.contains(&tuple.key()))
+                        },
+                    )
                     .ok_or_else(|| not_authorized("cap", "no active cap covers this payment"))?;
                 (Authority::Cap, index)
             }
@@ -768,6 +801,11 @@ impl Approvals {
         };
         let accept = requirements.accepts[index].clone();
         let payment = Payment::new(requirements, index).map_err(|e| invalid(e.to_string()))?;
+        if client_limits {
+            payment
+                .within_client_limits()
+                .map_err(|e| invalid(e.to_string()))?;
+        }
         let tuple = payment.tuple();
         // The token, after the public work: exactly this entry and grant,
         // for this tab, detection, URL and account.

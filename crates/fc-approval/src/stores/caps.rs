@@ -182,8 +182,23 @@ impl CapStore {
         now_s: u64,
         held: impl Fn(&str) -> U256,
     ) -> Option<(usize, Tuple)> {
+        self.covering_among(origin, accepts, now_s, held, |_| true)
+    }
+
+    /// [`Self::covering_beyond`] among the entries whose tuple `payable`
+    /// takes: any other entry is passed over as one with no tuple is, before
+    /// its cap or its amount is read (design 0012, `x402-wallet-limits`: a
+    /// cap pays only in an asset of the wallet's token list).
+    pub fn covering_among(
+        &self,
+        origin: &str,
+        accepts: &[Value],
+        now_s: u64,
+        held: impl Fn(&str) -> U256,
+        payable: impl Fn(&Tuple) -> bool,
+    ) -> Option<(usize, Tuple)> {
         for (index, accept) in accepts.iter().enumerate() {
-            let Some(tuple) = tuple(accept) else {
+            let Some(tuple) = tuple(accept).filter(|tuple| payable(tuple)) else {
                 continue;
             };
             let key = tuple.key();
