@@ -210,7 +210,9 @@ pub fn bee<R: TryCryptoRng + ?Sized>(
     config.push_str("mainnet: true\n");
     config.push_str("full-node: false\n");
     config.push_str("skip-postage-snapshot: true\n");
-    config.push_str("resolver-options: https://ethereum.publicnode.com\n");
+    // freedom-browser#1626's host: PublicNode's Ethereum RPC, as main's
+    // injection.js writes it since 0.8.9.
+    config.push_str("resolver-options: https://ethereum-rpc.publicnode.com\n");
     config.push_str("storage-incentives-enable: false\n");
     config.push_str(&format!("data-dir: {dir}\n"));
     let lineless = Zeroizing::new(config.as_bytes().to_vec());
