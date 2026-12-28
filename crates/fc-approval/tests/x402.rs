@@ -1,17 +1,19 @@
 //! Replays vectors/approvals.json's `x402` (design 0012, X402-1), which the
 //! approvals reference's x402 code produced over the pinned @x402 SDK: the
-//! client's default assets, the cap key of a paid URL, `tupleFromAccept`,
-//! `findCoveringPermission` with its charge, and each payment payload, byte
-//! for byte, under the vector's clock, nonce and test key; and for a device
-//! account (core #392), the typed data its signer is handed, the device's
-//! signature checked, and the payload around it.
+//! client's default assets (now only V1's asset bound), the cap key of a
+//! paid URL, `tupleFromAccept`, `findCoveringPermission` with its charge,
+//! and each payment payload, byte for byte, under the vector's clock, nonce
+//! and test key, but for the payments the client's default spend controls
+//! refused, which the core now pays (design 0012, `x402-wallet-limits`);
+//! and for a device account (core #392), the typed data its signer is
+//! handed, the device's signature checked, and the payload around it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
 
 use fc_approval::phone::check_signature;
 use fc_approval::stores::CapStore;
-use fc_approval::x402::{self, DEFAULT_ASSETS, Payment, Requirements};
+use fc_approval::x402::{self, Payment, Requirements, V1_ASSETS, V1_NETWORKS};
 use serde_json::Value;
 
 fn x402() -> Value {
@@ -28,26 +30,28 @@ fn hex(text: &str) -> Vec<u8> {
         .collect()
 }
 
+/// The client's default assets no longer limit a payment
+/// (`x402-wallet-limits`). What stays of them is a V1 entry's asset: on
+/// each V1 network's chain, the one default asset the SDK lists for it.
 #[test]
-fn default_assets_are_the_sdk_s() {
+fn v1_assets_are_the_sdk_s_defaults_for_their_chains() {
     let vectors = x402();
-    let listed: Vec<(u64, String, u64)> = vectors["defaultAssets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| {
-            (
-                a["chainId"].as_u64().unwrap(),
-                a["asset"].as_str().unwrap().to_owned(),
-                a["decimals"].as_u64().unwrap(),
-            )
-        })
-        .collect();
-    let ours: Vec<(u64, String, u64)> = DEFAULT_ASSETS
-        .iter()
-        .map(|a| (a.chain_id, a.asset.to_owned(), u64::from(a.decimals)))
-        .collect();
-    assert_eq!(ours, listed);
+    let listed = vectors["defaultAssets"].as_array().unwrap();
+    assert_eq!(listed.len(), 31);
+    for (network, chain) in V1_NETWORKS {
+        let defaults: Vec<&str> = listed
+            .iter()
+            .filter(|a| a["chainId"].as_u64() == Some(chain))
+            .map(|a| a["asset"].as_str().unwrap())
+            .collect();
+        let ours: Vec<&str> = V1_ASSETS
+            .iter()
+            .filter(|(c, _)| *c == chain)
+            .map(|(_, asset)| *asset)
+            .collect();
+        assert_eq!(ours, defaults, "{network}");
+    }
+    assert_eq!(V1_ASSETS.len(), V1_NETWORKS.len());
 }
 
 #[test]
@@ -133,12 +137,36 @@ fn build(case: &Value) -> Result<String, x402::Unpayable> {
     Ok(built.payload(&signature))
 }
 
+/// The cases the reference refused for its client's default spend
+/// controls (at most $1 a payment, only the SDK's default assets and their
+/// networks), which freedom-browser#1590 turned off: the core pays each
+/// (design 0012, `x402-wallet-limits`). Each is `v2-eip3009` with one field
+/// of its entry changed.
+const SPEND_CONTROLS: [&str; 4] = [
+    "v2-amount-over-limit",
+    "v2-asset-not-default",
+    "v2-network-not-default",
+    "v2-network-padded",
+];
+
 #[test]
 fn payloads_byte_for_byte() {
     let mut kinds = [0; 3];
-    for case in x402()["payloads"].as_array().unwrap() {
+    let cases = x402()["payloads"].as_array().unwrap().clone();
+    let mut deviations = Vec::new();
+    for case in &cases {
         let id = case["id"].as_str().unwrap();
         let ours = build(case);
+        let spend_controls = case["js"]["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("spendControls"));
+        if spend_controls {
+            assert_eq!(case["core"], "refused", "{id}");
+            let payload = ours.unwrap_or_else(|e| panic!("{id}: {e}"));
+            paid_without_spend_controls(&cases, case, &payload);
+            deviations.push(id);
+            continue;
+        }
         match case["core"].as_str().unwrap() {
             "payload" => {
                 let payload = ours.unwrap_or_else(|e| panic!("{id}: {e}"));
@@ -165,6 +193,81 @@ fn payloads_byte_for_byte() {
     }
     // EIP-3009 V2, Permit2 and EIP-3009 V1 each signed.
     assert!(kinds.iter().all(|n| *n >= 2), "{kinds:?}");
+    assert_eq!(deviations, SPEND_CONTROLS);
+}
+
+/// A case the spend controls refused, paid: `v2-eip3009`'s payload, byte
+/// for byte, with the one field of the entry the case changed (and for the
+/// amount, the authorization's `value`), and the core's signature, which
+/// recovers to the case's signer over the authorization on the entry's
+/// chain, as `getEvmChainId` reads it.
+fn paid_without_spend_controls(cases: &[Value], case: &Value, payload: &str) {
+    let id = case["id"].as_str().unwrap();
+    let base = cases.iter().find(|c| c["id"] == "v2-eip3009").unwrap();
+    for field in ["now", "nonce", "signer", "accept_index"] {
+        assert_eq!(case[field], base[field], "{id}: {field}");
+    }
+    let (ours, theirs) = (
+        &case["requirements"]["accepts"][0],
+        &base["requirements"]["accepts"][0],
+    );
+    let changed: Vec<&String> = ours
+        .as_object()
+        .unwrap()
+        .keys()
+        .filter(|key| ours[*key] != theirs[*key])
+        .collect();
+    assert_eq!(changed.len(), 1, "{id}: {changed:?}");
+    let field = changed[0].as_str();
+    let (new, old) = (
+        ours[field].as_str().unwrap(),
+        theirs[field].as_str().unwrap(),
+    );
+    let mut expected = base["js"]["payload"].as_str().unwrap().replace(
+        &format!("\"{field}\":\"{old}\""),
+        &format!("\"{field}\":\"{new}\""),
+    );
+    if field == "amount" {
+        expected = expected.replace(
+            &format!("\"value\":\"{old}\""),
+            &format!("\"value\":\"{new}\""),
+        );
+    }
+    let parsed: Value = serde_json::from_str(payload).unwrap();
+    let signature = parsed["payload"]["signature"].as_str().unwrap();
+    let reference: Value = serde_json::from_str(base["js"]["payload"].as_str().unwrap()).unwrap();
+    let expected = expected.replace(
+        reference["payload"]["signature"].as_str().unwrap(),
+        signature,
+    );
+    assert_eq!(payload, expected, "{id}");
+    // The signature, over the authorization on the entry's chain.
+    let chain: u64 = ours["network"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("eip155:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let asset = fc_evm::parse_address(&ours["asset"].as_str().unwrap().to_lowercase()).unwrap();
+    let domain = serde_json::json!({
+        "name": "USD Coin", "version": "2", "chainId": chain,
+        "verifyingContract": fc_evm::checksum_address(&asset),
+    });
+    let types = serde_json::json!({ "TransferWithAuthorization": [
+        { "name": "from", "type": "address" }, { "name": "to", "type": "address" },
+        { "name": "value", "type": "uint256" }, { "name": "validAfter", "type": "uint256" },
+        { "name": "validBefore", "type": "uint256" }, { "name": "nonce", "type": "bytes32" },
+    ] });
+    let authorization = &parsed["payload"]["authorization"];
+    let digest = fc_evm::typed_data_hash(&domain, &types, authorization).unwrap();
+    let signature: [u8; 65] = hex(signature).try_into().unwrap();
+    let signer = fc_evm::recover_address(&digest, &signature).unwrap();
+    assert_eq!(
+        fc_evm::checksum_address(&signer),
+        case["signer"]["address"].as_str().unwrap(),
+        "{id}"
+    );
 }
 
 /// The device payloads (core #392): the typed data the client hands a
@@ -310,4 +413,56 @@ fn ledger_s_three_forms_are_the_same_under_2_29_0() {
         forms,
         ["x402-eip3009-v2", "x402-eip3009-v1", "x402-permit2-v2"]
     );
+}
+
+/// A token's grant is refused as main's `assertValidGrant` refuses it
+/// before it asks (freedom-browser#1589, #1590): a cap of 0 or below the
+/// entry's amount, and a grant on an entry with no cap tuple (a V1 entry).
+/// The V1 entry itself still gets a token, without a grant.
+#[test]
+fn a_grant_main_refuses_gets_no_token() {
+    use fc_approval::{Kind, Limits, Request, bind};
+    use serde_json::json;
+
+    let v2 = json!({
+        "scheme": "exact", "network": "eip155:8453", "amount": "10000",
+        "asset": V1_ASSETS[0].1, "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60, "extra": { "name": "USD Coin", "version": "2" },
+    });
+    let v1 = json!({
+        "scheme": "exact", "network": "base", "maxAmountRequired": "10000", "resource": "r",
+        "description": "", "asset": V1_ASSETS[0].1,
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c", "maxTimeoutSeconds": 60,
+        "extra": { "name": "USD Coin", "version": "2" },
+    });
+    let account = json!(0);
+    let binds = |accept: &Value, grant: Value| {
+        let payload = json!({
+            "detection": { "tab": 1, "id": "d1", "url": "https://paid.example/a" },
+            "accept_index": 0, "accept": accept, "grant": grant,
+        });
+        let request = Request {
+            kind: Kind::X402Payment,
+            account: Some(&account),
+            payload: &payload,
+            page: None,
+        };
+        bind(
+            &request,
+            &Limits {
+                max_view_len: 1 << 20,
+            },
+        )
+        .map(|_| ())
+    };
+    let grant = |cap: &str| json!({ "cap_amount": cap, "window_seconds": 3600 });
+    for cap in ["10000", "10001", &"9".repeat(77)] {
+        assert_eq!(binds(&v2, grant(cap)), Ok(()), "{cap}");
+    }
+    for cap in ["0", "000", "9999", "1", &format!("1{}", "0".repeat(78))] {
+        assert!(binds(&v2, grant(cap)).is_err(), "{cap}");
+    }
+    assert!(binds(&v2, json!({ "cap_amount": "10000", "window_seconds": 0 })).is_err());
+    assert_eq!(binds(&v1, Value::Null), Ok(()));
+    assert!(binds(&v1, grant("10000")).is_err());
 }

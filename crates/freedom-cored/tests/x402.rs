@@ -27,6 +27,8 @@ const ABANDON: &str =
 /// Account 0 of the abandon mnemonic (keys.json); account 1's differs.
 const ACCOUNT_0: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
 const USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+/// Ethereum's EURC, which the x402 client's default assets lacked.
+const EURC: &str = "0x1aBaEA1f7C830bD89Acc67eC4af516284b1bC33c";
 const PAY_TO: &str = "0x209693bc6afc0c5328ba36faf03c514ef312287c";
 const SELLER: &str = "https://paid.example";
 
@@ -179,7 +181,8 @@ fn hex(text: &str) -> Vec<u8> {
 }
 
 /// The payload's EIP-3009 authorization, checked: signed by `from` over its
-/// own fields, for the entry, with the wall clock's window.
+/// own fields, for the entry (its chain, asset and EIP-712 name and
+/// version), with the wall clock's window.
 fn check_payload(payload: &Value, from: &str, accept: &Value) {
     assert_eq!(payload["x402Version"], 2);
     assert_eq!(&payload["accepted"], accept);
@@ -193,9 +196,17 @@ fn check_payload(payload: &Value, from: &str, accept: &Value) {
         .parse()
         .unwrap();
     assert!(before.abs_diff(now_s() + 60) <= 5, "{before}");
+    let chain: u64 = accept["network"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("eip155:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let asset = accept["asset"].as_str().unwrap().to_lowercase();
     let domain = json!({
-        "name": "USD Coin", "version": "2", "chainId": 8453,
-        "verifyingContract": fc_evm::checksum_address(&fc_evm::parse_address(&USDC.to_lowercase()).unwrap()),
+        "name": accept["extra"]["name"], "version": accept["extra"]["version"], "chainId": chain,
+        "verifyingContract": fc_evm::checksum_address(&fc_evm::parse_address(&asset).unwrap()),
     });
     let types = json!({ "TransferWithAuthorization": [
         { "name": "from", "type": "address" }, { "name": "to", "type": "address" },
@@ -440,6 +451,45 @@ fn a_token_pays_what_it_binds() {
     let from = result(&reply)["payload"]["payload"]["authorization"]["from"].clone();
     assert_ne!(from, ACCOUNT_0);
     check_payload(&result(&reply)["payload"], from.as_str().unwrap(), &first);
+}
+
+/// The x402 client's spend controls are off (freedom-browser#1590): a
+/// token pays 5 USDC, and EURC on Ethereum, which the client's $1 limit
+/// and default assets refused after the user had approved them; a cap pays
+/// what it covers past $1, and nothing past the cap.
+#[test]
+fn the_user_s_consent_is_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = start(root.path(), &["x402"], &[]);
+    let mut id = 10;
+    unlock(&mut core, &mut id);
+    let tab = detection(1, &format!("{SELLER}/article"));
+    let five = entry(USDC, "5000000");
+    let eurc = json!({
+        "scheme": "exact", "network": "eip155:1", "amount": "2500000", "asset": EURC,
+        "payTo": PAY_TO, "maxTimeoutSeconds": 60, "extra": { "name": "EURC", "version": "2" },
+    });
+    for accept in [&five, &eurc] {
+        let reqs = requirements(vec![accept.clone()]);
+        let t = token(&mut core, &mut id, 0, &tab, 0, accept, None);
+        let reply = pay_with_token(&mut core, &mut id, &t, 0, &tab, &reqs, 0, None);
+        check_payload(&result(&reply)["payload"], ACCOUNT_0, accept);
+    }
+    // A cap of 10 USDC, granted with a 5 USDC payment, pays one more.
+    let reqs = requirements(vec![five.clone()]);
+    let grant = json!({ "cap_amount": "10000000", "window_seconds": 3600 });
+    let t = token(&mut core, &mut id, 0, &tab, 0, &five, Some(grant.clone()));
+    let reply = pay_with_token(&mut core, &mut id, &t, 0, &tab, &reqs, 0, Some(grant));
+    assert_eq!(result(&reply)["charged"], true);
+    let reply = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+    assert_eq!(result(&reply)["charged"], true);
+    check_payload(&result(&reply)["payload"], ACCOUNT_0, &five);
+    assert_eq!(caps(&core)[SELLER][key_of(USDC)]["spentAmount"], "10000000");
+    refused(
+        &pay_with_cap(&mut core, &mut id, &tab, &reqs),
+        "not_authorized",
+        Some("cap"),
+    );
 }
 
 /// A cap is charged before its signature: of two payments sent together
