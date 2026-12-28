@@ -364,7 +364,7 @@ fn new_processes() -> Vec<i64> {
 ///
 /// Each program starts with its architecture check, which kills a call
 /// through another ABI. `RLIMIT_NPROC` can't do this on Linux: it counts
-/// threads, and zbus and async-io start some.
+/// threads, and zbus's runtime starts some.
 pub fn children_only(arch: TargetArch) -> Result<Vec<BpfProgram>, String> {
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = new_processes()
         .into_iter()
