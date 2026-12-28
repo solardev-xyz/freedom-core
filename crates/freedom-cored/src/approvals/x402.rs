@@ -419,10 +419,6 @@ enum DeviceKind {
     Phone,
 }
 
-/// `device: { kind, address }`: a Ledger or phone account's kind and
-/// address, as ethers' `getAddress` gives it (any form `isAddress` takes,
-/// as a record stores it and the reference's `paymentDevice` hands it
-/// back).
 /// `cap.assets`: the wallet's token list, each `"<chain id>:<address>"` as
 /// main's `getTokenKey` writes it, compared with an entry's cap key
 /// ([`x402::Tuple::key`]) in lowercase.
@@ -436,6 +432,10 @@ fn token_list(value: &Value) -> Result<std::collections::HashSet<String>, ErrorB
         .collect()
 }
 
+/// `device: { kind, address }`: a Ledger or phone account's kind and
+/// address, as ethers' `getAddress` gives it (any form `isAddress` takes,
+/// as a record stores it and the reference's `paymentDevice` hands it
+/// back).
 fn device_of(value: &Value) -> Result<(DeviceKind, String), ErrorBody> {
     let device = object(value, &["kind", "address"], &[])?;
     let kind = match string(device, "kind")? {
