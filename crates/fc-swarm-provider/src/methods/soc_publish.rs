@@ -50,12 +50,7 @@ use crate::value::Value;
 /// `handlePublishSingleOwnerChunk`.
 pub(crate) struct SocPublish {
     approval: Option<Approval>,
-    owner: [u8; 20],
-    identifier: [u8; 32],
-    signature: [u8; 65],
-    payload: Vec<u8>,
-    /// The chunk's span: the page's, or the payload's length for none or 0.
-    span: u64,
+    signed: Signed,
     /// The history row, once added.
     row: Option<i64>,
     /// The row's last update is asked.
@@ -108,6 +103,82 @@ fn addresses_unknown() -> Failure {
     }
 }
 
+/// The page's signed SOC, as its params give it.
+struct Signed {
+    owner: [u8; 20],
+    identifier: [u8; 32],
+    signature: [u8; 65],
+    payload: Vec<u8>,
+    /// The chunk's span: the page's, or the payload's length for none or 0.
+    span: u64,
+}
+
+/// `handlePublishSingleOwnerChunk`'s checks of its params alone, in its
+/// order, before the owner is checked against Freedom's keys.
+fn signed(params: &Value) -> Result<Signed, Outcome> {
+    require_params(params)?;
+    empty_options(params.get("options"))?;
+    let owner = owner_bytes(&normalize_address(params.get("owner"))).ok_or_else(|| {
+        invalid(
+            "owner must be a valid 40-character hex address",
+            "invalid_owner",
+        )
+    })?;
+    let identifier = hex_string(
+        params.get("identifier"),
+        32,
+        "invalid_identifier",
+        "identifier",
+    )?;
+    let identifier = bytes32(&identifier.as_str().to_ascii_lowercase().into())
+        .ok_or_else(Failure::internal_error)?;
+    let signature = signature_of(params.get("signature")).ok_or_else(|| {
+        invalid(
+            "signature must be a 130-character hex string",
+            "invalid_signature",
+        )
+    })?;
+    let payload = chunk_payload(params.get("data"))?;
+    let span = chunk_span(params.get("span"), &payload)?;
+    Ok(Signed {
+        owner,
+        identifier,
+        signature,
+        payload,
+        span,
+    })
+}
+
+/// What the params check (`swarm.describe`'s `check: "params"`) gives for a
+/// `publishSingleOwnerChunk`: its params' refusal, else the signature's,
+/// which its request gives once the owner and the node's readiness have
+/// passed ([`verify`]): neither reads the params.
+pub(crate) fn check_params(params: &Value) -> Result<(), Outcome> {
+    let signed = signed(params)?;
+    verify(&signed).map_err(Outcome::from)
+}
+
+/// `publishSignedSingleOwnerChunk`'s check: the recovery byte, then the
+/// signature over the SOC's digest recovering to the owner, as Ant reads a
+/// SOC's signature (`fc_evm::recover_address`: a low `s`).
+fn verify(signed: &Signed) -> Result<(), Failure> {
+    if !matches!(signed.signature[64], 27 | 28) {
+        return Err(invalid(
+            "signature must end in a recovery byte of 27 or 28",
+            "invalid_signature",
+        ));
+    }
+    let prepared = fc_swarm::prepare_soc(&signed.identifier, Some(signed.span), &signed.payload)
+        .map_err(|_| Failure::internal_error())?;
+    match fc_evm::recover_address(&prepared.digest(), &signed.signature) {
+        Ok(owner) if owner == signed.owner => Ok(()),
+        _ => Err(invalid(
+            "The signature does not recover to owner for this identifier and chunk",
+            "invalid_signature",
+        )),
+    }
+}
+
 impl SocPublish {
     pub(crate) fn start<W: World>(
         cx: &mut Cx<'_, W>,
@@ -115,37 +186,11 @@ impl SocPublish {
         approval: Option<Approval>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        empty_options(params.get("options"))?;
-        let owner = owner_bytes(&normalize_address(params.get("owner"))).ok_or_else(|| {
-            invalid(
-                "owner must be a valid 40-character hex address",
-                "invalid_owner",
-            )
-        })?;
-        let identifier = hex_string(
-            params.get("identifier"),
-            32,
-            "invalid_identifier",
-            "identifier",
-        )?;
-        let identifier = bytes32(&identifier.as_str().to_ascii_lowercase().into())
-            .ok_or_else(Failure::internal_error)?;
-        let signature = signature_of(params.get("signature")).ok_or_else(|| {
-            invalid(
-                "signature must be a 130-character hex string",
-                "invalid_signature",
-            )
-        })?;
-        let payload = chunk_payload(params.get("data"))?;
-        let span = chunk_span(params.get("span"), &payload)?;
+        let signed = signed(params)?;
+        let owner = signed.owner;
         Ok(SocPublish {
             approval,
-            owner,
-            identifier,
-            signature,
-            payload,
-            span,
+            signed,
             row: None,
             closed: false,
             now: cx.world.now(),
@@ -172,11 +217,11 @@ impl SocPublish {
                 if let Err(step) = super::chunk_reads::ready(event) {
                     return step;
                 }
-                if let Err(failure) = self.verify() {
+                if let Err(failure) = verify(&self.signed) {
                     return fail(failure);
                 }
                 #[expect(clippy::cast_precision_loss, reason = "at most 4,096 bytes")]
-                let size = self.payload.len() as f64;
+                let size = self.signed.payload.len() as f64;
                 let entry = row(&[
                     ("type", s("soc")),
                     ("name", s("Signed SOC chunk")),
@@ -227,13 +272,13 @@ impl SocPublish {
                     return self.end(cx, Err(Fail::refused(refused)));
                 }
                 let call = soc_up(
-                    &self.owner,
-                    &self.identifier,
-                    &self.signature,
+                    &self.signed.owner,
+                    &self.signed.identifier,
+                    &self.signed.signature,
                     &batch,
                     true,
-                    self.span,
-                    &self.payload,
+                    self.signed.span,
+                    &self.signed.payload,
                 );
                 self.stage = Stage::SocUp {
                     id: cx.whole(call),
@@ -242,12 +287,18 @@ impl SocPublish {
                 Step::Wait
             }
             Stage::SocUp { id: asked, batch } if asked == id => {
-                match soc_uploaded(event, &soc_address(&self.identifier, &self.owner)) {
+                match soc_uploaded(
+                    event,
+                    &soc_address(&self.signed.identifier, &self.signed.owner),
+                ) {
                     Ok(reference) => {
                         let result = Value::object([
                             ("reference", Value::str(&reference)),
-                            ("owner", Value::str(&fc_evm::checksum_address(&self.owner))),
-                            ("identifier", Value::str(&hex(&self.identifier))),
+                            (
+                                "owner",
+                                Value::str(&fc_evm::checksum_address(&self.signed.owner)),
+                            ),
+                            ("identifier", Value::str(&hex(&self.signed.identifier))),
                         ]);
                         let updates = row(&[
                             ("status", s("completed")),
@@ -267,27 +318,6 @@ impl SocPublish {
                 Ended::Step(step) => step,
             },
             _ => self.end(cx, Err(Fail::internal())),
-        }
-    }
-
-    /// `publishSignedSingleOwnerChunk`'s check: the recovery byte, then the
-    /// signature over the SOC's digest recovering to the owner, as Ant
-    /// reads a SOC's signature (`fc_evm::recover_address`: a low `s`).
-    fn verify(&self) -> Result<(), Failure> {
-        if !matches!(self.signature[64], 27 | 28) {
-            return Err(invalid(
-                "signature must end in a recovery byte of 27 or 28",
-                "invalid_signature",
-            ));
-        }
-        let prepared = fc_swarm::prepare_soc(&self.identifier, Some(self.span), &self.payload)
-            .map_err(|_| Failure::internal_error())?;
-        match fc_evm::recover_address(&prepared.digest(), &self.signature) {
-            Ok(owner) if owner == self.owner => Ok(()),
-            _ => Err(invalid(
-                "The signature does not recover to owner for this identifier and chunk",
-                "invalid_signature",
-            )),
         }
     }
 

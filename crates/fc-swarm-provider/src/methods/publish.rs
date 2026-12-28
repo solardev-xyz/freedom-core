@@ -862,6 +862,17 @@ fn number(n: u64) -> JsValue {
 // The params, checked in today's order.
 
 /// `handlePublishData`'s checks: `{ data, contentType, name }`.
+/// What `publishData`, `publishFiles` and `publishChunk` check of their
+/// params alone, before the readiness check: the params check
+/// (`swarm.describe`'s `check: "params"`) gives the same refusal.
+pub(crate) fn check_params(method: &str, params: &Value) -> Result<(), Outcome> {
+    match method {
+        "swarm_publishData" => publish_data(params).map(drop),
+        "swarm_publishFiles" => publish_files(params).map(drop),
+        _ => publish_chunk(params).map(drop),
+    }
+}
+
 fn publish_data(params: &Value) -> Result<(Method, JsValue, u64, Upload), Outcome> {
     require_params(params)?;
     let data = params.get("data");

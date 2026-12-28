@@ -472,6 +472,7 @@ fn to_upload(engine: &mut Engine, io: &mut Fake, n: u64) -> u64 {
                 approved_owner: None,
                 deadline_ms: None,
                 describe: false,
+                check: false,
             }),
             Some(page(None)),
         )

@@ -251,6 +251,10 @@
 //!   the files as that step left them (design 0013, PRF-1: "a crash hook
 //!   before and after each write"). The vault's two steps are those of
 //!   every vault write.
+//! - `FREEDOM_CORED_TEST_GRANT_WRITE_HOLD` names a file holding a grant
+//!   store's name: a write of that store waits under its lock, writing
+//!   `<file>.held`, until `<file>.release` exists or the core begins to
+//!   exit (at most 120 s).
 //! - `FREEDOM_CORED_TEST_STEP_HOLD` names a file: at a step of
 //!   `FREEDOM_CORED_TEST_SECRETS_CRASH`'s list whose name the file holds,
 //!   the job writes `<file>.held` and waits until `<file>.release` exists
@@ -412,7 +416,7 @@
 //!   `STEP_HOLD`, `DWEB_WRITER_MARKER`, `NAMING_MARKER`, `X402_SIGN_MARKER`,
 //!   `EIP1193_RETAINED_MARKER`, `SWARM_SIGN_MARKER`, `GRANT_WRITE_FAIL`,
 //!   `INTENT_IDS`, `INTENT_LIMITS`, `APPROVAL_CLOCK`, `WALL_CLOCK`,
-//!   `SWARM_MINE_BLOCK`, `SWARM_LOAD_HOLD`, `SWARM_HOLD`'s marker and
+//!   `SWARM_MINE_BLOCK`, `SWARM_LOAD_HOLD`, `GRANT_WRITE_HOLD`, `SWARM_HOLD`'s marker and
 //!   release, and `SWAP`'s
 //!   replacement), and with `SWAP` renames across directories (`refer`),
 //!   since its replacement is renamed in from elsewhere. So every hook
@@ -986,6 +990,32 @@ pub fn receipt_ttl_ms(default: u64) -> u64 {
     default
 }
 
+/// `FREEDOM_CORED_TEST_GRANT_WRITE_HOLD` names a file holding a store's
+/// name (`swarm`, …): the loop's next write of that store, under the store's
+/// lock, writes `<file>.held` and waits until `<file>.release` exists or the
+/// core begins to exit (at most 120 s). A test holds a grant save with its
+/// lock taken while it sends other requests.
+#[cfg(feature = "testhooks")]
+pub fn grant_write_hold(store: &str) {
+    let Some(file) = std::env::var_os("FREEDOM_CORED_TEST_GRANT_WRITE_HOLD") else {
+        return;
+    };
+    if !std::fs::read_to_string(&file).is_ok_and(|held| held.trim() == store) {
+        return;
+    }
+    let mut held = file.clone();
+    held.push(".held");
+    let _ = std::fs::write(&held, store);
+    let mut release = file;
+    release.push(".release");
+    hold(&release, || {
+        EXITING.load(std::sync::atomic::Ordering::SeqCst)
+    });
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn grant_write_hold(_store: &str) {}
+
 #[cfg(feature = "testhooks")]
 pub fn grant_write_fails(store: &str, step: &str) -> bool {
     let Some(path) = std::env::var_os("FREEDOM_CORED_TEST_GRANT_WRITE_FAIL") else {
@@ -1368,6 +1398,7 @@ const CORE_HOOK_FILES: &[&str] = &[
     "FREEDOM_CORED_TEST_WALL_CLOCK",
     "FREEDOM_CORED_TEST_SWARM_MINE_BLOCK",
     "FREEDOM_CORED_TEST_SWARM_LOAD_HOLD",
+    "FREEDOM_CORED_TEST_GRANT_WRITE_HOLD",
 ];
 
 /// What a confined `serve`, `hold-lock` or `recover` adds to its grant so

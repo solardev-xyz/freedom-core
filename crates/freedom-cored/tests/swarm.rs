@@ -1204,3 +1204,216 @@ fn a_large_act_read_is_a_read() {
         main.world(json!({}));
     }
 }
+
+/// `swarm.describe`'s params check (`check: "params"`, design 0015's
+/// amendment "A request's params before its prompt") through the binary:
+/// each request's own refusal for its params, or `null`, at once. The site
+/// is connected and has no other grant (no storage grant for the sign-in):
+/// the check reads none. It asks main nothing, makes no node call and
+/// holds nothing after it. (The engine's own test holds the grants' lock
+/// and fills every place while it asks: `a_params_check_takes_no_place_store_read_or_lock`.)
+#[test]
+fn a_params_check_asks_nothing() {
+    let mut main = swarm_world::main_with(&["swarm"], &[]);
+    connected(&mut main);
+    main.describe = true;
+    let checked = |main: &mut Main, method: &str, params: &str| {
+        let request =
+            format!(r#"{{"method":{{"string":"{method}"}},"params":{params},"check":"params"}}"#);
+        let id = main.request(&page(SITE), &request);
+        // The answer comes first: nothing was asked of main.
+        let message = main.core.recv();
+        assert_eq!(message["type"], "response", "{method}: {message}");
+        assert_eq!(message["id"], id, "{method}: {message}");
+        message["result"].clone()
+    };
+    // The answer in the typed form, as a request's.
+    let error = |code: &str, message: &str, reason: &str| {
+        json!({ "error_typed": { "object": [
+            ["code", { "number": code }],
+            ["message", { "string": message }],
+            ["data", { "object": [["reason", { "string": reason }]] }],
+        ] } })
+    };
+    let null = json!({ "result_typed": { "null": true } });
+    let nonce = |nonce: &str| format!(r#"{{"object":[["nonce",{{"string":"{nonce}"}}]]}}"#);
+    assert_eq!(
+        checked(&mut main, "swarm_signIn", &nonce("abc1234")),
+        error(
+            "-32602",
+            "nonce must be at least 8 alphanumeric characters",
+            "invalid_params"
+        )
+    );
+    assert_eq!(checked(&mut main, "swarm_signIn", &nonce("abcd1234")), null);
+    // A batch ID that isn't one, with no storage grant either.
+    let add = r#"{"object":[["batchId",{"string":"0x12"}]]}"#;
+    assert_eq!(
+        checked(&mut main, "swarm_addBatch", add),
+        error(
+            "-32602",
+            "batchId must be 64 hex characters",
+            "invalid_batch_id"
+        )
+    );
+    // A feed write's empty entry, which its request refuses at the write.
+    let empty = r#"{"object":[["name",{"string":"posts"}],["data",{"string":""}]]}"#;
+    assert_eq!(
+        checked(&mut main, "swarm_writeFeedEntry", empty),
+        error(
+            "-32602",
+            "A feed entry needs at least 1 byte of data",
+            "payload_too_large"
+        )
+    );
+    // Bytes as their request carries them, a part main holds: its
+    // declared length checked, no part asked for (the answer comes first).
+    let entry = |bytes: u64| {
+        format!(
+            r#"{{"object":[["name",{{"string":"posts"}}],["data",{{"string_bytes":{bytes},"part":0}}]]}}"#
+        )
+    };
+    assert_eq!(
+        checked(&mut main, "swarm_writeFeedEntry", &entry(65_537)),
+        null
+    );
+    let over = checked(&mut main, "swarm_writeFeedEntry", &entry(10_485_761));
+    assert_eq!(
+        over,
+        json!({ "error_typed": { "object": [
+            ["code", { "number": "-32602" }],
+            ["message", { "string": "Payload exceeds maximum size of 10485760 bytes" }],
+            ["data", { "object": [
+                ["reason", { "string": "payload_too_large" }],
+                ["limit", { "number": "10485760" }],
+                ["actual", { "number": "10485761" }],
+            ] }],
+        ] } })
+    );
+    // A read main never asks about, with params its request refuses: null.
+    assert_eq!(
+        checked(&mut main, "swarm_readChunk", r#"{"object":[]}"#),
+        null
+    );
+    // `swarm_unsubscribe`, main's own, has nothing to check either.
+    assert_eq!(
+        checked(&mut main, "swarm_unsubscribe", r#"{"object":[]}"#),
+        null
+    );
+    // An unknown method, as its request answers it.
+    let unknown = checked(&mut main, "swarm_nothing", r#"{"object":[]}"#);
+    assert_eq!(
+        unknown["error_typed"]["object"][0],
+        json!(["code", { "number": "4200" }]),
+        "{unknown}"
+    );
+    // `swarm.request` takes no check.
+    main.describe = false;
+    let id = main.request(
+        &page(SITE),
+        r#"{"method":{"string":"swarm_readChunk"},"params":{"object":[]},"check":"params"}"#,
+    );
+    let answer = main.core.response(id);
+    assert_eq!(answer["error"]["code"], "invalid_argument", "{answer}");
+    settled(&mut main);
+}
+
+/// Sends `swarm.describe`'s params check of a sign-in with `nonce` from
+/// `SITE`: its request ID.
+fn send_checked_sign_in(main: &mut Main, nonce: &str) -> u64 {
+    main.describe = true;
+    let request = format!(
+        r#"{{"method":{{"string":"swarm_signIn"}},"params":{{"object":[["nonce",{{"string":"{nonce}"}}]]}},"check":"params"}}"#
+    );
+    let id = main.request(&page(SITE), &request);
+    main.describe = false;
+    id
+}
+
+/// The next message, which must come within five seconds: the check's
+/// answer, sent while something else holds the core.
+fn answered_within(main: &mut Main, id: u64) -> serde_json::Value {
+    let message = main
+        .core
+        .recv_or_closed(Duration::from_secs(5))
+        .expect("the core ended")
+        .unwrap_or_else(|| panic!("no answer to {id}: the check waited"));
+    assert_eq!(message["type"], "response", "{message}");
+    assert_eq!(message["id"], id, "{message}");
+    message["result"].clone()
+}
+
+/// The two answers of a short and a valid nonce's checks.
+fn sign_in_answers() -> (serde_json::Value, serde_json::Value) {
+    let refused = json!({ "error_typed": { "object": [
+        ["code", { "number": "-32602" }],
+        ["message", { "string": "nonce must be at least 8 alphanumeric characters" }],
+        ["data", { "object": [["reason", { "string": "invalid_params" }]] }],
+    ] } });
+    (refused, json!({ "result_typed": { "null": true } }))
+}
+
+/// A params check doesn't wait for the swarm thread's load (Codex's second
+/// look at #766): with the stores' load held, both a short and a valid
+/// nonce's checks are answered, each within five seconds, before the load
+/// is released; the thread takes its mailbox only after.
+#[test]
+fn a_params_check_waits_for_no_load() {
+    let hold = tempfile::tempdir().unwrap();
+    let release = hold.path().join("loaded");
+    let mut main = swarm_world::main_with(
+        &["swarm"],
+        &[(
+            "FREEDOM_CORED_TEST_SWARM_LOAD_HOLD",
+            release.to_str().unwrap(),
+        )],
+    );
+    let (refused, passes) = sign_in_answers();
+    let short = send_checked_sign_in(&mut main, "abc1234");
+    assert_eq!(answered_within(&mut main, short), refused);
+    let valid = send_checked_sign_in(&mut main, "abcd1234");
+    assert_eq!(answered_within(&mut main, valid), passes);
+    std::fs::write(&release, "").unwrap();
+    // A round trip through the thread, now loaded.
+    main.world(json!({}));
+}
+
+/// A params check doesn't wait for a write that holds the Swarm grants'
+/// lock (Codex's second look at #766): two checks, then another site's
+/// connect whose write holds the lock until released. Both checks are
+/// answered while it holds it; the connect after its release.
+#[test]
+fn a_params_check_waits_for_no_grant_save() {
+    let hold = tempfile::tempdir().unwrap();
+    let file = hold.path().join("grant-hold");
+    let mut main = swarm_world::main_with(
+        &["swarm"],
+        &[(
+            "FREEDOM_CORED_TEST_GRANT_WRITE_HOLD",
+            file.to_str().unwrap(),
+        )],
+    );
+    connected(&mut main);
+    // The next Swarm grant write holds its lock.
+    std::fs::write(&file, "swarm").unwrap();
+    let short = send_checked_sign_in(&mut main, "abc1234");
+    let valid = send_checked_sign_in(&mut main, "abcd1234");
+    let connect = main.id();
+    main.core.send(&json!({
+        "type": "request", "id": connect, "method": "approval.grant",
+        "params": { "store": "swarm", "change": { "op": "connect" } },
+        "context": { "caller": "page", "page": page("https://other.example") },
+    }));
+    let held = hold.path().join("grant-hold.held");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !held.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(held.exists(), "the connect's write never held its lock");
+    let (refused, passes) = sign_in_answers();
+    assert_eq!(answered_within(&mut main, short), refused);
+    assert_eq!(answered_within(&mut main, valid), passes);
+    std::fs::write(hold.path().join("grant-hold.release"), "").unwrap();
+    let reply = main.core.response(connect);
+    assert!(reply["result"].is_object(), "the connect: {reply}");
+}

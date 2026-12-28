@@ -477,6 +477,7 @@ fn params(method: &str, params: Value, deadline_ms: Option<u64>) -> Result<Param
         approved_owner: None,
         deadline_ms,
         describe: false,
+        check: false,
     })
 }
 
@@ -657,6 +658,168 @@ fn the_door_answers_what_the_core_doesnt_run() {
     assert!(io.sent.is_empty());
     engine.written(&mut io, 0, 22).unwrap();
     assert_eq!((engine.memory_used(), engine.requests()), (0, 0));
+}
+
+/// A grants writer that counts every call of it and never knows the file:
+/// a request reads the grants again, through it, before anything else.
+struct CountingWriter(Arc<std::sync::atomic::AtomicUsize>);
+
+impl CountingWriter {
+    fn count(&self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl GrantsWriter for CountingWriter {
+    fn write(
+        &mut self,
+        _grants: &Mutex<SwarmStore>,
+        _change: &mut dyn FnMut(&mut SwarmStore) -> Applied<()>,
+    ) -> GrantWritten {
+        self.count();
+        GrantWritten {
+            effect: GrantEffect::Unchanged,
+            error: None,
+            full: false,
+        }
+    }
+    fn known(&self) -> bool {
+        self.count();
+        false
+    }
+    fn reload(&mut self, _grants: &Mutex<SwarmStore>, _wall_ms: u64) -> bool {
+        self.count();
+        false
+    }
+    fn refresh_claims(&mut self, _grants: &Mutex<SwarmStore>) {
+        self.count();
+    }
+}
+
+/// `swarm.describe`'s params check of a sign-in with `nonce`.
+fn checked_sign_in(nonce: &str) -> Result<Params, &'static str> {
+    Ok(Params {
+        describe: true,
+        check: true,
+        ..params(
+            "swarm_signIn",
+            Value::object([("nonce", Value::str(nonce))]),
+            None,
+        )?
+    })
+}
+
+/// The params check is answered at once, past the gates alone (core #766's
+/// review, round 2): with every place taken and the queue full, a grants
+/// writer that never knows its file, and the grants' lock held by another
+/// thread, a short nonce gets its refusal and a valid one `null`, with no
+/// place, memory or store read taken, and no wait on the lock. A request
+/// then still waits its turn and reads the grants again first.
+#[test]
+fn a_params_check_takes_no_place_store_read_or_lock() {
+    let grants = grants();
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut shared = Shared::new(Arc::clone(&grants), Bindings::default());
+    shared.grants_writer = Some(Box::new(CountingWriter(Arc::clone(&calls))));
+    let mut engine = Engine::new(
+        Bounds {
+            running: 1,
+            waiting: 1,
+            ..Bounds::default()
+        },
+        shared,
+        true,
+    );
+    let mut io = Fake::default();
+    let (_, reference) = chunk();
+    // Every place taken, and the queue full: a request is `busy`, and each
+    // read the grants again through the writer.
+    to_node_call(&mut engine, &mut io, 1, None);
+    engine
+        .request(
+            &mut io,
+            0,
+            2,
+            read_chunk(&reference, None),
+            Some(page(None)),
+        )
+        .unwrap();
+    engine
+        .request(
+            &mut io,
+            0,
+            3,
+            read_chunk(&reference, None),
+            Some(page(None)),
+        )
+        .unwrap();
+    let busy = Answer::Result(wire::error_typed(&Failure::busy()));
+    assert_eq!(io.answer_of(3), busy);
+    let read = calls.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(read >= 3, "{read}");
+    let held = (engine.memory_used(), engine.requests());
+    let short = Answer::Result(wire::error_typed(&Failure::invalid_params(
+        "nonce must be at least 8 alphanumeric characters",
+        "invalid_params",
+    )));
+    let passes = Answer::Result(wire::result_typed(&Value::Null));
+    let ask = |engine: &mut Engine, io: &mut Fake, id: u64| {
+        engine
+            .request(io, 0, id, checked_sign_in("abc1234"), Some(page(None)))
+            .unwrap();
+        assert_eq!(io.answer_of(id), short, "{id}");
+        engine
+            .request(io, 0, id + 1, checked_sign_in("abcd1234"), Some(page(None)))
+            .unwrap();
+        assert_eq!(io.answer_of(id + 1), passes, "{id}");
+    };
+    ask(&mut engine, &mut io, 10);
+    // The grants' lock held by another thread, as a write holds it through
+    // the file's write: answered all the same, without waiting for it.
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn({
+        let grants = Arc::clone(&grants);
+        move || {
+            let _guard = grants.lock().unwrap();
+            locked_tx.send(()).unwrap();
+            let _ = release_rx.recv_timeout(std::time::Duration::from_secs(10));
+        }
+    });
+    locked_rx.recv().unwrap();
+    let started = std::time::Instant::now();
+    ask(&mut engine, &mut io, 20);
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "it waited for the lock"
+    );
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    // Nothing taken, nothing read again; `swarm_unsubscribe`, which the
+    // door keeps from a request, has nothing to check.
+    assert_eq!((engine.memory_used(), engine.requests()), held);
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), read);
+    let unsubscribe = Ok(Params {
+        describe: true,
+        check: true,
+        ..params("swarm_unsubscribe", Value::Object(Vec::new()), None).unwrap()
+    });
+    engine
+        .request(&mut io, 0, 30, unsubscribe, Some(page(None)))
+        .unwrap();
+    assert_eq!(io.answer_of(30), passes);
+    // A request still waits: busy again, the grants read again first.
+    engine
+        .request(
+            &mut io,
+            0,
+            31,
+            read_chunk(&reference, None),
+            Some(page(None)),
+        )
+        .unwrap();
+    assert_eq!(io.answer_of(31), busy);
+    assert!(calls.load(std::sync::atomic::Ordering::SeqCst) > read);
 }
 
 #[test]
@@ -1850,6 +2013,7 @@ fn add_until(dir: &std::path::Path, stop: AddStop) -> (Fake, Engine) {
         approved_owner: None,
         deadline_ms: None,
         describe: false,
+        check: false,
     };
     core.request(&mut io, 0, 1, Ok(add), Some(page(None)))
         .unwrap();
@@ -2671,6 +2835,7 @@ fn sixty_four_sign_in_requests_near_a_frame_never_pass_the_pool() {
             approved_owner: None,
             deadline_ms: Some(100_000),
             describe: false,
+            check: false,
         };
         core.request(&mut io, 0, id, Ok(sign_in), Some(page(None)))
             .unwrap();

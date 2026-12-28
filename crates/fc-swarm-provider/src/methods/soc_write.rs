@@ -130,6 +130,26 @@ fn invalid(message: &str, reason: &str) -> Outcome {
     Failure::invalid_params(message, reason).into()
 }
 
+/// `handleWriteSingleOwnerChunk`'s checks of its params alone, in its
+/// order, before SW-1's identity: the identifier, the payload and its span.
+/// The params check (`swarm.describe`'s `check: "params"`) gives the same
+/// refusal.
+pub(crate) fn check_params(params: &Value) -> Result<([u8; 32], Vec<u8>, u64), Outcome> {
+    require_params(params)?;
+    empty_options(params.get("options"))?;
+    let identifier = hex_string(
+        params.get("identifier"),
+        32,
+        "invalid_identifier",
+        "identifier",
+    )?;
+    let identifier = bytes32(&identifier.as_str().to_ascii_lowercase().into())
+        .ok_or_else(Failure::internal_error)?;
+    let payload = chunk_payload(params.get("data"))?;
+    let span = chunk_span(params.get("span"), &payload)?;
+    Ok((identifier, payload, span))
+}
+
 impl SocWrite {
     pub(crate) fn start<W: World>(
         cx: &mut Cx<'_, W>,
@@ -138,18 +158,7 @@ impl SocWrite {
         approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        empty_options(params.get("options"))?;
-        let identifier = hex_string(
-            params.get("identifier"),
-            32,
-            "invalid_identifier",
-            "identifier",
-        )?;
-        let identifier = bytes32(&identifier.as_str().to_ascii_lowercase().into())
-            .ok_or_else(Failure::internal_error)?;
-        let payload = chunk_payload(params.get("data"))?;
-        let span = chunk_span(params.get("span"), &payload)?;
+        let (identifier, payload, span) = check_params(params)?;
         let key = check(cx)?;
         // The rule as the request comes, for the key SW-1 found.
         let admitted = (approval == Some(Approval::Auto))

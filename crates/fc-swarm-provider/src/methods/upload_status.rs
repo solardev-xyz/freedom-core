@@ -110,6 +110,18 @@ enum Stage {
     Gone,
 }
 
+/// `handleGetUploadStatus`'s checks of its params alone, before the tag's
+/// owner: the tag, `typeof tagUid !== 'number' || !Number.isInteger(tagUid)
+/// || tagUid <= 0`. The params check (`swarm.describe`'s `check: "params"`)
+/// gives the same refusal.
+pub(crate) fn check_params(params: &Value) -> Result<f64, Outcome> {
+    require_params(params)?;
+    match params.get("tagUid") {
+        Value::Number(n) if n.is_finite() && n.trunc() == *n && *n > 0.0 => Ok(*n),
+        _ => Err(refuse_tag().into()),
+    }
+}
+
 impl UploadStatus {
     /// `handleGetUploadStatus` up to its `tag` call; a refusal before it
     /// waits for the live facts too.
@@ -132,13 +144,7 @@ impl UploadStatus {
     /// The handler's checks, in its order, then the `tag` call.
     fn checks<W: World>(cx: &mut Cx<'_, W>, params: &Value) -> Result<(u64, AskId), Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        // `typeof tagUid !== 'number' || !Number.isInteger(tagUid) ||
-        // tagUid <= 0`.
-        let uid = match params.get("tagUid") {
-            Value::Number(n) if n.is_finite() && n.trunc() == *n && *n > 0.0 => *n,
-            _ => return Err(refuse_tag().into()),
-        };
+        let uid = check_params(params)?;
         // Only safe integers are recorded: any other number has no owner.
         #[expect(
             clippy::cast_possible_truncation,

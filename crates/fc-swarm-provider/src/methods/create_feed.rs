@@ -101,6 +101,16 @@ enum Stage {
     Gone,
 }
 
+/// `handleCreateFeed`'s checks of its params alone, in its order: what
+/// [`CreateFeed::start`] checks before the feed grant, and the params
+/// check (`swarm.describe`'s `check: "params"`) gives. The feed's name.
+pub(crate) fn check_params(params: &Value) -> Result<JsString, Outcome> {
+    require_params(params)?;
+    Ok(feed_name(params.get("name"))
+        .map_err(|m| Failure::invalid_params(m, "invalid_feed_name"))?
+        .clone())
+}
+
 impl CreateFeed {
     pub(crate) fn start<W: World>(
         cx: &mut Cx<'_, W>,
@@ -109,10 +119,7 @@ impl CreateFeed {
         approved: Option<[u8; 20]>,
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
-        require_params(params)?;
-        let name = feed_name(params.get("name"))
-            .map_err(|m| Failure::invalid_params(m, "invalid_feed_name"))?
-            .clone();
+        let name = check_params(params)?;
         let feeds = cx.world.feeds();
         if !feeds.has_feed_grant(cx.origin) {
             return Err(feed_not_granted().into());

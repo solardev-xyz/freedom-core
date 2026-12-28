@@ -1631,18 +1631,14 @@ impl Engine {
         page: Option<PageContext>,
         cancelled: Cancelled,
     ) -> Result<(), Fault> {
+        // A params check takes none of a request's ways ([`Engine::check`]).
+        if params.as_ref().is_ok_and(|params| params.check) {
+            self.check(io, id, params, page);
+            return Ok(());
+        }
         self.deadlines(io, now)?;
         if !self.grants_moved {
-            io.answer(
-                id,
-                Answer::Error(
-                    ErrorBody::new(
-                        ErrorCode::NotMoved,
-                        "main still writes the Swarm grants (they aren't in grant_moved)",
-                    )
-                    .with_data(serde_json::json!({ "store": "swarm" })),
-                ),
-            );
+            io.answer(id, grants_not_moved());
             return Ok(());
         }
         // `swarm-permissions.json` unread is read again at each request, and
@@ -1733,6 +1729,26 @@ impl Engine {
         );
         self.admission.push_back(id);
         self.drive(io, now)
+    }
+
+    /// `swarm.describe`'s params check (`check: "params"`), request `id`,
+    /// should one reach the engine: answered at once, as the event loop
+    /// answers it ([`check_answer`]), with nothing taken, read or locked.
+    pub fn check(
+        &mut self,
+        io: &mut impl Io,
+        id: u64,
+        params: Result<Params, &'static str>,
+        page: Option<PageContext>,
+    ) {
+        let answer = check_answer(
+            params,
+            page.as_ref(),
+            self.grants_moved,
+            self.shared.stores_moved,
+            io.wall_ms(),
+        );
+        io.answer(id, answer);
     }
 
     /// Main's own node method `method` (`swarm.publish`, `swarm.feed`,
@@ -3679,6 +3695,69 @@ fn chain_event(payload: &[u8]) -> Event {
 }
 
 /// `core.hello` names `swarm_stores` in `store_moved` (D3).
+/// `swarm.describe`'s params check (`check: "params"`, design 0015's
+/// amendment "A request's params before its prompt"): its answer, from the
+/// hello's moves, the page and the wall clock alone. Past the gates every
+/// page request passes first (the Swarm grants moved, the params read, the
+/// page there, and for a store method the stores moved), the check of the
+/// params ([`fc_swarm_provider::machine::check`]) on the page's key and
+/// `wall_ms`. It reads no store and takes no lock, no place and no memory:
+/// the event loop answers it as it comes (`swarm::thread::Handle::check`),
+/// never waiting for the swarm thread's load, its turn or a write that
+/// holds the grants. `swarm_unsubscribe`, which the door keeps from a
+/// request, has nothing to check: `null`.
+pub fn check_answer(
+    params: Result<Params, &'static str>,
+    page: Option<&PageContext>,
+    grants_moved: bool,
+    stores_moved: bool,
+    wall_ms: u64,
+) -> Answer {
+    if !grants_moved {
+        return grants_not_moved();
+    }
+    let (params, page) = match (params, page) {
+        (Ok(params), Some(page)) => (params, page),
+        (Err(message), _) => {
+            return Answer::Error(ErrorBody::new(ErrorCode::InvalidArgument, message));
+        }
+        (Ok(_), None) => {
+            return Answer::Error(ErrorBody::new(
+                ErrorCode::InvalidArgument,
+                "swarm.request needs its page",
+            ));
+        }
+    };
+    // The stores' move alone: none is read for the check.
+    if Door::of(&params.method) == Door::NotMoved && !stores_moved {
+        return stores_not_moved();
+    }
+    let call = Call {
+        method: params.method,
+        params: params.params,
+        key: JsString::from(page.origin.as_str()),
+        approval: None,
+        approved_owner: None,
+    };
+    match fc_swarm_provider::machine::check(&call, wall_ms) {
+        Outcome::Result(value) => Answer::Result(wire::result_typed(&value)),
+        Outcome::Error(failure) => Answer::Result(wire::error_typed(&failure)),
+        // The check answers nothing else.
+        _ => Answer::Error(ErrorBody::new(ErrorCode::Internal, "Internal error")),
+    }
+}
+
+/// `not_moved` while main still writes the Swarm grants.
+fn grants_not_moved() -> Answer {
+    Answer::Error(
+        ErrorBody::new(
+            ErrorCode::NotMoved,
+            "main still writes the Swarm grants (they aren't in grant_moved)",
+        )
+        .with_data(serde_json::json!({ "store": "swarm" })),
+    )
+}
+
 fn stores_not_moved() -> Answer {
     Answer::Error(
         ErrorBody::new(

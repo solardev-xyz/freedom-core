@@ -276,9 +276,52 @@ const _: () = assert!(transport::stream_slot_fits(std::mem::size_of::<Mail>()));
 pub struct Handle {
     tx: Arc<Sender<Mail>>,
     ledger: crate::grants::SiteLedger,
+    /// The hello's moves, for a params check the event loop answers
+    /// ([`Handle::check`]): the Swarm grants, and the Swarm stores.
+    grants_moved: bool,
+    stores_moved: bool,
+    /// The machines' fixed `Date.now()` the test hooks set (D11), for a
+    /// params check's clock; `u64::MAX` while none is.
+    #[cfg(feature = "testhooks")]
+    clock: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl Handle {
+    /// `swarm.describe`'s params check (`check: "params"`, design 0015's
+    /// amendment "A request's params before its prompt"), answered by the
+    /// event loop as it reads it: `None` for any other `swarm.describe`,
+    /// which goes to the thread. It needs none of the thread: not its load,
+    /// its turn, its queue or the grants' lock, only the hello's moves, the
+    /// page and the wall clock ([`crate::swarm::engine::check_answer`]).
+    pub fn check(&self, params: Option<&str>, page: Option<&PageContext>) -> Option<Answer> {
+        let params = wire::describe_params(params);
+        if !params.as_ref().is_ok_and(|params| params.check) {
+            return None;
+        }
+        Some(crate::swarm::engine::check_answer(
+            params,
+            page,
+            self.grants_moved,
+            self.stores_moved,
+            self.wall_ms(),
+        ))
+    }
+
+    /// The wall clock a request's machine reads: the test hooks' fixed one
+    /// where they set it, else the system's.
+    fn wall_ms(&self) -> u64 {
+        #[cfg(feature = "testhooks")]
+        {
+            let set = self.clock.load(std::sync::atomic::Ordering::SeqCst);
+            if set != u64::MAX {
+                return set;
+            }
+        }
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+    }
+
     /// False once the thread has gone.
     pub fn send(&self, message: In, credit: Option<Credit>) -> bool {
         self.tx.send((message, credit)).is_ok()
@@ -395,6 +438,11 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
     } = start;
     let watchdog = Watchdog::new(Arc::clone(&link), stall);
     let grants_moved = grants_file.is_some();
+    let stores_moved = stores.is_some();
+    #[cfg(feature = "testhooks")]
+    let clock = Arc::new(std::sync::atomic::AtomicU64::new(u64::MAX));
+    #[cfg(feature = "testhooks")]
+    let thread_clock = Arc::clone(&clock);
     // Until the thread's load says how the stores read, a user's Swarm
     // permission change waits for it (design 0015): set before the thread
     // starts, so the event loop never reads a flag the load hasn't set.
@@ -421,6 +469,8 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
                 large: VecDeque::new(),
                 changes: transport::Changes::default(),
                 clock: None,
+                #[cfg(feature = "testhooks")]
+                shared_clock: thread_clock,
                 stop: None,
                 duplex: Duplex::swarm(WRITER_DATA_CAP),
                 made: None,
@@ -495,6 +545,10 @@ pub fn spawn(start: Spawn) -> std::io::Result<Handle> {
     Ok(Handle {
         tx,
         ledger: handle_ledger,
+        grants_moved,
+        stores_moved,
+        #[cfg(feature = "testhooks")]
+        clock,
     })
 }
 
@@ -1028,6 +1082,9 @@ impl Thread {
         // history's sweep) read it.
         if let Some(clock) = world.clock {
             self.wire.clock = Some(clock);
+            self.wire
+                .shared_clock
+                .store(clock, std::sync::atomic::Ordering::SeqCst);
             self.skew.set(clock);
         }
         let wall = self.wire.wall_ms();
@@ -1209,6 +1266,9 @@ struct Wire {
     changes: transport::Changes,
     /// The machines' fixed `Date.now()`, from the test hooks (D11).
     clock: Option<u64>,
+    /// The same, for the event loop's params checks ([`Handle::check`]).
+    #[cfg(feature = "testhooks")]
+    shared_clock: Arc<std::sync::atomic::AtomicU64>,
     /// Why the thread must stop, found while acting for the engine.
     stop: Option<Stop>,
     /// The mining lane's thread, once a batch has gone.

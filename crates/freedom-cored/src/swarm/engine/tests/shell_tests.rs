@@ -2695,6 +2695,7 @@ fn a_page_publish_after_a_disconnects_detach_is_not_auto_approved() {
                 approved_owner: None,
                 deadline_ms: None,
                 describe: false,
+                check: false,
             }),
             Some(PageContext {
                 origin: SITE_BZZ.to_owned(),

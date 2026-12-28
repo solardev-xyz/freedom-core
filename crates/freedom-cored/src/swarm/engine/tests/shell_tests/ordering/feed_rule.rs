@@ -229,6 +229,7 @@ fn write_as(
                 approved_owner: approval.1,
                 deadline_ms: None,
                 describe: false,
+                check: false,
             }),
             page(SITE_BZZ).page,
         )
@@ -1209,6 +1210,7 @@ fn start_create(world: &mut World, id: u64, approved: [u8; 20]) {
                 approved_owner: Some(approved),
                 deadline_ms: None,
                 describe: false,
+                check: false,
             }),
             page(SITE_BZZ).page,
         )
@@ -1367,6 +1369,7 @@ fn two_creates_of_one_feed_leave_a_record_whose_owner_signs_its_updates() {
                     approved_owner: None,
                     deadline_ms: None,
                     describe: false,
+                    check: false,
                 }),
                 page(SITE_BZZ).page,
             )
@@ -1402,6 +1405,7 @@ fn two_creates_of_one_feed_leave_a_record_whose_owner_signs_its_updates() {
                     approved_owner: None,
                     deadline_ms: None,
                     describe: false,
+                    check: false,
                 }),
                 page(SITE_BZZ).page,
             )

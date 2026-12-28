@@ -129,6 +129,13 @@ pub(crate) fn describe<W: World>(cx: &Cx<'_, W>, params: &Value) -> Result<Value
     Ok(Value::object([("publicKeys", Value::array(keys))]))
 }
 
+/// `handleDeriveSharedSecrets`'s checks of its params alone, before the
+/// feed grant: the params check (`swarm.describe`'s `check: "params"`)
+/// gives the same refusal.
+pub(crate) fn check_params(params: &Value) -> Result<(), Outcome> {
+    public_keys(params).map(drop).map_err(Outcome::from)
+}
+
 /// shared-secrets-request.js's `validateSharedSecretsRequest(params)`: the
 /// page's keys, in its order, compressed.
 fn public_keys(params: &Value) -> Result<Vec<[u8; 33]>, Failure> {

@@ -43,6 +43,45 @@ pub mod storage;
 pub mod upload_status;
 pub(crate) mod writes;
 
+/// The params check (`swarm.describe`'s `check: "params"`, design 0015's
+/// amendment "A request's params before its prompt"): for each method main
+/// asks the user about, the refusal its own request would give for its
+/// params, as the params (and for `swarm_signIn` the page's origin and the
+/// clock, `now` in milliseconds) decide it once every check of the state
+/// before it has passed: the connection, the grants, the vault, the node.
+/// Each comes from the very function its machine's start calls, so the two
+/// can't differ. It reads no store, asks nothing and makes nothing. A
+/// method that takes no params, and one main never asks about (the public
+/// reads, `swarm_unsubscribe`), has nothing to check: `Ok`.
+pub(crate) fn check(
+    origin: &JsString,
+    now: u64,
+    method: &str,
+    params: &Value,
+) -> Result<(), Outcome> {
+    match method {
+        "swarm_publishData" | "swarm_publishFiles" | "swarm_publishChunk" => {
+            publish::check_params(method, params)
+        }
+        "swarm_getUploadStatus" => upload_status::check_params(params).map(drop),
+        "swarm_createFeed" => create_feed::check_params(params).map(drop),
+        "swarm_updateFeed" => feed_write::update_params(params).map(drop),
+        "swarm_writeFeedEntry" => feed_write::check_entry(params),
+        "swarm_writeSingleOwnerChunk" => soc_write::check_params(params).map(drop),
+        "swarm_publishSingleOwnerChunk" => soc_publish::check_params(params),
+        "swarm_deriveSharedSecrets" => encryption::check_params(params),
+        "swarm_sendPss" => messaging::pss_params(params).map(drop),
+        "swarm_sendGsoc" => messaging::gsoc_params(params).map(drop),
+        "swarm_subscribe" => messaging::check_subscribe(params),
+        "swarm_openAct" => open_act::check_params(params),
+        "swarm_addBatch" => add_batch::add_params(params)
+            .map(drop)
+            .map_err(Outcome::from),
+        "swarm_signIn" => storage::check_sign_in(params, origin, now),
+        _ => Ok(()),
+    }
+}
+
 /// `getPermission(origin)`, which every method but Access and the Reads
 /// needs first: `notConnected()`.
 pub(crate) fn permitted<W: World>(cx: &Cx<'_, W>) -> Result<(), Outcome> {
