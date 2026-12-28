@@ -148,7 +148,7 @@ class Binaries(unittest.TestCase):
         # libgit2-sys from solardev-xyz/git2-rs, at the reviewed commit,
         # and the changed libgit2's source named by its commit.
         self.assertEqual(libgit2.bundled_by,
-                         f"libgit2-sys 0.18.7+1.9.6 git:{notices.LIBGIT2_SYS_PIN}")
+                         f"libgit2-sys 0.18.9+1.9.8 git:{notices.LIBGIT2_SYS_PIN}")
         self.assertRegex(notices.LIBGIT2_PIN, r"^[0-9a-f]{40}$")
         self.assertIn(f"solardev-xyz/libgit2 at commit {notices.LIBGIT2_PIN}",
                       libgit2.source)

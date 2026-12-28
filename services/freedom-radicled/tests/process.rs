@@ -24,7 +24,7 @@ fn hello_names_this_starts_recipient_and_the_libradicle_it_links() {
     assert_eq!(result["service_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         result["libradicle"],
-        json!({ "version": "0.8.0", "git_commit": "f6dd07ae2db55997aa7d2c3af8dfe15f06d82d77" })
+        json!({ "version": "0.8.0", "git_commit": "612c6d90aa99b6760ae39b542ecd1e6c8d874635" })
     );
     let recipient = STANDARD
         .decode(result["recipient"].as_str().unwrap())
@@ -672,7 +672,7 @@ fn owner(path: &std::path::Path) -> String {
 /// default owner (Windows Server's default, or a client with that policy):
 /// every file and directory in it is owned by `BUILTIN\Administrators`,
 /// which the token holds deny-only. libgit2's owner validation stays on
-/// (src/main.rs). libgit2 1.9.6 trusts a path Administrators owns only when
+/// (src/main.rs). libgit2 1.9.8 trusts a path Administrators owns only when
 /// `CheckTokenMembership` finds the group enabled, so it refused each
 /// repository (`GIT_EOWNER`, "not owned by current user"), and
 /// `rad.reconcile` answered `recovery_failed`. The libgit2 fork's second

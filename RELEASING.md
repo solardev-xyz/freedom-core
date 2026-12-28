@@ -764,14 +764,14 @@ repository code.
    stale. Besides the crates and the runtime, it lists the C libraries
    crates bundle and build in, each tied to the exact crate version, so a
    new version fails until its entry (`NATIVE` in the script) is re-checked:
-   - **libgit2 1.9.6** (`libgit2-sys`'s `vendored` build), GPL-2.0 with its
+   - **libgit2 1.9.8** (`libgit2-sys`'s `vendored` build), GPL-2.0 with its
      linking exception, with its `COPYING`, which carries the notices of the
      code it bundles. One of them, LibXDiff, is LGPL-2.1-or-later and linked
      statically, so the entry also says where its source is, and where
      freedom-radicled's is, to rebuild it against a modified copy.
      `libgit2-sys` comes from the solardev-xyz/git2-rs fork
-     (`[patch.crates-io]` in `Cargo.toml`): the published 0.18.7+1.9.6,
-     with its libgit2 submodule on solardev-xyz/libgit2, which is v1.9.6
+     (`[patch.crates-io]` in `Cargo.toml`): the published 0.18.9+1.9.8,
+     with its libgit2 submodule on solardev-xyz/libgit2, which is v1.9.8
      plus two changes, both for `serve` under the restricted token on
      Windows:
      - `p_realpath` keeps the full path when a parent directory can't be
