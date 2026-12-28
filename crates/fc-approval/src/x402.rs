@@ -22,14 +22,26 @@
 //! didn't change.
 //!
 //! What the client refuses, the core refuses: an entry of another scheme or
-//! network, an unknown `extra.paymentFlow`, the client's default spend
-//! controls (only its default assets, at most $1 a payment: 10^decimals
-//! atomic units), an address `viem`'s `getAddress` refuses, and an
-//! EIP-3009 authorization with less than [`MIN_RUNWAY_SECONDS`] of life
-//! (`sign-flow.js`' runway check, which a Permit2 payload skips). Where
-//! the reference would sign a value JS coerced (a non-string EIP-712
-//! `name`, a fractional `maxTimeoutSeconds`), the core refuses instead
-//! (*inferred*, design 0012's X402-1 notes).
+//! network, an unknown `extra.paymentFlow`, an address `viem`'s
+//! `getAddress` refuses, and an EIP-3009 authorization with less than
+//! [`MIN_RUNWAY_SECONDS`] of life (`sign-flow.js`' runway check, which a
+//! Permit2 payload skips). Where the reference would sign a value JS
+//! coerced (a non-string EIP-712 `name`, a fractional
+//! `maxTimeoutSeconds`), the core refuses instead (*inferred*, design
+//! 0012's X402-1 notes).
+//!
+//! **The client's spend controls are off** (freedom-browser#1590, 0.8.9):
+//! `client.js` calls `setSpendControls(false)`, so neither the library's
+//! default assets nor its $1 a payment limit any entry, and
+//! [`Payment::new`] applies neither (design 0012, `x402-wallet-limits`).
+//! The user's consent is the limit, and the wallet's token list: main
+//! checks a token's entry against it before it asks, and under a cap the
+//! core picks only among entries in the list main sends. A cap's payment
+//! from a caller that sends none keeps the old limits
+//! ([`Payment::within_client_limits`]). A V1 entry, which main leaves to
+//! the core (main itself now refuses one), pays only in its network's
+//! USDC, the one asset the old controls allowed on each of its two networks
+//! ([`V1_ASSETS`]), and at any amount (*inferred*).
 //!
 //! For a Ledger or phone account (core #392) the core holds no key: a
 //! [`Built`] gives the typed data the client hands its signer
@@ -60,8 +72,20 @@ pub const PERMIT2_PROXY: &str = "0x402085c248EeA27D92E8b30b2C58ed07f9E20001";
 /// (`EVM_NETWORK_CHAIN_ID_MAP`).
 pub const V1_NETWORKS: [(&str, u64); 2] = [("base", 8453), ("ethereum", 1)];
 
+/// The asset a V1 entry pays in on each V1 network's chain: its USDC, the
+/// only asset of that chain among [`DEFAULT_ASSETS`], which the client's
+/// spend controls allowed before freedom-browser#1590 turned them off.
+/// Nothing else bounds a V1 entry's asset: main checks the wallet's token
+/// list only on an `eip155:` entry, and leaves a V1 entry to the core
+/// (*inferred*).
+pub const V1_ASSETS: [(u64, &str); 2] = [
+    (8453, "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913"),
+    (1, "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"),
+];
+
 /// One of `@x402/evm`'s default assets, which the client's default spend
-/// controls allow: its network's chain, its address and its decimals.
+/// controls allowed: its network's chain, its address and its decimals
+/// ([`Payment::within_client_limits`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DefaultAsset {
     pub chain_id: u64,
@@ -112,6 +136,10 @@ pub const DEFAULT_ASSETS: [DefaultAsset; 31] = [
     asset(5042, "0x3600000000000000000000000000000000000000", 6),
     asset(5042002, "0x3600000000000000000000000000000000000000", 6),
 ];
+
+/// The largest chain id `@x402/evm`'s `getEvmChainId` takes:
+/// `Number.MAX_SAFE_INTEGER`.
+const MAX_CHAIN_ID: u64 = (1 << 53) - 1;
 
 /// Why an entry can't be paid: nothing is charged or signed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -381,6 +409,27 @@ pub struct Payment<'a> {
     domain: Option<(&'a str, &'a str)>,
 }
 
+/// The chain of a V2 network, as `@x402/evm`'s `getEvmChainId` reads it:
+/// `eip155:` and decimal digits (`/^eip155:(\d+)$/`), their `Number` a safe
+/// integer. At most 32 digits, which `@x402/core` 2.29.0's narrower
+/// network pattern takes (design 0016, D10): main's parse, at that version
+/// or later, refuses a longer one before the core is asked.
+fn v2_chain(network: &str) -> Option<u64> {
+    let digits = network.strip_prefix("eip155:")?;
+    if digits.is_empty() || digits.len() > 32 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // `Number("08453")` is 8453: leading zeros read as nothing.
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Some(0);
+    }
+    significant
+        .parse::<u64>()
+        .ok()
+        .filter(|chain| *chain <= MAX_CHAIN_ID)
+}
+
 /// The default asset the spend controls find for `asset` on a network's
 /// chain, compared in lowercase (`findDefaultAsset`).
 fn default_asset(chain_id: u64, asset: &str) -> Option<&'static DefaultAsset> {
@@ -390,13 +439,22 @@ fn default_asset(chain_id: u64, asset: &str) -> Option<&'static DefaultAsset> {
         .find(|entry| entry.chain_id == chain_id && entry.asset.to_lowercase() == lower)
 }
 
-/// The chain of a V2 network the spend controls know: exactly a
-/// `DEFAULT_ASSETS` key, `eip155:<chain>` as the table writes it.
-fn v2_chain(network: &str) -> Option<u64> {
-    let digits = network.strip_prefix("eip155:")?;
-    let chain: u64 = digits.parse().ok()?;
-    (chain.to_string() == digits && DEFAULT_ASSETS.iter().any(|a| a.chain_id == chain))
-        .then_some(chain)
+/// A V2 network the spend controls knew: exactly a `DEFAULT_ASSETS` key,
+/// `eip155:<chain>` as the table writes it.
+fn default_network(network: &str) -> bool {
+    network
+        .strip_prefix("eip155:")
+        .and_then(|digits| digits.parse::<u64>().ok().map(|chain| (digits, chain)))
+        .is_some_and(|(digits, chain)| {
+            chain.to_string() == digits && DEFAULT_ASSETS.iter().any(|a| a.chain_id == chain)
+        })
+}
+
+/// The asset a V1 entry may pay in on `chain_id`, compared in lowercase.
+fn v1_asset(chain_id: u64, asset: &str) -> bool {
+    V1_ASSETS
+        .iter()
+        .any(|(chain, usdc)| *chain == chain_id && usdc.eq_ignore_ascii_case(asset))
 }
 
 impl<'a> Payment<'a> {
@@ -429,26 +487,24 @@ impl<'a> Payment<'a> {
                 .find(|(name, _)| *name == network)
                 .map(|(_, chain)| *chain)
                 .ok_or(Unpayable("no client for this V1 network"))?;
+            if !v1_asset(chain, text("asset")) {
+                return Err(Unpayable(
+                    "asset: a V1 entry pays only in its network's USDC",
+                ));
+            }
             (chain, "maxAmountRequired")
         } else {
-            // `eip155:*` is registered for every CAIP-2 EVM network; the
-            // spend controls then allow only a default asset's network.
+            // `eip155:*` is registered for every CAIP-2 EVM network.
             if !text("network").starts_with("eip155:") {
                 return Err(Unpayable("no client for this network"));
             }
-            let chain = v2_chain(text("network"))
-                .ok_or(Unpayable("not one of the client's default assets"))?;
+            let chain =
+                v2_chain(text("network")).ok_or(Unpayable("network: not a CAIP-2 chain ID"))?;
             (chain, "amount")
         };
-        let default = default_asset(chain_id, text("asset"))
-            .ok_or(Unpayable("not one of the client's default assets"))?;
+        // Any amount the entry names: the user's consent, or a cap that
+        // covers it, is the limit (freedom-browser#1590).
         let amount = atomic(text(amount_field)).ok_or(Unpayable("amount: not atomic units"))?;
-        // `convertToTokenAmount("1", decimals)`: $1 in atomic units.
-        let limit = format!("1{}", "0".repeat(default.decimals as usize));
-        let limit = U256::parse_decimal(&limit).ok_or(Unpayable("amount: no limit"))?;
-        if amount > limit {
-            return Err(Unpayable("amount: above the client's $1 limit"));
-        }
         let pay_to =
             fc_evm::parse_address(text("payTo")).map_err(|_| Unpayable("payTo: not an address"))?;
         let asset =
@@ -489,6 +545,28 @@ impl<'a> Payment<'a> {
             max_timeout,
             domain,
         })
+    }
+
+    /// `@x402/core`'s default spend controls, which the client applied
+    /// until freedom-browser#1590 turned them off: only a default asset, on
+    /// its network as `DEFAULT_ASSETS` writes it, and at most $1 a payment
+    /// (`convertToTokenAmount("1", decimals)`). The core applies them only
+    /// to a cap's payment from a caller that names no wallet token list
+    /// (design 0012, `x402-wallet-limits`): what such a cap paid before,
+    /// and nothing more.
+    pub fn within_client_limits(&self) -> Result<(), Unpayable> {
+        let text = |field: &str| self.accept.get(field).and_then(Value::as_str).unwrap_or("");
+        let not_default = Unpayable("not one of the client's default assets");
+        if self.requirements.version != 1 && !default_network(text("network")) {
+            return Err(not_default);
+        }
+        let default = default_asset(self.chain_id, text("asset")).ok_or(not_default)?;
+        let limit = format!("1{}", "0".repeat(default.decimals as usize));
+        let limit = U256::parse_decimal(&limit).ok_or(Unpayable("amount: no limit"))?;
+        if self.amount > limit {
+            return Err(Unpayable("amount: above the client's $1 limit"));
+        }
+        Ok(())
     }
 
     /// The entry's cap tuple, if it has one.
@@ -782,10 +860,15 @@ mod tests {
         assert_eq!(cap_key("not a url"), None);
     }
 
+    /// Base's USDC.
+    const USDC: &str = V1_ASSETS[0].1;
+    /// Ethereum's EURC, which the client's default assets lacked.
+    const EURC: &str = "0x1aBaEA1f7C830bD89Acc67eC4af516284b1bC33c";
+
     fn accept() -> Value {
         json!({
             "scheme": "exact", "network": "eip155:8453", "amount": "10000",
-            "asset": DEFAULT_ASSETS[0].asset, "payTo": PERMIT2_PROXY, "maxTimeoutSeconds": 60,
+            "asset": USDC, "payTo": PERMIT2_PROXY, "maxTimeoutSeconds": 60,
             "extra": { "name": "USD Coin", "version": "2" },
         })
     }
@@ -849,13 +932,13 @@ mod tests {
             edit(&mut a);
             payable(&v2(a))
         };
-        // $1 of six decimals, and one unit more.
-        assert_eq!(with(&|a| a["amount"] = json!("1000000")), Ok(()));
-        assert!(with(&|a| a["amount"] = json!("1000001")).is_err());
         assert!(with(&|a| a["amount"] = json!("+1")).is_err());
+        assert!(with(&|a| a["amount"] = json!("0x10")).is_err());
         assert!(with(&|a| a["scheme"] = json!("upto")).is_err());
         assert!(with(&|a| a["network"] = json!("eip155:8453 ")).is_err());
-        assert!(with(&|a| a["asset"] = json!(DEFAULT_ASSETS[1].asset)).is_err());
+        assert!(
+            with(&|a| a["network"] = json!("solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp")).is_err()
+        );
         assert!(with(&|a| a["extra"]["paymentFlow"] = json!("stream")).is_err());
         assert!(with(&|a| a["extra"]["paymentFlow"] = json!(null)).is_ok());
         assert!(with(&|a| a["extra"]["version"] = json!("")).is_err());
@@ -877,6 +960,129 @@ mod tests {
         assert!(Payment::new(Requirements::parse(&v2(accept())).unwrap(), 1).is_err());
     }
 
+    /// The client's spend controls are off (freedom-browser#1590): any
+    /// amount, any asset and any `eip155:` chain `getEvmChainId` reads.
+    #[test]
+    fn no_client_limits() {
+        let with = |edit: &dyn Fn(&mut Value)| {
+            let mut a = accept();
+            edit(&mut a);
+            payable(&v2(a))
+        };
+        // Past the old $1 of six decimals, and up to 2^256 - 1.
+        for amount in ["1000000", "1000001", "5000000", &U256::MAX.to_decimal()] {
+            assert_eq!(with(&|a| a["amount"] = json!(amount)), Ok(()), "{amount}");
+        }
+        let past = U256::MAX.to_decimal() + "0";
+        assert!(with(&|a| a["amount"] = json!(past)).is_err());
+        // EURC on Ethereum, and an asset no list names.
+        assert_eq!(
+            with(&|a| {
+                a["network"] = json!("eip155:1");
+                a["asset"] = json!(EURC);
+                a["extra"] = json!({ "name": "EURC", "version": "2" });
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            with(&|a| a["asset"] = json!("0x1111111111111111111111111111111111111111")),
+            Ok(())
+        );
+        // A chain as `getEvmChainId` reads it: `Number` of its digits, a
+        // safe integer; at most 32 digits (2.29.0's pattern).
+        let longest = format!("eip155:{}1", "0".repeat(31));
+        let longer = format!("eip155:{}1", "0".repeat(32));
+        let chains: [(&str, Option<u64>); 13] = [
+            ("eip155:10", Some(10)),
+            ("eip155:08453", Some(8453)),
+            (&longest, Some(1)),
+            (&longer, None),
+            ("eip155:0", Some(0)),
+            ("eip155:9007199254740991", Some((1 << 53) - 1)),
+            ("eip155:9007199254740992", None),
+            ("eip155:18446744073709551616", None),
+            ("eip155:", None),
+            ("eip155:-1", None),
+            ("eip155:1.5", None),
+            ("eip155:0x2105", None),
+            ("eip155:+8453", None),
+        ];
+        for (network, chain) in chains {
+            assert_eq!(v2_chain(network), chain, "{network}");
+            assert_eq!(
+                with(&|a| a["network"] = json!(network)).is_ok(),
+                chain.is_some(),
+                "{network}"
+            );
+        }
+    }
+
+    /// A V1 entry pays only on its two networks, in that network's USDC,
+    /// at any amount (*inferred*).
+    #[test]
+    fn a_v1_entry_pays_in_its_network_s_usdc() {
+        let v1 = |network: &str, asset: &str, amount: &str| {
+            json!({ "x402Version": 1, "accepts": [{
+                "scheme": "exact", "network": network, "maxAmountRequired": amount,
+                "resource": "r", "description": "", "payTo": PERMIT2_PROXY,
+                "maxTimeoutSeconds": 60, "asset": asset,
+                "extra": { "name": "USD Coin", "version": "2" },
+            }] })
+        };
+        let ethereum_usdc = V1_ASSETS[1].1;
+        assert_eq!(payable(&v1("base", USDC, "10000")), Ok(()));
+        assert_eq!(
+            payable(&v1("base", &USDC.to_lowercase(), "5000000")),
+            Ok(())
+        );
+        assert_eq!(payable(&v1("ethereum", ethereum_usdc, "5000000")), Ok(()));
+        // Another network's USDC, another asset, another network.
+        assert!(payable(&v1("base", ethereum_usdc, "10000")).is_err());
+        assert!(payable(&v1("ethereum", USDC, "10000")).is_err());
+        assert!(payable(&v1("ethereum", EURC, "10000")).is_err());
+        assert!(payable(&v1("polygon", USDC, "10000")).is_err());
+        assert!(payable(&v1("base", USDC, "0x10")).is_err());
+        // The old controls, for a cap's payment with no token list: $1.
+        let limited = |amount: &str| {
+            let requirements = v1("base", USDC, amount);
+            Payment::new(Requirements::parse(&requirements).unwrap(), 0)
+                .unwrap()
+                .within_client_limits()
+        };
+        assert_eq!(limited("1000000"), Ok(()));
+        assert!(limited("1000001").is_err());
+    }
+
+    /// The old controls, which only a cap's payment from a caller that
+    /// names no token list still meets: a default asset on its network as
+    /// the table writes it, at most $1 in its decimals.
+    #[test]
+    fn the_client_s_old_limits() {
+        let limited = |edit: &dyn Fn(&mut Value)| {
+            let mut a = accept();
+            edit(&mut a);
+            let requirements = v2(a);
+            Payment::new(Requirements::parse(&requirements).unwrap(), 0)
+                .unwrap()
+                .within_client_limits()
+        };
+        assert_eq!(limited(&|a| a["amount"] = json!("1000000")), Ok(()));
+        assert!(limited(&|a| a["amount"] = json!("1000001")).is_err());
+        assert!(limited(&|a| a["asset"] = json!(DEFAULT_ASSETS[1].asset)).is_err());
+        assert!(limited(&|a| a["network"] = json!("eip155:08453")).is_err());
+        assert!(limited(&|a| a["network"] = json!("eip155:10")).is_err());
+        // 18 decimals: $1 is 10^18.
+        let mega = |amount: &str| {
+            limited(&|a| {
+                a["network"] = json!("eip155:4326");
+                a["asset"] = json!(DEFAULT_ASSETS[4].asset);
+                a["amount"] = json!(amount);
+            })
+        };
+        assert_eq!(mega("1000000000000000000"), Ok(()));
+        assert!(mega("1000000000000000001").is_err());
+    }
+
     #[test]
     fn the_window_is_the_wall_clock_s() {
         let requirements = v2(accept());
@@ -886,7 +1092,7 @@ mod tests {
         let v1 = json!({ "x402Version": 1, "accepts": [{
             "scheme": "exact", "network": "base", "maxAmountRequired": "1", "resource": "r",
             "description": "", "payTo": PERMIT2_PROXY, "maxTimeoutSeconds": 60,
-            "asset": DEFAULT_ASSETS[0].asset, "extra": { "name": "n", "version": "2" },
+            "asset": USDC, "extra": { "name": "n", "version": "2" },
         }] });
         let payment = Payment::new(Requirements::parse(&v1).unwrap(), 0).unwrap();
         assert!(payment.build(&[1; 20], 600, &[0; 32]).is_ok());

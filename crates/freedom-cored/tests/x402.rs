@@ -27,6 +27,11 @@ const ABANDON: &str =
 /// Account 0 of the abandon mnemonic (keys.json); account 1's differs.
 const ACCOUNT_0: &str = "0x9858EfFD232B4033E47d90003D41EC34EcaEda94";
 const USDC: &str = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+/// Ethereum's EURC, which the x402 client's default assets lacked.
+const EURC: &str = "0x1aBaEA1f7C830bD89Acc67eC4af516284b1bC33c";
+/// An asset on Base in neither the client's default assets nor the
+/// wallet's token list.
+const OTHER_ASSET: &str = "0x1111111111111111111111111111111111111111";
 const PAY_TO: &str = "0x209693bc6afc0c5328ba36faf03c514ef312287c";
 const SELLER: &str = "https://paid.example";
 
@@ -179,7 +184,8 @@ fn hex(text: &str) -> Vec<u8> {
 }
 
 /// The payload's EIP-3009 authorization, checked: signed by `from` over its
-/// own fields, for the entry, with the wall clock's window.
+/// own fields, for the entry (its chain, asset and EIP-712 name and
+/// version), with the wall clock's window.
 fn check_payload(payload: &Value, from: &str, accept: &Value) {
     assert_eq!(payload["x402Version"], 2);
     assert_eq!(&payload["accepted"], accept);
@@ -193,9 +199,17 @@ fn check_payload(payload: &Value, from: &str, accept: &Value) {
         .parse()
         .unwrap();
     assert!(before.abs_diff(now_s() + 60) <= 5, "{before}");
+    let chain: u64 = accept["network"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("eip155:")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let asset = accept["asset"].as_str().unwrap().to_lowercase();
     let domain = json!({
-        "name": "USD Coin", "version": "2", "chainId": 8453,
-        "verifyingContract": fc_evm::checksum_address(&fc_evm::parse_address(&USDC.to_lowercase()).unwrap()),
+        "name": accept["extra"]["name"], "version": accept["extra"]["version"], "chainId": chain,
+        "verifyingContract": fc_evm::checksum_address(&fc_evm::parse_address(&asset).unwrap()),
     });
     let types = json!({ "TransferWithAuthorization": [
         { "name": "from", "type": "address" }, { "name": "to", "type": "address" },
@@ -440,6 +454,118 @@ fn a_token_pays_what_it_binds() {
     let from = result(&reply)["payload"]["payload"]["authorization"]["from"].clone();
     assert_ne!(from, ACCOUNT_0);
     check_payload(&result(&reply)["payload"], from.as_str().unwrap(), &first);
+}
+
+/// The x402 client's spend controls are off (freedom-browser#1590), the
+/// wallet's token list in their place (design 0012, `x402-wallet-limits`).
+/// A token pays 5 USDC on Base and 0.50 EURC on Ethereum, which the
+/// client's $1 limit and default assets refused after the user had
+/// approved them. Under a cap with main's token list (`assets`), each pays
+/// automatically too, and the core picks only a listed asset: a covered
+/// entry in another is passed over, and alone pays nothing. Under a cap
+/// with no list, from a browser before this, the old limits hold.
+#[test]
+fn the_user_s_consent_is_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = start(root.path(), &["x402"], &[]);
+    let mut id = 10;
+    unlock(&mut core, &mut id);
+    let tab = detection(1, &format!("{SELLER}/article"));
+    let five = entry(USDC, "5000000");
+    let eurc = json!({
+        "scheme": "exact", "network": "eip155:1", "amount": "500000", "asset": EURC,
+        "payTo": PAY_TO, "maxTimeoutSeconds": 60, "extra": { "name": "EURC", "version": "2" },
+    });
+    let other = entry(OTHER_ASSET, "1");
+    // Main's token list as its registry keys it: the address in lowercase
+    // (one in mixed case here, compared in lowercase all the same).
+    let listed = json!([format!("8453:{}", USDC.to_lowercase()), format!("1:{EURC}")]);
+    let listed_cap = |reqs: &Value| {
+        let mut params = cap_params(&tab, reqs, false, true);
+        params["authorization"]["cap"]["assets"] = listed.clone();
+        params
+    };
+    // The manual path: each paid by its token, granting a cap.
+    for (accept, cap) in [(&five, "10000000"), (&eurc, "1000000"), (&other, "1000")] {
+        let reqs = requirements(vec![accept.clone()]);
+        let grant = json!({ "cap_amount": cap, "window_seconds": 3600 });
+        let t = token(&mut core, &mut id, 0, &tab, 0, accept, Some(grant.clone()));
+        let reply = pay_with_token(&mut core, &mut id, &t, 0, &tab, &reqs, 0, Some(grant));
+        assert_eq!(result(&reply)["charged"], true, "{accept}");
+        check_payload(&result(&reply)["payload"], ACCOUNT_0, accept);
+    }
+    let spent = |core: &Core, asset: &str, chain: u64| {
+        caps(core)[SELLER][format!("{chain}:{}", asset.to_lowercase())]["spentAmount"].clone()
+    };
+    // The automatic path: the unlisted asset, first and covered, is passed
+    // over for the 5 USDC; then the 0.50 EURC.
+    let reqs = requirements(vec![other.clone(), five.clone()]);
+    let reply = call(&mut core, &mut id, "x402.authorize", listed_cap(&reqs));
+    assert_eq!(result(&reply)["accept_index"], 1);
+    check_payload(&result(&reply)["payload"], ACCOUNT_0, &five);
+    assert_eq!(spent(&core, USDC, 8453), "10000000");
+    let reqs = requirements(vec![eurc.clone()]);
+    let reply = call(&mut core, &mut id, "x402.authorize", listed_cap(&reqs));
+    check_payload(&result(&reply)["payload"], ACCOUNT_0, &eurc);
+    assert_eq!(spent(&core, EURC, 1), "1000000");
+    // The unlisted asset alone, covered, pays nothing; nor do spent caps.
+    for accept in [&other, &five, &eurc] {
+        let reqs = requirements(vec![accept.clone()]);
+        let reply = call(&mut core, &mut id, "x402.authorize", listed_cap(&reqs));
+        refused(&reply, "not_authorized", Some("cap"));
+    }
+    assert_eq!(spent(&core, OTHER_ASSET, 8453), "1");
+    // A list that isn't one is refused.
+    for assets in [json!("8453:0x"), json!([8453]), json!({})] {
+        let mut params = listed_cap(&requirements(vec![five.clone()]));
+        params["authorization"]["cap"]["assets"] = assets;
+        refused(
+            &call(&mut core, &mut id, "x402.authorize", params),
+            "invalid_argument",
+            None,
+        );
+    }
+    // No list: the client's old limits. The unlisted asset isn't a default
+    // one; 5 USDC is past $1, and $1 isn't. Nothing is charged for a
+    // refusal.
+    let one = entry(USDC, "1");
+    let grant = json!({ "cap_amount": "20000000", "window_seconds": 3600 });
+    let t = token(&mut core, &mut id, 0, &tab, 0, &one, Some(grant.clone()));
+    pay_with_token(
+        &mut core,
+        &mut id,
+        &t,
+        0,
+        &tab,
+        &requirements(vec![one]),
+        0,
+        Some(grant),
+    );
+    assert_eq!(spent(&core, USDC, 8453), "1");
+    for (accept, refusal) in [
+        (&other, "not one of the client's default assets"),
+        (&five, "amount: above the client's $1 limit"),
+    ] {
+        let reply = pay_with_cap(
+            &mut core,
+            &mut id,
+            &tab,
+            &requirements(vec![accept.clone()]),
+        );
+        refused(&reply, "invalid_argument", None);
+        assert_eq!(reply["error"]["message"], refusal);
+    }
+    assert_eq!(spent(&core, USDC, 8453), "1");
+    assert_eq!(spent(&core, OTHER_ASSET, 8453), "1");
+    let dollar = entry(USDC, "1000000");
+    let reply = pay_with_cap(
+        &mut core,
+        &mut id,
+        &tab,
+        &requirements(vec![dollar.clone()]),
+    );
+    check_payload(&result(&reply)["payload"], ACCOUNT_0, &dollar);
+    assert_eq!(spent(&core, USDC, 8453), "1000001");
 }
 
 /// A cap is charged before its signature: of two payments sent together
