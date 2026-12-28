@@ -1317,3 +1317,103 @@ fn a_params_check_asks_nothing() {
     assert_eq!(answer["error"]["code"], "invalid_argument", "{answer}");
     settled(&mut main);
 }
+
+/// Sends `swarm.describe`'s params check of a sign-in with `nonce` from
+/// `SITE`: its request ID.
+fn send_checked_sign_in(main: &mut Main, nonce: &str) -> u64 {
+    main.describe = true;
+    let request = format!(
+        r#"{{"method":{{"string":"swarm_signIn"}},"params":{{"object":[["nonce",{{"string":"{nonce}"}}]]}},"check":"params"}}"#
+    );
+    let id = main.request(&page(SITE), &request);
+    main.describe = false;
+    id
+}
+
+/// The next message, which must come within five seconds: the check's
+/// answer, sent while something else holds the core.
+fn answered_within(main: &mut Main, id: u64) -> serde_json::Value {
+    let message = main
+        .core
+        .recv_or_closed(Duration::from_secs(5))
+        .expect("the core ended")
+        .unwrap_or_else(|| panic!("no answer to {id}: the check waited"));
+    assert_eq!(message["type"], "response", "{message}");
+    assert_eq!(message["id"], id, "{message}");
+    message["result"].clone()
+}
+
+/// The two answers of a short and a valid nonce's checks.
+fn sign_in_answers() -> (serde_json::Value, serde_json::Value) {
+    let refused = json!({ "error_typed": { "object": [
+        ["code", { "number": "-32602" }],
+        ["message", { "string": "nonce must be at least 8 alphanumeric characters" }],
+        ["data", { "object": [["reason", { "string": "invalid_params" }]] }],
+    ] } });
+    (refused, json!({ "result_typed": { "null": true } }))
+}
+
+/// A params check doesn't wait for the swarm thread's load (Codex's second
+/// look at #766): with the stores' load held, both a short and a valid
+/// nonce's checks are answered, each within five seconds, before the load
+/// is released; the thread takes its mailbox only after.
+#[test]
+fn a_params_check_waits_for_no_load() {
+    let hold = tempfile::tempdir().unwrap();
+    let release = hold.path().join("loaded");
+    let mut main = swarm_world::main_with(
+        &["swarm"],
+        &[(
+            "FREEDOM_CORED_TEST_SWARM_LOAD_HOLD",
+            release.to_str().unwrap(),
+        )],
+    );
+    let (refused, passes) = sign_in_answers();
+    let short = send_checked_sign_in(&mut main, "abc1234");
+    assert_eq!(answered_within(&mut main, short), refused);
+    let valid = send_checked_sign_in(&mut main, "abcd1234");
+    assert_eq!(answered_within(&mut main, valid), passes);
+    std::fs::write(&release, "").unwrap();
+    // A round trip through the thread, now loaded.
+    main.world(json!({}));
+}
+
+/// A params check doesn't wait for a write that holds the Swarm grants'
+/// lock (Codex's second look at #766): two checks, then another site's
+/// connect whose write holds the lock until released. Both checks are
+/// answered while it holds it; the connect after its release.
+#[test]
+fn a_params_check_waits_for_no_grant_save() {
+    let hold = tempfile::tempdir().unwrap();
+    let file = hold.path().join("grant-hold");
+    let mut main = swarm_world::main_with(
+        &["swarm"],
+        &[(
+            "FREEDOM_CORED_TEST_GRANT_WRITE_HOLD",
+            file.to_str().unwrap(),
+        )],
+    );
+    connected(&mut main);
+    // The next Swarm grant write holds its lock.
+    std::fs::write(&file, "swarm").unwrap();
+    let short = send_checked_sign_in(&mut main, "abc1234");
+    let valid = send_checked_sign_in(&mut main, "abcd1234");
+    let connect = main.id();
+    main.core.send(&json!({
+        "type": "request", "id": connect, "method": "approval.grant",
+        "params": { "store": "swarm", "change": { "op": "connect" } },
+        "context": { "caller": "page", "page": page("https://other.example") },
+    }));
+    let held = hold.path().join("grant-hold.held");
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while !held.exists() && std::time::Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(held.exists(), "the connect's write never held its lock");
+    let (refused, passes) = sign_in_answers();
+    assert_eq!(answered_within(&mut main, short), refused);
+    assert_eq!(answered_within(&mut main, valid), passes);
+    std::fs::write(hold.path().join("grant-hold.release"), "").unwrap();
+    let reply = main.core.response(connect);
+    assert!(reply["result"].is_object(), "the connect: {reply}");
+}

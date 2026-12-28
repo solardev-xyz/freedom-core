@@ -2400,6 +2400,28 @@ impl Core {
             // a body, whose credit is the thread's from now on, routed
             // before the thread can open the body (D4).
             method if swarm::handles(method) => {
+                // A params check is the loop's to answer, as it comes (design
+                // 0015's amendment "A request's params before its prompt"):
+                // from the hello's moves, the page and the clock, never
+                // waiting for the swarm thread's load, its turn or a write
+                // that holds the grants. Its reply goes as any of the loop's.
+                if method == "swarm.describe"
+                    && let Some(answer) = self
+                        .swarm
+                        .as_ref()
+                        .and_then(|thread| thread.check(params, context.page.as_ref()))
+                {
+                    return match answer {
+                        crate::swarm::engine::Answer::Result(text) => {
+                            match RawValue::from_string(text) {
+                                Ok(result) => self.result(id, &result),
+                                Err(_) => Flow::Exit(Exit::Internal),
+                            }
+                        }
+                        crate::swarm::engine::Answer::Error(error) => self.error(id, error),
+                        crate::swarm::engine::Answer::Secrets(_) => Flow::Exit(Exit::Internal),
+                    };
+                }
                 let params = match params.map(|p| RawValue::from_string(p.to_owned())) {
                     Some(Ok(params)) => Some(params),
                     Some(Err(_)) => return Flow::Exit(Exit::Internal),

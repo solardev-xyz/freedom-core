@@ -38,7 +38,7 @@ mod common;
 
 use common::*;
 use fc_json::index::{Index, Kind, Value as V};
-use fc_swarm_provider::machine::{Call, KNOWN_METHODS, Outcome, check};
+use fc_swarm_provider::machine::{Call, Failure, KNOWN_METHODS, Outcome, check};
 use fc_swarm_provider::value::Value;
 
 /// The methods main asks the user about that take params: each has a
@@ -90,7 +90,7 @@ const STATE_REASONS: [&str; 17] = [
 /// vault) and the node's readiness before the signature. These nine SOCs'
 /// owners are Freedom's keys and their signatures don't recover to them:
 /// each request answers 4100 `freedom_identity`, and the check, which reads
-/// neither, the signature's own refusal ([`SIGNATURE_REFUSED`]). Both refuse
+/// neither, the signature's own refusal ([`signature_refused`]). Both refuse
 /// it. Every one is prompted. In the vector's order.
 const OWNER_FIRST: [&str; 9] = [
     "publish-soc-owner-bee-wallet/0",
@@ -108,8 +108,15 @@ const OWNER_FIRST: [&str; 9] = [
 const FREEDOM_IDENTITY: &str = r#"{"code":4100,"message":"The owner is one of Freedom's own identities; use swarm_writeSingleOwnerChunk or a feed method","data":{"reason":"freedom_identity"}}"#;
 
 /// What the check answers them: the signature's refusal, as
-/// `publish-soc-signed-by-another`'s request answers it.
-const SIGNATURE_REFUSED: &str = r#"{"code":-32602,"message":"The signature does not recover to owner for this identifier and chunk","data":{"reason":"invalid_signature"}}"#;
+/// `publish-soc-signed-by-another`'s request answers it, compared whole as
+/// the daemon sends it (no member JSON's text would drop).
+fn signature_refused() -> Outcome {
+    Outcome::Error(Failure {
+        code: -32602,
+        message: "The signature does not recover to owner for this identifier and chunk".into(),
+        data: Some(Value::object([("reason", Value::str("invalid_signature"))])),
+    })
+}
 
 /// Steps refused with a -32602 whose reason a params check also gives, but
 /// which the state gave, in the vector's order: each with whose refusal it
@@ -194,13 +201,6 @@ fn error_text(answer: V<'_, '_>) -> Option<String> {
         .map(|error| error.stringify(fc_json::index::KeyOrder::Property))
 }
 
-/// The check's refusal as the page reads it, as JSON text.
-fn refusal_text(outcome: &Outcome) -> String {
-    let (ok, value) = outcome_value(outcome);
-    assert!(!ok, "{outcome:?}");
-    value.stringify().unwrap()
-}
-
 #[test]
 fn every_step_s_params_check_is_its_own_refusal() {
     let text = text_of("swarm.json");
@@ -263,7 +263,7 @@ fn every_step_s_params_check_is_its_own_refusal() {
             if OWNER_FIRST.contains(&sid.as_str()) {
                 assert!(prompted, "{sid}");
                 assert_eq!(error_text(want).as_deref(), Some(FREEDOM_IDENTITY), "{sid}");
-                assert_eq!(refusal_text(&outcome), SIGNATURE_REFUSED, "{sid}");
+                assert_eq!(outcome, signature_refused(), "{sid}");
                 owner_first.push(sid);
                 continue;
             }

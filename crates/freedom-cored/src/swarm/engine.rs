@@ -1731,18 +1731,9 @@ impl Engine {
         self.drive(io, now)
     }
 
-    /// `swarm.describe`'s params check (`check: "params"`, design 0015's
-    /// amendment "A request's params before its prompt"), request `id`,
-    /// answered at once: past the gates every page request passes first
-    /// (the Swarm grants moved, the params read, the page there, and for a
-    /// store method the stores moved), the check of the params alone
-    /// ([`fc_swarm_provider::machine::check`]) on the page's key and the
-    /// wall clock. Nothing else: no store is read, read again or locked, no
-    /// world is made, and it takes no place in the queue, no memory and no
-    /// deadline, so a busy core, a held store or a write in flight can't
-    /// hold it or answer it `busy`. Its answer is bounded as any answer is.
-    /// `swarm_unsubscribe`, which the door keeps from a request, has
-    /// nothing to check: `null`.
+    /// `swarm.describe`'s params check (`check: "params"`), request `id`,
+    /// should one reach the engine: answered at once, as the event loop
+    /// answers it ([`check_answer`]), with nothing taken, read or locked.
     pub fn check(
         &mut self,
         io: &mut impl Io,
@@ -1750,48 +1741,13 @@ impl Engine {
         params: Result<Params, &'static str>,
         page: Option<PageContext>,
     ) {
-        if !self.grants_moved {
-            io.answer(id, grants_not_moved());
-            return;
-        }
-        let (params, page) = match (params, page) {
-            (Ok(params), Some(page)) => (params, page),
-            (Err(message), _) => {
-                io.answer(
-                    id,
-                    Answer::Error(ErrorBody::new(ErrorCode::InvalidArgument, message)),
-                );
-                return;
-            }
-            (Ok(_), None) => {
-                io.answer(
-                    id,
-                    Answer::Error(ErrorBody::new(
-                        ErrorCode::InvalidArgument,
-                        "swarm.request needs its page",
-                    )),
-                );
-                return;
-            }
-        };
-        // The stores' move alone: none is read for the check.
-        if Door::of(&params.method) == Door::NotMoved && !self.shared.stores_moved {
-            io.answer(id, stores_not_moved());
-            return;
-        }
-        let call = Call {
-            method: params.method,
-            params: params.params,
-            key: JsString::from(page.origin.as_str()),
-            approval: None,
-            approved_owner: None,
-        };
-        let answer = match fc_swarm_provider::machine::check(&call, io.wall_ms()) {
-            Outcome::Result(value) => Answer::Result(wire::result_typed(&value)),
-            Outcome::Error(failure) => Answer::Result(wire::error_typed(&failure)),
-            // The check answers nothing else.
-            _ => Answer::Error(ErrorBody::new(ErrorCode::Internal, "Internal error")),
-        };
+        let answer = check_answer(
+            params,
+            page.as_ref(),
+            self.grants_moved,
+            self.shared.stores_moved,
+            io.wall_ms(),
+        );
         io.answer(id, answer);
     }
 
@@ -3739,6 +3695,58 @@ fn chain_event(payload: &[u8]) -> Event {
 }
 
 /// `core.hello` names `swarm_stores` in `store_moved` (D3).
+/// `swarm.describe`'s params check (`check: "params"`, design 0015's
+/// amendment "A request's params before its prompt"): its answer, from the
+/// hello's moves, the page and the wall clock alone. Past the gates every
+/// page request passes first (the Swarm grants moved, the params read, the
+/// page there, and for a store method the stores moved), the check of the
+/// params ([`fc_swarm_provider::machine::check`]) on the page's key and
+/// `wall_ms`. It reads no store and takes no lock, no place and no memory:
+/// the event loop answers it as it comes (`swarm::thread::Handle::check`),
+/// never waiting for the swarm thread's load, its turn or a write that
+/// holds the grants. `swarm_unsubscribe`, which the door keeps from a
+/// request, has nothing to check: `null`.
+pub fn check_answer(
+    params: Result<Params, &'static str>,
+    page: Option<&PageContext>,
+    grants_moved: bool,
+    stores_moved: bool,
+    wall_ms: u64,
+) -> Answer {
+    if !grants_moved {
+        return grants_not_moved();
+    }
+    let (params, page) = match (params, page) {
+        (Ok(params), Some(page)) => (params, page),
+        (Err(message), _) => {
+            return Answer::Error(ErrorBody::new(ErrorCode::InvalidArgument, message));
+        }
+        (Ok(_), None) => {
+            return Answer::Error(ErrorBody::new(
+                ErrorCode::InvalidArgument,
+                "swarm.request needs its page",
+            ));
+        }
+    };
+    // The stores' move alone: none is read for the check.
+    if Door::of(&params.method) == Door::NotMoved && !stores_moved {
+        return stores_not_moved();
+    }
+    let call = Call {
+        method: params.method,
+        params: params.params,
+        key: JsString::from(page.origin.as_str()),
+        approval: None,
+        approved_owner: None,
+    };
+    match fc_swarm_provider::machine::check(&call, wall_ms) {
+        Outcome::Result(value) => Answer::Result(wire::result_typed(&value)),
+        Outcome::Error(failure) => Answer::Result(wire::error_typed(&failure)),
+        // The check answers nothing else.
+        _ => Answer::Error(ErrorBody::new(ErrorCode::Internal, "Internal error")),
+    }
+}
+
 /// `not_moved` while main still writes the Swarm grants.
 fn grants_not_moved() -> Answer {
     Answer::Error(

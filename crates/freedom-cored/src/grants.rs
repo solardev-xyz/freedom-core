@@ -1126,6 +1126,7 @@ impl Grants {
         // The copy, its file and the change put in place under one lock,
         // so another writer of the shared Swarm store waits (D2).
         let (result, file) = S::locked(self, |slot| {
+            crate::testhooks::grant_write_hold(S::KIND.name());
             if let Some(unsettled) = refused() {
                 return (Err(WriteFailure::Unsettled(unsettled)), File::Unchanged);
             }
