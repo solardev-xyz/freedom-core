@@ -27,26 +27,26 @@ resolver = "3"
 
 [dependencies]
 # Colibri's C core and its safe Rust API, pinned to a commit of the
-# solardev-xyz fork: branch freedom/colibri-3.2.5-dev-717b724, upstream's
-# `dev` at 717b724d8 (the code of the coming 3.2.5 release, before its tag;
-# the provers send the ZK sync proof only to 3.2.5 clients, freedom-browser
-# #1541) with the fork's commits upstream doesn't have: a fixed clock for
-# replays (three commits), the checkpointz validation error freed
-# (corpus-core/colibri-stateless #452), the static MSVC runtime when Rust
-# links the C core statically (#445), COLIBRI_BLST_CFLAGS for blst's own
+# solardev-xyz fork: branch freedom/colibri-3.2.5, upstream's tag v3.2.5 with
+# the fork's commits upstream doesn't have: the checkpointz validation error
+# freed (corpus-core/colibri-stateless #452), the static MSVC runtime when
+# Rust links the C core statically (#445), COLIBRI_BLST_CFLAGS for blst's own
 # build script, regression tests for #450, #451 and ssz_is_valid's nesting
-# bound (upstream fixed those three itself), the crate version 3.2.5-dev.717b724
-# (so the C core reports 197125, the version vectors/colibri.json was
-# recorded with), decode_proof_text (the decoder's output as the C core
-# wrote it), and `arb` and `eez` features, so this Ethereum-only build
-# compiles neither the Arbitrum nor the EEZ verifier, nor zstd, with the
-# build directory's configuration in one short segment (Windows' path
-# limit). Everything
-# else the 3.0.3 branch carried is upstream now. It
-# moves to the v3.2.5 tag once that is published. No default features: no
-# HTTP client (tokio, reqwest), no download of a prebuilt archive, no prover
-# (PROVER=OFF), no OP-Stack.
-colibri-stateless = { git = "https://github.com/solardev-xyz/colibri-stateless", rev = "dcb0a1e06562759a2ba4a9bffc731cf275ec086e", default-features = false }
+# bound (upstream fixed those three itself), decode_proof_text (the decoder's
+# output as the C core wrote it), and `arb` and `eez` features, so this
+# Ethereum-only build compiles neither the Arbitrum nor the EEZ verifier, nor
+# zstd, with the build directory's configuration in one short segment
+# (Windows' path limit). And the crate version 3.2.5: the tag leaves
+# bindings/rust at 3.2.4, which upstream's release workflow sets to the tag's
+# version only when it publishes, and built from the tag the C core would
+# report 197124, while the provers send the ZK sync proof only to 3.2.5
+# clients (freedom-browser #1541). With it the C core reports 197125, the
+# version vectors/colibri.json was recorded with; that commit goes once
+# upstream's tree carries its own version. The replays' fixed clock is
+# upstream's now (#484). No default features: no HTTP client (tokio,
+# reqwest), no download of a prebuilt archive, no prover (PROVER=OFF), no
+# OP-Stack.
+colibri-stateless = { git = "https://github.com/solardev-xyz/colibri-stateless", rev = "a2a2a3fff3d09224c3a6592cdeed7dd81939a66b", default-features = false }
 
 # The service's skeleton and protocol, shared with the core and the other
 # services by path (0007, 0014).
