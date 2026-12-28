@@ -15,6 +15,11 @@
 //! each was `false`. Every scripted typed-data view is checked against
 //! fc-evm's own view of the same request: the hash, `named_type` and
 //! `chain` are the same.
+//!
+//! One difference is design 0012's: a `personal_sign` whose message isn't
+//! text, which the reference answered `-32603` "The message to sign must be
+//! text or 0x-prefixed hex", is `-32602` with main's message since
+//! freedom-browser#1598 (deviation `message-refused`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::PathBuf;
@@ -148,6 +153,7 @@ fn every_vault_prompt_scenario_replays() {
     let mut prompts = Prompts::new();
     let mut handles = 0u8;
     let (mut scenarios, mut requests, mut asked, mut signed, mut viewed) = (0, 0, 0, 0, 0);
+    let mut deviations = 0;
     for scenario in file["scenarios"].as_array().unwrap() {
         let id = scenario["id"].as_str().unwrap();
         if !VAULT_PROMPT.contains(&id) {
@@ -327,15 +333,43 @@ fn every_vault_prompt_scenario_replays() {
                 }
                 other => panic!("{what}: {other:?}"),
             };
-            assert_eq!(answer.as_str(), recorded["result"].to_string(), "{what}");
+            let expected = match refused_message(id, recorded) {
+                Some(answer) => {
+                    deviations += 1;
+                    answer
+                }
+                None => recorded["result"].to_string(),
+            };
+            assert_eq!(answer.as_str(), expected, "{what}");
             // Nothing written: none of these ticks "Always allow".
             assert!(find("grant.write").is_none(), "{what}");
         }
     }
     assert_eq!(
-        (scenarios, requests, asked, signed, viewed),
-        (14, 18, 9, 4, 3)
+        (scenarios, requests, asked, signed, viewed, deviations),
+        (14, 18, 9, 4, 3, 2)
     );
+}
+
+/// 0012's deviation `message-refused` for a message that isn't text: the
+/// core's answer where the reference answered `-32603`, as main answers
+/// since freedom-browser#1598 (`-32602`, "Message is required" for none or
+/// `null`, else "Message must be text or 0x-prefixed hex"); none elsewhere.
+fn refused_message(id: &str, recorded: &Value) -> Option<String> {
+    let reference = json!({ "error": {
+        "code": -32603, "message": "The message to sign must be text or 0x-prefixed hex",
+    } });
+    if recorded["result"] != reference {
+        return None;
+    }
+    assert_eq!(id, "sign-unshowable");
+    assert_eq!(recorded["method"], "personal_sign", "{id}");
+    let message = match &recorded["params"][0] {
+        Value::Null => "Message is required",
+        Value::String(_) => panic!("{id}: text is signable"),
+        _ => "Message must be text or 0x-prefixed hex",
+    };
+    Some(json!({ "error": { "code": -32602, "message": message } }).to_string())
 }
 
 /// Each step-"APR-5d" scenario is replayed here, or by name in
