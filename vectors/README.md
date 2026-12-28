@@ -125,7 +125,9 @@ generator's thread as the worker's message loop drives it) and
   provers send the ZK sync proof only to 3.2.5 clients (freedom-browser #1541).
   `scripts/colibri-reference-package.sh` builds it as upstream's workflow builds the npm
   package, reproducibly, and the generator checks its `c4w.wasm` by digest. It moves to the
-  published v3.2.5, and the vectors are recorded again, once that is on npm.
+  published v3.2.5, and the vectors are recorded again, once that is on npm. freedom-colibrid
+  itself now builds upstream's tag v3.2.5 with the fork's commits (`freedom/colibri-3.2.5`),
+  and replays these vectors unchanged.
 - **ethers** (6.17.0) only rebuilds ENS's Universal Resolver call. It comes from the Radicle
   reference's install, whose lockfile pins the same version and integrity; CI builds the
   package into `colibri-reference/node_modules` and links ethers there.

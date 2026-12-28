@@ -10,8 +10,11 @@
 //!   as by index once it owns the records: G20b, design 0013's "The
 //!   expected signer"); a Safe off Gnosis refused; and what is
 //!   signed, before any prompt: the message's bytes, or the core's view of
-//!   the typed data against the page's chain. One that can't be shown
-//!   answers `-32603` with the reference's message.
+//!   the typed data against the page's chain. A message with no bytes to
+//!   sign (none, not text, empty, or hex that isn't whole bytes) answers
+//!   `-32602` with later references' own message (design 0012's deviation
+//!   `message-refused`); typed data that can't be shown answers `-32603`
+//!   with the reference's message.
 //! - **The site's standing rule** (APR-5d-2) is chosen only outside Agent
 //!   custody (`PageContext.agent`, a missing one counting as custody), for
 //!   a vault account, never for a `personal_sign` of exactly 32 bytes (#89)
@@ -681,6 +684,14 @@ const INVALID_HEX: &str =
 /// A `personal_sign` of nothing: its signature is the same for every site.
 pub const EMPTY_MESSAGE: &str = "Empty messages cannot be signed";
 
+/// A `personal_sign` with no message, or `null`: main's
+/// `assertSignableMessage` (freedom-browser#1598).
+pub const MESSAGE_REQUIRED: &str = "Message is required";
+
+/// A `personal_sign` of something that isn't text (a number, an object, a
+/// boolean): main's `assertPageSignableMessage` (freedom-browser#1598).
+pub const MESSAGE_NOT_TEXT: &str = "Message must be text or 0x-prefixed hex";
+
 #[allow(clippy::cast_possible_truncation)]
 /// `normalizeMessage`'s bytes: 0x hex decoded, strictly, or the text as
 /// UTF-8 (a lone surrogate as U+FFFD, as `Buffer.from` writes it).
@@ -893,11 +904,16 @@ impl Sign {
     ) -> Result<Prepared, Unshowable> {
         match self.method {
             Method::Message => {
+                // What isn't text has no bytes to sign: the caller's
+                // input, `-32602`, as main answers it since
+                // freedom-browser#1598.
                 let message = element(self.params.as_ref(), 0);
-                let JsValue::String(text) = &message else {
-                    return Err(Unshowable::Text(
-                        "The message to sign must be text or 0x-prefixed hex",
-                    ));
+                let text = match &message {
+                    JsValue::String(text) => text,
+                    JsValue::Undefined | JsValue::Null => {
+                        return Err(Unshowable::Message(MESSAGE_REQUIRED));
+                    }
+                    _ => return Err(Unshowable::Message(MESSAGE_NOT_TEXT)),
                 };
                 let bytes = message_bytes(text).map_err(Unshowable::Message)?;
                 if bytes.is_empty() {
@@ -1805,8 +1821,8 @@ mod tests {
 
     /// freedom-browser#1408: an empty message, or hex that isn't whole
     /// bytes, is `-32602` before any prompt or rule, for every kind of
-    /// account and whoever holds the tab. Anything but text keeps the
-    /// answer it had.
+    /// account and whoever holds the tab; and since #1598 anything but
+    /// text too, with main's messages.
     #[test]
     fn a_message_that_signs_nothing_is_refused_first() {
         let ask = |kind: &str, params: &str, agent| {
@@ -1844,13 +1860,25 @@ mod tests {
                         "{kind} {bad}"
                     );
                 }
-                for other in ["[]", "[null]", "[7]"] {
+                for none in ["[]", "[null]", "null"] {
+                    assert_eq!(
+                        ask(kind, none, agent).unwrap_err(),
+                        Answer::error(-32602, "Message is required"),
+                        "{kind} {none}"
+                    );
+                }
+                for other in [
+                    "[7]",
+                    "[0]",
+                    "[true]",
+                    "[false]",
+                    r#"[{}]"#,
+                    r#"[["0x68"]]"#,
+                    r#"[{"0":104}]"#,
+                ] {
                     assert_eq!(
                         ask(kind, other, agent).unwrap_err(),
-                        Answer::error(
-                            -32603,
-                            "The message to sign must be text or 0x-prefixed hex"
-                        ),
+                        Answer::error(-32602, "Message must be text or 0x-prefixed hex"),
                         "{kind} {other}"
                     );
                 }

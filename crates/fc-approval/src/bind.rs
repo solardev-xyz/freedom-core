@@ -114,7 +114,7 @@ pub struct Page {
 /// | `intent-resend` | none | `{ intent_id, chain_id, sender, nonce, hash }` |
 /// | `intent-replace` | none, or the index of the account that signs it again, which `sign.transaction` requires | `{ intent_id, sender, tx }`: `tx` as `sign.transaction` takes it, its `nonce` required and bound |
 /// | `intent-close` | none | `{ intent_id, chain_id, sender, nonce, hashes }` |
-/// | `x402-payment` | the account's index | `{ detection: { tab, id, url }, accept_index, accept, grant? }`; `grant` is `null` or `{ cap_amount, window_seconds }` |
+/// | `x402-payment` | the account's index | `{ detection: { tab, id, url }, accept_index, accept, grant? }`; `grant` is `null` or `{ cap_amount, window_seconds }`: a cap above 0 that covers the entry's amount, on an entry with a cap tuple (`x402::tuple`) |
 ///
 /// An account is a JSON integer from 0 to 2^31 - 1. Quantities (`chain_id`,
 /// `nonce`, a SafeTx's `value`) are strings, decimal or `0x` hex, as
@@ -659,6 +659,13 @@ fn typed(payload: &Value, limits: &Limits) -> Result<(Value, TypedDataView), Err
 /// id and the URL), the chosen entry (its index, scheme, network, asset,
 /// amount and `payTo`, and a digest of the whole entry) and the grant, or
 /// none (#1016).
+///
+/// A grant is refused as main's `assertValidGrant` refuses it before it
+/// asks (freedom-browser#1589, #1590): a cap of 0, a cap below the entry's
+/// amount, which the payment is charged against at once, a window that
+/// isn't a positive number of seconds, and a grant on an entry with no cap
+/// tuple, such as a V1 entry, which no cap could cover. The entry itself
+/// is bound whatever its version.
 fn x402(payload: &Value) -> Result<Value, Error> {
     let fields = object(
         payload,
@@ -716,6 +723,21 @@ fn x402(payload: &Value) -> Result<Value, Error> {
                 .is_some_and(|seconds| seconds.is_finite() && seconds > 0.0)
             {
                 return Err(invalid("Invalid grant"));
+            }
+            if crate::x402::tuple(&fields["accept"]).is_none() {
+                return Err(invalid(
+                    "Invalid grant: auto-pay is not available for this payment",
+                ));
+            }
+            let cap = crate::x402::atomic(cap_amount).ok_or_else(|| invalid("Invalid grant"))?;
+            if cap.is_zero() {
+                return Err(invalid("Invalid grant: the spend cap must be more than 0"));
+            }
+            let charge = U256::parse_decimal(&amount).ok_or_else(|| invalid("Invalid amount"))?;
+            if cap < charge {
+                return Err(invalid(
+                    "Invalid grant: the spend cap must cover this payment",
+                ));
             }
             json!({ "cap_amount": cap_amount, "window_seconds": window })
         }

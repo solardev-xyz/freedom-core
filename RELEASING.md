@@ -926,7 +926,7 @@ publish job that runs no repository code.
    `(cd services/freedom-colibrid && cargo fetch --locked) && python3 scripts/third-party-notices.py --binary freedom-colibrid`.
    CI (`colibrid.yml`'s deny job) and the release workflow's first job fail
    when it is stale. Besides the crates and the runtime, it lists the C code
-   `colibri-stateless` builds in (3.2.5's code, before its tag), each entry tied to that version and
+   `colibri-stateless` builds in (3.2.5), each entry tied to that version and
    to the reviewed commit (`COLIBRI_PIN` in the script), so a new pin, even
    of the same version, fails until its entries (`NATIVE`) are re-checked.
    The license gate holds `notices/c-sources.json` to the same commit (its

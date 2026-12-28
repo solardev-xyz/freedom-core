@@ -16,6 +16,10 @@
 //! nothing; typed data nested past fc-json is `Invalid parameters`; and a
 //! locked vault signs nothing.
 //!
+//! One answer is 0012's deviation `message-refused`: a `personal_sign`
+//! whose message isn't text, which the reference answered `-32603`, is
+//! `-32602` with main's message since freedom-browser#1598.
+//!
 //! APR-5d-2's ten scenarios (a rule answering, "Always allow", a Ledger)
 //! replay with the reference's rule in Q9's form (`rule-legacy`: the core
 //! answers only the limited rule), the wall clock at the vectors' `now`.
@@ -200,6 +204,7 @@ fn own_view(typed: &Value, chain_id: u64) -> Value {
 fn every_vault_prompt_scenario_replays_through_the_core() {
     let file = load();
     let (mut scenarios, mut requests, mut asked, mut signed) = (0, 0, 0, 0);
+    let mut deviations = 0;
     for scenario in file["scenarios"].as_array().unwrap() {
         let name = scenario["id"].as_str().unwrap();
         if !VAULT_PROMPT.contains(&name) {
@@ -299,9 +304,16 @@ fn every_vault_prompt_scenario_replays_through_the_core() {
             if effects.iter().any(|e| e["effect"] == "token.issue") {
                 signed += 1;
             }
+            let expected = match refused_message(name, recorded) {
+                Some(answer) => {
+                    deviations += 1;
+                    answer
+                }
+                None => recorded["result"].clone(),
+            };
             assert_eq!(
                 message["result"].to_string(),
-                recorded["result"].to_string(),
+                expected.to_string(),
                 "{what}: {message}"
             );
         }
@@ -313,7 +325,30 @@ fn every_vault_prompt_scenario_replays_through_the_core() {
             assert_eq!(file_now, *after, "{name}");
         }
     }
-    assert_eq!((scenarios, requests, asked, signed), (14, 18, 9, 4));
+    assert_eq!(
+        (scenarios, requests, asked, signed, deviations),
+        (14, 18, 9, 4, 2)
+    );
+}
+
+/// 0012's deviation `message-refused` for a message that isn't text, as
+/// fc-eip1193's `tests/signs.rs` has it: the core's answer where the
+/// reference answered `-32603`, as main answers since freedom-browser#1598.
+fn refused_message(name: &str, recorded: &Value) -> Option<Value> {
+    let reference = json!({ "error": {
+        "code": -32603, "message": "The message to sign must be text or 0x-prefixed hex",
+    } });
+    if recorded["result"] != reference {
+        return None;
+    }
+    assert_eq!(name, "sign-unshowable");
+    assert_eq!(recorded["method"], "personal_sign", "{name}");
+    let message = match &recorded["params"][0] {
+        Value::Null => "Message is required",
+        Value::String(_) => panic!("{name}: text is signable"),
+        _ => "Message must be text or 0x-prefixed hex",
+    };
+    Some(json!({ "error": { "code": -32602, "message": message } }))
 }
 
 fn connected(account: u64, signing: bool) -> Value {

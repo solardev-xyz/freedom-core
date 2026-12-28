@@ -19,9 +19,9 @@ pub mod store;
 pub mod testhooks;
 pub mod verifier;
 
-/// The Colibri the C core is built from: upstream `dev` at 717b724d8, the
-/// code of the coming 3.2.5 release, before its tag.
-pub const COLIBRI_VERSION: &str = "3.2.5-dev.717b724";
+/// The Colibri the C core is built from: upstream's v3.2.5, with the fork's
+/// commits (see `Cargo.toml`).
+pub const COLIBRI_VERSION: &str = "3.2.5";
 
 /// The version number of [`COLIBRI_VERSION`] (`major << 16 | minor << 8 |
 /// patch`), which the C core sends to provers and main pins (0014, "The
