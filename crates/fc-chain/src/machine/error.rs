@@ -119,6 +119,9 @@ pub(crate) struct Fallback {
     pub url: String,
     /// Its result's JSON text, `None` for `undefined`.
     pub result: Option<Rc<super::text::Retained>>,
+    /// Its answer was past the bounds' cap, under a result cap: Direct's
+    /// reuse of it is the read's refusal ([`Thrown::oversized`]).
+    pub oversized: bool,
     pub agreed: Vec<String>,
     pub dissented: Vec<String>,
     pub queried: Vec<String>,
@@ -152,9 +155,9 @@ pub struct Thrown {
     /// A node error's charge against its request's budget, held while any
     /// copy of it lives (`memory-budgets`).
     pub(crate) charge: Option<Rc<Charge>>,
-    /// An answer over its request's cap (`OversizedResponseError`, main's
-    /// #1650): the truncation check reads it as earlier logs. Never in a
-    /// reply.
+    /// An answer past the bounds' cap, for a request with a result cap of
+    /// its own: an answer too large to read, which the quorum, Direct and
+    /// the truncation check count as one ([`Thrown::oversized`]).
     pub(crate) oversized: bool,
 }
 
@@ -216,11 +219,13 @@ impl Thrown {
         }
     }
 
-    /// `new OversizedResponseError(maxBytes)` (main's #1650): an answer over
-    /// a scan's `max_bytes`, dropped before it was read. Coded and worded
-    /// as a response-size limit: the Ant profile ranks it as the request's
-    /// (it ends the request), learns no block-range cap from it, and Ant
-    /// halves its window on it.
+    /// `new OversizedResponseError(maxBytes)` (main's #1650): the refusal of
+    /// a scan's result over its cap. Coded and worded as a response-size
+    /// limit: the Ant profile ranks it as the request's, learns no
+    /// block-range cap from it, and Ant halves its window on it. Built at
+    /// the read's outcome, it teaches nothing. Marked
+    /// ([`Thrown::is_oversized`]), it also stands for an answer past the
+    /// bounds' cap until the quorum or Direct counts it as an answer.
     pub(crate) fn oversized(max_bytes: usize) -> Self {
         let mut error = Self::core(
             ErrorClass::Error,
@@ -237,9 +242,24 @@ impl Thrown {
         error
     }
 
-    /// An answer over its request's cap ([`Thrown::oversized`]).
+    /// An answer past the bounds' cap ([`Thrown::oversized`]).
     pub(crate) fn is_oversized(&self) -> bool {
         self.oversized
+    }
+
+    /// The read's refusal of a result over `max_bytes`: for a one-block
+    /// scan, which can't be narrowed, worded to match none of Ant's needles
+    /// ([`crate::ant::oversized_block_text`]), otherwise
+    /// [`Thrown::oversized`]. Unmarked: it is never an answer.
+    pub(crate) fn result_refusal(max_bytes: usize, span: Option<u64>) -> Self {
+        let mut error = Self::oversized(max_bytes);
+        error.oversized = false;
+        if span == Some(1) {
+            error.message = Rc::new(JsString::from(
+                crate::ant::oversized_block_text(max_bytes).as_str(),
+            ));
+        }
+        error
     }
 
     /// A plain `Error` with the core's text.

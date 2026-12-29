@@ -28,9 +28,12 @@ pub const ANT_EXCLUDE_SOURCES: [&str; 2] = ["myotis", "colibri"];
 /// full-history answer can take seconds.
 pub const LOG_SCAN_QUORUM_TIMEOUT_MS: u64 = 30_000;
 
-/// The largest answer a scan reads (main's #1650, `LOG_SCAN_MAX_RESPONSE`):
-/// past it the exchange is dropped, before it is parsed, and Ant halves its
-/// window on the refusal ([`oversized_response_text`]). Ant v0.5.81's scan
+/// The largest result a scan returns (main's #1650, `LOG_SCAN_MAX_RESPONSE`):
+/// Ant halves its window on the refusal of a larger one
+/// ([`oversized_response_text`]). Answers are still read, and counted, to
+/// the bounds' 18 MiB, as before #1650 (deviation `oversized-quorum`): only
+/// the request's outcome is refused, and the main process's bridge never
+/// parses a larger one. Ant v0.5.81's scan
 /// for the batches another address paid for asks for every `BatchCreated`
 /// log since the contract was deployed: about 44 MB in Dec 2026.
 pub const LOG_SCAN_MAX_RESPONSE: usize = 4 * 1024 * 1024;
@@ -46,6 +49,14 @@ pub const OVERSIZED_RESPONSE_CODE: i64 = -32005;
 /// size, which depends on the filter).
 pub fn oversized_response_text(max_bytes: usize) -> String {
     format!("response size exceeds {max_bytes} bytes; narrow the block range")
+}
+
+/// The refusal of a one-block scan's result over [`LOG_SCAN_MAX_RESPONSE`],
+/// with [`OVERSIZED_RESPONSE_CODE`]: one block can't be narrowed, so its
+/// text matches none of Ant's needles. Ant abandons the recovery pass on
+/// it, and resumes the scan later from its saved progress.
+pub fn oversized_block_text(max_bytes: usize) -> String {
+    format!("log answer over {max_bytes} bytes for a single block")
 }
 
 /// What Ant's `is_range_limit_error` reads as a throttle since v0.5.80: its
@@ -344,6 +355,11 @@ mod tests {
         };
         assert_eq!(rank_log_scan_error(&error), ErrorRank::Request);
         assert!(ant_shrinks_log_scan_on(&message));
+        // One block: nothing to narrow, so none of Ant's needles.
+        let block: Vec<u16> = oversized_block_text(LOG_SCAN_MAX_RESPONSE)
+            .encode_utf16()
+            .collect();
+        assert!(!ant_shrinks_log_scan_on(&block));
         for span in [2, 50_000, 1 << 40] {
             assert_eq!(log_scan_range_cap(&error, Some(span)), None, "{span}");
         }

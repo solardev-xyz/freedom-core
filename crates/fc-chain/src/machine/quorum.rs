@@ -35,8 +35,8 @@ pub(crate) struct QuorumOptions<'a> {
     pub quorum_timeout: Option<f64>,
     pub log_range: Option<LogRange>,
     /// The truncation check's votes (main's #1650, `oversizedVotes`): a
-    /// member's answer over the cap is a vote that the blocks before hold
-    /// logs, the same vote as any non-empty log list ([`vote_digest`]).
+    /// member's answer past the bounds' cap is a vote that the blocks before
+    /// hold logs, the same vote as any non-empty log list ([`vote_digest`]).
     pub earlier_logs: bool,
 }
 
@@ -55,8 +55,6 @@ struct Prior<'a> {
     votes: &'a [Vote],
     /// Every endpoint they asked: the evidence names them.
     queried: &'a [String],
-    /// How many of their members answered over the request's cap.
-    oversized: usize,
 }
 
 /// A failed round.
@@ -64,8 +62,6 @@ struct RoundMiss {
     error: Thrown,
     /// Every answer so far, the earlier rounds' first.
     votes: Vec<Vote>,
-    /// Members over the cap so far, the earlier rounds' included.
-    oversized: usize,
 }
 
 type Member<'a> = Pin<Box<dyn Future<Output = Result<ResultText, Thrown>> + 'a>>;
@@ -182,8 +178,6 @@ async fn round(
     let mut answered = vec![false; urls.len()];
     let mut pending = urls.len();
     let mut impossible = false;
-    // Members over the request's cap, this round's and the earlier ones'.
-    let mut oversized = prior.oversized;
     let chain_id = chain.chain_id;
 
     #[allow(clippy::cast_precision_loss)]
@@ -205,10 +199,13 @@ async fn round(
             };
             members[i] = None;
             pending -= 1;
-            // The truncation check's quorum: an answer over the cap is a
-            // vote, as an answer is, with no value of its own.
+            // An answer past the bounds' cap, under a result cap, is an
+            // answer with no value of its own (deviation `oversized-quorum`):
+            // it serves the span, votes, and stands among the candidates, as
+            // it would have read; its own vote, or the truncation check's
+            // earlier logs.
             let (settled, over_cap) = match settled {
-                Err(error) if options.earlier_logs && error.is_oversized() => (Ok(None), true),
+                Err(error) if error.is_oversized() => (Ok(None), true),
                 settled => (settled, false),
             };
             match settled {
@@ -216,6 +213,11 @@ async fn round(
                     answered[i] = true;
                     refusal = None;
                     fulfilled.push(urls[i].clone());
+                    if over_cap && !options.earlier_logs {
+                        // Too large to read is the request's refusal while
+                        // no answer settles it: one Ant narrows on.
+                        options.keeper.borrow_mut().note(&req.result_refusal());
+                    }
                     let digest = match vote_digest(req, &value, options.earlier_logs, over_cap) {
                         Ok(digest) => digest,
                         // Over the budget: the machine ends the request.
@@ -249,9 +251,6 @@ async fn round(
                     }
                 }
                 Err(error) => {
-                    if error.is_oversized() {
-                        oversized += 1;
-                    }
                     let endpoint_cap = options.log_range.as_ref().is_some_and(|range| {
                         let now = req.now();
                         req.ctx
@@ -313,14 +312,7 @@ async fn round(
             timer = None;
             impossible = true;
             reverts.clear();
-            // Past the timer the round waits only for an answer Direct could
-            // reuse, and after a member over the cap there is none: it ends
-            // now, so the members still out are noted as timed out.
-            if !options.allow_direct_fallback
-                || !candidates.is_empty()
-                || pending == 0
-                || oversized > 0
-            {
+            if !options.allow_direct_fallback || !candidates.is_empty() || pending == 0 {
                 return Poll::Ready(End::Failed { deadline: true });
             }
         }
@@ -366,6 +358,7 @@ async fn round(
                 result,
                 trust,
                 earlier_logs: options.earlier_logs && group.digest == StableDigest::earlier_logs(),
+                oversized: group.digest == StableDigest::oversized(),
             })
         }
         End::Reverted(at) => {
@@ -375,7 +368,6 @@ async fn round(
             Err(RoundMiss {
                 error: error.agreed(same_text),
                 votes: Vec::new(),
-                oversized,
             })
         }
         End::Failed { deadline } => {
@@ -395,19 +387,6 @@ async fn round(
                 }
             }
             note_answers(&fulfilled);
-            // m members over the cap, in this round and earlier ones (a
-            // departure from main's #1650, deviation `oversized-quorum`): as
-            // many endpoints as would have agreed say the answer is too
-            // large, so the failed quorum's answer is the request's refusal.
-            // No lone answer another member gave (a stale endpoint's empty
-            // list) is left for Direct, and no round follows.
-            if reaches(oversized) {
-                return Err(RoundMiss {
-                    error: Thrown::oversized(req.answer_bytes()),
-                    votes: Vec::new(),
-                    oversized,
-                });
-            }
             let capacity = errors
                 .iter()
                 .filter(|kind| **kind == Some(FailureKind::Capacity))
@@ -433,17 +412,13 @@ async fn round(
                 .collect();
             candidates.sort_by_key(|c| c.index);
             retain(&mut candidates, &mut groups, 0, scan, &reaches);
-            // After a member over the cap, in this round or an earlier one,
-            // no answer is left for Direct (deviation `oversized-quorum`): an
-            // answer under the cap differs from that one, so another
-            // endpoint contradicted it. At 18 MiB the larger answer would have
-            // served the span, or been reused itself.
-            let fallback = candidates.first().filter(|_| oversized == 0).map(|first| {
+            let fallback = candidates.first().map(|first| {
                 let (agreed, dissented): (Vec<&Candidate>, Vec<&Candidate>) =
                     candidates.iter().partition(|c| c.digest == first.digest);
                 Rc::new(Fallback {
                     url: first.url.clone(),
                     result: first.value.clone().flatten(),
+                    oversized: first.digest == StableDigest::oversized(),
                     agreed: agreed.iter().map(|c| c.url.clone()).collect(),
                     dissented: dissented.iter().map(|c| c.url.clone()).collect(),
                     k: queried.len(),
@@ -466,38 +441,38 @@ async fn round(
                     value: c.value,
                 })
                 .collect();
-            Err(RoundMiss {
-                error,
-                votes,
-                oversized,
-            })
+            Err(RoundMiss { error, votes })
         }
     }
 }
 
 /// A member's vote (`stableValue`, or for the truncation check
-/// `earlierLogsVoteKey`, main's #1650): its answer's digest; with
-/// `earlier_logs`, the one "the blocks before hold logs" vote for an answer
-/// over the cap (`oversized`) or any non-empty log list, so members sending
-/// the same logs, one just over the cap and one just under, agree, and only
-/// an empty list says there are none.
+/// `earlierLogsVoteKey`, main's #1650): its answer's digest. An answer past
+/// the bounds' cap (`oversized`) has its own, [`StableDigest::oversized`].
+/// With `earlier_logs`, the one "the blocks before hold logs" vote for such
+/// an answer or any non-empty log list, so members sending the same logs,
+/// one just past the cap and one read, agree, and only an empty list says
+/// there are none.
 fn vote_digest(
     req: &Req,
     value: &ResultText,
     earlier_logs: bool,
     oversized: bool,
 ) -> Result<StableDigest, super::ctx::Over> {
-    if earlier_logs {
-        if oversized {
+    if oversized {
+        return Ok(if earlier_logs {
+            StableDigest::earlier_logs()
+        } else {
+            StableDigest::oversized()
+        });
+    }
+    if earlier_logs
+        && let Some(text) = value
+        && let Some((index, _charge)) = indexed(req, text.json())?
+    {
+        let root = index.root();
+        if root.kind() == fc_json::index::Kind::Array && root.children().next().is_some() {
             return Ok(StableDigest::earlier_logs());
-        }
-        if let Some(text) = value
-            && let Some((index, _charge)) = indexed(req, text.json())?
-        {
-            let root = index.root();
-            if root.kind() == fc_json::index::Kind::Array && root.children().next().is_some() {
-                return Ok(StableDigest::earlier_logs());
-            }
         }
     }
     digest(req, value)
@@ -623,7 +598,6 @@ async fn scan(
     let mut queried: Vec<String> = Vec::new();
     let mut unanswered: Vec<String> = Vec::new();
     let mut votes: Vec<Vote> = Vec::new();
-    let mut oversized = 0;
     let mut last: Option<Thrown> = None;
     for number in 0..endpoints.len() {
         let now = req.now();
@@ -660,13 +634,9 @@ async fn scan(
         let prior = Prior {
             votes: &votes,
             queried: &queried,
-            oversized,
         };
         match round(req, method, params, urls.clone(), &round_options, prior).await {
             Ok(result) => return Ok(result),
-            // m members over the cap: the scan's refusal, with no answer
-            // left for Direct.
-            Err(miss) if miss.error.is_oversized() => return Err(miss.error),
             Err(miss) => {
                 for url in urls {
                     let silent = miss
@@ -685,7 +655,6 @@ async fn scan(
                     }
                 }
                 votes = miss.votes;
-                oversized = miss.oversized;
                 last = Some(miss.error);
             }
         }

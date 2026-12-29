@@ -62,9 +62,11 @@ pub struct ReadOptions {
     pub quorum_timeout_ms: Option<f64>,
     pub ranker: Option<Ranker>,
     pub cap_reader: Option<CapReader>,
-    /// Caps each answer below the bounds' 18 MiB (main's #1650,
-    /// `maxResponseBytes`): one over it is refused before it is read,
-    /// [`Thrown::oversized`]. Only for a caller that can ask for less.
+    /// Caps the read's result below the bounds' 18 MiB (main's #1650,
+    /// `maxResponseBytes`): a larger one is refused at the outcome,
+    /// [`Thrown::result_refusal`], after every source and check has counted
+    /// it as before. Answers are still read to the bounds' cap, and one past
+    /// it is an answer too large to read (deviation `oversized-quorum`).
     pub max_answer_bytes: Option<usize>,
 }
 
@@ -86,8 +88,8 @@ impl ReadOptions {
             direct_timeout_ms: Some(LOG_SCAN_QUORUM_TIMEOUT_MS as f64),
             ranker: Some(Ranker::Ant),
             cap_reader: Some(CapReader::Ant),
-            // An answer past 4 MiB is refused unread: Ant halves its window
-            // (main's #1650).
+            // A result past 4 MiB is refused: Ant halves its window (main's
+            // #1650).
             max_answer_bytes: Some(LOG_SCAN_MAX_RESPONSE),
             ..Self::default()
         }
@@ -100,9 +102,12 @@ pub(crate) struct SourceResult {
     /// Its trust label (JSON with endpoint references), when asked for.
     pub trust: Option<String>,
     /// The truncation check's quorum agreed that the blocks before hold
-    /// logs: m members' non-empty lists or answers over the cap
+    /// logs: m members' non-empty lists or answers past the bounds' cap
     /// ([`SourceOptions::earlier_logs`]).
     pub earlier_logs: bool,
+    /// The answer was past the bounds' cap, under a result cap: there is no
+    /// result to read, and the read refuses it ([`Thrown::result_refusal`]).
+    pub oversized: bool,
 }
 
 /// A read's result: `{ result, source, verified, trust? }`.
@@ -131,8 +136,9 @@ pub(crate) struct SourceOptions<'a> {
     pub log_range: Option<LogRange>,
     /// Set to the endpoint whose answer Direct returns.
     pub answered_by: Option<&'a RefCell<Option<String>>>,
-    /// The truncation check's quorum (main's #1650): a member's answer over
-    /// the cap is a vote, the same vote as any non-empty log list.
+    /// The truncation check's quorum (main's #1650): a member's answer past
+    /// the bounds' cap, too large to read, is a vote, the same vote as any
+    /// non-empty log list.
     pub earlier_logs: bool,
 }
 
@@ -300,7 +306,6 @@ pub(crate) async fn read(
     if !is_read_method(method) {
         return Err(Thrown::error(&unsupported_read_method_text(method)));
     }
-    req.cap_answers(options.max_answer_bytes);
     let chain = Rc::clone(&req.chain);
     let not_json = || Thrown::of_class(ErrorClass::SyntaxError, "The params are not valid JSON");
     // Normalization's index, its writer and its output, reserved first: the
@@ -336,6 +341,11 @@ pub(crate) async fn read(
         (Some(_), Some(_)) => log_query_span(method, params),
         _ => None,
     };
+    // Main's #1650: a log scan's result cap.
+    req.cap_result(
+        options.max_answer_bytes.filter(|_| method == "eth_getLogs"),
+        span,
+    );
     let log_range = span.and_then(|span| {
         Some(LogRange {
             span,
@@ -457,7 +467,7 @@ pub(crate) async fn read(
             {
                 return Ok((answer, Use::Absent));
             }
-            if may_truncate(source) {
+            if may_truncate(source) && !answer.oversized {
                 let direct_url = answered_by.borrow().clone();
                 Box::pin(check_log_truncation(
                     req,
@@ -507,6 +517,19 @@ pub(crate) async fn read(
             Ok((answer, Use::Final)) => {
                 if let Some(key) = &key {
                     req.ctx.state.borrow_mut().adaptive.success(key);
+                }
+                // Main's #1650, at the outcome only: every source, check and
+                // record above took the answer as it would have without the
+                // cap (deviation `oversized-quorum`). A result over it is
+                // refused, and teaches nothing.
+                if let Some(cap) = req.result_cap()
+                    && (answer.oversized
+                        || answer
+                            .result
+                            .as_ref()
+                            .is_some_and(|text| text.json().len() > cap))
+                {
+                    return Err(req.result_refusal());
                 }
                 return Ok(answered(req, source, answer, options.include_trust));
             }
@@ -629,6 +652,7 @@ pub(crate) async fn request_source(
                     .include_trust
                     .then(|| colibri_trust(req.chain.prover.as_ref())),
                 earlier_logs: false,
+                oversized: false,
             })
         }
         "quorum" => {
@@ -741,6 +765,7 @@ async fn myotis_result(
                             result: Some(Rc::new(Retained::new(payload, span, charge))),
                             trust,
                             earlier_logs: false,
+                            oversized: false,
                         })
                     }
                     Err(failure) => Err(within!(charged(myotis_failure(failure), copies))),
@@ -751,6 +776,7 @@ async fn myotis_result(
                     result: within!(owned(json, copies)),
                     trust,
                     earlier_logs: false,
+                    oversized: false,
                 }),
                 Err(failure) => Err(within!(charged(myotis_failure(failure), copies))),
             }
@@ -985,6 +1011,9 @@ async fn request_direct(
                 )
             }),
             earlier_logs: false,
+            // A member's answer past the bounds' cap: reused, it is the
+            // read's refusal.
+            oversized: fallback.oversized,
         });
     }
     let retried: &[String] = if timeout > configured {
@@ -1010,8 +1039,15 @@ async fn request_direct(
         .collect();
     let mut last: Option<Thrown> = None;
     for url in asked {
-        match exchange(req, url, method, params, timeout).await {
-            Ok(result) => {
+        let answer = match exchange(req, url, method, params, timeout).await {
+            Ok(result) => Ok((result, false)),
+            // Past the bounds' cap, under a result cap: an answer, with no
+            // result to read (deviation `oversized-quorum`).
+            Err(error) if error.is_oversized() => Ok((None, true)),
+            Err(error) => Err(error),
+        };
+        match answer {
+            Ok((result, oversized)) => {
                 if let Some(range) = &options.log_range {
                     let mut state = req.ctx.state.borrow_mut();
                     state.logs.note_answer(chain_id, url, range.span);
@@ -1023,6 +1059,7 @@ async fn request_direct(
                         .include_trust
                         .then(|| direct_trust(chain.user_configured(url), url, None)),
                     earlier_logs: false,
+                    oversized,
                 });
             }
             Err(error) => {
@@ -1272,6 +1309,7 @@ async fn check_log_truncation(
                     result,
                     trust: None,
                     earlier_logs: false,
+                    oversized: false,
                 }),
                 None => {
                     Box::pin(request_source(
@@ -1302,13 +1340,14 @@ async fn check_log_truncation(
     let earlier = match earlier {
         Ok(earlier) => earlier,
         // Too many earlier logs to read is still earlier logs (main's
-        // #1650): Direct's, or the checked endpoint's, answer over the cap.
+        // #1650): the checked endpoint's answer past the bounds' cap.
         Err(error) if error.is_oversized() => return Err(probe.error()),
         // Any other failed check accepts the answer.
         Err(_) => return Ok(()),
     };
-    // The quorum agreed there are: m members' lists or answers over the cap.
-    if earlier.earlier_logs {
+    // The quorum agreed there are: m members' lists or answers past the
+    // bounds' cap; or Direct's answer is past it.
+    if earlier.earlier_logs || earlier.oversized {
         return Err(probe.error());
     }
     let Some(text) = earlier.result.as_ref() else {

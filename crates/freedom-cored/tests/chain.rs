@@ -2363,9 +2363,11 @@ fn the_endpoint_bound_counts_entries_before_repeats_merge() {
     assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
 }
 
-/// The Ant profile's answer cap (main's #1650): a scan's `shell.rpc` asks
-/// for at most 4 MiB, and main's `too_large` reaches main back as the coded
-/// response-size refusal the bridge hands Ant, after one endpoint.
+/// The Ant profile's result cap (main's #1650): a scan's `shell.rpc` still
+/// reads to the bounds' 18 MiB, as before, and an answer past it, main's
+/// `too_large`, is Direct's answer, too large to read: it reaches main back
+/// as the coded response-size refusal the bridge hands Ant, after one
+/// endpoint.
 #[test]
 fn an_ant_scan_over_4_mib_is_a_coded_refusal() {
     let (_root, mut core) = configured(snapshot(&["direct"], &["a", "b"], 5000));
@@ -2376,7 +2378,7 @@ fn an_ant_scan_over_4_mib_is_a_coded_refusal() {
     params["profile"] = json!("ant_scan");
     core.send(&request(3, "chain.request", params));
     let (reply, seen) = serve(&mut core, 3, |request| {
-        assert_eq!(request["params"]["max_bytes"], 4 * MIB, "{request}");
+        assert_eq!(request["params"]["max_bytes"], 18 * MIB, "{request}");
         Some(failure("too_large"))
     });
     assert_eq!(seen.requests.len(), 1, "one endpoint: {reply}");

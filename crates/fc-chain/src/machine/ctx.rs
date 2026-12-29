@@ -475,9 +475,12 @@ pub(crate) struct Req {
     pub chain: Rc<Chain>,
     /// JSON-RPC ids, per request (deviation `rpc-id`).
     rpc_id: Cell<u64>,
-    /// Its profile's answer cap, below the bounds' (the Ant profile's 4 MiB,
-    /// main's #1650); `None` for the bounds' alone.
-    answer_cap: Cell<Option<usize>>,
+    /// The most its result may be, below the bounds' answer cap (the Ant
+    /// profile's 4 MiB, main's #1650); `None` for the bounds' alone. Answers
+    /// are still read to the bounds' cap.
+    result_cap: Cell<Option<usize>>,
+    /// The scan's span in blocks, where it has one.
+    result_span: Cell<Option<u64>>,
 }
 
 impl Req {
@@ -486,25 +489,39 @@ impl Req {
             ctx,
             chain,
             rpc_id: Cell::new(0),
-            answer_cap: Cell::new(None),
+            result_cap: Cell::new(None),
+            result_span: Cell::new(None),
         }
     }
 
-    /// Caps each answer of the request at `cap` bytes, where below the
-    /// bounds' `answer_bytes`.
-    pub(crate) fn cap_answers(&self, cap: Option<usize>) {
+    /// Caps the result of a scan over `span` blocks at `cap` bytes, where
+    /// below the bounds' `answer_bytes`.
+    pub(crate) fn cap_result(&self, cap: Option<usize>, span: Option<u64>) {
         let cap = cap.filter(|cap| *cap < self.ctx.bounds.answer_bytes);
-        self.answer_cap.set(cap);
+        self.result_cap.set(cap);
+        self.result_span.set(span);
     }
 
-    /// The request's answer cap, where its profile sets one.
-    pub(crate) fn answer_cap(&self) -> Option<usize> {
-        self.answer_cap.get()
+    /// The request's result cap, where its profile sets one.
+    pub(crate) fn result_cap(&self) -> Option<usize> {
+        self.result_cap.get()
     }
 
-    /// The most an answer of the request may be: `max_bytes`.
-    pub(crate) fn answer_bytes(&self) -> usize {
-        self.answer_cap().unwrap_or(self.ctx.bounds.answer_bytes)
+    /// Whether an answer past the bounds' cap is one too large to read,
+    /// counted as an answer (deviation `oversized-quorum`): under a result
+    /// cap, for a scan of more than one block. One block can't hold that
+    /// many logs, so there it stays the endpoint's failure, as before.
+    pub(crate) fn counts_past_cap(&self) -> bool {
+        self.result_cap().is_some() && self.result_span.get() != Some(1)
+    }
+
+    /// The read's refusal of a result over its cap
+    /// ([`Thrown::result_refusal`]).
+    pub(crate) fn result_refusal(&self) -> super::error::Thrown {
+        super::error::Thrown::result_refusal(
+            self.result_cap().unwrap_or(self.ctx.bounds.answer_bytes),
+            self.result_span.get(),
+        )
     }
 
     pub(crate) fn next_rpc_id(&self) -> u64 {
