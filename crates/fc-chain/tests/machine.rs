@@ -4318,6 +4318,10 @@ fn an_oversized_truncation_check_is_a_vote_for_earlier_logs() {
     // the answer stands.
     let reply = checked_scan([over(), empty(), empty()]);
     assert_eq!(result(&reply), Some(TAIL_LOGS), "{reply:?}");
+    // The check asks only whether the blocks before hold logs: two
+    // different non-empty lists agree that they do.
+    let other_logs = || ok(r#"[{"blockNumber":"0x20"},{"blockNumber":"0x21"}]"#);
+    assert!(truncated(&checked_scan([logs(), other_logs(), empty()])));
     // Oversized and a non-empty list group together: cut short.
     assert!(truncated(&checked_scan([over(), logs(), empty()])));
     assert!(truncated(&checked_scan([logs(), over(), empty()])));
@@ -4348,4 +4352,58 @@ fn an_oversized_direct_truncation_check_cuts_the_answer_short() {
     assert_eq!(rpcs[1].2, "a");
     world.answer(rpcs[1].0, Answer::Failed(Transport::TooLarge));
     assert!(truncated(world.reply(id)), "{:?}", world.reply(id));
+}
+
+/// The check's later rounds count votes the same way (main's #1650): with
+/// k = 2, a first round's non-empty list and a second round's other
+/// non-empty list are two votes for earlier logs; so are a first round's
+/// answer over the cap and a second round's list. An empty list after one
+/// oversized answer is no agreement, and the answer stands.
+#[test]
+fn a_truncation_checks_later_rounds_count_earlier_logs_alike() {
+    let run = |first: Answer, second: Answer| {
+        let mut world = World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum"],
+                &["a", "b", "c", "d"],
+                ("2", "2", "5000"),
+            )],
+        );
+        let id = world.submit(ant_scan(1, SCAN), None);
+        let scan = world.rpcs();
+        assert_eq!(scan.len(), 2);
+        for (io, ..) in &scan {
+            world.answer(*io, ok(TAIL_LOGS));
+        }
+        // The check's first round: a and b.
+        let round: Vec<_> = world.rpcs().into_iter().skip(2).collect();
+        assert_eq!(
+            round.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(),
+            ["a", "b"]
+        );
+        world.answer(round[0].0, first);
+        world.answer(round[1].0, Answer::Failed(Transport::Network));
+        // Its second: c and d.
+        let round: Vec<_> = world.rpcs().into_iter().skip(4).collect();
+        assert_eq!(
+            round.iter().map(|r| r.2.as_str()).collect::<Vec<_>>(),
+            ["c", "d"]
+        );
+        world.answer(round[0].0, second);
+        if !world.replied(id) {
+            world.answer(round[1].0, Answer::Failed(Transport::Network));
+        }
+        world.run(10_000);
+        world.reply(id).clone()
+    };
+    let logs = || ok(r#"[{"blockNumber":"0x10"}]"#);
+    let other_logs = || ok(r#"[{"blockNumber":"0x20"},{"blockNumber":"0x21"}]"#);
+    let over = || Answer::Failed(Transport::TooLarge);
+    assert!(truncated(&run(logs(), other_logs())));
+    assert!(truncated(&run(over(), logs())));
+    assert!(truncated(&run(logs(), over())));
+    let reply = run(over(), ok("[]"));
+    assert_eq!(result(&reply), Some(TAIL_LOGS), "{reply:?}");
 }
