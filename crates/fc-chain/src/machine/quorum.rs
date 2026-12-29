@@ -371,19 +371,6 @@ async fn round(
                 oversized,
             })
         }
-        // m members over the cap (a departure from main's #1650, deviation
-        // `oversized-quorum`): as many endpoints as would have agreed say
-        // the answer is too large, so that is the quorum's answer, the
-        // request's refusal. No lone answer another member gave (a stale
-        // endpoint's empty list) is left for Direct, and no round follows.
-        End::Failed { .. } if reaches(oversized) => {
-            note_answers(&fulfilled);
-            Err(RoundMiss {
-                error: Thrown::oversized(req.answer_bytes()),
-                votes: Vec::new(),
-                oversized,
-            })
-        }
         End::Failed { deadline } => {
             if deadline && still.iter().any(|s| *s) {
                 let cut = Thrown::rpc_timeout(timeout);
@@ -401,6 +388,19 @@ async fn round(
                 }
             }
             note_answers(&fulfilled);
+            // m members over the cap, in this round and earlier ones (a
+            // departure from main's #1650, deviation `oversized-quorum`): as
+            // many endpoints as would have agreed say the answer is too
+            // large, so the failed quorum's answer is the request's refusal.
+            // No lone answer another member gave (a stale endpoint's empty
+            // list) is left for Direct, and no round follows.
+            if reaches(oversized) {
+                return Err(RoundMiss {
+                    error: Thrown::oversized(req.answer_bytes()),
+                    votes: Vec::new(),
+                    oversized,
+                });
+            }
             let capacity = errors
                 .iter()
                 .filter(|kind| **kind == Some(FailureKind::Capacity))

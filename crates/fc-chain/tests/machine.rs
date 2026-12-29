@@ -4464,6 +4464,50 @@ fn m_oversized_members_are_the_quorums_refusal() {
     assert_eq!(result(&reply), Some("[]"), "{reply:?}");
 }
 
+/// The rule is the failed quorum's: with k = 4 and m = 2, two members over
+/// the cap leave a round the other two can still settle. Their agreement is
+/// the quorum's answer; their hanging until the deadline fails the round,
+/// and the refusal ends the scan then, with Direct unasked.
+#[test]
+fn only_a_failed_quorum_turns_m_oversized_members_into_the_refusal() {
+    let world_of = || {
+        World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum", "direct"],
+                &["a", "b", "c", "d"],
+                ("4", "2", "5000"),
+            )],
+        )
+    };
+    // c and d agree after a and b went over the cap: their answer.
+    let mut world = world_of();
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let members = world.rpcs();
+    assert_eq!(members.len(), 4);
+    world.answer(members[0].0, Answer::Failed(Transport::TooLarge));
+    world.answer(members[1].0, Answer::Failed(Transport::TooLarge));
+    assert!(!world.replied(id), "c and d can still agree");
+    world.answer(members[2].0, ok("[]"));
+    world.answer(members[3].0, ok("[]"));
+    assert_eq!(result(world.reply(id)), Some("[]"), "{:?}", world.reply(id));
+    // c and d hang: the round fails at its deadline, with the refusal.
+    let mut world = world_of();
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let members = world.rpcs();
+    world.answer(members[0].0, Answer::Failed(Transport::TooLarge));
+    world.answer(members[1].0, Answer::Failed(Transport::TooLarge));
+    world.run(4_999);
+    assert!(!world.replied(id));
+    world.run(60_000);
+    assert_eq!(
+        thrown(world.reply(id)),
+        (OVERSIZED.to_owned(), oversized_props())
+    );
+    assert_eq!(world.rpcs().len(), 4, "Direct isn't asked");
+}
+
 /// Plays a scan to its reply: each RPC, as it comes and unless cancelled,
 /// answered by `answer` for its endpoint. The reply, and the endpoints asked
 /// in order.
