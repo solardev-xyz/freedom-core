@@ -55,6 +55,8 @@ struct Prior<'a> {
     votes: &'a [Vote],
     /// Every endpoint they asked: the evidence names them.
     queried: &'a [String],
+    /// How many of their members answered over the request's cap.
+    oversized: usize,
 }
 
 /// A failed round.
@@ -62,6 +64,8 @@ struct RoundMiss {
     error: Thrown,
     /// Every answer so far, the earlier rounds' first.
     votes: Vec<Vote>,
+    /// Members over the cap so far, the earlier rounds' included.
+    oversized: usize,
 }
 
 type Member<'a> = Pin<Box<dyn Future<Output = Result<ResultText, Thrown>> + 'a>>;
@@ -178,6 +182,8 @@ async fn round(
     let mut answered = vec![false; urls.len()];
     let mut pending = urls.len();
     let mut impossible = false;
+    // Members over the request's cap, this round's and the earlier ones'.
+    let mut oversized = prior.oversized;
     let chain_id = chain.chain_id;
 
     #[allow(clippy::cast_precision_loss)]
@@ -201,7 +207,7 @@ async fn round(
             pending -= 1;
             // The truncation check's quorum: an answer over the cap is a
             // vote, as an answer is, with no value of its own.
-            let (settled, oversized) = match settled {
+            let (settled, over_cap) = match settled {
                 Err(error) if options.earlier_logs && error.is_oversized() => (Ok(None), true),
                 settled => (settled, false),
             };
@@ -210,7 +216,7 @@ async fn round(
                     answered[i] = true;
                     refusal = None;
                     fulfilled.push(urls[i].clone());
-                    let digest = match vote_digest(req, &value, options.earlier_logs, oversized) {
+                    let digest = match vote_digest(req, &value, options.earlier_logs, over_cap) {
                         Ok(digest) => digest,
                         // Over the budget: the machine ends the request.
                         Err(_) => return Poll::Pending,
@@ -243,6 +249,9 @@ async fn round(
                     }
                 }
                 Err(error) => {
+                    if error.is_oversized() {
+                        oversized += 1;
+                    }
                     let endpoint_cap = options.log_range.as_ref().is_some_and(|range| {
                         let now = req.now();
                         req.ctx
@@ -359,6 +368,20 @@ async fn round(
             Err(RoundMiss {
                 error: error.agreed(same_text),
                 votes: Vec::new(),
+                oversized,
+            })
+        }
+        // m members over the cap (a departure from main's #1650, deviation
+        // `oversized-quorum`): as many endpoints as would have agreed say
+        // the answer is too large, so that is the quorum's answer, the
+        // request's refusal. No lone answer another member gave (a stale
+        // endpoint's empty list) is left for Direct, and no round follows.
+        End::Failed { .. } if reaches(oversized) => {
+            note_answers(&fulfilled);
+            Err(RoundMiss {
+                error: Thrown::oversized(req.answer_bytes()),
+                votes: Vec::new(),
+                oversized,
             })
         }
         End::Failed { deadline } => {
@@ -431,7 +454,11 @@ async fn round(
                     value: c.value,
                 })
                 .collect();
-            Err(RoundMiss { error, votes })
+            Err(RoundMiss {
+                error,
+                votes,
+                oversized,
+            })
         }
     }
 }
@@ -584,6 +611,7 @@ async fn scan(
     let mut queried: Vec<String> = Vec::new();
     let mut unanswered: Vec<String> = Vec::new();
     let mut votes: Vec<Vote> = Vec::new();
+    let mut oversized = 0;
     let mut last: Option<Thrown> = None;
     for number in 0..endpoints.len() {
         let now = req.now();
@@ -620,9 +648,13 @@ async fn scan(
         let prior = Prior {
             votes: &votes,
             queried: &queried,
+            oversized,
         };
         match round(req, method, params, urls.clone(), &round_options, prior).await {
             Ok(result) => return Ok(result),
+            // m members over the cap: the scan's refusal, with no answer
+            // left for Direct.
+            Err(miss) if miss.error.is_oversized() => return Err(miss.error),
             Err(miss) => {
                 for url in urls {
                     let silent = miss
@@ -641,6 +673,7 @@ async fn scan(
                     }
                 }
                 votes = miss.votes;
+                oversized = miss.oversized;
                 last = Some(miss.error);
             }
         }

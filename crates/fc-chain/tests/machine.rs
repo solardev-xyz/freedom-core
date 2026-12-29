@@ -4407,3 +4407,158 @@ fn a_truncation_checks_later_rounds_count_earlier_logs_alike() {
     let reply = run(over(), ok("[]"));
     assert_eq!(result(&reply), Some(TAIL_LOGS), "{reply:?}");
 }
+
+/// Logs spread over the scan: not suspect, so not checked.
+const SPREAD_LOGS: &str = r#"[{"blockNumber":"0x10"},{"blockNumber":"0xfff"}]"#;
+
+/// A fresh span (no quorum known to serve it), the quorum then Direct, k = 3
+/// and m = 2: the members' answers in order, and the reply with the RPCs
+/// made.
+fn fresh_scan(answers: [Answer; 3]) -> (Reply, usize) {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c"],
+            ("3", "2", "5000"),
+        )],
+    );
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let members = world.rpcs();
+    assert_eq!(members.len(), 3);
+    for ((io, ..), answer) in members.iter().zip(answers) {
+        if !world.replied(id) {
+            world.answer(*io, answer);
+        }
+    }
+    world.run(10_000);
+    (world.reply(id).clone(), world.rpcs().len())
+}
+
+/// m members over the cap are the quorum's answer (a departure from main's
+/// #1650, deviation `oversized-quorum`): a stale endpoint's empty list,
+/// first, is no answer Direct reuses, which Ant would take for a span with
+/// no logs and never narrow. Two members agreeing under the cap stay the
+/// quorum's answer, whatever the third.
+#[test]
+fn m_oversized_members_are_the_quorums_refusal() {
+    let over = || Answer::Failed(Transport::TooLarge);
+    // The stale empty list first, then two over the cap: the refusal, and
+    // Direct isn't asked.
+    let (reply, rpcs) = fresh_scan([ok("[]"), over(), over()]);
+    assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
+    assert_eq!(rpcs, 3, "Direct isn't asked");
+    // The same with the stale answer last.
+    let (reply, _) = fresh_scan([over(), over(), ok("[]")]);
+    assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
+    // Two agreeing under the cap: their answer, whatever the third.
+    for answers in [
+        [ok(SPREAD_LOGS), ok(SPREAD_LOGS), over()],
+        [over(), ok(SPREAD_LOGS), ok(SPREAD_LOGS)],
+    ] {
+        let (reply, _) = fresh_scan(answers);
+        assert_eq!(result(&reply), Some(SPREAD_LOGS), "{reply:?}");
+    }
+    let (reply, _) = fresh_scan([ok("[]"), over(), ok("[]")]);
+    assert_eq!(result(&reply), Some("[]"), "{reply:?}");
+}
+
+/// Plays a scan to its reply: each RPC, as it comes and unless cancelled,
+/// answered by `answer` for its endpoint. The reply, and the endpoints asked
+/// in order.
+fn played(world: &mut World, id: u64, answer: impl Fn(&str) -> Answer) -> (Reply, Vec<String>) {
+    let mut done = 0;
+    while !world.replied(id) {
+        let rpcs = world.rpcs();
+        let Some((io, _, endpoint, _)) = rpcs.get(done).cloned() else {
+            world.run(10_000);
+            break;
+        };
+        done += 1;
+        if world.cancelled(io).is_none() {
+            world.answer(io, answer(&endpoint));
+        }
+    }
+    let asked = world.rpcs().into_iter().map(|r| r.2).collect();
+    (world.reply(id).clone(), asked)
+}
+
+/// Members over the cap count across a scan's rounds (k = 2, m = 2): a
+/// round ends once it can't reach m, and the next asks others, as on main;
+/// once m members in all have answered over the cap, the scan ends with the
+/// refusal and asks no further round, nor Direct.
+#[test]
+fn oversized_members_count_across_a_scans_rounds() {
+    let world_of = || {
+        World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum", "direct"],
+                &["a", "b", "c", "d", "e", "f"],
+                ("2", "2", "5000"),
+            )],
+        )
+    };
+    // Every member over the cap: the first round ends at a's answer (it can't
+    // reach m), the second at the second answer over the cap: the refusal.
+    let mut world = world_of();
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let over_cap = std::cell::Cell::new(0);
+    let (reply, asked) = played(&mut world, id, |_| {
+        over_cap.set(over_cap.get() + 1);
+        Answer::Failed(Transport::TooLarge)
+    });
+    assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
+    assert_eq!(over_cap.get(), 2, "{asked:?}");
+    let after = world.rpcs().len();
+    world.run(60_000);
+    assert_eq!(world.rpcs().len(), after, "nothing asked after the refusal");
+    // Two endpoints over the cap among failing ones, in different rounds:
+    // the refusal once the second has answered, and no round after it.
+    let mut world = world_of();
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let (reply, asked) = played(&mut world, id, |endpoint| match endpoint {
+        "a" | "d" => Answer::Failed(Transport::TooLarge),
+        _ => Answer::Failed(Transport::Network),
+    });
+    assert_eq!(
+        thrown(&reply),
+        (OVERSIZED.to_owned(), oversized_props()),
+        "{asked:?}"
+    );
+    // A round ends once it can't reach m, cutting the member still out, which
+    // the next round asks again: the refusal comes at d's answer, in the
+    // fourth round, and f is never asked.
+    assert_eq!(asked, ["a", "b", "b", "c", "c", "d", "d", "e"]);
+    let after = world.rpcs().len();
+    world.run(60_000);
+    assert_eq!(world.rpcs().len(), after, "nothing asked after the refusal");
+}
+
+/// The truncation check asks whether the blocks before hold logs for every
+/// read, not only the Ant profile's (main's #1650): a default read's quorum
+/// probe of two different non-empty lists cuts its answer short too. Its
+/// answers keep the bounds' 18 MiB, so none is ever over a cap of its own.
+#[test]
+fn a_default_reads_truncation_check_groups_earlier_logs_alike() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(1, &["quorum"], &["a", "b", "c"], ("3", "2", "5000"))],
+    );
+    let id = world.submit(read(1, "eth_getLogs", SCAN), None);
+    assert!(max_bytes(&world).iter().all(|max| *max == 18 * 1024 * 1024));
+    let members = world.rpcs();
+    world.answer(members[0].0, ok(TAIL_LOGS));
+    world.answer(members[1].0, ok(TAIL_LOGS));
+    let checks: Vec<_> = world.rpcs().into_iter().skip(3).collect();
+    assert_eq!(checks.len(), 3, "{checks:?}");
+    world.answer(checks[0].0, ok(r#"[{"blockNumber":"0x10"}]"#));
+    world.answer(
+        checks[1].0,
+        ok(r#"[{"blockNumber":"0x20"},{"blockNumber":"0x21"}]"#),
+    );
+    world.run(10_000);
+    assert!(truncated(world.reply(id)), "{:?}", world.reply(id));
+}
