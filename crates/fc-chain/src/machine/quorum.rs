@@ -313,7 +313,14 @@ async fn round(
             timer = None;
             impossible = true;
             reverts.clear();
-            if !options.allow_direct_fallback || !candidates.is_empty() || pending == 0 {
+            // Past the timer the round waits only for an answer Direct could
+            // reuse, and after a member over the cap there is none: it ends
+            // now, so the members still out are noted as timed out.
+            if !options.allow_direct_fallback
+                || !candidates.is_empty()
+                || pending == 0
+                || oversized > 0
+            {
                 return Poll::Ready(End::Failed { deadline: true });
             }
         }
@@ -426,7 +433,12 @@ async fn round(
                 .collect();
             candidates.sort_by_key(|c| c.index);
             retain(&mut candidates, &mut groups, 0, scan, &reaches);
-            let fallback = candidates.first().map(|first| {
+            // After a member over the cap, in this round or an earlier one,
+            // no answer is left for Direct (deviation `oversized-quorum`): an
+            // answer under the cap differs from that one, so another
+            // endpoint contradicted it. At 18 MiB the larger answer would have
+            // served the span, or been reused itself.
+            let fallback = candidates.first().filter(|_| oversized == 0).map(|first| {
                 let (agreed, dissented): (Vec<&Candidate>, Vec<&Candidate>) =
                     candidates.iter().partition(|c| c.digest == first.digest);
                 Rc::new(Fallback {

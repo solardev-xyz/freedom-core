@@ -4498,14 +4498,177 @@ fn only_a_failed_quorum_turns_m_oversized_members_into_the_refusal() {
     let members = world.rpcs();
     world.answer(members[0].0, Answer::Failed(Transport::TooLarge));
     world.answer(members[1].0, Answer::Failed(Transport::TooLarge));
-    world.run(4_999);
+    world.run(fc_chain::LOG_SCAN_QUORUM_TIMEOUT_MS - 1);
     assert!(!world.replied(id));
-    world.run(60_000);
+    // At the verification deadline (the scan's 30 s, as its members' own),
+    // not at a hanging member's timeout: c and d are both noted as timed
+    // out, and cool down.
+    world.run(fc_chain::LOG_SCAN_QUORUM_TIMEOUT_MS);
     assert_eq!(
         thrown(world.reply(id)),
         (OVERSIZED.to_owned(), oversized_props())
     );
     assert_eq!(world.rpcs().len(), 4, "Direct isn't asked");
+    assert_eq!(cooling(&world), ["c", "d"]);
+}
+
+/// The endpoints cooling down, in configuration order.
+fn cooling(world: &World) -> Vec<String> {
+    world
+        .machine
+        .state_tables()
+        .log_range
+        .iter()
+        .filter(|(_, entry)| entry.cool_until > 0)
+        .filter_map(|(key, _)| key.split(' ').nth(1).map(str::to_owned))
+        .collect()
+}
+
+/// A scan whose members answer in the order given, each unless the round
+/// has cancelled it: `(endpoint index, answer)`. The reply and the RPCs.
+fn scan_in_order(
+    k_m: (&str, &str),
+    endpoints: &[&str],
+    filter: &str,
+    order: Vec<(usize, Answer)>,
+) -> (World, Reply, usize) {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            endpoints,
+            (k_m.0, k_m.1, "5000"),
+        )],
+    );
+    let id = world.submit(ant_scan(1, filter), None);
+    let members = world.rpcs();
+    for (at, answer) in order {
+        let io = members[at].0;
+        if !world.replied(id) && world.cancelled(io).is_none() {
+            world.answer(io, answer);
+        }
+    }
+    world.run(60_000);
+    let reply = world.reply(id).clone();
+    let rpcs = world.rpcs().len();
+    (world, reply, rpcs)
+}
+
+/// Every order of three answers.
+fn orders<T: Clone>(three: [T; 3]) -> Vec<Vec<(usize, T)>> {
+    let mut all = Vec::new();
+    for a in 0..3 {
+        for b in 0..3 {
+            for c in 0..3 {
+                if a != b && b != c && a != c {
+                    all.push(
+                        [a, b, c]
+                            .into_iter()
+                            .map(|at| (at, three[at].clone()))
+                            .collect(),
+                    );
+                }
+            }
+        }
+    }
+    all
+}
+
+/// Codex's second case (core #771): a fresh span of 0x4001 blocks, the
+/// quorum then Direct, k = 3 and m = 2. a has a stale `[]`, b refuses the
+/// range (`max block range 10000`), and c's answer is over the cap. At 18
+/// MiB a and c both served the span, so their disagreement kept it the
+/// quorum's and Ant narrowed. A member over the cap leaves no answer for
+/// Direct, so in every order the request ends with an error Ant narrows on,
+/// and Direct is never asked.
+#[test]
+fn one_member_over_the_cap_leaves_no_answer_for_direct() {
+    const WIDE: &str = r#"[{"fromBlock":"0x0","toBlock":"0x4000"}]"#;
+    let answers = [
+        ok("[]"),
+        node_error(-32005, "query exceeds max block range 10000"),
+        Answer::Failed(Transport::TooLarge),
+    ];
+    for order in orders(answers) {
+        let seen: Vec<usize> = order.iter().map(|(at, _)| *at).collect();
+        let (_, reply, rpcs) = scan_in_order(("3", "2"), &["a", "b", "c"], WIDE, order);
+        assert_eq!(
+            thrown(&reply),
+            (OVERSIZED.to_owned(), oversized_props()),
+            "{seen:?}"
+        );
+        assert_eq!(rpcs, 3, "{seen:?}: Direct isn't asked");
+    }
+    // The same at m = 3, where at 18 MiB Direct would have reused the
+    // first member's answer: a's, over the cap now, isn't reusable, and b's
+    // stale `[]` isn't reused in its place.
+    let order = vec![
+        (0, Answer::Failed(Transport::TooLarge)),
+        (1, ok("[]")),
+        (2, Answer::Failed(Transport::Network)),
+        (3, Answer::Failed(Transport::Network)),
+    ];
+    let (_, reply, rpcs) = scan_in_order(("4", "3"), &["a", "b", "c", "d"], SCAN, order);
+    assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
+    assert_eq!(rpcs, 4, "Direct isn't asked");
+    // m answers agreeing under the cap stay the quorum's answer, in every
+    // order.
+    for order in orders([ok("[]"), ok("[]"), Answer::Failed(Transport::TooLarge)]) {
+        let seen: Vec<usize> = order.iter().map(|(at, _)| *at).collect();
+        let (_, reply, _) = scan_in_order(("3", "2"), &["a", "b", "c"], SCAN, order);
+        assert_eq!(result(&reply), Some("[]"), "{seen:?}: {reply:?}");
+    }
+}
+
+/// After a member over the cap the round waits only to its verification
+/// deadline: no answer is left for Direct, so the members still out are
+/// noted as timed out then, every one, and cool down.
+#[test]
+fn a_round_with_a_member_over_the_cap_ends_at_its_deadline() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c"],
+            ("3", "2", "5000"),
+        )],
+    );
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let members = world.rpcs();
+    world.answer(members[0].0, Answer::Failed(Transport::TooLarge));
+    world.run(fc_chain::LOG_SCAN_QUORUM_TIMEOUT_MS - 1);
+    assert!(!world.replied(id));
+    world.run(fc_chain::LOG_SCAN_QUORUM_TIMEOUT_MS);
+    assert_eq!(
+        thrown(world.reply(id)),
+        (OVERSIZED.to_owned(), oversized_props())
+    );
+    assert_eq!(world.rpcs().len(), 3, "Direct isn't asked");
+    assert_eq!(cooling(&world), ["b", "c"]);
+}
+
+/// The request ends with its kept error, as on main: the first one ranked
+/// as the request's. A member's result-count refusal before two over the
+/// cap is the one Ant gets, and narrows on as well.
+#[test]
+fn the_request_keeps_its_first_error_of_the_requests_rank() {
+    let order = vec![
+        (
+            0,
+            node_error(-32602, "query returned more than 10000 results"),
+        ),
+        (1, Answer::Failed(Transport::TooLarge)),
+        (2, Answer::Failed(Transport::TooLarge)),
+    ];
+    let (_, reply, rpcs) = scan_in_order(("4", "2"), &["a", "b", "c", "d"], SCAN, order);
+    assert_eq!(
+        thrown(&reply).0,
+        "query returned more than 10000 results",
+        "{reply:?}"
+    );
+    assert_eq!(rpcs, 4, "Direct isn't asked");
 }
 
 /// Plays a scan to its reply: each RPC, as it comes and unless cancelled,
