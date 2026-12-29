@@ -3,12 +3,13 @@
 **Status:** proposed. Builds on [0001](0001-freedom-cored.md) (process, framing, deadlines), [0002](0002-signing.md) (signing) and [0004](0004-naming-sessions.md) (sessions, `shell.*` requests, verified operations, endpoint references, budgets). It is roadmap item 3.4: freedom-browser's chain-data router moves into the core.
 
 **The reference** is `src/main/networks/chain-data-router.js` at freedom-browser `fb540328`, with the Ant bridge's router options (`swarm/ant-chain-bridge.js`).
-- **Four later rules** are ported without moving the pin:
+- **Five later rules** are ported without moving the pin:
   - from main `94b0af4e`: #752's Colibri ordering for transaction lookups and its verifier-fault backoff ([Colibri](#colibri)), and #749's fee headroom ([Fee quotes](#fee-quotes));
   - from freedom-browser #1048, at `a515f9a7` and then as it merged: Colibri serves no answer it can't prove (#1046), no call, which it runs on code it doesn't check, nor a read it doesn't tie to the requested block or transaction (#1060; [Colibri](#colibri));
-  - from main `b0cd6012`: #1148's log scans for the bundled Ant node, without Blockscout's log index, which the pinned router asks ([Logs](#logs)).
+  - from main `b0cd6012`: #1148's log scans for the bundled Ant node, without Blockscout's log index, which the pinned router asks ([Logs](#logs));
+  - from main `e9c5c397`: #1650's answer cap for those scans, and the truncation check that reads an answer too large as earlier logs ([Logs](#logs); [Main's #1650](#mains-1650)).
 
-  Their vectors run the pinned router with those rules patched in, as the reference patches `tx-lookups`, `fee-headroom`, `colibri-unproven`, `colibri-bound` and `direct-scans` ([Replay](#replay)).
+  Their vectors run the pinned router with those rules patched in, as the reference patches `tx-lookups`, `fee-headroom`, `colibri-unproven`, `colibri-bound` and `direct-scans` ([Replay](#replay)). #1650's has no patch yet: no scenario answers near its 4 MiB, and the core's tests hold it ([Main's #1650](#mains-1650)).
 - **Ground truth** will be a replay harness, `vectors/chain-replay.json`, built like 0004's: it runs the pinned router through scripted worlds and records every exchange, verifier operation, timing, result and error. Its scenario IDs are cited below where a rule depends on them.
 - **Conflicts:** where this document and a vector disagree, the vector wins and the document has a bug.
 
@@ -522,6 +523,7 @@ The origin is browsing data: it stays in core memory, is never logged and dies w
 - **The truncation check** (#496): a suspect answer is checked once, with the same filter ending just before its oldest log, asked of the same source.
   - **Logs found** give today's `-32005` error (`TruncatedLogsError`). It ends the request at once: no later source is tried, and later errors can't replace it.
   - **An empty probe, or a failed one,** accepts the original answer.
+  - **A probe answer over the cap is logs** (main's #1650): too many earlier logs to read is still earlier logs. From Direct, the checked endpoint's answer over the cap fails the request as logs found. Through the quorum it is a vote, as an answer is, so it takes m members: one endpoint sending a large body can't overrule an answer the quorum agreed on. It is the same vote as any non-empty log list (members sending the same logs, one just over the cap and one just under, agree), and only an empty list says there are none. A scan's later rounds count it the same way.
   - **No learning:** a quorum's probe runs with `learn: false`, so its failures don't cool or cap endpoints.
   - **Vectors** cover a failed probe, the unlearned quorum probe, and a truncation while Direct is still available.
 - **Range learning,** in the Ant profile only:
@@ -536,6 +538,7 @@ The origin is browsing data: it stays in core memory, is never logged and dies w
   - **Direct** reuses a member's answer, or asks the endpoints whose caps cover the span. Its answer is one endpoint's word: `verified: false`. A log that endpoint leaves out is one Ant can't notice; one it adds, Ant catches, since it re-reads every batch and chequebook it finds.
   - **When no endpoint answers,** the request ends with the range refusal at the widest span one serves.
 - **Any other span stays the quorum's,** whatever its members do: two that disagree have both served it, and one endpoint's word settles nothing the quorum could have verified. It ends with the range refusal at the widest span a quorum serves, or with the quorum's failure and `direct: not asked, a quorum verifies this log span`. So does every span when the read order has no Direct after the quorum.
+- **A scan's answer cap** (main's #1650), in the Ant profile only: 4 MiB per answer, below the bounds' 18 MiB. Ant v0.5.81's scan for the batches another address paid for asks for every `BatchCreated` log since the contract was deployed, about 44 MB in Dec 2026. An answer over the cap (main's `too_large` at the request's `max_bytes`, or an answer delivered over it anyway) is `OversizedResponseError`: code `-32005`, `response size exceeds 4194304 bytes; narrow the block range`, with `name`. The profile ranks it as the request's, so it ends the request at its first endpoint, with no other asked and no Direct after the quorum, and its "response size" wording teaches no block-range cap or cooldown, since it depends on the filter. Ant halves its window on it, and the bridge passes the coded refusal on as it is. Any other read keeps the 18 MiB, whose `too_large` stays a source failure.
 - **The Ant profile's error ranking and range-cap parsing** (`rankLogScanError`, `logScanRangeCap`) are the core's. They read errors as received, before any reply is built. The bridge keeps its localhost server, its reply rewriting and its receipt grace.
 
 ### Results and trust
@@ -969,7 +972,7 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
   - its minimal JSON-RPC answer is 16,777,382 bytes;
   - the cap leaves about 2 MiB for envelopes and whitespace.
 
-  A boundary vector pins it. Larger `eth_getLogs` scans fail with `too_large` from that source; providers' own limits usually apply first. Main enforces the cap; an answer delivered over it anyway is the same `too_large` failure.
+  A boundary vector pins it. Larger `eth_getLogs` scans fail with `too_large` from that source; providers' own limits usually apply first. Main enforces the cap; an answer delivered over it anyway is the same `too_large` failure. The Ant profile's scans ask for 4 MiB, and an answer over it is the coded refusal Ant narrows on ([Logs](#logs), main's #1650).
 - **Status:** a non-2xx answer is `HTTP <status>`, its body unread, as today.
 
 ## Bounds
@@ -978,7 +981,7 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 |---|---|---|
 | running / waiting chain requests | 64 / 256 | `busy` |
 | one request | 120 s, or the caller's `deadline_ms` | `deadline` (broadcasts: [Outcome](#outcome)) |
-| one answer | 18 MiB | `too_large`: a source failure |
+| one answer | 18 MiB; an Ant scan's, 4 MiB (main's #1650) | `too_large`: a source failure; an Ant scan's, `-32005` `response size exceeds …`, which ends the request |
 | one message | 32 MiB, serialized | the request fails with `too_large`; a received one is a protocol error |
 | fragmented responses in flight | one per direction (bulk credit); its bytes reserved at begin, outside the reader's 16 MiB | the sender waits for credit, sending whole messages meanwhile |
 | one request message | one frame (1 MiB) | `too_large` |
@@ -1005,7 +1008,7 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 | `transport` | Node's undici, outside the session | the session's stack | `.onion` RPCs work under Tor; a missing route fails closed |
 | `rpc-redirects` | ≤ 20 hops unchecked, POST→GET on 301/302 | each hop checked, method and body kept | a refused hop is a source failure |
 | `rpc-id` | `id: Date.now()` | a per-request counter | none for nodes; vectors normalize ids |
-| `response-caps` | none | 18 MiB per answer | `too_large`, a source failure |
+| `response-caps` | none | 18 MiB per answer | `too_large`, a source failure. An Ant scan's 4 MiB is main's own since #1650, no deviation from it: [Logs](#logs) |
 | `request-size` | unbounded | one frame (1 MiB) per chain request | `too_large` |
 | `json-depth` | V8's parser, no fixed depth | 512 levels, in answers and Myotis payloads | a source failure |
 | `bigint-width` | `BigInt` of any decimal width, in time quadratic in its length | decimal input, gas prices, a block's base fee and Myotis numbers (balances, nonces, fees, estimates) wider than 4096 bits are refused: such a call-object quantity is left as sent, such a gas price fails its source, such a base fee fails the block read, and such a Myotis number is a plain error; fees computed from an accepted value can print two bits wider (the headroom's 2·base + tip and 125% + floor) | no minutes-long conversions on the chain thread; hex, octal and binary stay exact |
@@ -1254,6 +1257,14 @@ It is the reference patch `direct-scans` (`vectors/generator/chain-direct-scans.
 - **The pinned router's scans** run in a read order without Direct, `[myotis, colibri, quorum]`, as main's own tests of them do since #1148: the pinned bridge excludes Direct and the patched one doesn't. The 20 that scan a numeric range come out differently, in their rounds or in what the endpoints are known to serve, and are recorded patched (`DIRECT_SCANS_PATCHED`); the rest come out the same.
 - **The 35 new ones** (`ant-direct-*`, and `bridge-router-single-answer-direct`) port the test's cases from #1148, most of them in Freedom's default order, where Direct follows the quorum. Their own (from `design 0005: Logs`) add the two budgets, what Direct learns, an agreement's text, and the orders without a quorum or with Direct first.
 - **A scan over no numeric range** has no span to learn from, so its members are still cut at `configured` when Direct comes next, and Direct asks again. Main's test of slow members doesn't show it (its mocked `fetch` ignores the abort); `bridge-router-slow-members-agree` is recorded over a numeric range, as every scan of Ant's is.
+
+#### Main's #1650
+
+**2026-12-29, an Ant scan's answer cap** (freedom-browser #1650, merged into main as `e9c5c397`, its commits `639ed3eab`, `651dbfaeb`, `9c475b80d` and `07c3d283c`; the follow-up the rust-core merge needs). On main, Ant's log scan narrows its window when an answer is too big: the router drops the download past 4 MiB, before parsing, and refuses it as a response-size limit. The pinned bridge, too, answered `Chain response exceeds bridge limit` past its 16 MiB, and Ant halved on that. Through the core, an answer past the 18 MiB cap was `too_large`, a plain error with no code. The Ant profile ranked that as the endpoint's, so each endpoint was asked in turn, each answer downloaded to the cap. The bridge then rewrote it as `endpoint unavailable`, which Ant doesn't narrow on, so a scan that large failed on every try. And the truncation check took a probe too large to read as a failed check, so it accepted the answer. The core now does what main does ([Logs](#logs)):
+- **The Ant profile caps each answer at 4 MiB** (`LOG_SCAN_MAX_RESPONSE`, `ReadOptions::ant_scan`'s `max_answer_bytes`, `shell.rpc`'s `max_bytes`). An answer over it is `OversizedResponseError`: `-32005`, `response size exceeds 4194304 bytes; narrow the block range`. It is ranked as the request's (the request ends), and it is no range cap.
+- **The truncation check fails closed:** a probe answer over the cap is earlier logs. Through the quorum it is one vote, the same as any non-empty list, which takes m members.
+- **The record:** this text and the core's tests (`fc-chain`'s `tests/machine.rs`, its `ant` unit test, and `freedom-cored`'s `tests/chain.rs`); no vector changes. Every scenario of `chain-replay.json` and `chain.json` answers far below 4 MiB, so none comes out differently. Nor is it a deviation: the core does what main does. Its full record is a reference patch, as `direct-scans` is for #1148: main's router and bridge code for the rule, applied in memory to the pinned ones, with scenarios porting #1650's tests (`ant-log-scan-routing.test.js`, `ant-chain-bridge.router.test.js`). That needs the generator run against the reference's install, and is left for the replay's next regeneration.
+- **The bridge** needs no change: it keeps a safe-integer code, and a coded refusal whose "response size" wording ranks as the request's isn't rewritten, so Ant gets `-32005 Chain request failed: response size exceeds 4194304 bytes; narrow the block range` and halves its window.
 
 ## Implementation steps
 

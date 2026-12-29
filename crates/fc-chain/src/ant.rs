@@ -28,6 +28,26 @@ pub const ANT_EXCLUDE_SOURCES: [&str; 2] = ["myotis", "colibri"];
 /// full-history answer can take seconds.
 pub const LOG_SCAN_QUORUM_TIMEOUT_MS: u64 = 30_000;
 
+/// The largest answer a scan reads (main's #1650, `LOG_SCAN_MAX_RESPONSE`):
+/// past it the exchange is dropped, before it is parsed, and Ant halves its
+/// window on the refusal ([`oversized_response_text`]). Ant v0.5.81's scan
+/// for the batches another address paid for asks for every `BatchCreated`
+/// log since the contract was deployed: about 44 MB in Dec 2026.
+pub const LOG_SCAN_MAX_RESPONSE: usize = 4 * 1024 * 1024;
+
+/// The code of a scan's answer over [`LOG_SCAN_MAX_RESPONSE`]
+/// (`OversizedResponseError`): JSON-RPC's "limit exceeded", which keeps it
+/// a coded refusal of the request rather than an endpoint's failure.
+pub const OVERSIZED_RESPONSE_CODE: i64 = -32005;
+
+/// `OversizedResponseError`'s message: worded as a response-size limit, so
+/// Ant halves its window on it ("response size", "exceed", "range"), the
+/// bridge passes it on, and it is no block-range cap (it names the result's
+/// size, which depends on the filter).
+pub fn oversized_response_text(max_bytes: usize) -> String {
+    format!("response size exceeds {max_bytes} bytes; narrow the block range")
+}
+
 /// What Ant's `is_range_limit_error` reads as a throttle since v0.5.80: its
 /// scan doesn't halve on an error whose lowercased message contains one,
 /// since a narrower window doesn't help.
@@ -302,5 +322,30 @@ mod tests {
         assert_eq!(log_scan_range_cap(&wide, Some(50_000)), Some(49_999));
         assert_eq!(log_scan_range_cap(&wide, Some(1 << 53)), None);
         assert!(ErrorRank::Request > ErrorRank::Timeout);
+    }
+
+    /// An answer over the scan's cap (main's #1650): a coded refusal of the
+    /// request, which Ant halves its window on, and no block-range cap (it
+    /// names the result's size, which depends on the filter).
+    #[test]
+    fn an_oversized_answer_ends_the_request_and_caps_no_range() {
+        let text = oversized_response_text(LOG_SCAN_MAX_RESPONSE);
+        assert_eq!(
+            text,
+            "response size exceeds 4194304 bytes; narrow the block range"
+        );
+        let message: Vec<u16> = text.encode_utf16().collect();
+        let code = OVERSIZED_RESPONSE_CODE.to_string();
+        let error = ReceivedError {
+            name: "Error",
+            message: &message,
+            code: Some(&code),
+            timeout: false,
+        };
+        assert_eq!(rank_log_scan_error(&error), ErrorRank::Request);
+        assert!(ant_shrinks_log_scan_on(&message));
+        for span in [2, 50_000, 1 << 40] {
+            assert_eq!(log_scan_range_cap(&error, Some(span)), None, "{span}");
+        }
     }
 }

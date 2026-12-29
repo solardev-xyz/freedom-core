@@ -53,7 +53,7 @@ pub(crate) fn rpc_request(
     let request = Request::Rpc {
         endpoint: endpoint.to_owned(),
         body: rpc_body(id, method, params),
-        max_bytes: req.ctx.bounds.answer_bytes,
+        max_bytes: req.answer_bytes(),
         deadline_ms: ms(timeout),
     };
     req.ctx.pend(made);
@@ -85,6 +85,18 @@ pub(crate) async fn read(
 ) -> Result<ResultText, Thrown> {
     let Delivered { answer, charge, .. } = delivered;
     match answer {
+        // Past the request's own cap (main's #1650): a scan's answer that
+        // main should have dropped at `max_bytes` is the same refusal.
+        Answer::Rpc { status, body }
+            if (200..=299).contains(&status)
+                && req.answer_cap().is_some_and(|cap| body.len() > cap) =>
+        {
+            drop((body, charge));
+            Err(Thrown::oversized(req.answer_bytes()))
+        }
+        Answer::Failed(Transport::TooLarge) if req.answer_cap().is_some() => {
+            Err(Thrown::oversized(req.answer_bytes()))
+        }
         Answer::Rpc { status, body } => {
             let (answer, held) = match decode(req, status, body, charge).await {
                 Ok(decoded) => decoded,

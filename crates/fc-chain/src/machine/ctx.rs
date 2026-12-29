@@ -475,6 +475,9 @@ pub(crate) struct Req {
     pub chain: Rc<Chain>,
     /// JSON-RPC ids, per request (deviation `rpc-id`).
     rpc_id: Cell<u64>,
+    /// Its profile's answer cap, below the bounds' (the Ant profile's 4 MiB,
+    /// main's #1650); `None` for the bounds' alone.
+    answer_cap: Cell<Option<usize>>,
 }
 
 impl Req {
@@ -483,7 +486,25 @@ impl Req {
             ctx,
             chain,
             rpc_id: Cell::new(0),
+            answer_cap: Cell::new(None),
         }
+    }
+
+    /// Caps each answer of the request at `cap` bytes, where below the
+    /// bounds' `answer_bytes`.
+    pub(crate) fn cap_answers(&self, cap: Option<usize>) {
+        let cap = cap.filter(|cap| *cap < self.ctx.bounds.answer_bytes);
+        self.answer_cap.set(cap);
+    }
+
+    /// The request's answer cap, where its profile sets one.
+    pub(crate) fn answer_cap(&self) -> Option<usize> {
+        self.answer_cap.get()
+    }
+
+    /// The most an answer of the request may be: `max_bytes`.
+    pub(crate) fn answer_bytes(&self) -> usize {
+        self.answer_cap().unwrap_or(self.ctx.bounds.answer_bytes)
     }
 
     pub(crate) fn next_rpc_id(&self) -> u64 {

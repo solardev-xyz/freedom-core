@@ -4140,3 +4140,212 @@ fn two_endpoints_of_one_provider_dont_agree_on_a_revert() {
     world.answer(io, ok("\"0x01\""));
     assert_eq!(result(world.reply(id)), Some("\"0x01\""));
 }
+
+// ---------------------------------------------------------------------------
+// The Ant profile's answer cap (main's #1650)
+
+/// A numeric scan of 4,097 blocks: wide enough for the truncation check.
+const SCAN: &str = r#"[{"fromBlock":"0x0","toBlock":"0x1000"}]"#;
+/// Logs only in its last 1,000 blocks: suspect, so it is checked.
+const TAIL_LOGS: &str = r#"[{"blockNumber":"0xfff"}]"#;
+/// The refusal of an answer over the profile's 4 MiB.
+const OVERSIZED: &str = "response size exceeds 4194304 bytes; narrow the block range";
+
+fn ant_scan(chain_id: u64, params: &str) -> Call {
+    Call::Read {
+        chain_id,
+        method: "eth_getLogs".into(),
+        params: params.into(),
+        options: ReadOptions::ant_scan(),
+    }
+}
+
+/// Each RPC request's `max_bytes`, in order.
+fn max_bytes(world: &World) -> Vec<usize> {
+    world
+        .requests
+        .iter()
+        .filter_map(|(_, _, request, _)| match request {
+            Request::Rpc { max_bytes, .. } => Some(*max_bytes),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The reply's error: its message and its own properties' JSON.
+fn thrown(reply: &Reply) -> (String, Vec<(&'static str, Option<String>)>) {
+    match &reply.result {
+        Err(ChainError::Thrown(error)) => (
+            error.message.to_string_lossy(),
+            error
+                .props
+                .iter()
+                .map(|(key, value)| (*key, value.json().map(str::to_owned)))
+                .collect(),
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn oversized_props() -> Vec<(&'static str, Option<String>)> {
+    vec![
+        ("name", Some(r#""OversizedResponseError""#.to_owned())),
+        ("code", Some("-32005".to_owned())),
+    ]
+}
+
+/// An Ant scan asks for at most 4 MiB; main's `too_large` is the coded
+/// response-size refusal Ant halves its window on, which ends the request
+/// at its first endpoint, and teaches no range cap or cooldown: the next
+/// scan asks the same endpoint the same span. Any other read keeps the
+/// bounds' 18 MiB and today's `too_large`.
+#[test]
+fn an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(1, &["direct"], &["a", "b"], ("2", "2", "5000"))],
+    );
+    let id = world.submit(ant_scan(1, SCAN), None);
+    assert_eq!(max_bytes(&world), [4 * 1024 * 1024]);
+    world.answer(world.rpcs()[0].0, Answer::Failed(Transport::TooLarge));
+    assert_eq!(
+        thrown(world.reply(id)),
+        (OVERSIZED.to_owned(), oversized_props())
+    );
+    // One try: the other endpoint isn't asked.
+    assert_eq!(world.rpcs().len(), 1);
+    // Nothing learned: no cap, no cooldown, no served span.
+    assert!(
+        world
+            .machine
+            .state_tables()
+            .log_range
+            .iter()
+            .all(|(_, entry)| {
+                entry.refused_from.is_none() && entry.cool_until == 0 && entry.slow_from.is_none()
+            })
+    );
+    let again = world.submit(ant_scan(1, SCAN), None);
+    let rpcs = world.rpcs();
+    assert_eq!(rpcs.len(), 2);
+    assert_eq!(rpcs[1].2, "a");
+    // Delivered over the cap anyway: the same refusal.
+    world.answer(
+        rpcs[1].0,
+        ok(&format!(r#"["{}"]"#, "a".repeat(4 * 1024 * 1024))),
+    );
+    assert_eq!(
+        thrown(world.reply(again)),
+        (OVERSIZED.to_owned(), oversized_props())
+    );
+    assert_eq!(world.rpcs().len(), 2);
+    // Another read keeps the bounds' cap and today's text, a source
+    // failure: each endpoint is asked.
+    let call = world.submit(read(1, "eth_call", CALL), None);
+    world.answer(world.rpcs()[2].0, Answer::Failed(Transport::TooLarge));
+    world.answer(world.rpcs()[3].0, Answer::Failed(Transport::TooLarge));
+    assert_eq!(max_bytes(&world)[2..], [18 * 1024 * 1024; 2]);
+    assert_eq!(thrown(world.reply(call)).0, "The RPC answer is too large");
+}
+
+/// Through the quorum, every member over the cap: the request ends with
+/// the refusal, and Direct after it isn't asked.
+#[test]
+fn an_ant_scans_quorum_over_4_mib_doesnt_go_on_to_direct() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c"],
+            ("3", "2", "5000"),
+        )],
+    );
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let members = world.rpcs();
+    assert_eq!(members.len(), 3);
+    for (io, ..) in &members {
+        world.answer(*io, Answer::Failed(Transport::TooLarge));
+    }
+    assert_eq!(
+        thrown(world.reply(id)),
+        (OVERSIZED.to_owned(), oversized_props())
+    );
+    assert_eq!(world.rpcs().len(), 3, "Direct isn't asked");
+}
+
+/// A quorum scan whose agreed answer is suspect, then its truncation
+/// check's members answered `probe`: the reply.
+fn checked_scan(probe: [Answer; 3]) -> Reply {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(1, &["quorum"], &["a", "b", "c"], ("3", "2", "5000"))],
+    );
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let members = world.rpcs();
+    assert_eq!(members.len(), 3);
+    world.answer(members[0].0, ok(TAIL_LOGS));
+    world.answer(members[1].0, ok(TAIL_LOGS));
+    // The check asks the blocks before, of three members.
+    let checks: Vec<_> = world.rpcs().into_iter().skip(3).collect();
+    assert_eq!(checks.len(), 3, "{checks:?}");
+    for ((io, ..), answer) in checks.iter().zip(probe) {
+        if !world.replied(id) {
+            world.answer(*io, answer);
+        }
+    }
+    world.run(10_000);
+    world.reply(id).clone()
+}
+
+fn truncated(reply: &Reply) -> bool {
+    matches!(
+        &reply.result,
+        Err(ChainError::Thrown(error)) if error.class == fc_chain::machine::ErrorClass::TruncatedLogs
+    )
+}
+
+/// The truncation check, fail closed (main's #1650): an answer over the
+/// cap says the blocks before hold logs. Through the quorum it is a vote,
+/// which takes m members as an answer does, and the same vote as any
+/// non-empty log list; only an empty list says there are none.
+#[test]
+fn an_oversized_truncation_check_is_a_vote_for_earlier_logs() {
+    let empty = || ok("[]");
+    let logs = || ok(r#"[{"blockNumber":"0x10"}]"#);
+    let over = || Answer::Failed(Transport::TooLarge);
+    // One oversized member against an m-agreeing quorum of empty lists:
+    // the answer stands.
+    let reply = checked_scan([over(), empty(), empty()]);
+    assert_eq!(result(&reply), Some(TAIL_LOGS), "{reply:?}");
+    // Oversized and a non-empty list group together: cut short.
+    assert!(truncated(&checked_scan([over(), logs(), empty()])));
+    assert!(truncated(&checked_scan([logs(), over(), empty()])));
+    // m oversized members: cut short.
+    assert!(truncated(&checked_scan([over(), over(), empty()])));
+    // Empty lists: the answer stands.
+    let reply = checked_scan([empty(), empty(), over()]);
+    assert_eq!(result(&reply), Some(TAIL_LOGS), "{reply:?}");
+    // One oversized member alone, the others failing: no quorum, and a
+    // failed check accepts the answer, as before.
+    let failed = || Answer::Failed(Transport::Network);
+    let reply = checked_scan([over(), failed(), failed()]);
+    assert_eq!(result(&reply), Some(TAIL_LOGS), "{reply:?}");
+}
+
+/// Through Direct, the checked endpoint's answer over the cap is earlier
+/// logs: cut short.
+#[test]
+fn an_oversized_direct_truncation_check_cuts_the_answer_short() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(1, &["direct"], &["a"], ("2", "2", "5000"))],
+    );
+    let id = world.submit(ant_scan(1, SCAN), None);
+    world.answer(world.rpcs()[0].0, ok(TAIL_LOGS));
+    let rpcs = world.rpcs();
+    assert_eq!(rpcs.len(), 2, "the check asks the same endpoint");
+    assert_eq!(rpcs[1].2, "a");
+    world.answer(rpcs[1].0, Answer::Failed(Transport::TooLarge));
+    assert!(truncated(world.reply(id)), "{:?}", world.reply(id));
+}

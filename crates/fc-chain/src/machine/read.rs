@@ -22,7 +22,7 @@ use super::quorum::{QuorumOptions, range_refusal, request_quorum};
 use super::route::{colibri_key, request_target, route_key, routing_origin};
 use super::text::Retained;
 use super::trust::{colibri_trust, direct_trust};
-use crate::ant::{ANT_EXCLUDE_SOURCES, LOG_SCAN_QUORUM_TIMEOUT_MS};
+use crate::ant::{ANT_EXCLUDE_SOURCES, LOG_SCAN_MAX_RESPONSE, LOG_SCAN_QUORUM_TIMEOUT_MS};
 use crate::js::{Element, JsString, element};
 use crate::logs::{
     LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, block_number_value, log_query_span,
@@ -62,6 +62,10 @@ pub struct ReadOptions {
     pub quorum_timeout_ms: Option<f64>,
     pub ranker: Option<Ranker>,
     pub cap_reader: Option<CapReader>,
+    /// Caps each answer below the bounds' 18 MiB (main's #1650,
+    /// `maxResponseBytes`): one over it is refused before it is read,
+    /// [`Thrown::oversized`]. Only for a caller that can ask for less.
+    pub max_answer_bytes: Option<usize>,
 }
 
 impl ReadOptions {
@@ -82,6 +86,9 @@ impl ReadOptions {
             direct_timeout_ms: Some(LOG_SCAN_QUORUM_TIMEOUT_MS as f64),
             ranker: Some(Ranker::Ant),
             cap_reader: Some(CapReader::Ant),
+            // An answer past 4 MiB is refused unread: Ant halves its window
+            // (main's #1650).
+            max_answer_bytes: Some(LOG_SCAN_MAX_RESPONSE),
             ..Self::default()
         }
     }
@@ -92,6 +99,10 @@ pub(crate) struct SourceResult {
     pub result: ResultText,
     /// Its trust label (JSON with endpoint references), when asked for.
     pub trust: Option<String>,
+    /// The truncation check's quorum agreed that the blocks before hold
+    /// logs: m members' non-empty lists or answers over the cap
+    /// ([`SourceOptions::earlier_logs`]).
+    pub earlier_logs: bool,
 }
 
 /// A read's result: `{ result, source, verified, trust? }`.
@@ -120,6 +131,9 @@ pub(crate) struct SourceOptions<'a> {
     pub log_range: Option<LogRange>,
     /// Set to the endpoint whose answer Direct returns.
     pub answered_by: Option<&'a RefCell<Option<String>>>,
+    /// The truncation check's quorum (main's #1650): a member's answer over
+    /// the cap is a vote, the same vote as any non-empty log list.
+    pub earlier_logs: bool,
 }
 
 /// `sourceDeadlineMs`: an interactive read caps a source at 2 s when a
@@ -286,6 +300,7 @@ pub(crate) async fn read(
     if !is_read_method(method) {
         return Err(Thrown::error(&unsupported_read_method_text(method)));
     }
+    req.cap_answers(options.max_answer_bytes);
     let chain = Rc::clone(&req.chain);
     let not_json = || Thrown::of_class(ErrorClass::SyntaxError, "The params are not valid JSON");
     // Normalization's index, its writer and its output, reserved first: the
@@ -425,6 +440,7 @@ pub(crate) async fn read(
                 None
             },
             answered_by: (source == "direct").then_some(&answered_by),
+            earlier_logs: false,
         };
         let outcome = async {
             let mut answer =
@@ -612,6 +628,7 @@ pub(crate) async fn request_source(
                 trust: options
                     .include_trust
                     .then(|| colibri_trust(req.chain.prover.as_ref())),
+                earlier_logs: false,
             })
         }
         "quorum" => {
@@ -626,6 +643,7 @@ pub(crate) async fn request_source(
                     keeper: options.keeper,
                     quorum_timeout: options.quorum_timeout,
                     log_range: options.log_range,
+                    earlier_logs: options.earlier_logs,
                 },
             )
             .await
@@ -722,6 +740,7 @@ async fn myotis_result(
                         Ok(SourceResult {
                             result: Some(Rc::new(Retained::new(payload, span, charge))),
                             trust,
+                            earlier_logs: false,
                         })
                     }
                     Err(failure) => Err(within!(charged(myotis_failure(failure), copies))),
@@ -731,6 +750,7 @@ async fn myotis_result(
                 Ok(json) => Ok(SourceResult {
                     result: within!(owned(json, copies)),
                     trust,
+                    earlier_logs: false,
                 }),
                 Err(failure) => Err(within!(charged(myotis_failure(failure), copies))),
             }
@@ -964,6 +984,7 @@ async fn request_direct(
                     Some(fallback),
                 )
             }),
+            earlier_logs: false,
         });
     }
     let retried: &[String] = if timeout > configured {
@@ -1001,6 +1022,7 @@ async fn request_direct(
                     trust: options
                         .include_trust
                         .then(|| direct_trust(chain.user_configured(url), url, None)),
+                    earlier_logs: false,
                 });
             }
             Err(error) => {
@@ -1187,8 +1209,10 @@ fn with_member(params: &str, key: &str, value: &str) -> Option<String> {
 }
 
 /// `checkLogTruncation`: asks the same source for the blocks before a
-/// suspect answer's oldest log. Logs there fail the request; an empty or
-/// failed check accepts the answer.
+/// suspect answer's oldest log. Logs there fail the request, and so does an
+/// answer too large to read (main's #1650): through the quorum one is a
+/// vote, the same as a non-empty list, which takes m members. An empty or
+/// otherwise failed check accepts the answer.
 async fn check_log_truncation(
     req: &Req,
     source: &str,
@@ -1222,6 +1246,8 @@ async fn check_log_truncation(
             _ => None,
         },
         answered_by: None,
+        // A member's oversized answer is a vote that earlier logs exist.
+        earlier_logs: source == "quorum",
     };
     let earlier = if source == "direct" {
         // One attempt's worth of time, and only the endpoint that answered.
@@ -1245,6 +1271,7 @@ async fn check_log_truncation(
                 .map(|result| SourceResult {
                     result,
                     trust: None,
+                    earlier_logs: false,
                 }),
                 None => {
                     Box::pin(request_source(
@@ -1272,9 +1299,18 @@ async fn check_log_truncation(
         ))
         .await
     };
-    let Ok(earlier) = earlier else {
-        return Ok(());
+    let earlier = match earlier {
+        Ok(earlier) => earlier,
+        // Too many earlier logs to read is still earlier logs (main's
+        // #1650): Direct's, or the checked endpoint's, answer over the cap.
+        Err(error) if error.is_oversized() => return Err(probe.error()),
+        // Any other failed check accepts the answer.
+        Err(_) => return Ok(()),
     };
+    // The quorum agreed there are: m members' lists or answers over the cap.
+    if earlier.earlier_logs {
+        return Err(probe.error());
+    }
     let Some(text) = earlier.result.as_ref() else {
         return Ok(());
     };

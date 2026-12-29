@@ -10,7 +10,7 @@ use std::task::Poll;
 use super::config::{ms, number_text, slice_end};
 use super::ctx::{Req, started};
 use super::error::{FailureKind, Fallback, Prop, QuorumMiss, Thrown};
-use super::exchange::{ResultText, digest, exchange};
+use super::exchange::{ResultText, digest, exchange, indexed};
 use super::logs::{Keeper, LogRange};
 use super::read::SourceResult;
 use super::route::CALL_OBJECT_METHODS;
@@ -34,6 +34,10 @@ pub(crate) struct QuorumOptions<'a> {
     /// A background caller's wider budget; never narrower.
     pub quorum_timeout: Option<f64>,
     pub log_range: Option<LogRange>,
+    /// The truncation check's votes (main's #1650, `oversizedVotes`): a
+    /// member's answer over the cap is a vote that the blocks before hold
+    /// logs, the same vote as any non-empty log list ([`vote_digest`]).
+    pub earlier_logs: bool,
 }
 
 /// An answer a log scan's round got, for its next rounds: it counts as a
@@ -195,12 +199,18 @@ async fn round(
             };
             members[i] = None;
             pending -= 1;
+            // The truncation check's quorum: an answer over the cap is a
+            // vote, as an answer is, with no value of its own.
+            let (settled, oversized) = match settled {
+                Err(error) if options.earlier_logs && error.is_oversized() => (Ok(None), true),
+                settled => (settled, false),
+            };
             match settled {
                 Ok(value) => {
                     answered[i] = true;
                     refusal = None;
                     fulfilled.push(urls[i].clone());
-                    let digest = match digest(req, &value) {
+                    let digest = match vote_digest(req, &value, options.earlier_logs, oversized) {
                         Ok(digest) => digest,
                         // Over the budget: the machine ends the request.
                         Err(_) => return Poll::Pending,
@@ -336,7 +346,11 @@ async fn round(
                 };
                 quorum_trust(level, &group.urls, &dissented, &queried, m)
             });
-            Ok(SourceResult { result, trust })
+            Ok(SourceResult {
+                result,
+                trust,
+                earlier_logs: options.earlier_logs && group.digest == StableDigest::earlier_logs(),
+            })
         }
         End::Reverted(at) => {
             let Reverts {
@@ -420,6 +434,34 @@ async fn round(
             Err(RoundMiss { error, votes })
         }
     }
+}
+
+/// A member's vote (`stableValue`, or for the truncation check
+/// `earlierLogsVoteKey`, main's #1650): its answer's digest; with
+/// `earlier_logs`, the one "the blocks before hold logs" vote for an answer
+/// over the cap (`oversized`) or any non-empty log list, so members sending
+/// the same logs, one just over the cap and one just under, agree, and only
+/// an empty list says there are none.
+fn vote_digest(
+    req: &Req,
+    value: &ResultText,
+    earlier_logs: bool,
+    oversized: bool,
+) -> Result<StableDigest, super::ctx::Over> {
+    if earlier_logs {
+        if oversized {
+            return Ok(StableDigest::earlier_logs());
+        }
+        if let Some(text) = value
+            && let Some((index, _charge)) = indexed(req, text.json())?
+        {
+            let root = index.root();
+            if root.kind() == fc_json::index::Kind::Array && root.children().next().is_some() {
+                return Ok(StableDigest::earlier_logs());
+            }
+        }
+    }
+    digest(req, value)
 }
 
 /// Which of the `reverts` a member's error is one more of, a new one

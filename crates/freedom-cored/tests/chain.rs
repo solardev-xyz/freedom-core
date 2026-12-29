@@ -2362,3 +2362,35 @@ fn the_endpoint_bound_counts_entries_before_repeats_merge() {
     );
     assert_eq!(reply["error"]["code"], "invalid_argument", "{reply}");
 }
+
+/// The Ant profile's answer cap (main's #1650): a scan's `shell.rpc` asks
+/// for at most 4 MiB, and main's `too_large` reaches main back as the coded
+/// response-size refusal the bridge hands Ant, after one endpoint.
+#[test]
+fn an_ant_scan_over_4_mib_is_a_coded_refusal() {
+    let (_root, mut core) = configured(snapshot(&["direct"], &["a", "b"], 5000));
+    let mut params = read(
+        "eth_getLogs",
+        json!([{ "fromBlock": "0x0", "toBlock": "0x10" }]),
+    );
+    params["profile"] = json!("ant_scan");
+    core.send(&request(3, "chain.request", params));
+    let (reply, seen) = serve(&mut core, 3, |request| {
+        assert_eq!(request["params"]["max_bytes"], 4 * MIB, "{request}");
+        Some(failure("too_large"))
+    });
+    assert_eq!(seen.requests.len(), 1, "one endpoint: {reply}");
+    // Main rebuilds `new OversizedResponseError(...)`: its message, its
+    // name and its code, which the bridge keeps for Ant.
+    let data = &reply["error"]["data"];
+    assert_eq!(reply["error"]["code"], "chain_error", "{reply}");
+    assert_eq!(data["constructor"], "Error");
+    assert_eq!(
+        data["message"],
+        "response size exceeds 4194304 bytes; narrow the block range"
+    );
+    assert_eq!(
+        data["props"],
+        json!({ "name": "OversizedResponseError", "code": -32005 })
+    );
+}
