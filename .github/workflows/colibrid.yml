@@ -78,6 +78,19 @@ env:
   CARGO_DENY_SHA256: "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
 
 jobs:
+  # Where the macOS jobs run: as in ci.yml (its "Where the macOS jobs run").
+  # The macOS leg of `freedom-colibrid replay` runs on Blacksmith's
+  # `blacksmith-6vcpu-macos-26` (Apple Silicon, macOS 26 like GitHub's
+  # `macos-latest`) on attempt 1 of a push, the schedule, a dispatch or a
+  # pull request from a branch of this repository (not a fork's), because
+  # GitHub's macOS runners starve, and on GitHub's `macos-latest` otherwise.
+  # The matrix value stays `macos-latest`, so the check names don't change.
+  # A re-run (attempt 2) lands on GitHub, and `blacksmith-watchdog` (below)
+  # cancels the run when a macOS job gets no runner in 10 minutes, so that
+  # the re-run can move it. The repository variable `MACOS_RUNNER` set to
+  # `github` keeps every macOS job on GitHub and turns the watchdog off. The
+  # Linux and Windows jobs stay on GitHub. scripts/test_macos_runners.py
+  # pins this.
   lint:
     name: freedom-colibrid fmt + clippy
     runs-on: ubuntu-latest
@@ -106,7 +119,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     defaults:
       run:
         working-directory: services/freedom-colibrid
@@ -368,3 +382,46 @@ jobs:
         run: |
           cargo fetch --locked
           python3 ../../scripts/third-party-notices.py --binary freedom-colibrid --check
+
+  # Turns a Blacksmith outage into a cancel that a re-run moves to GitHub
+  # (see "Where the macOS jobs run" at the top of `jobs:`). It polls this
+  # run's jobs and cancels the run when a job WATCH_JOBS names is still
+  # queued with no runner 10 minutes after it was queued
+  # (scripts/blacksmith-watchdog.py), and exits as soon as every one of them
+  # has a runner. It has no `needs`, so it watches from the run's start, and
+  # runs only where Blacksmith can be in use: the macOS jobs' condition
+  # without its label. It must not fail a healthy run: the script never
+  # exits non-zero (an API error is logged and retried, each request gives
+  # up after 15 s), stops watching at 16 minutes and exits by itself at 19,
+  # and both steps are `continue-on-error`, with timeouts that add up to
+  # less than the job's.
+  # scripts/test_macos_runners.py pins WATCH_JOBS to the jobs whose
+  # `runs-on` can name Blacksmith.
+  blacksmith-watchdog:
+    if: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' }}
+    runs-on: ubuntu-latest
+    # Steps: 3 + 21 min, under the job's 30.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # List this run's jobs and cancel the run.
+      actions: write
+    steps:
+      - name: Check out the watchdog script
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          sparse-checkout: scripts/blacksmith-watchdog.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Cancel the run if a Blacksmith job gets no runner
+        continue-on-error: true
+        # The script exits by itself at 19 min (HARD_STOP), after its slowest
+        # path to a force-cancel (18.5 min).
+        timeout-minutes: 21
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WATCH_JOBS: |
+            freedom-colibrid replay (macos-latest)
+        run: python3 scripts/blacksmith-watchdog.py
