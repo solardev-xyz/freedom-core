@@ -72,24 +72,7 @@ pub(crate) async fn exchange(
     let request = within!(rpc_request(req, endpoint, method, params, timeout));
     let io = req.ctx.rt.request(request);
     match race(io, timer).await {
-        Either::Left(delivered) => {
-            // A body past the bounds' cap for a single block, which can't
-            // hold that many logs: the endpoint's bodies too large to read
-            // are junk, and its unread span no longer counts (deviation
-            // `oversized-quorum`).
-            if matches!(delivered.answer, Answer::Failed(Transport::TooLarge))
-                && req.result_cap().is_some()
-                && !req.counts_past_cap()
-            {
-                let chain_id = req.chain.chain_id;
-                req.ctx
-                    .state
-                    .borrow_mut()
-                    .logs
-                    .forget_unread(chain_id, endpoint);
-            }
-            read(req, delivered, timeout).await
-        }
+        Either::Left(delivered) => read(req, delivered, timeout).await,
         Either::Right(()) => Err(Thrown::rpc_timeout(timeout)),
     }
 }

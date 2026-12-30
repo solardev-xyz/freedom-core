@@ -6,13 +6,19 @@
 //!   failure of its own, and the widest span it has answered.
 //! - **The error keeper** (`createErrorKeeper`): a ranked request keeps its
 //!   most useful failure.
+//! - **Known matches** (deviation `oversized-quorum`): the blocks of the
+//!   logs an answer over a scan's result cap held, which no unverified
+//!   answer for those blocks may leave out.
 
 use std::collections::VecDeque;
 
 use super::error::{FailureKind, Thrown};
 use super::io::Ms;
 use crate::ant::{ErrorRank, ReceivedError, log_scan_range_cap, rank_log_scan_error};
-use crate::logs::{LOG_RANGE_CAP_TTL_MS, LOG_SCAN_COOLDOWN_MS};
+use crate::logs::{
+    LOG_KNOWN_MATCH_BLOCKS, LOG_KNOWN_MATCH_FILTERS, LOG_KNOWN_MATCH_SPANS,
+    LOG_KNOWN_MATCHES_TTL_MS, LOG_RANGE_CAP_TTL_MS, LOG_SCAN_COOLDOWN_MS,
+};
 
 /// How a ranked caller rates a failure (`rankError`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,9 +190,10 @@ pub struct RangeEntry {
     pub served_span: u64,
     /// The widest span it has sent an answer too large to read for, under
     /// a result cap (deviation `oversized-quorum`), which counts as served
-    /// as well, lowered as `served_span` is. It is forgotten once the
-    /// endpoint sends such a body for a single block, which can't hold that
-    /// many logs: its bodies too large to read are junk, not answers.
+    /// as well, lowered as `served_span` is. A failure of the endpoint's own
+    /// at a span no wider withdraws it (a body past the cap for a single
+    /// block is one), and it never counts for one block, which can't hold
+    /// that many logs.
     pub unread_span: u64,
 }
 
@@ -197,6 +204,25 @@ pub(crate) struct LogState {
     /// Endpoints no longer configured whose state is kept, oldest first
     /// (deviation `state-retention`).
     pub retired: VecDeque<String>,
+    /// Known matches per chain and filter, oldest first.
+    pub known: VecDeque<KnownMatches>,
+}
+
+/// One filter's known matches (deviation `oversized-quorum`): the blocks of
+/// the logs answers over a scan's result cap held, read and refused for
+/// their size. An unverified answer for a range that leaves one out is
+/// refused; a verified quorum answer clears those in its range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownMatches {
+    pub chain_id: u64,
+    /// [`crate::logs::LogFilter::key`].
+    pub filter: String,
+    /// Sorted, each once; at most [`LOG_KNOWN_MATCH_BLOCKS`].
+    pub blocks: Vec<u64>,
+    /// Spans whose blocks outgrew that, each `[min, max]` and failing
+    /// closed: every block in them may hold a match.
+    pub spans: Vec<(u64, u64)>,
+    pub until: Ms,
 }
 
 /// `logRangeKey`.
@@ -262,8 +288,11 @@ impl LogState {
         let served = urls
             .iter()
             .filter(|url| {
-                self.entry(&range_key(chain_id, url))
-                    .is_some_and(|entry| entry.served_span.max(entry.unread_span) >= span)
+                self.entry(&range_key(chain_id, url)).is_some_and(|entry| {
+                    // One block can't hold an answer too large to read.
+                    let unread = if span > 1 { entry.unread_span } else { 0 };
+                    entry.served_span.max(unread) >= span
+                })
             })
             .count();
         #[allow(clippy::cast_precision_loss)]
@@ -308,15 +337,6 @@ impl LogState {
         }
     }
 
-    /// The endpoint sent a body too large to read for a single block: its
-    /// [`RangeEntry::unread_span`] no longer counts.
-    pub(crate) fn forget_unread(&mut self, chain_id: u64, url: &str) {
-        let key = range_key(chain_id, url);
-        if let Some(slot) = self.range.iter_mut().find(|(k, _)| *k == key) {
-            slot.1.unread_span = 0;
-        }
-    }
-
     fn set(&mut self, key: String, entry: RangeEntry) {
         match self.range.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = entry,
@@ -343,6 +363,14 @@ impl LogState {
         let cap = range.cap.cap(error, span).filter(|cap| *cap > 0);
         let rank = range.ranker.map_or(f64::NAN, |ranker| ranker.rank(error));
         let client_timeout = error.failure_kind() == Some(FailureKind::Timeout);
+        // A failure of its own at a span no wider than its unread span
+        // withdraws that: an answer too large to read doesn't outlive the
+        // endpoint's own later failure (deviation `oversized-quorum`).
+        let own =
+            cap.is_some() || client_timeout || rank == TIMEOUT || rank <= ENDPOINT || rank.is_nan();
+        if own && span <= entry.unread_span {
+            entry.unread_span = 0;
+        }
         if let Some(cap) = cap {
             entry.refused_from = Some(match entry.refused_from {
                 Some(refused) if entry.cap_until > now => refused.min(cap + 1),
@@ -366,6 +394,119 @@ impl LogState {
         }
         self.set(key, entry);
         cap.is_some()
+    }
+
+    /// Keeps `blocks`, and `spans` that fail closed, as matches of `filter`
+    /// for 5 minutes ([`LOG_KNOWN_MATCHES_TTL_MS`]), with what is still known
+    /// for it.
+    pub(crate) fn note_known_matches(
+        &mut self,
+        chain_id: u64,
+        filter: &str,
+        blocks: &[u64],
+        spans: &[(u64, u64)],
+        now: Ms,
+    ) {
+        self.known.retain(|known| known.until > now);
+        let at = match self
+            .known
+            .iter()
+            .position(|known| known.chain_id == chain_id && known.filter == filter)
+        {
+            Some(at) => at,
+            None => {
+                if self.known.len() >= LOG_KNOWN_MATCH_FILTERS {
+                    self.known.pop_front();
+                }
+                self.known.push_back(KnownMatches {
+                    chain_id,
+                    filter: filter.to_owned(),
+                    blocks: Vec::new(),
+                    spans: Vec::new(),
+                    until: 0,
+                });
+                self.known.len() - 1
+            }
+        };
+        let known = &mut self.known[at];
+        known.until = now + LOG_KNOWN_MATCHES_TTL_MS;
+        known.blocks.extend_from_slice(blocks);
+        known.blocks.sort_unstable();
+        known.blocks.dedup();
+        if known.blocks.len() > LOG_KNOWN_MATCH_BLOCKS
+            && let (Some(&min), Some(&max)) = (known.blocks.first(), known.blocks.last())
+        {
+            known.blocks.clear();
+            known.spans.push((min, max));
+        }
+        known.spans.extend_from_slice(spans);
+        known.spans.sort_unstable();
+        let mut joined: Vec<(u64, u64)> = Vec::new();
+        for &(min, max) in &known.spans {
+            match joined.last_mut() {
+                Some(last) if min <= last.1.saturating_add(1) => last.1 = last.1.max(max),
+                _ => joined.push((min, max)),
+            }
+        }
+        if joined.len() > LOG_KNOWN_MATCH_SPANS
+            && let (Some(first), Some(last)) = (joined.first().copied(), joined.last().copied())
+        {
+            joined = vec![(first.0, last.1)];
+        }
+        known.spans = joined;
+    }
+
+    /// A verified answer for `from..=to`: the matches it covers are no
+    /// longer anyone's word but its own.
+    pub(crate) fn clear_known_matches(&mut self, chain_id: u64, filter: &str, from: u64, to: u64) {
+        for known in self
+            .known
+            .iter_mut()
+            .filter(|known| known.chain_id == chain_id && known.filter == filter)
+        {
+            known.blocks.retain(|block| *block < from || *block > to);
+            known.spans = known
+                .spans
+                .iter()
+                .flat_map(|&(min, max)| {
+                    let below = (min < from).then(|| (min, max.min(from - 1)));
+                    let above = (max > to).then(|| (min.max(to + 1), max));
+                    below.into_iter().chain(above)
+                })
+                .collect();
+        }
+        self.known
+            .retain(|known| !known.blocks.is_empty() || !known.spans.is_empty());
+    }
+
+    /// Whether an unverified answer for `from..=to`, whose logs fall in
+    /// `blocks` (sorted), leaves out a known match: a known block in its
+    /// range it has no log at, or a span past the cap that overlaps it.
+    pub(crate) fn misses_known_matches(
+        &self,
+        chain_id: u64,
+        filter: &str,
+        from: u64,
+        to: u64,
+        blocks: &[u64],
+        now: Ms,
+    ) -> bool {
+        self.known
+            .iter()
+            .filter(|known| {
+                known.chain_id == chain_id && known.filter == filter && known.until > now
+            })
+            .any(|known| {
+                known
+                    .spans
+                    .iter()
+                    .any(|&(min, max)| min <= to && max >= from)
+                    || known
+                        .blocks
+                        .iter()
+                        .filter(|block| (from..=to).contains(*block))
+                        .any(|block| blocks.binary_search(block).is_err())
+            })
     }
 
     /// Deviation `state-retention`: endpoints that left every chain's
@@ -499,5 +640,70 @@ mod tests {
         let mut none = Keeper::new(None);
         none.note(&node(-32005, "query exceeds max block range 50000"));
         assert!(none.error().is_none() && !none.is_final());
+    }
+
+    /// Known matches (deviation `oversized-quorum`): what an unverified
+    /// answer must hold, how a verified one clears them, their bounds, and
+    /// their expiry.
+    #[test]
+    fn known_matches_hold_clear_bound_and_expire() {
+        let mut logs = LogState::default();
+        logs.note_known_matches(1, "f", &[0x10, 0x20], &[], 0);
+        let misses = |logs: &LogState, from, to, blocks: &[u64], now| {
+            logs.misses_known_matches(1, "f", from, to, blocks, now)
+        };
+        // An answer for a range with a known block must hold it.
+        assert!(misses(&logs, 0, 0x1f, &[], 1));
+        assert!(!misses(&logs, 0, 0x1f, &[0x10], 1));
+        assert!(!misses(&logs, 0x30, 0x40, &[], 1), "no known block there");
+        // Other filters and chains aren't bound by them.
+        assert!(!logs.misses_known_matches(1, "g", 0, 0x1f, &[], 1));
+        assert!(!logs.misses_known_matches(2, "f", 0, 0x1f, &[], 1));
+        // A verified answer clears those in its range only.
+        logs.clear_known_matches(1, "f", 0, 0x18);
+        assert!(!misses(&logs, 0, 0x18, &[], 1));
+        assert!(misses(&logs, 0, 0x20, &[], 1));
+        // They expire.
+        assert!(!misses(&logs, 0, 0x20, &[], LOG_KNOWN_MATCHES_TTL_MS));
+        // Past the cap the blocks become their span, which fails closed, and
+        // a verified answer inside it splits it.
+        let mut logs = LogState::default();
+        let many: Vec<u64> = (0..=LOG_KNOWN_MATCH_BLOCKS as u64)
+            .map(|n| 100 + 2 * n)
+            .collect();
+        logs.note_known_matches(1, "f", &many, &[], 0);
+        assert!(logs.known[0].blocks.is_empty());
+        assert_eq!(
+            logs.known[0].spans,
+            [(100, 100 + 2 * LOG_KNOWN_MATCH_BLOCKS as u64)]
+        );
+        assert!(
+            misses(&logs, 101, 101, &[101], 1),
+            "every block in it may match"
+        );
+        logs.clear_known_matches(1, "f", 200, 300);
+        assert_eq!(
+            logs.known[0].spans,
+            [(100, 199), (301, 100 + 2 * LOG_KNOWN_MATCH_BLOCKS as u64)]
+        );
+        assert!(!misses(&logs, 200, 300, &[], 1));
+        // Too many spans join into one.
+        let mut logs = LogState::default();
+        let spans: Vec<(u64, u64)> = (0..=LOG_KNOWN_MATCH_SPANS as u64)
+            .map(|n| (n * 10, n * 10 + 1))
+            .collect();
+        logs.note_known_matches(1, "f", &[], &spans, 0);
+        assert_eq!(
+            logs.known[0].spans,
+            [(0, LOG_KNOWN_MATCH_SPANS as u64 * 10 + 1)]
+        );
+        // At most so many filters, the oldest given up first.
+        let mut logs = LogState::default();
+        for n in 0..=LOG_KNOWN_MATCH_FILTERS {
+            logs.note_known_matches(1, &n.to_string(), &[1], &[], 0);
+        }
+        assert_eq!(logs.known.len(), LOG_KNOWN_MATCH_FILTERS);
+        assert!(!logs.misses_known_matches(1, "0", 0, 2, &[], 1));
+        assert!(logs.misses_known_matches(1, "1", 0, 2, &[], 1));
     }
 }

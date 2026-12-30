@@ -4786,6 +4786,13 @@ fn a_halved_scan_still_counts_the_answer_over_the_cap() {
             "a" => ok("[]"),
             _ => node_error(-32005, "rate limit exceeded"),
         });
+        if past {
+            // c's throttle withdraws its unread span, and Direct serves a's
+            // `[]`: a known limit shared with main and the core before #1650,
+            // which serve it at the first request.
+            assert_eq!(result(&reply), Some("[]"), "{reply:?}");
+            continue;
+        }
         assert_eq!(
             thrown(&reply).0,
             "query exceeds max block range 10000",
@@ -4860,17 +4867,34 @@ fn a_junk_body_is_the_endpoints_failure() {
     ));
 }
 
-/// A known limit shared with main's #1650 (Codex's fourth review of core
-/// #771): narrowing can lose logs an answer over the cap held. k = 3, m = 2,
-/// a fresh span of 32,768 blocks: a sends logs over the cap, including some
-/// in the first 8,192 blocks; b and c name caps of 10,000 and 100 blocks.
-/// Before #1650 Direct served a's answer. Now it is refused, and Ant halves.
-/// Over 16,384 blocks only a can serve the span; it throttles, and Ant is
-/// told b's cap. Over 8,192 only b can; its stale `[]` is served, unchecked.
-/// Main does the same: its first request ends at a's refusal, and its later
-/// two take the same path. This test pins it.
+/// The answer's code and message (`MissingLogsError`, deviation
+/// `oversized-quorum`), which Ant retries later rather than narrowing.
+fn missing_logs(reply: &Reply) -> bool {
+    let (message, props) = thrown(reply);
+    message == fc_chain::MISSING_LOGS_TEXT
+        && props
+            == [
+                ("name", Some("\"MissingLogsError\"".to_owned())),
+                ("code", Some(fc_chain::MISSING_LOGS_CODE.to_string())),
+            ]
+}
+
+/// Known matches (Codex's fourth and fifth reviews of core #771): narrowing
+/// after an answer over the cap keeps the logs that answer held. k = 3,
+/// m = 2, a fresh span of 32,768 blocks: a sends logs over the cap, one at
+/// block 0x10; b and c name caps of 10,000 and 100 blocks. Before #1650
+/// Direct served a's answer. Now it is refused, and Ant halves.
+/// - Over 16,384 blocks a throttles and c, cut before it named its cap, is
+///   asked too, as on main; Ant is told b's cap.
+/// - Over 8,192 blocks only b can serve the span, and its stale `[]` leaves
+///   out block 0x10: it is refused as missing logs, which Ant retries later
+///   rather than narrowing. Main serves the `[]` here, as the core did.
+///
+/// An answer past the bounds' cap holds no blocks the core can read, so with
+/// one the `[]` is served: a known limit shared with main and the core
+/// before #1650, which serve it too.
 #[test]
-fn narrowing_can_lose_logs_an_answer_over_the_cap_held_as_on_main() {
+fn narrowing_keeps_the_logs_an_answer_over_the_cap_held() {
     let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
     for past in [false, true] {
         let mut world = World::new(
@@ -4896,32 +4920,178 @@ fn narrowing_can_lose_logs_an_answer_over_the_cap_held_as_on_main() {
         assert_eq!(asked, ["a", "b", "c"], "{past}");
         let from = world.rpcs().len();
         let id = world.submit(ant_scan(1, &wide("0x3fff")), None);
-        let (reply, asked) = played_from(&mut world, id, from, |_| {
-            node_error(-32005, "rate limit exceeded")
+        let (reply, asked) = played_from(&mut world, id, from, |endpoint| match endpoint {
+            "a" => node_error(-32005, "rate limit exceeded"),
+            _ => node_error(-32005, "query exceeds max block range 100"),
         });
         assert_eq!(thrown(&reply).0, HINT, "{past}: {reply:?}");
-        assert_eq!(asked, ["a"], "{past}");
+        assert_eq!(asked, ["a", "c"], "{past}");
         let from = world.rpcs().len();
         let id = world.submit(ant_scan(1, &wide("0x1fff")), None);
         let (reply, asked) = played_from(&mut world, id, from, |_| ok("[]"));
-        assert_eq!(result(&reply), Some("[]"), "{past}: {reply:?}");
         assert_eq!(asked, ["b"], "{past}");
+        if past {
+            assert_eq!(result(&reply), Some("[]"), "{reply:?}");
+        } else {
+            assert!(missing_logs(&reply), "{reply:?}");
+        }
     }
 }
 
-/// Codex's fourth review of core #771: an answer too large to read can't
-/// keep a round alive for a stale answer. A fresh span, k = 4 and m = 3: b
-/// refuses with a result-count error, c's answer is past the bounds' cap,
-/// a then answers a stale `[]`, and d hangs. Before #1650, c's failure left
-/// the round unable to reach m, and b's error ended it; main's #1650 ends it
-/// the same way. c's vote keeps it open for a, but a's answer, which came
-/// only because of it, is no fallback: the request ends with b's error, and
-/// Direct isn't asked. With c's answer read (5 MiB) the round waits for a,
-/// as before #1650, but after c's answer over the cap Direct reuses no
-/// different one: the request ends with b's error, as on main (before #1650
-/// Direct served a's `[]`).
+/// Codex's fifth review of core #771: k = 3, m = 2, a fresh span of 32,768
+/// blocks. a sends logs over the cap, b names its 10,000-block cap, and c
+/// would answer HTTP 503 late. As on main, the round ends once the others
+/// can't reach m: c is cut, not cooled. Over 16,384 blocks a throttles and c
+/// sends the logs. With a's answer read, a and c have served the span, so
+/// the quorum keeps it and Ant is told to narrow; over 8,192 blocks b's
+/// stale `[]` and c's logs disagree, so the request fails, for Ant to retry
+/// later; once a and c agree, the logs are served. With a's answer past the bounds' cap,
+/// a's throttle withdraws its unread span, and Direct serves c's logs, as
+/// main does. Neither serves a stale `[]`.
 #[test]
-fn an_answer_too_large_to_read_keeps_no_round_alive_for_a_fallback() {
+fn a_late_failure_doesnt_lose_the_logs_of_an_answer_over_the_cap() {
+    let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
+    for past in [false, true] {
+        let mut world = World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum", "direct"],
+                &["a", "b", "c"],
+                ("3", "2", "5000"),
+            )],
+        );
+        let id = world.submit(ant_scan(1, &wide("0x7fff")), None);
+        let (reply, asked) = played(&mut world, id, |endpoint| match endpoint {
+            "a" => big(past),
+            "b" => node_error(-32005, HINT),
+            _ => Answer::Rpc {
+                status: 503,
+                body: exact("Service Unavailable".to_owned()),
+            },
+        });
+        assert_eq!(
+            thrown(&reply),
+            (OVERSIZED.to_owned(), oversized_props()),
+            "{past}"
+        );
+        assert_eq!(asked, ["a", "b", "c"], "{past}");
+        assert_eq!(cooling(&world), Vec::<String>::new(), "{past}: c is cut");
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, &wide("0x3fff")), None);
+        let (reply, asked) = played_from(&mut world, id, from, |endpoint| match endpoint {
+            "a" => node_error(-32005, "rate limit exceeded"),
+            _ => ok(SPREAD_LOGS),
+        });
+        assert_eq!(asked, ["a", "c"], "{past}");
+        if past {
+            assert_eq!(result(&reply), Some(SPREAD_LOGS), "{reply:?}");
+            continue;
+        }
+        // a and c served the span, so the quorum keeps it, and Ant is told
+        // the widest one verifies.
+        assert_eq!(thrown(&reply).0, HINT, "{reply:?}");
+        // Over 8,192 blocks b's stale `[]` and c's logs disagree on a span a
+        // quorum serves: the request fails, for Ant to retry later.
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, &wide("0x1fff")), None);
+        let (reply, asked) = played_from(&mut world, id, from, |endpoint| match endpoint {
+            "b" => ok("[]"),
+            _ => ok(SPREAD_LOGS),
+        });
+        assert_eq!(asked, ["b", "c"]);
+        let failed = thrown(&reply).0;
+        assert!(
+            !fc_chain::ant_shrinks_log_scan_on(&failed.encode_utf16().collect::<Vec<u16>>()),
+            "{failed}"
+        );
+        // Once a and c agree, the logs are served.
+        world.run(world.machine.now() + 60_000);
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, &wide("0x3fff")), None);
+        let (reply, _) = played_from(&mut world, id, from, |_| ok(SPREAD_LOGS));
+        assert_eq!(result(&reply), Some(SPREAD_LOGS), "{reply:?}");
+    }
+}
+
+/// Codex's fifth review of core #771: an unread span doesn't outlive the
+/// endpoint's own later failure. a sends the logs, b is offline and c sends
+/// a body past the bounds' cap: both a and c served the span, so Ant is
+/// refused. Then c goes offline too: its failure withdraws its unread span,
+/// and Direct serves a's logs, as both references do. At one block an
+/// unread span never counts.
+#[test]
+fn an_unread_span_doesnt_outlive_its_endpoints_failure() {
+    let world_of = || {
+        World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum", "direct"],
+                &["a", "b", "c"],
+                ("3", "2", "5000"),
+            )],
+        )
+    };
+    let first = |world: &mut World| {
+        let id = world.submit(ant_scan(1, SCAN), None);
+        let (reply, _) = played(world, id, |endpoint| match endpoint {
+            "a" => ok(SPREAD_LOGS),
+            "b" => Answer::Failed(Transport::Network),
+            _ => Answer::Failed(Transport::TooLarge),
+        });
+        assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
+    };
+    let offline = |endpoint: &str| match endpoint {
+        "a" => ok(SPREAD_LOGS),
+        _ => Answer::Failed(Transport::Network),
+    };
+    let mut world = world_of();
+    first(&mut world);
+    world.run(world.machine.now() + 60_000);
+    let from = world.rpcs().len();
+    let id = world.submit(ant_scan(1, SCAN), None);
+    let (reply, _) = played_from(&mut world, id, from, offline);
+    assert_eq!(result(&reply), Some(SPREAD_LOGS), "{reply:?}");
+    // One block: c's unread span doesn't count there. c fails over a wider
+    // span first, which cools it down without withdrawing the span, so it
+    // isn't asked.
+    let mut world = world_of();
+    first(&mut world);
+    let from = world.rpcs().len();
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x2000"}]"#),
+        None,
+    );
+    played_from(&mut world, id, from, offline);
+    assert_eq!(cooling(&world), ["b", "c"]);
+    let from = world.rpcs().len();
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x10","toBlock":"0x10"}]"#),
+        None,
+    );
+    let (reply, _) = played_from(&mut world, id, from, |endpoint| match endpoint {
+        "a" => ok(r#"[{"blockNumber":"0x10"}]"#),
+        _ => Answer::Failed(Transport::Network),
+    });
+    assert_eq!(
+        result(&reply),
+        Some(r#"[{"blockNumber":"0x10"}]"#),
+        "{reply:?}"
+    );
+}
+
+/// Codex's fourth review of core #771: an answer over the cap keeps no round
+/// alive for a stale answer. A fresh span, k = 4 and m = 3: b refuses with a
+/// result-count error, c's answer is over the cap (read, or past the bounds'
+/// cap), a would answer a stale `[]`, and d hangs. Main's #1650 counts c's
+/// answer as a refusal: the others can't reach m, so its round ends there,
+/// with b's error. The core's ends at the same point, a and d cut, and
+/// Direct gets no fallback after c's answer: b's error, Direct unasked.
+/// Before #1650, with c's answer read, the round waited for a and Direct
+/// served its `[]`.
+#[test]
+fn an_answer_over_the_cap_keeps_no_round_alive_for_a_fallback() {
     for past in [true, false] {
         let order = vec![
             (
@@ -4979,8 +5149,9 @@ fn one_block_recovery_after_a_wider_scan() {
 }
 
 /// Two members past the bounds' cap agree that the answer is too large to
-/// read, across a scan's rounds too (k = 2, m = 2): a round ends once it
-/// can't reach m, and its answers carry into the next, as before.
+/// read, across a scan's rounds too (k = 2, m = 2). As on main, a round ends
+/// once the other answers can't reach m, and a member it cut is asked again
+/// in the next; its answers carry into that one.
 #[test]
 fn answers_over_the_cap_agree_across_a_scans_rounds() {
     let world_of = || {
@@ -4998,7 +5169,8 @@ fn answers_over_the_cap_agree_across_a_scans_rounds() {
     let id = world.submit(ant_scan(1, SCAN), None);
     let (reply, asked) = played(&mut world, id, |_| Answer::Failed(Transport::TooLarge));
     assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
-    assert_eq!(asked, ["a", "b"]);
+    // a's answer ends the first round, cutting b; b's agrees with it.
+    assert_eq!(asked, ["a", "b", "b", "c"]);
     // a's answer, in the first round, and d's, in the second.
     let mut world = world_of();
     let id = world.submit(ant_scan(1, SCAN), None);
@@ -5011,7 +5183,7 @@ fn answers_over_the_cap_agree_across_a_scans_rounds() {
         (OVERSIZED.to_owned(), oversized_props()),
         "{asked:?}"
     );
-    assert_eq!(asked, ["a", "b", "c", "d"]);
+    assert_eq!(asked, ["a", "b", "b", "c", "c", "d", "d", "e"]);
     let after = world.rpcs().len();
     world.run(world.machine.now() + 60_000);
     assert_eq!(world.rpcs().len(), after, "nothing asked after the refusal");

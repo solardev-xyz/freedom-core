@@ -25,7 +25,8 @@ use super::trust::{colibri_trust, direct_trust};
 use crate::ant::{ANT_EXCLUDE_SOURCES, LOG_SCAN_MAX_RESPONSE, LOG_SCAN_QUORUM_TIMEOUT_MS};
 use crate::js::{Element, JsString, element};
 use crate::logs::{
-    LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, block_number_value, log_query_span,
+    LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, block_number_value, log_blocks,
+    log_filter, log_query_span,
 };
 use crate::methods::{
     ColibriParams, LATEST_APPENDED, colibri_latest_appended, colibri_request_params,
@@ -341,11 +342,10 @@ pub(crate) async fn read(
         (Some(_), Some(_)) => log_query_span(method, params),
         _ => None,
     };
-    // Main's #1650: a log scan's result cap.
-    req.cap_result(
-        options.max_answer_bytes.filter(|_| method == "eth_getLogs"),
-        span,
-    );
+    // Main's #1650: a log scan's result cap, and its filter for the known
+    // matches.
+    let cap = options.max_answer_bytes.filter(|_| method == "eth_getLogs");
+    req.cap_result(cap, span, cap.and_then(|_| log_filter(params)));
     let log_range = span.and_then(|span| {
         Some(LogRange {
             span,
@@ -531,7 +531,14 @@ pub(crate) async fn read(
                 {
                     return Err(req.result_refusal());
                 }
-                return Ok(answered(req, source, answer, options.include_trust));
+                let reply = answered(req, source, answer, options.include_trust);
+                // Known matches (deviation `oversized-quorum`): an
+                // unverified answer that leaves one out is refused; a
+                // verified one clears those in its range.
+                if within!(misses_known_matches(req, &reply)) {
+                    return Err(Thrown::missing_logs());
+                }
+                return Ok(reply);
             }
             Err(error) if error.agreed => {
                 // The contract's own answer, from as many providers as any
@@ -1011,9 +1018,7 @@ async fn request_direct(
                 )
             }),
             earlier_logs: false,
-            // A member's answer past the bounds' cap: reused, it is the
-            // read's refusal.
-            oversized: fallback.oversized,
+            oversized: false,
         });
     }
     let retried: &[String] = if timeout > configured {
@@ -1048,6 +1053,11 @@ async fn request_direct(
         };
         match answer {
             Ok((result, oversized)) => {
+                if let Some(text) = result.as_ref()
+                    && req.result_cap().is_some_and(|cap| text.json().len() > cap)
+                {
+                    note_known_matches(req, text.json());
+                }
                 if let Some(range) = &options.log_range {
                     let mut state = req.ctx.state.borrow_mut();
                     if oversized {
@@ -1098,6 +1108,73 @@ async fn request_direct(
         }
     }
     Err(last.unwrap_or_else(|| Thrown::unavailable("All RPC endpoints failed")))
+}
+
+/// Known matches (deviation `oversized-quorum`): a scan's answer over its
+/// result cap was read, and is refused for its size. The blocks of its logs
+/// in the scan's range are matches no unverified answer for them may leave
+/// out. One that isn't a list of logs, or can't be read within the memory
+/// budget, makes the whole range one, failing closed.
+pub(crate) fn note_known_matches(req: &Req, text: &str) {
+    let Some(filter) = req.result_filter() else {
+        return;
+    };
+    let blocks = match indexed(req, text) {
+        Ok(Some((index, _charge))) => log_blocks(index.root()),
+        _ => None,
+    };
+    let now = req.now();
+    let chain_id = req.chain.chain_id;
+    let mut state = req.ctx.state.borrow_mut();
+    match blocks {
+        Some(mut blocks) => {
+            blocks.retain(|block| (filter.from..=filter.to).contains(block));
+            state
+                .logs
+                .note_known_matches(chain_id, &filter.key, &blocks, &[], now);
+        }
+        None => state.logs.note_known_matches(
+            chain_id,
+            &filter.key,
+            &[],
+            &[(filter.from, filter.to)],
+            now,
+        ),
+    }
+}
+
+/// Whether the reply leaves out a known match of the scan's filter: only an
+/// unverified one can. A verified quorum answer clears the matches in its
+/// range, whatever they were.
+fn misses_known_matches(req: &Req, reply: &ReadAnswer) -> Result<bool, Over> {
+    let Some(filter) = req.result_filter() else {
+        return Ok(false);
+    };
+    let chain_id = req.chain.chain_id;
+    if reply.verified {
+        req.ctx.state.borrow_mut().logs.clear_known_matches(
+            chain_id,
+            &filter.key,
+            filter.from,
+            filter.to,
+        );
+        return Ok(false);
+    }
+    let blocks = match reply.result.as_ref() {
+        Some(text) => indexed(req, text.json())?
+            .and_then(|(index, _charge)| log_blocks(index.root()))
+            .unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let now = req.now();
+    Ok(req.ctx.state.borrow().logs.misses_known_matches(
+        chain_id,
+        &filter.key,
+        filter.from,
+        filter.to,
+        &blocks,
+        now,
+    ))
 }
 
 /// The options the truncation check passes on.

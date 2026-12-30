@@ -481,6 +481,8 @@ pub(crate) struct Req {
     result_cap: Cell<Option<usize>>,
     /// The scan's span in blocks, where it has one.
     result_span: Cell<Option<u64>>,
+    /// The scan's filter, for its known matches.
+    result_filter: RefCell<Option<crate::logs::LogFilter>>,
 }
 
 impl Req {
@@ -491,15 +493,27 @@ impl Req {
             rpc_id: Cell::new(0),
             result_cap: Cell::new(None),
             result_span: Cell::new(None),
+            result_filter: RefCell::new(None),
         }
     }
 
-    /// Caps the result of a scan over `span` blocks at `cap` bytes, where
-    /// below the bounds' `answer_bytes`.
-    pub(crate) fn cap_result(&self, cap: Option<usize>, span: Option<u64>) {
+    /// Caps the result of a scan over `span` blocks, with `filter`, at
+    /// `cap` bytes, where below the bounds' `answer_bytes`.
+    pub(crate) fn cap_result(
+        &self,
+        cap: Option<usize>,
+        span: Option<u64>,
+        filter: Option<crate::logs::LogFilter>,
+    ) {
         let cap = cap.filter(|cap| *cap < self.ctx.bounds.answer_bytes);
         self.result_cap.set(cap);
         self.result_span.set(span);
+        *self.result_filter.borrow_mut() = filter.filter(|_| cap.is_some());
+    }
+
+    /// The scan's filter, under a result cap.
+    pub(crate) fn result_filter(&self) -> Option<crate::logs::LogFilter> {
+        self.result_filter.borrow().clone()
     }
 
     /// The request's result cap, where its profile sets one.

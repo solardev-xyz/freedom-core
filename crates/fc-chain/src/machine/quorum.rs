@@ -12,7 +12,7 @@ use super::ctx::{Req, started};
 use super::error::{FailureKind, Fallback, Prop, QuorumMiss, Thrown};
 use super::exchange::{ResultText, digest, exchange, indexed};
 use super::logs::{Keeper, LogRange};
-use super::read::SourceResult;
+use super::read::{SourceResult, note_known_matches};
 use super::route::CALL_OBJECT_METHODS;
 use super::trust::{direct_level, quorum_trust};
 use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_BUDGETS, log_range_refusal_text};
@@ -74,6 +74,8 @@ struct Group {
     /// The first-arrived answer, while the group can still reach m.
     value: Option<ResultText>,
     urls: Vec<String>,
+    /// Its answer is over the request's result cap ([`Candidate::big`]).
+    big: bool,
 }
 
 /// Members that reported the same contract error.
@@ -93,12 +95,10 @@ struct Candidate {
     digest: StableDigest,
     /// Kept only where it can still be used ([`retain`]).
     value: Option<ResultText>,
-    /// It came after the round would have ended before #1650, when an answer
-    /// past the bounds' cap was the endpoint's failure: only such an answer
-    /// kept the round alive for it (deviation `oversized-quorum`).
-    late: bool,
-    /// An answer over the request's result cap, read or not: after one,
-    /// Direct reuses no different answer (deviation `oversized-quorum`).
+    /// An answer over the request's result cap, read or not: main's #1650
+    /// counts it as a refusal that ends the request, so its round ends once
+    /// the others can't reach m, and Direct gets no fallback after one
+    /// (deviation `oversized-quorum`).
     big: bool,
 }
 
@@ -160,7 +160,6 @@ async fn round(
             url: vote.url.clone(),
             digest: vote.digest,
             value: vote.value.clone(),
-            late: false,
             big: vote.big,
         });
     }
@@ -176,6 +175,7 @@ async fn round(
                 count: 1,
                 value: vote.value.clone(),
                 urls: vec![vote.url.clone()],
+                big: vote.big,
             }),
         }
     }
@@ -191,11 +191,6 @@ async fn round(
     let mut answered = vec![false; urls.len()];
     let mut pending = urls.len();
     let mut impossible = false;
-    // The round as it ran before #1650, when an answer past the bounds' cap
-    // was the endpoint's failure: whether it could no longer reach m, and
-    // whether it had ended then.
-    let mut legacy_impossible = false;
-    let mut legacy_ended = false;
     let chain_id = chain.chain_id;
 
     #[allow(clippy::cast_precision_loss)]
@@ -217,7 +212,6 @@ async fn round(
             };
             members[i] = None;
             pending -= 1;
-            let late = legacy_ended;
             // An answer past the bounds' cap, under a result cap, is an
             // answer with no value of its own (deviation `oversized-quorum`):
             // it serves the span, votes, and stands among the candidates, as
@@ -248,6 +242,9 @@ async fn round(
                             .keeper
                             .borrow_mut()
                             .note_unending(&req.result_refusal());
+                        if let Some(text) = value.as_ref() {
+                            note_known_matches(req, text.json());
+                        }
                     }
                     let digest = match vote_digest(req, &value, options.earlier_logs, over_cap) {
                         Ok(digest) => digest,
@@ -259,7 +256,6 @@ async fn round(
                         url: urls[i].clone(),
                         digest,
                         value: Some(value.clone()),
-                        late,
                         big,
                     });
                     let at = match groups.iter().position(|g| g.digest == digest) {
@@ -270,6 +266,7 @@ async fn round(
                                 count: 0,
                                 value: Some(value),
                                 urls: Vec::new(),
+                                big,
                             });
                             groups.len() - 1
                         }
@@ -336,28 +333,21 @@ async fn round(
                     return Poll::Ready(End::Failed { deadline: false });
                 }
             }
-            // The same, before #1650: answers past the bounds' cap neither
-            // vote nor stand among the candidates.
-            let read_largest = groups
-                .iter()
-                .filter(|g| g.digest != StableDigest::oversized())
-                .map(|g| g.count)
-                .chain(reverts.iter().map(|r| r.count))
-                .max()
-                .unwrap_or(0);
-            if !reaches(read_largest + pending) {
-                legacy_impossible = true;
-            }
-            let read = candidates
-                .iter()
-                .any(|c| c.digest != StableDigest::oversized());
-            if legacy_impossible
-                && (!options.allow_direct_fallback
-                    || read
-                    || pending == 0
-                    || options.keeper.borrow().is_final())
-            {
-                legacy_ended = true;
+            // Main's #1650 counts an answer over the cap as a refusal that
+            // ends the request: once the other answers can't reach m, its
+            // round ends, and the members still out are cut, not cooled
+            // (deviation `oversized-quorum`).
+            if groups.iter().any(|g| g.big) {
+                let others = groups
+                    .iter()
+                    .filter(|g| !g.big)
+                    .map(|g| g.count)
+                    .chain(reverts.iter().map(|r| r.count))
+                    .max()
+                    .unwrap_or(0);
+                if !reaches(others + pending) {
+                    return Poll::Ready(End::Failed { deadline: false });
+                }
             }
             retain(&mut candidates, &mut groups, pending, scan, &reaches);
             reverts.retain(|r| !impossible && reaches(r.count + pending));
@@ -368,13 +358,6 @@ async fn round(
             timer = None;
             impossible = true;
             reverts.clear();
-            legacy_impossible = true;
-            let read = candidates
-                .iter()
-                .any(|c| c.digest != StableDigest::oversized());
-            if !options.allow_direct_fallback || read || pending == 0 {
-                legacy_ended = true;
-            }
             if !options.allow_direct_fallback || !candidates.is_empty() || pending == 0 {
                 return Poll::Ready(End::Failed { deadline: true });
             }
@@ -477,24 +460,12 @@ async fn round(
                 .filter(|(i, _)| !answered[*i])
                 .map(|(_, url)| url.clone())
                 .collect();
-            // An answer that came only because one too large to read kept
-            // the round alive is no fallback (deviation `oversized-quorum`):
-            // Direct gets what it got before #1650, the first answer read
-            // before then, or none, and the request ends as it did.
-            if candidates
-                .iter()
-                .any(|c| c.late && c.digest != StableDigest::oversized())
-            {
-                candidates.retain(|c| !c.late && c.digest != StableDigest::oversized());
-            }
             candidates.sort_by_key(|c| c.index);
             retain(&mut candidates, &mut groups, 0, scan, &reaches);
-            // After an answer over the result cap, read or not, Direct reuses
-            // no different answer, and the request ends with its kept error,
-            // as main's #1650 ends it (deviation `oversized-quorum`). Reused,
-            // the answer over the cap is itself the refusal.
-            let barred = candidates.first().is_some_and(|first| !first.big)
-                && candidates.iter().any(|c| c.big);
+            // After an answer over the result cap, read or not, Direct gets
+            // no fallback, and the request ends with its kept error, as main's
+            // #1650 ends it (deviation `oversized-quorum`).
+            let barred = candidates.iter().any(|c| c.big);
             if barred {
                 options.keeper.borrow_mut().note(&req.result_refusal());
             }
@@ -504,7 +475,6 @@ async fn round(
                 Rc::new(Fallback {
                     url: first.url.clone(),
                     result: first.value.clone().flatten(),
-                    oversized: first.digest == StableDigest::oversized(),
                     agreed: agreed.iter().map(|c| c.url.clone()).collect(),
                     dissented: dissented.iter().map(|c| c.url.clone()).collect(),
                     k: queried.len(),
@@ -699,8 +669,12 @@ async fn scan(
                 .cloned()
                 .collect()
         };
+        // An answer over the result cap leads nothing: main's #1650 counts
+        // it as a refusal, not a vote, and asks no round only it could
+        // complete (deviation `oversized-quorum`).
         let leading = votes
             .iter()
+            .filter(|vote| !vote.big)
             .map(|vote| votes.iter().filter(|v| v.digest == vote.digest).count())
             .max()
             .unwrap_or(0);

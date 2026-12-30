@@ -26,6 +26,28 @@ pub const LOG_TRUNCATION_MIN_SPAN: u64 = 2 * LOG_TRUNCATION_TAIL_BLOCKS;
 /// The code of a range refusal ([`log_range_refusal_text`]).
 pub const LOG_RANGE_REFUSAL_CODE: i64 = -32005;
 
+/// How long a scan's known matches hold (deviation `oversized-quorum`): the
+/// blocks of the logs an answer over the result cap held. A size refusal
+/// makes Ant narrow at once, and the narrowing reaches a lone answer within
+/// a few requests, each within the scan's 60 s budget; five such budgets
+/// cover it, and each new answer over the cap renews them. An endpoint that
+/// sent made-up logs once stalls the range for at most this long after it
+/// stops; a verified quorum answer clears them at once.
+pub const LOG_KNOWN_MATCHES_TTL_MS: u64 = 5 * 60_000;
+
+/// The most known blocks kept for one filter: 32 KiB. Past it the blocks
+/// become their span, `[min, max]`, which fails closed: no unverified answer
+/// within it is served.
+pub const LOG_KNOWN_MATCH_BLOCKS: usize = 4096;
+
+/// The most filters whose matches are kept per machine, the oldest given up
+/// first. Ant scans a handful (its batches, its chequebook).
+pub const LOG_KNOWN_MATCH_FILTERS: usize = 16;
+
+/// The most spans one filter's matches keep past [`LOG_KNOWN_MATCH_BLOCKS`];
+/// beyond, they join into one covering span.
+pub const LOG_KNOWN_MATCH_SPANS: usize = 8;
+
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// `blockNumberOf`: a `0x` hex string (any case, `0X` too) whose value is a
@@ -54,6 +76,49 @@ pub(crate) fn block_number_value(value: Option<Value<'_, '_>>) -> Option<u64> {
     value
         .filter(|value| value.kind() == Kind::String)
         .and_then(|value| block_number_of(value.units()))
+}
+
+/// An `eth_getLogs` filter apart from its block range: its `address` and
+/// `topics` as sent (the params normalized), and the range's ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LogFilter {
+    pub key: String,
+    pub from: u64,
+    pub to: u64,
+}
+
+/// The filter of `params` ([`LogFilter`]), when it has numeric ends.
+pub(crate) fn log_filter(params: &str) -> Option<LogFilter> {
+    let index = Index::new(params).ok()?;
+    let Some(Element::Value(filter)) = element(index.root(), 0) else {
+        return None;
+    };
+    let from = block_number_value(filter.get("fromBlock"))?;
+    let to = block_number_value(filter.get("toBlock"))?;
+    let raw = |key: &str| filter.get(key).map_or("", |value| value.raw());
+    Some(LogFilter {
+        key: format!("{}\n{}", raw("address"), raw("topics")),
+        from,
+        to,
+    })
+}
+
+/// The block numbers of an answer's logs, sorted and each once; `None` for
+/// an answer that isn't a list of logs, each with a numeric `blockNumber`.
+pub(crate) fn log_blocks(root: Value<'_, '_>) -> Option<Vec<u64>> {
+    if root.kind() != Kind::Array {
+        return None;
+    }
+    let mut blocks = Vec::new();
+    for entry in root.children() {
+        if entry.kind() != Kind::Object {
+            return None;
+        }
+        blocks.push(block_number_value(entry.get("blockNumber"))?);
+    }
+    blocks.sort_unstable();
+    blocks.dedup();
+    Some(blocks)
 }
 
 /// `logQuerySpan`: the blocks an `eth_getLogs` filter covers, both ends

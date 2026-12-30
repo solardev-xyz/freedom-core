@@ -119,9 +119,6 @@ pub(crate) struct Fallback {
     pub url: String,
     /// Its result's JSON text, `None` for `undefined`.
     pub result: Option<Rc<super::text::Retained>>,
-    /// Its answer was past the bounds' cap, under a result cap: Direct's
-    /// reuse of it is the read's refusal ([`Thrown::oversized`]).
-    pub oversized: bool,
     pub agreed: Vec<String>,
     pub dissented: Vec<String>,
     pub queried: Vec<String>,
@@ -245,6 +242,21 @@ impl Thrown {
     /// An answer past the bounds' cap ([`Thrown::oversized`]).
     pub(crate) fn is_oversized(&self) -> bool {
         self.oversized
+    }
+
+    /// `MissingLogsError` (deviation `oversized-quorum`): an unverified
+    /// answer left out a known match ([`crate::ant::MISSING_LOGS_TEXT`]). Ant
+    /// retries the range later rather than narrowing it.
+    pub(crate) fn missing_logs() -> Self {
+        let mut error = Self::core(ErrorClass::Error, crate::ant::MISSING_LOGS_TEXT);
+        error.props = vec![
+            ("name", Prop::string("MissingLogsError")),
+            (
+                "code",
+                Prop::Json(crate::ant::MISSING_LOGS_CODE.to_string().into()),
+            ),
+        ];
+        error
     }
 
     /// The read's refusal of a result over `max_bytes`: for a one-block
