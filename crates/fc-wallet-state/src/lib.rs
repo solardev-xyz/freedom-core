@@ -7,12 +7,15 @@
 //!
 //! The reference is freedom-browser's `src/main/identity-manager.js`;
 //! `vectors/stores.json`, produced from it, is the contract (AGENTS rule 5).
-//! Each operation here is one of that file's functions, step for step: the
+//! Each operation on those stores follows that file step for step: the
 //! same reads, the same refusals with the same messages and codes, and the
 //! same text written after each, `JSON.stringify(…, null, 2)` in
 //! JavaScript's property order with no trailing newline, so an older build
 //! reads every file the core writes, and the core every file an older build
 //! wrote.
+//!
+//! [`private_spends`] is separate. A relay can accept a payment without
+//! returning a transaction hash. The existing public stores are unchanged.
 //!
 //! The crate does no I/O (AGENTS rule 2): a file comes in as its bytes and
 //! goes out as its text, the clock as the caller's `now_ms`, and the
@@ -25,6 +28,7 @@ mod address;
 pub mod intents;
 mod js;
 pub mod payments;
+pub mod private_spends;
 pub mod safe_pending;
 pub mod vault_meta;
 
