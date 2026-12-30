@@ -265,13 +265,29 @@ fn version_one_snapshot_has_stable_bytes() {
     let mut store = Spends::enroll(SCOPE, |_| true).unwrap();
     let mut expected = b"private-spends\x01".to_vec();
     expected.extend(SCOPE);
-    expected.extend([0, 1]);
+    expected.extend([0, 3]);
+    // Payment ids and inputs are ordered independently of insertion.
     expected.extend(PAYMENT);
     expected.push(2);
     expected.extend(INPUT);
     expected.extend(CHANGE);
     expected.push(1);
     expected.extend(HASH);
+    expected.extend(OTHER);
+    expected.push(1);
+    expected.extend([7; 32]);
+    expected.push(0);
+    expected.extend([8; 32]);
+    expected.push(1);
+    expected.extend([9; 32]);
+    expected.push(2);
+    expected.extend([10; 32]);
+
+    store.reserve([8; 32], &[[9; 32]], |_| true).unwrap();
+    store
+        .observe([8; 32], State::Settled([10; 32]), |_| true)
+        .unwrap();
+    store.reserve(OTHER, &[[7; 32]], |_| true).unwrap();
     store.reserve(PAYMENT, &[CHANGE, INPUT], |_| true).unwrap();
     store
         .observe(PAYMENT, State::Submitted(HASH), |bytes| bytes == expected)
@@ -281,6 +297,8 @@ fn version_one_snapshot_has_stable_bytes() {
         restored.state(PAYMENT),
         Ok(Some(State::Submitted(HASH)))
     ));
+    assert!(matches!(restored.state(OTHER), Ok(Some(State::Uncertain))));
+    assert!(matches!(restored.state([8; 32]), Ok(Some(State::Settled(h))) if h == [10; 32]));
 }
 
 #[test]
