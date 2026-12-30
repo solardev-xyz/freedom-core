@@ -384,6 +384,11 @@ async fn round(
     match end {
         End::Agreed(at) => {
             note_answers(&fulfilled);
+            // Agreed over the result cap, it is refused for its size: the
+            // other answers read are known matches too.
+            if groups[at].big {
+                note_readable_matches(req, &candidates);
+            }
             let group = &mut groups[at];
             let result = group.value.take().flatten();
             let trust = options.include_trust.then(|| {
@@ -468,6 +473,7 @@ async fn round(
             let barred = candidates.iter().any(|c| c.big);
             if barred {
                 options.keeper.borrow_mut().note(&req.result_refusal());
+                note_readable_matches(req, &candidates);
             }
             let fallback = candidates.first().filter(|_| !barred).map(|first| {
                 let (agreed, dissented): (Vec<&Candidate>, Vec<&Candidate>) =
@@ -499,6 +505,17 @@ async fn round(
                 })
                 .collect();
             Err(RoundMiss { error, votes })
+        }
+    }
+}
+
+/// Known matches of the readable answers a round's size rules denied
+/// (deviation `oversized-quorum`): those over the result cap were noted as
+/// they came, the others are noted here.
+fn note_readable_matches(req: &Req, candidates: &[Candidate]) {
+    for candidate in candidates.iter().filter(|c| !c.big) {
+        if let Some(Some(text)) = &candidate.value {
+            note_known_matches(req, text.json());
         }
     }
 }

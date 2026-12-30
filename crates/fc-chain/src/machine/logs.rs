@@ -16,8 +16,8 @@ use super::error::{FailureKind, Thrown};
 use super::io::Ms;
 use crate::ant::{ErrorRank, ReceivedError, log_scan_range_cap, rank_log_scan_error};
 use crate::logs::{
-    LOG_KNOWN_MATCH_BLOCKS, LOG_KNOWN_MATCH_FILTERS, LOG_KNOWN_MATCH_SPANS,
-    LOG_KNOWN_MATCHES_TTL_MS, LOG_RANGE_CAP_TTL_MS, LOG_SCAN_COOLDOWN_MS,
+    LOG_KNOWN_MATCH_ANSWERS, LOG_KNOWN_MATCH_BLOCKS, LOG_KNOWN_MATCHES_TTL_MS,
+    LOG_RANGE_CAP_TTL_MS, LOG_SCAN_COOLDOWN_MS,
 };
 
 /// How a ranked caller rates a failure (`rankError`).
@@ -204,24 +204,24 @@ pub(crate) struct LogState {
     /// Endpoints no longer configured whose state is kept, oldest first
     /// (deviation `state-retention`).
     pub retired: VecDeque<String>,
-    /// Known matches per chain and filter, oldest first.
+    /// Known matches, one entry per answer, oldest first.
     pub known: VecDeque<KnownMatches>,
+    /// The blocks they hold together, at most [`LOG_KNOWN_MATCH_BLOCKS`].
+    pub known_blocks: usize,
 }
 
-/// One filter's known matches (deviation `oversized-quorum`): the blocks of
-/// the logs answers over a scan's result cap held, read and refused for
-/// their size. An unverified answer for a range that leaves one out is
-/// refused; a verified quorum answer clears those in its range.
+/// One answer's known matches (deviation `oversized-quorum`): the blocks of
+/// the logs a scan's readable answer held where the size rules denied it.
+/// An unverified answer for a range that leaves one out is refused; a
+/// verified quorum answer clears exactly those in its range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownMatches {
     pub chain_id: u64,
     /// [`crate::logs::LogFilter::key`].
     pub filter: String,
-    /// Sorted, each once; at most [`LOG_KNOWN_MATCH_BLOCKS`].
+    /// Sorted, each once, never empty.
     pub blocks: Vec<u64>,
-    /// Spans whose blocks outgrew that, each `[min, max]` and failing
-    /// closed: every block in them may hold a match.
-    pub spans: Vec<(u64, u64)>,
+    /// Its own expiry ([`LOG_KNOWN_MATCHES_TTL_MS`]).
     pub until: Ms,
 }
 
@@ -396,92 +396,81 @@ impl LogState {
         cap.is_some()
     }
 
-    /// Keeps `blocks`, and `spans` that fail closed, as matches of `filter`
-    /// for 5 minutes ([`LOG_KNOWN_MATCHES_TTL_MS`]), with what is still known
-    /// for it.
+    /// Keeps one answer's `blocks` (sorted, each once) as matches of
+    /// `filter`, for 5 minutes ([`LOG_KNOWN_MATCHES_TTL_MS`]) on its own
+    /// clock. Past the machine's bounds the oldest filter's matches are
+    /// given up whole, never coarsened.
     pub(crate) fn note_known_matches(
         &mut self,
         chain_id: u64,
         filter: &str,
         blocks: &[u64],
-        spans: &[(u64, u64)],
         now: Ms,
     ) {
-        self.known.retain(|known| known.until > now);
-        let at = match self
-            .known
-            .iter()
-            .position(|known| known.chain_id == chain_id && known.filter == filter)
-        {
-            Some(at) => at,
-            None => {
-                if self.known.len() >= LOG_KNOWN_MATCH_FILTERS {
-                    self.known.pop_front();
-                }
-                self.known.push_back(KnownMatches {
-                    chain_id,
-                    filter: filter.to_owned(),
-                    blocks: Vec::new(),
-                    spans: Vec::new(),
-                    until: 0,
-                });
-                self.known.len() - 1
-            }
-        };
-        let known = &mut self.known[at];
-        known.until = now + LOG_KNOWN_MATCHES_TTL_MS;
-        known.blocks.extend_from_slice(blocks);
-        known.blocks.sort_unstable();
-        known.blocks.dedup();
-        if known.blocks.len() > LOG_KNOWN_MATCH_BLOCKS
-            && let (Some(&min), Some(&max)) = (known.blocks.first(), known.blocks.last())
-        {
-            known.blocks.clear();
-            known.spans.push((min, max));
+        self.expire_known_matches(now);
+        if blocks.is_empty() {
+            return;
         }
-        known.spans.extend_from_slice(spans);
-        known.spans.sort_unstable();
-        let mut joined: Vec<(u64, u64)> = Vec::new();
-        for &(min, max) in &known.spans {
-            match joined.last_mut() {
-                Some(last) if min <= last.1.saturating_add(1) => last.1 = last.1.max(max),
-                _ => joined.push((min, max)),
-            }
-        }
-        if joined.len() > LOG_KNOWN_MATCH_SPANS
-            && let (Some(first), Some(last)) = (joined.first().copied(), joined.last().copied())
+        let blocks = &blocks[..blocks.len().min(LOG_KNOWN_MATCH_BLOCKS)];
+        while self.known_blocks + blocks.len() > LOG_KNOWN_MATCH_BLOCKS
+            || self.known.len() >= LOG_KNOWN_MATCH_ANSWERS
         {
-            joined = vec![(first.0, last.1)];
+            let Some(oldest) = self.known.front() else {
+                break;
+            };
+            let (chain, oldest) = (oldest.chain_id, oldest.filter.clone());
+            self.forget_known_matches(|known| known.chain_id == chain && known.filter == oldest);
         }
-        known.spans = joined;
+        self.known_blocks += blocks.len();
+        self.known.push_back(KnownMatches {
+            chain_id,
+            filter: filter.to_owned(),
+            blocks: blocks.to_vec(),
+            until: now + LOG_KNOWN_MATCHES_TTL_MS,
+        });
     }
 
-    /// A verified answer for `from..=to`: the matches it covers are no
-    /// longer anyone's word but its own.
+    fn expire_known_matches(&mut self, now: Ms) {
+        self.forget_known_matches(|known| known.until <= now);
+    }
+
+    fn forget_known_matches(&mut self, forget: impl Fn(&KnownMatches) -> bool) {
+        let mut freed = 0;
+        self.known.retain(|known| {
+            let gone = forget(known);
+            if gone {
+                freed += known.blocks.len();
+            }
+            !gone
+        });
+        self.known_blocks -= freed;
+        self.known.shrink_to_fit();
+    }
+
+    /// A verified answer for `from..=to`: exactly the matches of `filter` in
+    /// its range are cleared, their memory released, and an emptied
+    /// answer's entry dropped.
     pub(crate) fn clear_known_matches(&mut self, chain_id: u64, filter: &str, from: u64, to: u64) {
+        let mut freed = 0;
         for known in self
             .known
             .iter_mut()
             .filter(|known| known.chain_id == chain_id && known.filter == filter)
         {
+            let before = known.blocks.len();
             known.blocks.retain(|block| *block < from || *block > to);
-            known.spans = known
-                .spans
-                .iter()
-                .flat_map(|&(min, max)| {
-                    let below = (min < from).then(|| (min, max.min(from - 1)));
-                    let above = (max > to).then(|| (min.max(to + 1), max));
-                    below.into_iter().chain(above)
-                })
-                .collect();
+            if known.blocks.len() < before {
+                freed += before - known.blocks.len();
+                known.blocks.shrink_to_fit();
+            }
         }
-        self.known
-            .retain(|known| !known.blocks.is_empty() || !known.spans.is_empty());
+        self.known_blocks -= freed;
+        self.forget_known_matches(|known| known.blocks.is_empty());
     }
 
     /// Whether an unverified answer for `from..=to`, whose logs fall in
     /// `blocks` (sorted), leaves out a known match: a known block in its
-    /// range it has no log at, or a span past the cap that overlaps it.
+    /// range it has no log at. It never refuses one that holds them all.
     pub(crate) fn misses_known_matches(
         &self,
         chain_id: u64,
@@ -497,15 +486,11 @@ impl LogState {
                 known.chain_id == chain_id && known.filter == filter && known.until > now
             })
             .any(|known| {
-                known
-                    .spans
+                let first = known.blocks.partition_point(|block| *block < from);
+                known.blocks[first..]
                     .iter()
-                    .any(|&(min, max)| min <= to && max >= from)
-                    || known
-                        .blocks
-                        .iter()
-                        .filter(|block| (from..=to).contains(*block))
-                        .any(|block| blocks.binary_search(block).is_err())
+                    .take_while(|block| **block <= to)
+                    .any(|block| blocks.binary_search(block).is_err())
             })
     }
 
@@ -642,68 +627,97 @@ mod tests {
         assert!(none.error().is_none() && !none.is_final());
     }
 
-    /// Known matches (deviation `oversized-quorum`): what an unverified
-    /// answer must hold, how a verified one clears them, their bounds, and
-    /// their expiry.
+    fn misses(logs: &LogState, from: u64, to: u64, blocks: &[u64], now: Ms) -> bool {
+        logs.misses_known_matches(1, "f", from, to, blocks, now)
+    }
+
+    /// Known matches (deviation `oversized-quorum`) are exact: an unverified
+    /// answer must hold a log at each known block in its range, and one
+    /// that does is never refused, however many there are.
     #[test]
-    fn known_matches_hold_clear_bound_and_expire() {
+    fn known_matches_are_exact() {
         let mut logs = LogState::default();
-        logs.note_known_matches(1, "f", &[0x10, 0x20], &[], 0);
-        let misses = |logs: &LogState, from, to, blocks: &[u64], now| {
-            logs.misses_known_matches(1, "f", from, to, blocks, now)
-        };
-        // An answer for a range with a known block must hold it.
-        assert!(misses(&logs, 0, 0x1f, &[], 1));
-        assert!(!misses(&logs, 0, 0x1f, &[0x10], 1));
-        assert!(!misses(&logs, 0x30, 0x40, &[], 1), "no known block there");
+        let many: Vec<u64> = (0..5_000).map(|n| 3 * n).collect();
+        logs.note_known_matches(1, "f", &many, 0);
+        // The halved span's complete answer passes; one log short doesn't.
+        let half: Vec<u64> = many.iter().copied().filter(|b| *b <= 7_500).collect();
+        assert!(!misses(&logs, 0, 7_500, &half, 1));
+        assert!(misses(&logs, 0, 7_500, &half[1..], 1));
+        // Blocks between known ones bind nothing.
+        assert!(!misses(&logs, 1, 2, &[], 1));
         // Other filters and chains aren't bound by them.
-        assert!(!logs.misses_known_matches(1, "g", 0, 0x1f, &[], 1));
-        assert!(!logs.misses_known_matches(2, "f", 0, 0x1f, &[], 1));
-        // A verified answer clears those in its range only.
-        logs.clear_known_matches(1, "f", 0, 0x18);
-        assert!(!misses(&logs, 0, 0x18, &[], 1));
-        assert!(misses(&logs, 0, 0x20, &[], 1));
-        // They expire.
-        assert!(!misses(&logs, 0, 0x20, &[], LOG_KNOWN_MATCHES_TTL_MS));
-        // Past the cap the blocks become their span, which fails closed, and
-        // a verified answer inside it splits it.
+        assert!(!logs.misses_known_matches(1, "g", 0, 7_500, &[], 1));
+        assert!(!logs.misses_known_matches(2, "f", 0, 7_500, &[], 1));
+    }
+
+    /// Each answer's matches expire on their own clock: a later answer for a
+    /// disjoint range doesn't keep an earlier one's alive.
+    #[test]
+    fn each_answers_matches_expire_on_their_own_clock() {
         let mut logs = LogState::default();
-        let many: Vec<u64> = (0..=LOG_KNOWN_MATCH_BLOCKS as u64)
-            .map(|n| 100 + 2 * n)
-            .collect();
-        logs.note_known_matches(1, "f", &many, &[], 0);
-        assert!(logs.known[0].blocks.is_empty());
-        assert_eq!(
-            logs.known[0].spans,
-            [(100, 100 + 2 * LOG_KNOWN_MATCH_BLOCKS as u64)]
-        );
-        assert!(
-            misses(&logs, 101, 101, &[101], 1),
-            "every block in it may match"
-        );
-        logs.clear_known_matches(1, "f", 200, 300);
-        assert_eq!(
-            logs.known[0].spans,
-            [(100, 199), (301, 100 + 2 * LOG_KNOWN_MATCH_BLOCKS as u64)]
-        );
-        assert!(!misses(&logs, 200, 300, &[], 1));
-        // Too many spans join into one.
+        logs.note_known_matches(1, "f", &[10], 0);
+        logs.note_known_matches(1, "f", &[1_000], LOG_KNOWN_MATCHES_TTL_MS - 1);
+        let after = LOG_KNOWN_MATCHES_TTL_MS;
+        assert!(!misses(&logs, 0, 100, &[], after), "the first expired");
+        assert!(misses(&logs, 900, 1_100, &[], after), "the second holds");
+        logs.note_known_matches(1, "f", &[5], after);
+        assert_eq!(logs.known.len(), 2, "the expired one is dropped");
+        assert_eq!(logs.known_blocks, 2);
+    }
+
+    /// A verified answer clears exactly the matches in its range. Eight
+    /// interior cuts, then an insertion: nothing cleared comes back, and
+    /// emptied answers are dropped with their memory.
+    #[test]
+    fn clearing_is_exact_and_releases_memory() {
         let mut logs = LogState::default();
-        let spans: Vec<(u64, u64)> = (0..=LOG_KNOWN_MATCH_SPANS as u64)
-            .map(|n| (n * 10, n * 10 + 1))
-            .collect();
-        logs.note_known_matches(1, "f", &[], &spans, 0);
-        assert_eq!(
-            logs.known[0].spans,
-            [(0, LOG_KNOWN_MATCH_SPANS as u64 * 10 + 1)]
-        );
-        // At most so many filters, the oldest given up first.
-        let mut logs = LogState::default();
-        for n in 0..=LOG_KNOWN_MATCH_FILTERS {
-            logs.note_known_matches(1, &n.to_string(), &[1], &[], 0);
+        let blocks: Vec<u64> = (0..1_000).collect();
+        logs.note_known_matches(1, "f", &blocks, 0);
+        for cut in 1..=8u64 {
+            logs.clear_known_matches(1, "f", cut * 100, cut * 100 + 9);
         }
-        assert_eq!(logs.known.len(), LOG_KNOWN_MATCH_FILTERS);
-        assert!(!logs.misses_known_matches(1, "0", 0, 2, &[], 1));
-        assert!(logs.misses_known_matches(1, "1", 0, 2, &[], 1));
+        logs.note_known_matches(1, "f", &[95, 1_500], 1);
+        for cut in 1..=8u64 {
+            let cleared: Vec<u64> = (cut * 100..=cut * 100 + 9).collect();
+            assert!(!misses(&logs, cut * 100, cut * 100 + 9, &[], 2), "{cut}");
+            assert!(misses(&logs, cut * 100 - 1, cut * 100 + 9, &cleared, 2));
+        }
+        assert!(misses(&logs, 1_500, 1_500, &[], 2));
+        assert_eq!(logs.known_blocks, 1_000 - 80 + 2);
+        assert!(logs.known[0].blocks.capacity() <= 920);
+        logs.clear_known_matches(1, "f", 0, 2_000);
+        assert!(logs.known.is_empty());
+        assert_eq!(logs.known_blocks, 0);
+    }
+
+    /// The machine keeps at most one maximal answer's blocks and so many
+    /// answers; past either, the oldest filter is given up whole.
+    #[test]
+    fn past_the_bounds_the_oldest_filter_goes_whole() {
+        let mut logs = LogState::default();
+        let quarter: Vec<u64> = (0..(LOG_KNOWN_MATCH_BLOCKS / 4) as u64).collect();
+        logs.note_known_matches(1, "old", &quarter, 0);
+        logs.note_known_matches(1, "old", &[u64::MAX - 1], 0);
+        logs.note_known_matches(1, "new", &quarter, 0);
+        assert_eq!(logs.known.len(), 3);
+        // One block too many: "old" goes, both its answers.
+        let rest: Vec<u64> = (0..(LOG_KNOWN_MATCH_BLOCKS - 2 * quarter.len()) as u64).collect();
+        logs.note_known_matches(1, "newest", &rest, 0);
+        assert!(logs.known.iter().all(|known| known.filter != "old"));
+        assert_eq!(logs.known.len(), 2);
+        assert_eq!(logs.known_blocks, quarter.len() + rest.len());
+        // One maximal answer fits whole.
+        let max: Vec<u64> = (0..LOG_KNOWN_MATCH_BLOCKS as u64).collect();
+        logs.note_known_matches(1, "max", &max, 0);
+        assert_eq!(logs.known.len(), 1);
+        assert_eq!(logs.known_blocks, LOG_KNOWN_MATCH_BLOCKS);
+        // So many answers at most.
+        let mut logs = LogState::default();
+        for n in 0..LOG_KNOWN_MATCH_ANSWERS {
+            logs.note_known_matches(1, if n == 0 { "first" } else { "f" }, &[n as u64], 0);
+        }
+        logs.note_known_matches(1, "f", &[u64::MAX - 1], 0);
+        assert!(logs.known.iter().all(|known| known.filter == "f"));
+        assert_eq!(logs.known.len(), LOG_KNOWN_MATCH_ANSWERS);
     }
 }

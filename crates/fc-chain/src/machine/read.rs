@@ -1110,37 +1110,31 @@ async fn request_direct(
     Err(last.unwrap_or_else(|| Thrown::unavailable("All RPC endpoints failed")))
 }
 
-/// Known matches (deviation `oversized-quorum`): a scan's answer over its
-/// result cap was read, and is refused for its size. The blocks of its logs
-/// in the scan's range are matches no unverified answer for them may leave
-/// out. One that isn't a list of logs, or can't be read within the memory
-/// budget, makes the whole range one, failing closed.
+/// Known matches (deviation `oversized-quorum`): a scan's readable answer
+/// that the size rules denied (one over the result cap, refused for its
+/// size, or one Direct may not reuse after it). The blocks of its logs in the
+/// scan's range are matches no unverified answer for them may leave out. One
+/// that isn't a list of logs, or can't be read within the memory budget,
+/// adds none.
 pub(crate) fn note_known_matches(req: &Req, text: &str) {
     let Some(filter) = req.result_filter() else {
         return;
     };
-    let blocks = match indexed(req, text) {
-        Ok(Some((index, _charge))) => log_blocks(index.root()),
-        _ => None,
+    let Ok(Some((index, _charge))) = indexed(req, text) else {
+        return;
     };
+    let Some(mut blocks) = log_blocks(index.root()) else {
+        return;
+    };
+    drop(index);
+    blocks.retain(|block| (filter.from..=filter.to).contains(block));
     let now = req.now();
     let chain_id = req.chain.chain_id;
-    let mut state = req.ctx.state.borrow_mut();
-    match blocks {
-        Some(mut blocks) => {
-            blocks.retain(|block| (filter.from..=filter.to).contains(block));
-            state
-                .logs
-                .note_known_matches(chain_id, &filter.key, &blocks, &[], now);
-        }
-        None => state.logs.note_known_matches(
-            chain_id,
-            &filter.key,
-            &[],
-            &[(filter.from, filter.to)],
-            now,
-        ),
-    }
+    req.ctx
+        .state
+        .borrow_mut()
+        .logs
+        .note_known_matches(chain_id, &filter.key, &blocks, now);
 }
 
 /// Whether the reply leaves out a known match of the scan's filter: only an

@@ -26,27 +26,28 @@ pub const LOG_TRUNCATION_MIN_SPAN: u64 = 2 * LOG_TRUNCATION_TAIL_BLOCKS;
 /// The code of a range refusal ([`log_range_refusal_text`]).
 pub const LOG_RANGE_REFUSAL_CODE: i64 = -32005;
 
-/// How long a scan's known matches hold (deviation `oversized-quorum`): the
-/// blocks of the logs an answer over the result cap held. A size refusal
-/// makes Ant narrow at once, and the narrowing reaches a lone answer within
-/// a few requests, each within the scan's 60 s budget; five such budgets
-/// cover it, and each new answer over the cap renews them. An endpoint that
-/// sent made-up logs once stalls the range for at most this long after it
-/// stops; a verified quorum answer clears them at once.
+/// How long one answer's known matches hold (deviation `oversized-quorum`),
+/// each answer on its own clock: the blocks of the logs a scan's readable
+/// answers held where the size rules denied them. A size refusal makes Ant
+/// narrow at once, and the narrowing reaches a lone answer within a few
+/// requests, each within the scan's 60 s budget; Ant v0.5.81 retries a
+/// failed scan after 15 s, doubling. A match the chain reorged out, or one an
+/// endpoint made up, outlives this in no case; a verified quorum answer
+/// clears its range at once.
 pub const LOG_KNOWN_MATCHES_TTL_MS: u64 = 5 * 60_000;
 
-/// The most known blocks kept for one filter: 32 KiB. Past it the blocks
-/// become their span, `[min, max]`, which fails closed: no unverified answer
-/// within it is served.
-pub const LOG_KNOWN_MATCH_BLOCKS: usize = 4096;
+/// The most known blocks kept on a machine: enough for one maximal readable
+/// answer whole. An answer is read to the bounds' 18 MiB (18,874,368 bytes),
+/// and the smallest log the core reads as one, `{"blockNumber":"0x0"}`, is
+/// 21 bytes, 22 with the comma between two: 18,874,368 / 22 = 857,925.8, so
+/// at most 857,926 logs, and as many blocks. As 8-byte block numbers that is
+/// 6.5 MiB at most. Past it the oldest filter's matches are given up whole.
+pub const LOG_KNOWN_MATCH_BLOCKS: usize = 18 * 1024 * 1024 / 22 + 1;
 
-/// The most filters whose matches are kept per machine, the oldest given up
-/// first. Ant scans a handful (its batches, its chequebook).
-pub const LOG_KNOWN_MATCH_FILTERS: usize = 16;
-
-/// The most spans one filter's matches keep past [`LOG_KNOWN_MATCH_BLOCKS`];
-/// beyond, they join into one covering span.
-pub const LOG_KNOWN_MATCH_SPANS: usize = 8;
+/// The most answers whose matches a machine keeps, over every filter: Ant's
+/// narrowing records at most k a request. Past it, too, the oldest filter's
+/// matches are given up whole.
+pub const LOG_KNOWN_MATCH_ANSWERS: usize = 1024;
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
