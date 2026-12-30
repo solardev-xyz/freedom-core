@@ -370,7 +370,13 @@ secret-service = { version = "=6.0.0", default-features = false, features = ["rt
 # secret-service links, already in the graph, with no feature of its own.
 # 6.9 at least: before it, a message whose header has a field of a code
 # zbus doesn't know stops zbus reading the connection (RUSTSEC-2026-0724).
-zbus = { version = "6.9", default-features = false }
+# 6.10 at least: before it, one message from a peer on the bus can end the
+# connection, panic zbus or make it take up to 3 GiB (RUSTSEC-2026-0740).
+# 6.11 also closes a connection without waiting for its peer to read.
+# zbus 6.10 moved to zruntime 0.3 while secret-service 6.0.0 still blocks
+# on zruntime 0.2; zbus's work polled from 0.2's `block_on` runs on 0.3's
+# process-wide runtime, which a helper thread runs.
+zbus = { version = "6.11", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 # `time`: the clock that counts sleep (src/clock.rs), which std doesn't read.
