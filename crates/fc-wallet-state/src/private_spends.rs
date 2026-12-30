@@ -11,8 +11,9 @@
 //! stay stable across reimport and key rotation. Bind the payment id to the
 //! entire approved plan, including its scope, inputs, outputs and fees.
 //! Keep the private plan with this snapshot in one authenticated commit.
-//! Authenticate and check freshness *before* opening the bytes. A missing
-//! or damaged existing store is an error. Never initialize over it.
+//! Before opening the bytes, authenticate, check freshness and confirm
+//! durability, even if a failed commit left a readable file. A missing or
+//! damaged enrolled store is an error. Never initialize over it.
 //!
 //! This first version retains spent inputs and refuses new reservations at
 //! capacity. It has no expiry, pruning or release based on negative evidence.
@@ -72,9 +73,16 @@ pub struct Spends {
 }
 
 impl Spends {
-    /// Only for a newly enrolled scope. The caller must rule out an
-    /// existing store, including an unreadable one.
-    pub fn new(scope: Id) -> Self {
+    /// Commit an empty snapshot as part of enrolling a new scope. The
+    /// caller must rule out a previous enrollment, including a lost store.
+    /// On failure, resolve enrollment from durable storage before proceeding.
+    pub fn enroll(scope: Id, commit: impl FnOnce(&[u8]) -> bool) -> Result<Self, Error> {
+        let mut store = Self::empty(scope);
+        store.persist(commit)?;
+        Ok(store)
+    }
+
+    fn empty(scope: Id) -> Self {
         Self {
             scope,
             payments: BTreeMap::new(),
@@ -143,10 +151,13 @@ impl Spends {
         Ok(())
     }
 
-    /// Record the hash reported by the submitter, or a protocol-verified
-    /// final match to this exact payment. The caller checks the transaction,
-    /// its effects and finality. A hash learned during recovery is enough
-    /// to identify an initially hashless payment only after that match.
+    /// Keep the first reported hash as a lookup hint. Reject conflicting
+    /// hints. A verified settlement can supersede any hint, including one
+    /// for a replaced transaction. The caller must match the approved plan,
+    /// its effects and finality independently of the hint.
+    ///
+    /// Repeating an observation already durable at commit or open is a
+    /// no-op. It never retries a failed flush.
     pub fn observe(
         &mut self,
         payment: Id,
@@ -159,7 +170,7 @@ impl Spends {
             (_, State::Uncertain) => return Err(Error::Mismatch),
             (old, new) if old == new => return Ok(()),
             (State::Uncertain, State::Submitted(_) | State::Settled(_)) => {}
-            (State::Submitted(a), State::Settled(b)) if a == b => {}
+            (State::Submitted(_), State::Settled(_)) => {}
             _ => return Err(Error::Mismatch),
         }
         p.state = observed;
@@ -205,6 +216,8 @@ impl Spends {
 
     /// Replay one complete authenticated snapshot, checking the same input
     /// exclusions as a live reservation. There is no prefix recovery.
+    /// The caller must confirm durability of this exact snapshot first,
+    /// including after a failed commit. Readability alone is insufficient.
     pub fn open(scope: Id, mut bytes: &[u8]) -> Result<Self, Error> {
         if bytes.len() > MAX_BYTES {
             return Err(Error::Invalid);
@@ -214,10 +227,10 @@ impl Spends {
             return Err(Error::Scope);
         }
         let count = usize::from(u16::from_be_bytes(take(&mut bytes)?));
-        if !(1..=MAX_PAYMENTS).contains(&count) {
+        if count > MAX_PAYMENTS {
             return Err(Error::Invalid);
         }
-        let mut result = Self::new(scope);
+        let mut result = Self::empty(scope);
         for _ in 0..count {
             let id = take(&mut bytes)?;
             let [n] = take(&mut bytes)?;
