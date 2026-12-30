@@ -1,11 +1,12 @@
 """Where the macOS jobs run (ci.yml's "Where the macOS jobs run"): every macOS
 job of ci.yml, services.yml and colibrid.yml resolves to Blacksmith's label
 exactly on attempt 1 of a trusted event or of a pull request from this
-repository's own branch, with MACOS_RUNNER not `github`, and to
-`macos-latest` otherwise; no Linux or Windows job, and no other workflow,
-can name Blacksmith; the check names stay; and each workflow's
-`blacksmith-watchdog` runs exactly where Blacksmith can be in use, watches
-exactly those jobs, and can't fail or time out."""
+repository's own branch, with MACOS_RUNNER set to `blacksmith`, and to
+`macos-latest` otherwise, unset included; no Linux or Windows job, and no
+other workflow, can name Blacksmith; the check names stay; and each
+workflow's `blacksmith-watchdog` runs exactly where Blacksmith can be in use,
+watches exactly those jobs, runs its script from a trusted revision, and
+can't fail or time out."""
 
 import importlib.util
 import itertools
@@ -99,12 +100,19 @@ class Workflow:
 
 IDENTIFIERS = {
     "github.event.pull_request.head.repo.full_name": "head_repo",
+    "github.event.pull_request.base.sha": "base_sha",
+    "github.event.merge_group.base_sha": "queue_base_sha",
     "github.event_name": "event",
     "github.run_attempt": "attempt",
     "github.repository": "repository",
+    "github.sha": "sha",
     "vars.MACOS_RUNNER": "macos_runner",
     "matrix.os": "os",
 }
+# Revisions, as they would be on a pull request: `github.sha` is then the
+# merge of its head, the code it brings.
+REVISIONS = {"sha": "the run's commit", "base_sha": "the pull request's base",
+             "queue_base_sha": "the merge queue's base"}
 
 
 def resolve(value, event, attempt, macos_runner, head_repo, os=None):
@@ -112,7 +120,9 @@ def resolve(value, event, attempt, macos_runner, head_repo, os=None):
     nothing else: anything more raises rather than evaluating to something
     plausible. `&&` and `||` give an operand's value, as Python's `and` and
     `or` do. Actions compares `github.run_attempt`, a string, with `1` as a
-    number; `attempt` is that number here."""
+    number; `attempt` is that number here. Actions compares strings without
+    case: every literal here is lower case (checked), and the inputs that are
+    compared are lowered, so `==` here is Actions' `==`."""
     expression = re.fullmatch(r"\$\{\{ (.*) \}\}", value)
     if not expression:
         return value
@@ -121,32 +131,42 @@ def resolve(value, event, attempt, macos_runner, head_repo, os=None):
     for name in sorted(IDENTIFIERS, key=len, reverse=True):
         code = code.replace(name, IDENTIFIERS[name])
     code = code.replace("&&", " and ").replace("||", " or ")
+    literals = re.findall(r"'([^']*)'", code)
+    if any(literal != literal.lower() for literal in literals):
+        raise ValueError(f"a literal with capitals: {source}")
     leftover = re.sub(r"'[^']*'", "", code)
     leftover = re.sub(rf"\b(contains|and|or|{'|'.join(IDENTIFIERS.values())}|\d+)\b", "", leftover)
     leftover = re.sub(r"==|!=|[\[\](),\s]", "", leftover)
     if leftover:
         raise ValueError(f"unsupported expression: {source}")
-    names = {"event": event, "attempt": attempt, "macos_runner": macos_runner,
-             "head_repo": head_repo, "repository": REPOSITORY, "os": os,
-             "contains": lambda items, item: item in items}
+    lower = lambda text: text.lower() if isinstance(text, str) else text  # noqa: E731
+    names = {"event": event, "attempt": attempt, "macos_runner": lower(macos_runner),
+             "head_repo": lower(head_repo), "repository": REPOSITORY, "os": os,
+             "contains": lambda items, item: item in items, **REVISIONS}
     return eval(code, {"__builtins__": {}}, names)  # noqa: S307 - checked above
 
 
-def cases(workflow):
+# Unset first: what main runs until someone opts in.
+MACOS_RUNNERS = ["", "github", "blacksmith", "Blacksmith", "BLACKSMITH", "yes", "true",
+                 "on", "1", "blacksmith-6vcpu-macos-26", " blacksmith"]
+
+
+def cases(workflow, macos_runners=MACOS_RUNNERS):
     events = sorted(set(workflow.triggers) | set(TRUSTED)
-                    | {"pull_request", "pull_request_target", "workflow_run"})
-    for event, attempt, macos_runner in itertools.product(events, [1, 2, 3],
-                                                          ["", "blacksmith", "github"]):
-        heads = [REPOSITORY, "someone/freedom-core", None] if event.startswith("pull_request") else [None]
+                    | {"pull_request", "pull_request_target", "workflow_run", "issue_comment"})
+    for event, attempt, macos_runner in itertools.product(events, [1, 2, 3], macos_runners):
+        heads = [REPOSITORY, "Solardev-XYZ/Freedom-Core", "someone/freedom-core", None] \
+            if event.startswith("pull_request") else [None]
         for head_repo in heads:
             yield {"event": event, "attempt": attempt, "macos_runner": macos_runner,
                    "head_repo": head_repo}
 
 
 def on_blacksmith(case):
+    """Opt-in: only `blacksmith` (in any case, as Actions compares it)."""
     trusted = case["event"] in TRUSTED or (
-        case["event"] == "pull_request" and case["head_repo"] == REPOSITORY)
-    return trusted and case["attempt"] == 1 and case["macos_runner"] != "github"
+        case["event"] == "pull_request" and (case["head_repo"] or "").lower() == REPOSITORY)
+    return trusted and case["attempt"] == 1 and case["macos_runner"].lower() == "blacksmith"
 
 
 def is_macos(label):
@@ -211,6 +231,30 @@ class Routing(unittest.TestCase):
             self.assertIn(required, names)
 
 
+class OptIn(unittest.TestCase):
+    def test_unset_means_github_everywhere(self):
+        # Without MACOS_RUNNER=blacksmith nothing names Blacksmith and no
+        # watchdog runs, on any event or attempt: merging this changes
+        # nothing until someone opts in.
+        for name in MACOS_JOBS:
+            workflow = Workflow(name)
+            for case in cases(workflow, macos_runners=[m for m in MACOS_RUNNERS
+                                                       if m.lower() != "blacksmith"]):
+                for job in workflow.jobs:
+                    if job == "blacksmith-watchdog":
+                        condition = workflow.field(job, "if")
+                        self.assertFalse(resolve(condition, **case), f"{name} {case}")
+                        continue
+                    for leg, os in workflow.legs(job):
+                        label = resolve(workflow.field(job, "runs-on"), os=os, **case)
+                        self.assertNotIn("blacksmith", str(label), f"{name} {leg} {case}")
+
+    def test_the_switch_is_one_exact_value(self):
+        condition = Workflow("ci.yml").field("blacksmith-watchdog", "if")
+        self.assertIn("vars.MACOS_RUNNER == 'blacksmith'", condition)
+        self.assertNotIn("!= 'github'", Workflow("ci.yml").code)
+
+
 class Watchdog(unittest.TestCase):
     def test_each_workflow_has_one(self):
         for name, macos_jobs in MACOS_JOBS.items():
@@ -242,6 +286,18 @@ class Watchdog(unittest.TestCase):
                 self.assertRegex(step, r"(?m)^ {8}continue-on-error: true$", name)
                 minutes.append(int(re.search(r"(?m)^ {8}timeout-minutes: (\d+)$", step).group(1)))
             self.assertRegex(steps[0], r"sparse-checkout: scripts/blacksmith-watchdog\.py")
+            self.assertRegex(steps[0], r"(?m)^ {10}persist-credentials: false$")
+            # From a trusted revision, never a pull request's code: the
+            # script holds `actions: write`.
+            ref = re.search(r"(?m)^ {10}ref: (.*)$", steps[0])
+            self.assertIsNotNone(ref, name)
+            for case in cases(workflow):
+                if not on_blacksmith(case):
+                    continue
+                expected = {"pull_request": REVISIONS["base_sha"],
+                            "merge_group": REVISIONS["queue_base_sha"]}.get(case["event"],
+                                                                         REVISIONS["sha"])
+                self.assertEqual(resolve(ref.group(1), **case), expected, f"{name} {case}")
             self.assertIn("run: python3 scripts/blacksmith-watchdog.py", steps[1])
             self.assertGreater(minutes[1] * 60, watchdog.HARD_STOP, name)
             self.assertLess(sum(minutes), int(workflow.field("blacksmith-watchdog", "timeout-minutes")),

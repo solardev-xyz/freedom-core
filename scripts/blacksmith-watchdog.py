@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Cancels this CI run when a Blacksmith macOS job never gets a runner.
 
-The macOS jobs of ci.yml, services.yml and colibrid.yml run on Blacksmith's
+With the repository variable MACOS_RUNNER set to `blacksmith`, the macOS jobs
+of ci.yml, services.yml and colibrid.yml run on Blacksmith's
 `blacksmith-6vcpu-macos-26` on a run's first attempt, and on GitHub's
 `macos-latest` on any later one (each workflow's "Where the macOS jobs run").
 A Blacksmith label behaves like a self-hosted one: when no machine picks a
@@ -11,7 +12,8 @@ failed jobs (`gh run rerun <id> --failed`, attempt 2) moves to GitHub.
 
 A port of freedom-browser's scripts/ci/blacksmith-watchdog.js, without its
 WAIT_FOR_JOBS (only its release workflow needs that, and no release workflow
-here runs on Blacksmith). The rules:
+here runs on Blacksmith), and with a cancel that is rechecked before each
+request and confirmed after. The rules:
 
   - Only the jobs WATCH_JOBS names, and only while their labels name a
     `blacksmith-` runner. A watched job not listed yet is pending: it wasn't
@@ -21,14 +23,23 @@ here runs on Blacksmith). The rules:
     trial, so 10 minutes is far outside a healthy wait.
   - One stuck job cancels the whole run: GitHub has no API to cancel a
     single job, and the re-run takes every cancelled job anyway.
+  - A listing can be stale by the time it is read. Right before each cancel
+    and force-cancel request, the stuck jobs are fetched again, one by one:
+    the request is made only while one of them is still queued with no
+    runner. If none is, the run is spared and the watch goes on.
+  - A rejected request is retried, every RETRY seconds, for CANCEL_WINDOW
+    after the decision; a cancel that has not emptied the queue after
+    CANCEL_GRACE becomes a force-cancel. "cancelled" means the stuck jobs
+    were seen out of the queue after an accepted request; anything short of
+    that is reported as unconfirmed.
   - Exit as soon as every watched job has started (or finished, or was
     skipped); never cancel a run whose watched jobs have all started.
   - Never fail: a failed watchdog would be one more red check on a healthy
     run, worse than the outage it guards against. An API error is logged and
-    the next poll tries again, each request gives up after REQUEST_TIMEOUT,
-    the watch ends at MAX_WAIT without a cancel when nothing is stuck, and
-    HARD_STOP exits the process with 0 whatever is still in flight, inside
-    the step's and the job's `timeout-minutes`.
+    retried, each request gives up after REQUEST_TIMEOUT, the watch ends at
+    MAX_WAIT without a cancel when nothing is stuck, and HARD_STOP exits the
+    process with 0 whatever is still in flight, inside the step's and the
+    job's `timeout-minutes`.
 
 Env: GITHUB_TOKEN (`actions: write`), GITHUB_REPOSITORY, GITHUB_RUN_ID,
 GITHUB_RUN_ATTEMPT, WATCH_JOBS (one job name per line), and optionally
@@ -48,19 +59,22 @@ import urllib.request
 STUCK_AFTER = 10 * 60
 MAX_WAIT = 16 * 60
 POLL = 30
-# After a cancel, how long to wait for the stuck jobs to leave the queue before
-# asking for a force-cancel. The run's cancel normally ends this job long before.
-CANCEL_GRACE = 90
+# From the decision to cancel: how long a rejected request is retried and an
+# accepted one awaited, and when a cancel that hasn't emptied the queue
+# becomes a force-cancel.
+CANCEL_WINDOW = 120
+CANCEL_GRACE = 60
+RETRY = 10
 # One API request, headers and body, before it counts as an API error.
 REQUEST_TIMEOUT = 15
-# The slowest path to a force-cancel, every request taking its full timeout (a
-# run lists well under 100 jobs, so one page a listing): the last poll starts
-# just before the deadline and finds a job stuck, then the cancel, the grace,
-# the re-list that starts just before the grace ends, and the force-cancel.
+# The latest the watch can still be working, every request taking its full
+# timeout (a run lists well under 100 jobs, so one page a listing): the last
+# poll starts just before the deadline and finds a job stuck, the cancel
+# window runs out, and one request started just before its end runs on.
 # 18.5 min; 30 s of slack on top for the hard stop: 19 min. The workflows'
 # step timeout (21 min) and job timeout (30 min) sit above it.
-SLOWEST_FORCE_CANCEL = MAX_WAIT + CANCEL_GRACE + 4 * REQUEST_TIMEOUT
-HARD_STOP = SLOWEST_FORCE_CANCEL + 30
+SLOWEST_FINISH = MAX_WAIT + REQUEST_TIMEOUT + CANCEL_WINDOW + REQUEST_TIMEOUT
+HARD_STOP = SLOWEST_FINISH + 30
 BLACKSMITH_PREFIX = "blacksmith-"
 # Statuses of a job no runner has started.
 NOT_STARTED = {"queued", "waiting", "pending", "requested"}
@@ -82,6 +96,11 @@ def on_blacksmith(job):
     return any(str(label).startswith(BLACKSMITH_PREFIX) for label in job.get("labels") or [])
 
 
+def unstarted(job):
+    """Queued on a Blacksmith label, with no runner."""
+    return job.get("status") in NOT_STARTED and not job.get("runner_name") and on_blacksmith(job)
+
+
 def created_at(job):
     """The job's `created_at` as a Unix time, or None."""
     try:
@@ -94,21 +113,25 @@ def created_at(job):
 def assess(jobs, watched, now, stuck_after=STUCK_AFTER):
     """The watched jobs as pending (not listed yet), waiting (queued on a
     Blacksmith label, under the threshold), stuck (queued past it) and done
-    (started, finished, skipped, or not on Blacksmith at all)."""
-    state = {"pending": [], "waiting": [], "stuck": [], "done": []}
+    (started, finished, skipped, or not on Blacksmith at all), by name; and
+    the stuck jobs themselves."""
+    state = {"pending": [], "waiting": [], "stuck": [], "done": [], "stuck_jobs": []}
     for name in watched:
         matches = [job for job in jobs if job.get("name") == name]
         if not matches:
             state["pending"].append(name)
             continue
         for job in matches:
-            queued = job.get("status") in NOT_STARTED
-            if not queued or job.get("runner_name") or not on_blacksmith(job):
+            if not unstarted(job):
                 state["done"].append(name)
                 continue
             created = created_at(job)
             age = now - created if created is not None else 0
-            state["stuck" if age >= stuck_after else "waiting"].append(name)
+            if age >= stuck_after:
+                state["stuck"].append(name)
+                state["stuck_jobs"].append(job)
+            else:
+                state["waiting"].append(name)
     return state
 
 
@@ -176,14 +199,64 @@ def describe(job):
     return f"{job.get('name')} [{labels}] queued since {job.get('created_at')}"
 
 
-def still_stuck(jobs, stuck):
-    return [job for job in jobs
-            if job.get("name") in stuck and job.get("status") != "completed"
-            and not job.get("runner_name")]
+def recheck(api, stuck_jobs, now, end):
+    """Each stuck job fetched again, until one is still unstarted: "stuck"
+    (that one is), "gone" (every one has a runner or has finished), or
+    "unknown" (a fetch failed, or the window ran out, before either)."""
+    for job in stuck_jobs:
+        if now() >= end:
+            return "unknown"
+        try:
+            fresh = api("GET", f"actions/jobs/{job.get('id')}") or {}
+        except ApiError as error:
+            log(f"could not fetch {job.get('name')} again ({error})")
+            return "unknown"
+        if unstarted(fresh):
+            return "stuck"
+    return "gone"
+
+
+def cancel(api, run_id, stuck_jobs, now, sleep, window=CANCEL_WINDOW, grace=CANCEL_GRACE,
+           retry=RETRY):
+    """Cancels the run while a stuck job is still unstarted, and confirms it:
+    "cancelled" (the stuck jobs left the queue after an accepted request),
+    "spared" (they got runners before any request was accepted), or
+    "unconfirmed" (the window ran out first)."""
+    end = now() + window
+    accepted = None  # the last request accepted, and when
+    while True:
+        state = recheck(api, stuck_jobs, now, end)
+        if state == "gone":
+            if accepted:
+                log(f"confirmed: the stuck jobs left the queue after the {accepted[0]}")
+                return "cancelled"
+            log("the stuck jobs got runners before a cancel was accepted; not cancelling")
+            return "spared"
+        if now() >= end:
+            break
+        if state == "stuck":
+            if accepted is None:
+                action = "cancel"
+            elif accepted[0] == "cancel" and now() - accepted[1] >= grace:
+                action = "force-cancel"
+            else:
+                action = None
+            if action:
+                try:
+                    api("POST", f"actions/runs/{run_id}/{action}")
+                    accepted = (action, now())
+                    log(f"{action} requested for run {run_id}")
+                except ApiError as error:
+                    log(f"{action} rejected ({error}); trying again")
+        sleep(max(0, min(retry, end - now())))
+    what = f"the {accepted[0]} was accepted" if accepted else "no cancel was accepted"
+    log(f"unconfirmed: {what}, and the stuck jobs were not seen out of the queue "
+        f"within {window} s")
+    return "unconfirmed"
 
 
 def watch(api, run_id, attempt, watched, now=time.time, sleep=time.sleep,
-          stuck_after=STUCK_AFTER, max_wait=MAX_WAIT, poll=POLL, cancel_grace=CANCEL_GRACE):
+          stuck_after=STUCK_AFTER, max_wait=MAX_WAIT, poll=POLL, **cancel_timing):
     if not watched:
         log("no jobs to watch")
         return {"outcome": "nothing-to-watch"}
@@ -200,12 +273,13 @@ def watch(api, run_id, attempt, watched, now=time.time, sleep=time.sleep,
             state = assess(jobs, watched, now(), stuck_after)
             last = state
             if state["stuck"]:
-                for job in still_stuck(jobs, state["stuck"]):
+                for job in state["stuck_jobs"]:
                     log(f"no runner after {stuck_after // 60} min: {describe(job)}")
                 log("cancelling the run, so a re-run of its failed jobs runs these on GitHub's runners")
-                cancel(api, run_id, attempt, state["stuck"], now, sleep, poll, cancel_grace)
-                return {"outcome": "cancelled", "stuck": state["stuck"]}
-            if not state["pending"] and not state["waiting"]:
+                outcome = cancel(api, run_id, state["stuck_jobs"], now, sleep, **cancel_timing)
+                if outcome != "spared":
+                    return {"outcome": outcome, "stuck": state["stuck"]}
+            elif not state["pending"] and not state["waiting"]:
                 log(f"every watched job has a runner or needs none: {' | '.join(state['done'])}")
                 return {"outcome": "all-started"}
         if now() >= deadline:
@@ -219,39 +293,12 @@ def watch(api, run_id, attempt, watched, now=time.time, sleep=time.sleep,
         sleep(max(0, min(poll, deadline - now())))
 
 
-def cancel(api, run_id, attempt, stuck, now, sleep, poll, cancel_grace):
-    try:
-        api("POST", f"actions/runs/{run_id}/cancel")
-        log(f"cancel requested for run {run_id}")
-    except ApiError as error:
-        log(f"cancel failed ({error}); asking for a force-cancel")
-        force_cancel(api, run_id)
-        return
-    until = now() + cancel_grace
-    while now() < until:
-        # Never past the grace: the last re-list starts no later than it.
-        sleep(max(0, min(poll, until - now())))
-        try:
-            if not still_stuck(list_jobs(api, run_id, attempt), stuck):
-                return
-        except ApiError as error:
-            log(f"could not re-list jobs after the cancel ({error})")
-    log("stuck jobs still queued after the cancel; asking for a force-cancel")
-    force_cancel(api, run_id)
-
-
-def force_cancel(api, run_id):
-    try:
-        api("POST", f"actions/runs/{run_id}/force-cancel")
-        log(f"force-cancel requested for run {run_id}")
-    except ApiError as error:
-        log(f"force-cancel failed ({error})")
-
-
 SUMMARIES = {
     "all-started": "Every Blacksmith job got a runner; nothing to do.",
     "cancelled": "No Blacksmith runner for {stuck} after 10 minutes: cancelled the run, so a "
                  "re-run of its failed jobs (attempt 2) runs them on GitHub's runners.",
+    "unconfirmed": "No Blacksmith runner for {stuck} after 10 minutes, and the cancel was not "
+                   "confirmed: check the run, and cancel and re-run it by hand if it still waits.",
     "deadline": "Stopped watching at the deadline without cancelling anything.",
     "error": "Stopped on an unexpected error without cancelling anything.",
     "nothing-to-watch": "No jobs to watch.",

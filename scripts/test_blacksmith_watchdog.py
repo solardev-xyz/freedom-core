@@ -1,7 +1,10 @@
 """blacksmith-watchdog.py: a Blacksmith job queued with no runner for 10
-minutes cancels the run (and a cancel that doesn't take is forced); a job that
-gets a runner, a job on GitHub's label and a job not listed yet never do; and
-nothing it meets, an API that fails or hangs included, makes it raise."""
+minutes cancels the run, but only while a fresh fetch still finds it queued,
+right before each cancel and force-cancel; a rejected request is retried, and
+a cancel never confirmed is reported as unconfirmed, not cancelled; a job that
+gets a runner, a job on GitHub's label and a job not listed yet never cancel
+anything; and nothing it meets, an API that fails or hangs included, makes it
+raise."""
 
 import datetime
 import importlib.util
@@ -22,6 +25,7 @@ SPEC.loader.exec_module(watchdog)
 watchdog.log = lambda message: None
 
 START = 1_800_000_000.0
+STUCK = START + watchdog.STUCK_AFTER
 BLACKSMITH = ["blacksmith-6vcpu-macos-26"]
 GITHUB = ["macos-latest"]
 
@@ -31,8 +35,16 @@ def stamp(t):
 
 
 def job(name, status="queued", labels=BLACKSMITH, runner=None, created=START):
-    return {"name": name, "status": status, "labels": labels, "runner_name": runner,
-            "created_at": stamp(created)}
+    return {"id": sum(map(ord, name)), "name": name, "status": status, "labels": labels,
+            "runner_name": runner, "created_at": stamp(created)}
+
+
+def started(name):
+    return job(name, status="in_progress", runner="blacksmith-1")
+
+
+def cancelled(name):
+    return job(name, status="completed")
 
 
 class Clock:
@@ -48,45 +60,69 @@ class Clock:
 
 
 class Api:
-    """The run's jobs as a function of the clock, and the requests made."""
+    """A run whose jobs are a function of the clock: what the run lists, and
+    separately what a fetch of one job answers (by default the same). After
+    an accepted cancel or force-cancel, `cancelled_by` names which of them
+    took, and the jobs are `after_cancel`'s. `reject` counts how many of each
+    request are rejected (None: all of them)."""
 
-    def __init__(self, clock, jobs, fail=(), after_cancel=None):
-        self.clock, self.jobs, self.fail, self.after_cancel = clock, jobs, set(fail), after_cancel
+    def __init__(self, clock, listing, fetch=None, after_cancel=None, takes=("cancel",),
+                 reject=None, fail=()):
+        self.clock, self.listing, self.fetch = clock, listing, fetch or listing
+        self.after_cancel, self.takes = after_cancel, takes
+        self.reject = dict(reject or {})
+        self.fail = set(fail)
         self.calls = []
-        self.cancelled = False
+        self.cancelled_by = None
+
+    def jobs(self, source):
+        if self.cancelled_by and self.after_cancel is not None:
+            source = self.after_cancel
+        return source(self.clock.t) if callable(source) else source
 
     def __call__(self, method, route):
         self.calls.append((method, route, self.clock.t))
-        kind = route.split("?")[0].rsplit("/", 1)[-1]
-        if kind in self.fail or "all" in self.fail:
-            raise watchdog.ApiError(f"{method} {route}: HTTP 500")
-        if kind == "cancel":
-            self.cancelled = True
+        if method == "POST":
+            action = route.rsplit("/", 1)[-1]
+            left = self.reject.get(action, 0)
+            if left is None or left > 0:
+                if left:
+                    self.reject[action] = left - 1
+                raise watchdog.ApiError(f"POST {route}: HTTP 500")
+            if action in self.takes:
+                self.cancelled_by = action
             return {}
-        if kind == "force-cancel":
-            return {}
-        jobs = self.after_cancel if self.cancelled and self.after_cancel is not None else self.jobs
-        return {"jobs": jobs(self.clock.t) if callable(jobs) else jobs}
+        if "list" in self.fail and "/attempts/" in route:
+            raise watchdog.ApiError(f"GET {route}: HTTP 500")
+        if "fetch" in self.fail and route.startswith("actions/jobs/"):
+            raise watchdog.ApiError(f"GET {route}: HTTP 500")
+        if route.startswith("actions/jobs/"):
+            wanted = int(route.rsplit("/", 1)[-1])
+            return next((j for j in self.jobs(self.fetch) if j["id"] == wanted), None)
+        return {"jobs": self.jobs(self.listing)}
 
     def posts(self):
         return [route.rsplit("/", 1)[-1] for method, route, _ in self.calls if method == "POST"]
 
+    def times(self, method):
+        return [t for m, _, t in self.calls if m == method]
 
-def run(api, clock, watched):
-    return watchdog.watch(api, "7", "1", watched, now=clock.now, sleep=clock.sleep)
+
+def run(api, clock, watched, **timing):
+    return watchdog.watch(api, "7", "1", watched, now=clock.now, sleep=clock.sleep, **timing)
 
 
 class Assess(unittest.TestCase):
     def test_the_decision_table(self):
         now = START + 11 * 60
         jobs = [
-            job("started", status="in_progress", runner="blacksmith-1"),
+            started("started"),
             job("assigned", runner="blacksmith-2"),
-            job("finished", status="completed"),
+            cancelled("finished"),
             job("on github", labels=GITHUB),
             job("fresh", created=now - 60),
             job("stuck"),
-            job("no date", created=START) | {"created_at": "not a date"},
+            job("no date") | {"created_at": "not a date"},
             job("waiting for approval", status="waiting"),
         ]
         watched = ["started", "assigned", "finished", "on github", "fresh", "stuck",
@@ -95,13 +131,12 @@ class Assess(unittest.TestCase):
         self.assertEqual(state["done"], ["started", "assigned", "finished", "on github"])
         self.assertEqual(state["waiting"], ["fresh", "no date"])
         self.assertEqual(state["stuck"], ["stuck", "waiting for approval"])
+        self.assertEqual([j["name"] for j in state["stuck_jobs"]], state["stuck"])
         self.assertEqual(state["pending"], ["not listed"])
 
     def test_ten_minutes_exactly_is_stuck(self):
-        state = watchdog.assess([job("a")], ["a"], START + watchdog.STUCK_AFTER)
-        self.assertEqual(state["stuck"], ["a"])
-        state = watchdog.assess([job("a")], ["a"], START + watchdog.STUCK_AFTER - 1)
-        self.assertEqual(state["waiting"], ["a"])
+        self.assertEqual(watchdog.assess([job("a")], ["a"], STUCK)["stuck"], ["a"])
+        self.assertEqual(watchdog.assess([job("a")], ["a"], STUCK - 1)["waiting"], ["a"])
 
     def test_watch_jobs_one_per_line(self):
         self.assertEqual(watchdog.parse_watch_list("  a (x)\n\nb\n  "), ["a (x)", "b"])
@@ -111,7 +146,7 @@ class Assess(unittest.TestCase):
 class Watch(unittest.TestCase):
     def test_every_job_started_ends_the_watch_without_a_cancel(self):
         clock = Clock()
-        api = Api(clock, [job("a", status="in_progress", runner="r"), job("b", status="completed")])
+        api = Api(clock, [started("a"), cancelled("b")])
         self.assertEqual(run(api, clock, ["a", "b"])["outcome"], "all-started")
         self.assertEqual(api.posts(), [])
         self.assertEqual(clock.t, START)
@@ -124,26 +159,89 @@ class Watch(unittest.TestCase):
 
     def test_a_job_queued_ten_minutes_cancels_the_run(self):
         clock = Clock()
-        api = Api(clock, [job("a", status="in_progress", runner="r"), job("b")],
-                  after_cancel=[job("b", status="completed")])
-        result = run(api, clock, ["a", "b"])
-        self.assertEqual(result, {"outcome": "cancelled", "stuck": ["b"]})
+        api = Api(clock, [started("a"), job("b")], after_cancel=[started("a"), cancelled("b")])
+        self.assertEqual(run(api, clock, ["a", "b"]), {"outcome": "cancelled", "stuck": ["b"]})
         self.assertEqual(api.posts(), ["cancel"])
-        cancel_at = [t for method, _, t in api.calls if method == "POST"][0]
-        self.assertGreaterEqual(cancel_at, START + watchdog.STUCK_AFTER)
-        self.assertLess(cancel_at, START + watchdog.STUCK_AFTER + watchdog.POLL)
+        cancel_at = api.times("POST")[0]
+        self.assertGreaterEqual(cancel_at, STUCK)
+        self.assertLess(cancel_at, STUCK + watchdog.POLL)
+
+    def test_the_job_is_fetched_again_right_before_the_cancel(self):
+        clock = Clock()
+        api = Api(clock, [job("a")], after_cancel=[cancelled("a")])
+        run(api, clock, ["a"])
+        before = [route for method, route, _ in api.calls][-3:]
+        self.assertEqual(before[0], f"actions/jobs/{job('a')['id']}")
+        self.assertEqual(before[1], "actions/runs/7/cancel")
+
+    def test_a_runner_assigned_after_the_listing_spares_the_run(self):
+        # The listing still says queued; the job itself already has a runner.
+        clock = Clock()
+        api = Api(clock, lambda t: [job("a")] if t < STUCK + 5 else [started("a")],
+                  fetch=lambda t: [job("a", runner="blacksmith-3") if t >= STUCK else job("a")])
+        self.assertEqual(run(api, clock, ["a"])["outcome"], "all-started")
+        self.assertEqual(api.posts(), [])
+
+    def test_a_runner_assigned_after_the_cancel_spares_the_force_cancel(self):
+        # The cancel was accepted but didn't take; before the force-cancel,
+        # the job turns out to have a runner.
+        clock = Clock()
+        api = Api(clock, [job("a")], takes=(),
+                  fetch=lambda t: [started("a") if api.posts() and t >= api.times("POST")[0] + 30
+                                   else job("a")])
+        self.assertEqual(run(api, clock, ["a"])["outcome"], "cancelled")
+        self.assertEqual(api.posts(), ["cancel"])
 
     def test_a_cancel_that_does_not_take_is_forced(self):
         clock = Clock()
-        api = Api(clock, [job("a")])
+        api = Api(clock, [job("a")], takes=("force-cancel",), after_cancel=[cancelled("a")])
         self.assertEqual(run(api, clock, ["a"])["outcome"], "cancelled")
+        self.assertEqual(api.posts(), ["cancel", "force-cancel"])
+        cancel_at, force_at = api.times("POST")
+        self.assertGreaterEqual(force_at - cancel_at, watchdog.CANCEL_GRACE)
+
+    def test_a_rejected_cancel_is_retried_until_accepted(self):
+        clock = Clock()
+        api = Api(clock, [job("a")], after_cancel=[cancelled("a")], reject={"cancel": 2})
+        self.assertEqual(run(api, clock, ["a"])["outcome"], "cancelled")
+        self.assertEqual(api.posts(), ["cancel", "cancel", "cancel"])
+
+    def test_both_requests_rejected_is_unconfirmed_not_cancelled(self):
+        clock = Clock()
+        api = Api(clock, [job("a")], reject={"cancel": None, "force-cancel": None})
+        result = run(api, clock, ["a"])
+        self.assertEqual(result, {"outcome": "unconfirmed", "stuck": ["a"]})
+        self.assertGreater(api.posts().count("cancel"), 1)
+        self.assertIsNone(api.cancelled_by)
+
+    def test_an_accepted_cancel_that_never_takes_is_unconfirmed(self):
+        clock = Clock()
+        api = Api(clock, [job("a")], takes=(), reject={"force-cancel": None})
+        self.assertEqual(run(api, clock, ["a"])["outcome"], "unconfirmed")
+        self.assertEqual(api.posts()[0], "cancel")
+        self.assertIn("force-cancel", api.posts())
+
+    def test_accepted_requests_are_sent_once_each(self):
+        # Neither takes: one cancel, one force-cancel after the grace, then
+        # only rechecks until the window ends.
+        clock = Clock()
+        api = Api(clock, [job("a")], takes=())
+        self.assertEqual(run(api, clock, ["a"])["outcome"], "unconfirmed")
         self.assertEqual(api.posts(), ["cancel", "force-cancel"])
 
-    def test_a_failed_cancel_asks_for_a_force_cancel(self):
+    def test_no_cancel_while_the_job_cannot_be_fetched_again(self):
         clock = Clock()
-        api = Api(clock, [job("a")], fail=["cancel"])
-        self.assertEqual(run(api, clock, ["a"])["outcome"], "cancelled")
-        self.assertEqual(api.posts(), ["cancel", "force-cancel"])
+        api = Api(clock, [job("a")], fail=["fetch"])
+        self.assertEqual(run(api, clock, ["a"])["outcome"], "unconfirmed")
+        self.assertEqual(api.posts(), [])
+
+    def test_every_request_starts_inside_the_cancel_window(self):
+        clock = Clock()
+        api = Api(clock, [job("a")], reject={"cancel": None, "force-cancel": None})
+        run(api, clock, ["a"])
+        decided = max(t for method, route, t in api.calls if "/attempts/" in route)
+        last = max(t for _, _, t in api.calls)
+        self.assertLess(last, decided + watchdog.CANCEL_WINDOW)
 
     def test_a_job_queued_on_github_is_never_cancelled(self):
         clock = Clock()
@@ -160,11 +258,10 @@ class Watch(unittest.TestCase):
 
     def test_an_api_that_always_fails_ends_at_the_deadline(self):
         clock = Clock()
-        api = Api(clock, [job("a")], fail=["all"])
+        api = Api(clock, [job("a")], fail=["list", "fetch"])
         self.assertEqual(run(api, clock, ["a"])["outcome"], "deadline")
         self.assertEqual(api.posts(), [])
-        polls = [t for method, _, t in api.calls]
-        self.assertLessEqual(max(polls), START + watchdog.MAX_WAIT)
+        self.assertLessEqual(max(t for _, _, t in api.calls), START + watchdog.MAX_WAIT)
 
     def test_no_jobs_to_watch(self):
         clock = Clock()
@@ -178,15 +275,16 @@ class Main(unittest.TestCase):
         def broken(method, route):
             raise TypeError("not an API error")
 
-        result = watchdog.main({"WATCH_JOBS": "a"}, api=broken)
-        self.assertEqual(result["outcome"], "error")
+        self.assertEqual(watchdog.main({"WATCH_JOBS": "a"}, api=broken)["outcome"], "error")
 
     def test_the_summary(self):
-        with unittest.mock.patch("builtins.open", unittest.mock.mock_open()) as opened:
-            watchdog.summarise({"outcome": "cancelled", "stuck": ["a", "b"]},
-                               {"GITHUB_STEP_SUMMARY": "summary.md"})
-        written = "".join(call.args[0] for call in opened().write.call_args_list)
-        self.assertIn("No Blacksmith runner for a, b after 10 minutes", written)
+        for outcome, text in [("cancelled", "No Blacksmith runner for a, b after 10 minutes"),
+                              ("unconfirmed", "the cancel was not confirmed")]:
+            with unittest.mock.patch("builtins.open", unittest.mock.mock_open()) as opened:
+                watchdog.summarise({"outcome": outcome, "stuck": ["a", "b"]},
+                                   {"GITHUB_STEP_SUMMARY": "summary.md"})
+            written = "".join(call.args[0] for call in opened().write.call_args_list)
+            self.assertIn(text, written)
 
 
 class Requests(unittest.TestCase):
@@ -235,9 +333,10 @@ class Requests(unittest.TestCase):
 
 
 class Timing(unittest.TestCase):
-    def test_the_hard_stop_follows_the_slowest_force_cancel(self):
-        self.assertEqual(watchdog.SLOWEST_FORCE_CANCEL, 18.5 * 60)
+    def test_the_hard_stop_follows_the_slowest_finish(self):
+        self.assertEqual(watchdog.SLOWEST_FINISH, 18.5 * 60)
         self.assertEqual(watchdog.HARD_STOP, 19 * 60)
+        self.assertLess(watchdog.CANCEL_GRACE + watchdog.RETRY, watchdog.CANCEL_WINDOW)
 
     def test_the_hard_stop_exits_with_zero(self):
         exited = threading.Event()

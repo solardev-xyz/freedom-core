@@ -27,24 +27,35 @@ env:
   LIBSQLITE3_SYS_USE_PKG_CONFIG: "0"
 
 jobs:
-  # Where the macOS jobs run. On a push to main, the daily schedule, a
-  # dispatch (and a merge queue's run, should one be added), and on a pull
-  # request from a branch of this repository (not a fork's), and only on a
-  # run's first attempt, every macOS job runs on Blacksmith's
-  # `blacksmith-6vcpu-macos-26` (Apple Silicon, macOS 26 like GitHub's
-  # `macos-latest`) instead of GitHub's:
+  # Where the macOS jobs run. Only with the repository variable
+  # `MACOS_RUNNER` set to `blacksmith` (Settings → Secrets and variables →
+  # Actions → Variables), on a push to main, the daily schedule, a dispatch
+  # (or a merge queue's run, should one be added) or a pull request from a
+  # branch of this repository (not a fork's), and only on a run's first
+  # attempt, every macOS job runs on Blacksmith's `blacksmith-6vcpu-macos-26`
+  # (Apple Silicon, macOS 26 like GitHub's `macos-latest`) instead of
+  # GitHub's:
   #
-  #   runs-on: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+  #   runs-on: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
   #
-  # A matrix's line tests `matrix.os == 'macos-latest'` first and otherwise
-  # keeps `matrix.os`, so the matrix values, and the check names made from
-  # them (`test (macos-latest)`, which main's ruleset requires), stay as they
-  # were. GitHub's macOS runners starve: jobs were cancelled with no step
-  # run, and every pull request and release needed re-runs. The account is
-  # paid, so a fork's pull request keeps GitHub's runners; a deleted fork has
-  # no `head.repo` and stays there too. Only this repository's copy of this
-  # file is bound by that: a fork's pull request runs its own, so read its
-  # `.github/` diff for `blacksmith` before approving its run.
+  # Unset, or any other value, keeps every macOS job on GitHub's runners and
+  # turns the watchdog off: Blacksmith is opt-in until it is proven here
+  # (freedom-browser's variable works the other way round). It exists
+  # because GitHub's macOS runners starve: jobs were cancelled with no step
+  # run, and every pull request and release needed re-runs. A matrix's line
+  # tests `matrix.os == 'macos-latest'` first and otherwise keeps
+  # `matrix.os`, so the matrix values, and the check names made from them
+  # (`test (macos-latest)`, which main's ruleset requires), stay as they
+  # were.
+  #
+  # What this does and does not protect. The account is paid, so a fork's
+  # pull request keeps GitHub's runners; a deleted fork has no `head.repo`
+  # and stays there too. But only this repository's copy of this file is
+  # bound by that: a fork's pull request runs its own copy, which can name
+  # the label outright. The gates for that are outside this file: the
+  # repository's approval of outside contributors' runs, and whatever access
+  # Blacksmith's runner group allows. Read a fork pull request's `.github/`
+  # diff for `runs-on` changes and `blacksmith` before approving its run.
   #
   # The Linux and Windows jobs stay on GitHub: confinement's Linux tests
   # (seccomp, Landlock, `confine (ubuntu-24.04-arm)`) depend on the host's
@@ -57,12 +68,7 @@ jobs:
   # doesn't fail a job: like a self-hosted label, a label no machine answers
   # leaves it queued for up to 24 hours. `blacksmith-watchdog` (below) turns
   # that into a cancel after 10 minutes, which the re-run then moves.
-  #
-  # The switch is the repository variable `MACOS_RUNNER` (Settings → Secrets
-  # and variables → Actions → Variables): `github` puts every macOS job back
-  # on GitHub's runners, on every event and attempt, and turns the watchdog
-  # off; unset or `blacksmith` keeps the routing above. services.yml and
-  # colibrid.yml route their macOS jobs the same way, and
+  # services.yml and colibrid.yml route their macOS jobs the same way, and
   # scripts/test_macos_runners.py pins all three.
   lint:
     name: fmt + clippy
@@ -94,8 +100,8 @@ jobs:
     # Confinement's macOS code (design 0010): fc-sys's Seatbelt and libproc
     # calls and fc-service's profile, which Linux's Clippy doesn't compile.
     name: clippy (macOS confinement)
-    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
-    runs-on: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+    # Blacksmith only if MACOS_RUNNER is `blacksmith`; see "Where the macOS jobs run".
+    runs-on: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -115,8 +121,8 @@ jobs:
     # is never used: the tests check that the default keychain is this one
     # before they touch any, and skip everywhere else.
     name: keystore (macOS temporary keychain)
-    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
-    runs-on: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+    # Blacksmith only if MACOS_RUNNER is `blacksmith`; see "Where the macOS jobs run".
+    runs-on: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -242,8 +248,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
-    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
+    # Blacksmith only if MACOS_RUNNER is `blacksmith`; see "Where the macOS jobs run".
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -315,8 +321,8 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
           - { os: macos-latest, target: aarch64-apple-darwin }
           - { os: windows-latest, target: x86_64-pc-windows-msvc }
-    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
-    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
+    # Blacksmith only if MACOS_RUNNER is `blacksmith`; see "Where the macOS jobs run".
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     env:
       # As the Release workflow links Windows: the C runtime statically.
       RUSTFLAGS: ${{ contains(matrix.target, 'windows') && '-C target-feature=+crt-static' || '' }}
@@ -382,8 +388,8 @@ jobs:
     # source, which needs Apple's SDK, so a Mac builds it. For a device as
     # an app takes it, and for a simulator, where its tests run.
     name: engine (iOS)
-    # Blacksmith on attempt 1, except for a fork; see "Where the macOS jobs run".
-    runs-on: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
+    # Blacksmith only if MACOS_RUNNER is `blacksmith`; see "Where the macOS jobs run".
+    runs-on: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || 'macos-latest' }}
     # A simulator that never comes up would hold the runner for hours.
     timeout-minutes: 45
     steps:
@@ -683,20 +689,24 @@ jobs:
 
   # Turns a Blacksmith outage into a cancel that a re-run moves to GitHub
   # (see "Where the macOS jobs run" at the top of `jobs:`). It polls this
-  # run's jobs and cancels the run when a job WATCH_JOBS names is still
-  # queued with no runner 10 minutes after it was queued
-  # (scripts/blacksmith-watchdog.py), and exits as soon as every one of them
-  # has a runner. It has no `needs`, so it watches from the run's start, and
-  # runs only where Blacksmith can be in use: the macOS jobs' condition
-  # without its label. It must not fail a healthy run: the script never
-  # exits non-zero (an API error is logged and retried, each request gives
-  # up after 15 s), stops watching at 16 minutes and exits by itself at 19,
-  # and both steps are `continue-on-error`, with timeouts that add up to
-  # less than the job's.
+  # run's jobs, and when a job WATCH_JOBS names is still queued with no
+  # runner 10 minutes after it was queued, it fetches that job again and
+  # cancels the run only if it still is (scripts/blacksmith-watchdog.py). It
+  # exits as soon as every one of them has a runner. It has no `needs`, so it
+  # watches from the run's start, and runs only where Blacksmith can be in
+  # use: the macOS jobs' condition without its label. It must not fail a
+  # healthy run: the script never exits non-zero (an API error is logged and
+  # retried, each request gives up after 15 s), stops watching at 16 minutes
+  # and exits by itself at 19, and both steps are `continue-on-error`, with
+  # timeouts that add up to less than the job's. The script runs with
+  # `actions: write`, so it is checked out from a trusted revision, never a
+  # pull request's: the base on a pull request or a merge queue's run, the
+  # commit itself on a push, the schedule or a dispatch. A pull request's
+  # change to it takes effect once merged.
   # scripts/test_macos_runners.py pins WATCH_JOBS to the jobs whose
-  # `runs-on` can name Blacksmith.
+  # `runs-on` can name Blacksmith, and the revision.
   blacksmith-watchdog:
-    if: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER != 'github' }}
+    if: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' }}
     runs-on: ubuntu-latest
     # Steps: 3 + 21 min, under the job's 30.
     timeout-minutes: 30
@@ -710,13 +720,14 @@ jobs:
         timeout-minutes: 3
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.sha }}
           sparse-checkout: scripts/blacksmith-watchdog.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Cancel the run if a Blacksmith job gets no runner
         continue-on-error: true
-        # The script exits by itself at 19 min (HARD_STOP), after its slowest
-        # path to a force-cancel (18.5 min).
+        # The script exits by itself at 19 min (HARD_STOP), after the slowest
+        # end of its watch and cancel (18.5 min).
         timeout-minutes: 21
         env:
           GITHUB_TOKEN: ${{ github.token }}
