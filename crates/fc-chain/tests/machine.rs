@@ -5078,6 +5078,93 @@ fn readable_answers_the_size_rules_deny_are_known_matches() {
     }
 }
 
+/// Codex's seventh review of core #771: a cutoff inside a block. R6's
+/// sequence with c past the bounds' cap: a's list has two logs at block 0x10
+/// and one at 0x20, and both references serve it. The core refuses it, and
+/// keeps how many logs each block held. Over 8,192 blocks b's answer has
+/// every block but only the newer log at 0x10: it is refused as missing
+/// logs. b's complete answer, with the same counts, is served.
+#[test]
+fn a_cutoff_inside_a_block_is_missing_logs() {
+    let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
+    let both = r#"[{"blockNumber":"0x10","logIndex":"0x0"},{"blockNumber":"0x10","logIndex":"0x1"},{"blockNumber":"0x20","logIndex":"0x0"}]"#;
+    let newest =
+        r#"[{"blockNumber":"0x10","logIndex":"0x1"},{"blockNumber":"0x20","logIndex":"0x0"}]"#;
+    for (answer, served) in [(newest, false), (both, true)] {
+        let mut world = World::new(
+            Bounds::default(),
+            &[chain(
+                1,
+                &["quorum", "direct"],
+                &["a", "b", "c"],
+                ("3", "2", "5000"),
+            )],
+        );
+        let id = world.submit(ant_scan(1, &wide("0x7fff")), None);
+        let (reply, _) = played(&mut world, id, |endpoint| match endpoint {
+            "a" => ok(both),
+            "b" => node_error(-32005, HINT),
+            _ => Answer::Failed(Transport::TooLarge),
+        });
+        assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, &wide("0x3fff")), None);
+        let (reply, _) = played_from(&mut world, id, from, |_| {
+            node_error(-32005, "rate limit exceeded")
+        });
+        assert_eq!(thrown(&reply).0, HINT, "{reply:?}");
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, &wide("0x1fff")), None);
+        let (reply, asked) = played_from(&mut world, id, from, |_| ok(answer));
+        assert_eq!(asked, ["b"]);
+        if served {
+            assert_eq!(result(&reply), Some(both), "{reply:?}");
+        } else {
+            assert!(missing_logs(&reply), "{reply:?}");
+        }
+    }
+}
+
+/// Codex's seventh review of core #771: a false match blocks a range at most
+/// 5 minutes in any hour. Direct alone, Ant-style: every minute a wide scan
+/// reads the same answer over the cap, with a log at block 0x10 the chain
+/// doesn't hold, and a narrower one gets the true `[]`. Seeing the match
+/// again doesn't make it block longer: the narrower answer is refused for
+/// the first 5 minutes only, then served, wide restarts and all.
+#[test]
+fn a_false_match_seen_again_doesnt_block_longer() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(1, &["direct"], &["a", "b"], ("2", "2", "5000"))],
+    );
+    let start = world.machine.now();
+    for minute in 0..=7u64 {
+        world.run(start + minute * 60_000);
+        let from = world.rpcs().len();
+        let id = world.submit(
+            ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x270f"}]"#),
+            None,
+        );
+        let (reply, _) = played_from(&mut world, id, from, |_| big(false));
+        assert_eq!(
+            thrown(&reply),
+            (OVERSIZED.to_owned(), oversized_props()),
+            "{minute}"
+        );
+        let from = world.rpcs().len();
+        let id = world.submit(
+            ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x1387"}]"#),
+            None,
+        );
+        let (reply, _) = played_from(&mut world, id, from, |_| ok("[]"));
+        if minute < 5 {
+            assert!(missing_logs(&reply), "{minute}: {reply:?}");
+        } else {
+            assert_eq!(result(&reply), Some("[]"), "{minute}: {reply:?}");
+        }
+    }
+}
+
 /// Logs at the given blocks, each padded to about 1 KiB.
 fn padded_logs(blocks: impl Iterator<Item = u64>) -> String {
     let logs: Vec<String> = blocks

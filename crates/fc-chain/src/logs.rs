@@ -26,27 +26,37 @@ pub const LOG_TRUNCATION_MIN_SPAN: u64 = 2 * LOG_TRUNCATION_TAIL_BLOCKS;
 /// The code of a range refusal ([`log_range_refusal_text`]).
 pub const LOG_RANGE_REFUSAL_CODE: i64 = -32005;
 
-/// How long one answer's known matches hold (deviation `oversized-quorum`),
-/// each answer on its own clock: the blocks of the logs a scan's readable
-/// answers held where the size rules denied them. A size refusal makes Ant
-/// narrow at once, and the narrowing reaches a lone answer within a few
-/// requests, each within the scan's 60 s budget; Ant v0.5.81 retries a
-/// failed scan after 15 s, doubling. A match the chain reorged out, or one an
-/// endpoint made up, outlives this in no case; a verified quorum answer
+/// How long a known match blocks (deviation `oversized-quorum`): the blocks
+/// of the logs, and how many there, a scan's readable answers held where
+/// the size rules denied them. From when a block is first seen, on its
+/// answer's clock: seeing it again doesn't extend it. A size refusal makes
+/// Ant narrow at once, and the narrowing reaches a lone answer within a few
+/// requests, each within the scan's 60 s budget. A verified quorum answer
 /// clears its range at once.
 pub const LOG_KNOWN_MATCHES_TTL_MS: u64 = 5 * 60_000;
 
-/// The most known blocks kept on a machine: enough for one maximal readable
-/// answer whole. An answer is read to the bounds' 18 MiB (18,874,368 bytes),
-/// and the smallest log the core reads as one, `{"blockNumber":"0x0"}`, is
-/// 21 bytes, 22 with the comma between two: 18,874,368 / 22 = 857,925.8, so
-/// at most 857,926 logs, and as many blocks. As 8-byte block numbers that is
-/// 6.5 MiB at most. Past it the oldest filter's matches are given up whole.
+/// How long an expired match is kept as a tombstone: its block isn't
+/// recorded again for the filter until then. Ant v0.5.81 retries a failed
+/// scan after 15 s, doubling to at most 5 minutes, and a restart can read
+/// the same answer over the cap with the same false or reorged-out match;
+/// so such a match blocks a range for at most 5 minutes in any hour. Past
+/// that, the core serves what main's #1650 would.
+pub const LOG_KNOWN_MATCH_TOMBSTONE_MS: u64 = 60 * 60_000;
+
+/// The most known blocks kept on a machine, live and tombstones together:
+/// enough for one maximal readable answer whole. An answer is read to the
+/// bounds' 18 MiB (18,874,368 bytes), and the smallest log the core reads
+/// as one, `{"blockNumber":"0x0"}`, is 21 bytes, 22 with the comma between
+/// two: 18,874,368 / 22 = 857,925.8, so at most 857,926 logs. Each distinct
+/// block takes at least one of them, so as many blocks at most, each kept
+/// as an 8-byte number and, while it blocks, a 4-byte count of its logs:
+/// 857,926 × 12 bytes = 9.8 MiB at most. Past it the oldest filter's
+/// matches and tombstones are given up whole.
 pub const LOG_KNOWN_MATCH_BLOCKS: usize = 18 * 1024 * 1024 / 22 + 1;
 
-/// The most answers whose matches a machine keeps, over every filter: Ant's
-/// narrowing records at most k a request. Past it, too, the oldest filter's
-/// matches are given up whole.
+/// The most answers whose matches a machine keeps, tombstones included,
+/// over every filter: Ant's narrowing records at most k a request. Past it,
+/// too, the oldest filter is given up whole.
 pub const LOG_KNOWN_MATCH_ANSWERS: usize = 1024;
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
@@ -104,9 +114,10 @@ pub(crate) fn log_filter(params: &str) -> Option<LogFilter> {
     })
 }
 
-/// The block numbers of an answer's logs, sorted and each once; `None` for
-/// an answer that isn't a list of logs, each with a numeric `blockNumber`.
-pub(crate) fn log_blocks(root: Value<'_, '_>) -> Option<Vec<u64>> {
+/// The blocks of an answer's logs, sorted, each once with how many logs it
+/// holds there; `None` for an answer that isn't a list of logs, each with a
+/// numeric `blockNumber`.
+pub(crate) fn log_block_counts(root: Value<'_, '_>) -> Option<Vec<(u64, u32)>> {
     if root.kind() != Kind::Array {
         return None;
     }
@@ -118,8 +129,14 @@ pub(crate) fn log_blocks(root: Value<'_, '_>) -> Option<Vec<u64>> {
         blocks.push(block_number_value(entry.get("blockNumber"))?);
     }
     blocks.sort_unstable();
-    blocks.dedup();
-    Some(blocks)
+    let mut counts: Vec<(u64, u32)> = Vec::new();
+    for block in blocks {
+        match counts.last_mut() {
+            Some((last, count)) if *last == block => *count = count.saturating_add(1),
+            _ => counts.push((block, 1)),
+        }
+    }
+    Some(counts)
 }
 
 /// `logQuerySpan`: the blocks an `eth_getLogs` filter covers, both ends

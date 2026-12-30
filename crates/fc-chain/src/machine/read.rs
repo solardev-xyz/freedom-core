@@ -25,7 +25,7 @@ use super::trust::{colibri_trust, direct_trust};
 use crate::ant::{ANT_EXCLUDE_SOURCES, LOG_SCAN_MAX_RESPONSE, LOG_SCAN_QUORUM_TIMEOUT_MS};
 use crate::js::{Element, JsString, element};
 use crate::logs::{
-    LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, block_number_value, log_blocks,
+    LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, block_number_value, log_block_counts,
     log_filter, log_query_span,
 };
 use crate::methods::{
@@ -1123,11 +1123,11 @@ pub(crate) fn note_known_matches(req: &Req, text: &str) {
     let Ok(Some((index, _charge))) = indexed(req, text) else {
         return;
     };
-    let Some(mut blocks) = log_blocks(index.root()) else {
+    let Some(mut blocks) = log_block_counts(index.root()) else {
         return;
     };
     drop(index);
-    blocks.retain(|block| (filter.from..=filter.to).contains(block));
+    blocks.retain(|(block, _)| (filter.from..=filter.to).contains(block));
     let now = req.now();
     let chain_id = req.chain.chain_id;
     req.ctx
@@ -1156,12 +1156,12 @@ fn misses_known_matches(req: &Req, reply: &ReadAnswer) -> Result<bool, Over> {
     }
     let blocks = match reply.result.as_ref() {
         Some(text) => indexed(req, text.json())?
-            .and_then(|(index, _charge)| log_blocks(index.root()))
+            .and_then(|(index, _charge)| log_block_counts(index.root()))
             .unwrap_or_default(),
         None => Vec::new(),
     };
     let now = req.now();
-    Ok(req.ctx.state.borrow().logs.misses_known_matches(
+    Ok(req.ctx.state.borrow_mut().logs.misses_known_matches(
         chain_id,
         &filter.key,
         filter.from,
