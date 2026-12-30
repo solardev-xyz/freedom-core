@@ -16,7 +16,7 @@ use fc_naming::session::exec::{Either, race};
 use super::budget::Charge;
 use super::config::ms;
 use super::ctx::{Over, Req, reserve, started, within};
-use super::error::{ErrorClass, Thrown};
+use super::error::{ErrorClass, OverCap, Thrown};
 use super::io::{Answer, Delivered, Request, Transport, rpc_body, rpc_body_len};
 use super::text::Retained;
 use crate::answer::{
@@ -72,7 +72,15 @@ pub(crate) async fn exchange(
     let request = within!(rpc_request(req, endpoint, method, params, timeout));
     let io = req.ctx.rt.request(request);
     match race(io, timer).await {
-        Either::Left(delivered) => read(req, delivered, timeout).await,
+        Either::Left(delivered) => {
+            let read = read(req, delivered, timeout).await;
+            if let Err(error) = &read
+                && let Some(over) = &error.over_cap
+            {
+                req.note_over_cap(params, over);
+            }
+            read
+        }
         Either::Right(()) => Err(Thrown::rpc_timeout(timeout)),
     }
 }
@@ -85,14 +93,24 @@ pub(crate) async fn read(
 ) -> Result<ResultText, Thrown> {
     let Delivered { answer, charge, .. } = delivered;
     match answer {
-        // Past the bounds' cap, for a scan with a result cap of its own (an
-        // Ant scan, main's #1650): main read a 2xx body (it reads no other)
-        // to 18 MiB and dropped the rest, so this is an answer too large to
-        // read, not the endpoint's failure. The quorum and Direct count it
-        // as an answer of its own, and the read refuses it at its outcome.
-        Answer::Failed(Transport::TooLarge) if req.counts_past_cap() => Err(Thrown::oversized(
-            req.result_cap().unwrap_or(req.ctx.bounds.answer_bytes),
-        )),
+        // Over a scan's result cap (main's #1650): the endpoint's
+        // `OversizedResponseError`, as on main, for every decision. Past the
+        // bounds' cap main read a 2xx body (it reads no other) to 18 MiB and
+        // dropped the rest. Under it the core reads the body, only for what
+        // its logs say (deviation `oversized-quorum`, known matches).
+        Answer::Failed(Transport::TooLarge) if let Some(cap) = req.result_cap() => {
+            Err(Thrown::oversized(cap, OverCap::Past))
+        }
+        Answer::Rpc { status, body }
+            if (200..=299).contains(&status)
+                && let Some(cap) = req.result_cap()
+                && body.len() > cap =>
+        {
+            Err(Thrown::oversized(
+                cap,
+                over_cap_logs(req, status, body, charge).await,
+            ))
+        }
         Answer::Rpc { status, body } => {
             let (answer, held) = match decode(req, status, body, charge).await {
                 Ok(decoded) => decoded,
@@ -111,6 +129,26 @@ pub(crate) async fn read(
         }
         Answer::Failed(transport) => Err(transport_error(transport, timeout)),
         _ => Err(Thrown::error(NOT_SENT)),
+    }
+}
+
+/// What an answer over a scan's result cap says of its logs, read within
+/// the memory budget: their blocks and counts, or nothing for one that isn't
+/// a list of logs.
+async fn over_cap_logs(req: &Req, status: u16, body: Vec<u8>, charge: Charge) -> OverCap {
+    let Ok((answer, held)) = decode(req, status, body, charge).await else {
+        return OverCap::Junk;
+    };
+    let Some(Some(span)) = answer.result_span() else {
+        return OverCap::Junk;
+    };
+    let text = Retained::new(answer.into_text(), span, held);
+    match indexed(req, text.json()) {
+        Ok(Some((index, _charge))) => match crate::logs::log_block_counts(index.root()) {
+            Some(counts) if !counts.is_empty() => OverCap::Logs(Rc::new(counts)),
+            _ => OverCap::Junk,
+        },
+        _ => OverCap::Junk,
     }
 }
 

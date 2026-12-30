@@ -95,8 +95,6 @@ pub(crate) struct Keeper {
     ranker: Option<Ranker>,
     kept: Option<Thrown>,
     rank: f64,
-    /// A request-ranked failure was noted that ends the request.
-    ends: bool,
 }
 
 impl Keeper {
@@ -105,22 +103,13 @@ impl Keeper {
             ranker,
             kept: None,
             rank: -1.0,
-            ends: false,
         }
     }
 
     /// Keeps `error` when it ranks higher than the kept one, or when both
     /// are timeouts (the later one ended the request).
     pub(crate) fn note(&mut self, error: &Thrown) {
-        self.keep(error, false, true);
-    }
-
-    /// Keeps `error` for the reply, as [`Keeper::note`] does, but ends
-    /// nothing: the refusal of an answer too large to read (deviation
-    /// `oversized-quorum`), which the request ends with only if nothing else
-    /// settles it. What ends the request stays what ended it before #1650.
-    pub(crate) fn note_unending(&mut self, error: &Thrown) {
-        self.keep(error, false, false);
+        self.keep(error, false);
     }
 
     /// The same for an endpoint's failed log scan. `endpoint_cap`: it taught
@@ -128,10 +117,10 @@ impl Keeper {
     /// the endpoint's limit, not the request's: another may serve the span,
     /// so it ranks at most a hint and ends nothing.
     pub(crate) fn note_scan(&mut self, error: &Thrown, endpoint_cap: bool) {
-        self.keep(error, endpoint_cap, true);
+        self.keep(error, endpoint_cap);
     }
 
-    fn keep(&mut self, error: &Thrown, endpoint_cap: bool, ends: bool) {
+    fn keep(&mut self, error: &Thrown, endpoint_cap: bool) {
         let Some(ranker) = self.ranker else { return };
         let mut rank = ranker.rank(error);
         if !rank.is_finite() {
@@ -139,9 +128,6 @@ impl Keeper {
         }
         if endpoint_cap {
             rank = rank.min(HINT);
-        }
-        if ends && rank >= REQUEST {
-            self.ends = true;
         }
         if rank > self.rank || (rank == self.rank && rank == TIMEOUT) {
             self.kept = Some(error.clone());
@@ -151,7 +137,7 @@ impl Keeper {
 
     /// A request-ranked failure ends the request.
     pub(crate) fn is_final(&self) -> bool {
-        self.ends
+        self.rank >= REQUEST
     }
 
     /// Only a failure the caller can act on replaces the router's report.
@@ -204,10 +190,10 @@ pub(crate) struct LogState {
 }
 
 /// One answer's known matches (deviation `oversized-quorum`): the blocks of
-/// the logs a scan's readable answer held where the size rules denied it,
-/// and how many there. An unverified answer for a range that holds fewer at
-/// one of them is refused; a verified quorum answer clears exactly those in
-/// its range. 96 bytes, and its two lists.
+/// the logs an answer over a scan's result cap, or one the checks refused,
+/// held, and how many there. An answer for a range that holds fewer at one
+/// of them is refused, a quorum's included; a verified quorum answer that
+/// holds them all clears those in its range. 96 bytes, and its two lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownMatches {
     pub chain_id: u64,
@@ -325,20 +311,6 @@ impl LogState {
         self.set(key, entry);
     }
 
-    /// [`LogState::note_answer`] for an answer too large to read
-    /// (deviation `oversized-quorum`): it ends a cooldown and clears caps as
-    /// an answer does, but serves no span. Main's #1650 counts it as the
-    /// request's refusal, and the core before it as the endpoint's failure:
-    /// neither has it serve the span.
-    pub(crate) fn note_unread_answer(&mut self, chain_id: u64, url: &str, span: u64) {
-        let key = range_key(chain_id, url);
-        let served = self.entry(&key).map_or(0, |entry| entry.served_span);
-        self.note_answer(chain_id, url, span);
-        if let Some(slot) = self.range.iter_mut().find(|(k, _)| *k == key) {
-            slot.1.served_span = served;
-        }
-    }
-
     fn set(&mut self, key: String, entry: RangeEntry) {
         match self.range.iter_mut().find(|(k, _)| *k == key) {
             Some(slot) => slot.1 = entry,
@@ -419,7 +391,14 @@ impl LogState {
             self.forget_known_matches(|known| known.chain_id == chain && known.filter == oldest);
         }
         self.known_blocks += blocks.len();
-        let (blocks, counts) = blocks.iter().copied().unzip();
+        let (mut blocks, mut counts): (Vec<u64>, Vec<u32>) = blocks.iter().copied().unzip();
+        blocks.shrink_to_fit();
+        counts.shrink_to_fit();
+        // A fixed capacity, reserved once: the entries never outgrow it, so
+        // it never grows, and it is never given back.
+        if self.known.capacity() == 0 {
+            self.known.reserve_exact(LOG_KNOWN_MATCH_ANSWERS);
+        }
         self.known.push_back(KnownMatches {
             chain_id,
             filter,
@@ -444,7 +423,6 @@ impl LogState {
             !gone
         });
         self.known_blocks -= freed;
-        self.known.shrink_to_fit();
     }
 
     /// A verified answer for `from..=to`: exactly the matches of `filter` in
@@ -483,7 +461,7 @@ impl LogState {
         self.forget_known_matches(|known| known.blocks.is_empty());
     }
 
-    /// Whether an unverified answer for `from..=to`, whose logs fall in
+    /// Whether an answer for `from..=to`, whose logs fall in
     /// `blocks` with their counts (sorted by block), leaves out a known
     /// match: a known block in its range it holds fewer logs at than a live
     /// answer did. It never refuses one that holds them all. Releases what
@@ -754,6 +732,20 @@ mod tests {
         logs.clear_known_matches(1, "f", 0, 2_000, 2);
         assert!(logs.known.is_empty());
         assert_eq!(logs.known_blocks, 0);
+    }
+
+    /// The entries' deque has a fixed capacity: it never grows past so many
+    /// answers, nor is given back.
+    #[test]
+    fn the_deque_has_a_fixed_capacity() {
+        let mut logs = LogState::default();
+        for n in 0..LOG_KNOWN_MATCH_ANSWERS + 500 {
+            logs.note_known_matches(1, "f", &[(n as u64, 1)], 0);
+            assert_eq!(logs.known.capacity(), LOG_KNOWN_MATCH_ANSWERS, "{n}");
+        }
+        logs.clear_known_matches(1, "f", 0, u64::MAX, 1);
+        assert!(logs.known.is_empty());
+        assert_eq!(logs.known.capacity(), LOG_KNOWN_MATCH_ANSWERS);
     }
 
     /// The machine keeps at most one maximal answer's blocks and so many

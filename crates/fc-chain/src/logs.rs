@@ -42,11 +42,12 @@ pub const LOG_KNOWN_MATCHES_TTL_MS: u64 = 5 * 60_000;
 /// and the smallest log the core reads as one, `{"blockNumber":"0x0"}`, is
 /// 21 bytes, 22 with the comma between two: 18,874,368 / 22 = 857,925.8, so
 /// at most 857,926 logs. Each distinct block takes at least one of them, so
-/// as many blocks at most, each an 8-byte number and a 4-byte count:
-/// 10,295,112 bytes. With [`LOG_KNOWN_MATCH_ANSWERS`] entries of 96 bytes
-/// (98,304 bytes) and at most 16 bytes of allocator rounding for each of an
-/// entry's two lists (32,768 bytes), the store holds at most 10,426,184
-/// bytes, 9.95 MiB. Past it the oldest filter's matches are given up whole.
+/// as many blocks at most, each an 8-byte number and a 4-byte count in lists
+/// sized exactly: 10,295,112 bytes. The entries' deque has a fixed capacity
+/// of [`LOG_KNOWN_MATCH_ANSWERS`] 96-byte entries, 98,304 bytes. So the
+/// store holds at most 10,393,416 bytes, 9.91 MiB, besides the allocator's
+/// own bookkeeping for its at most 2,049 allocations. Past it the oldest
+/// filter's matches are given up whole.
 pub const LOG_KNOWN_MATCH_BLOCKS: usize = 18 * 1024 * 1024 / 22 + 1;
 
 /// The most answers whose matches a machine keeps, over every filter: Ant's

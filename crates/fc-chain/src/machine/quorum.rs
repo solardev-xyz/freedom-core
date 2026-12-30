@@ -12,7 +12,7 @@ use super::ctx::{Req, started};
 use super::error::{FailureKind, Fallback, Prop, QuorumMiss, Thrown};
 use super::exchange::{ResultText, digest, exchange, indexed};
 use super::logs::{Keeper, LogRange};
-use super::read::{SourceResult, holds_known_matches, note_known_matches};
+use super::read::{SourceResult, note_known_matches, refused_by_checks};
 use super::route::CALL_OBJECT_METHODS;
 use super::trust::{direct_level, quorum_trust};
 use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_BUDGETS, log_range_refusal_text};
@@ -35,8 +35,8 @@ pub(crate) struct QuorumOptions<'a> {
     pub quorum_timeout: Option<f64>,
     pub log_range: Option<LogRange>,
     /// The truncation check's votes (main's #1650, `oversizedVotes`): a
-    /// member's answer past the bounds' cap is a vote that the blocks before
-    /// hold logs, the same vote as any non-empty log list ([`vote_digest`]).
+    /// member's answer over the cap is a vote that the blocks before hold
+    /// logs, the same vote as any non-empty log list ([`vote_digest`]).
     pub earlier_logs: bool,
 }
 
@@ -47,8 +47,6 @@ pub(crate) struct Vote {
     digest: StableDigest,
     /// Kept only for the first vote of each digest.
     value: Option<ResultText>,
-    /// [`Candidate::big`].
-    big: bool,
 }
 
 /// What a log scan's earlier rounds left.
@@ -74,8 +72,6 @@ struct Group {
     /// The first-arrived answer, while the group can still reach m.
     value: Option<ResultText>,
     urls: Vec<String>,
-    /// Its answer is over the request's result cap ([`Candidate::big`]).
-    big: bool,
 }
 
 /// Members that reported the same contract error.
@@ -95,11 +91,6 @@ struct Candidate {
     digest: StableDigest,
     /// Kept only where it can still be used ([`retain`]).
     value: Option<ResultText>,
-    /// An answer over the request's result cap, read or not: main's #1650
-    /// counts it as a refusal that ends the request, so its round ends once
-    /// the others can't reach m, and Direct gets no fallback after one
-    /// (deviation `oversized-quorum`).
-    big: bool,
 }
 
 /// `requestQuorumRound`: asks `urls` at once and settles on the first m
@@ -151,8 +142,6 @@ async fn round(
     // What the caller is told where no member runs its call.
     let mut refusal: Option<(usize, Thrown)> = None;
     let mut fulfilled: Vec<String> = Vec::new();
-    // Of them, those whose answer was too large to read.
-    let mut unread: Vec<String> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
     for (vote, index) in prior.votes.iter().rev().zip(1..) {
         candidates.push(Candidate {
@@ -160,7 +149,6 @@ async fn round(
             url: vote.url.clone(),
             digest: vote.digest,
             value: vote.value.clone(),
-            big: vote.big,
         });
     }
     candidates.reverse();
@@ -175,7 +163,6 @@ async fn round(
                 count: 1,
                 value: vote.value.clone(),
                 urls: vec![vote.url.clone()],
-                big: vote.big,
             }),
         }
     }
@@ -212,13 +199,10 @@ async fn round(
             };
             members[i] = None;
             pending -= 1;
-            // An answer past the bounds' cap, under a result cap, is an
-            // answer with no value of its own (deviation `oversized-quorum`):
-            // it serves the span, votes, and stands among the candidates, as
-            // it would have read; its own vote, or the truncation check's
-            // earlier logs.
-            let (settled, over_cap) = match settled {
-                Err(error) if error.is_oversized() => (Ok(None), true),
+            // The truncation check's quorum: an answer over the cap is a
+            // vote, as an answer is, with no value of its own.
+            let (settled, oversized) = match settled {
+                Err(error) if options.earlier_logs && error.is_oversized() => (Ok(None), true),
                 settled => (settled, false),
             };
             match settled {
@@ -226,27 +210,7 @@ async fn round(
                     answered[i] = true;
                     refusal = None;
                     fulfilled.push(urls[i].clone());
-                    if over_cap && !options.earlier_logs {
-                        unread.push(urls[i].clone());
-                    }
-                    // Over the result cap, read or not (main's #1650 counts
-                    // it as a refusal): the request's refusal while no
-                    // answer settles it, one Ant narrows on. It ends nothing
-                    // here.
-                    let big = !options.earlier_logs
-                        && req.result_cap().is_some_and(|cap| {
-                            over_cap || value.as_ref().is_some_and(|text| text.json().len() > cap)
-                        });
-                    if big {
-                        options
-                            .keeper
-                            .borrow_mut()
-                            .note_unending(&req.result_refusal());
-                        if let Some(text) = value.as_ref() {
-                            note_known_matches(req, text.json());
-                        }
-                    }
-                    let digest = match vote_digest(req, &value, options.earlier_logs, over_cap) {
+                    let digest = match vote_digest(req, &value, options.earlier_logs, oversized) {
                         Ok(digest) => digest,
                         // Over the budget: the machine ends the request.
                         Err(_) => return Poll::Pending,
@@ -256,7 +220,6 @@ async fn round(
                         url: urls[i].clone(),
                         digest,
                         value: Some(value.clone()),
-                        big,
                     });
                     let at = match groups.iter().position(|g| g.digest == digest) {
                         Some(at) => at,
@@ -266,7 +229,6 @@ async fn round(
                                 count: 0,
                                 value: Some(value),
                                 urls: Vec::new(),
-                                big,
                             });
                             groups.len() - 1
                         }
@@ -333,22 +295,6 @@ async fn round(
                     return Poll::Ready(End::Failed { deadline: false });
                 }
             }
-            // Main's #1650 counts an answer over the cap as a refusal that
-            // ends the request: once the other answers can't reach m, its
-            // round ends, and the members still out are cut, not cooled
-            // (deviation `oversized-quorum`).
-            if groups.iter().any(|g| g.big) {
-                let others = groups
-                    .iter()
-                    .filter(|g| !g.big)
-                    .map(|g| g.count)
-                    .chain(reverts.iter().map(|r| r.count))
-                    .max()
-                    .unwrap_or(0);
-                if !reaches(others + pending) {
-                    return Poll::Ready(End::Failed { deadline: false });
-                }
-            }
             retain(&mut candidates, &mut groups, pending, scan, &reaches);
             reverts.retain(|r| !impossible && reaches(r.count + pending));
         }
@@ -373,20 +319,18 @@ async fn round(
         if let Some(range) = &options.log_range {
             let mut state = req.ctx.state.borrow_mut();
             for url in fulfilled {
-                if unread.contains(url) {
-                    state.logs.note_unread_answer(chain_id, url, range.span);
-                } else {
-                    state.logs.note_answer(chain_id, url, range.span);
-                }
+                state.logs.note_answer(chain_id, url, range.span);
             }
         }
     };
     match end {
         End::Agreed(at) => {
             note_answers(&fulfilled);
-            // Agreed over the result cap, it is refused for its size: the
-            // other answers read are known matches too.
-            if groups[at].big {
+            // The quorum's answer the checks would refuse: the other answers
+            // read are known matches (deviation `oversized-quorum`).
+            if let Some(Some(text)) = &groups[at].value
+                && refused_by_checks(req, text.json())
+            {
                 note_readable_matches(req, &candidates);
             }
             let group = &mut groups[at];
@@ -413,7 +357,6 @@ async fn round(
                 result,
                 trust,
                 earlier_logs: options.earlier_logs && group.digest == StableDigest::earlier_logs(),
-                oversized: group.digest == StableDigest::oversized(),
             })
         }
         End::Reverted(at) => {
@@ -467,31 +410,16 @@ async fn round(
                 .collect();
             candidates.sort_by_key(|c| c.index);
             retain(&mut candidates, &mut groups, 0, scan, &reaches);
-            // After an answer over the result cap, read or not, Direct's
-            // fallback is the first answer under it, as main's #1650 counts
-            // the other a refusal, and only one that holds logs and every
-            // known match (deviation `oversized-quorum`). The answer over the
-            // cap says the range holds logs: a `[]` contradicts it, one that
-            // holds every log the core could read doesn't. Otherwise Direct
-            // gets none, and the request ends with its kept error, as main's
-            // ends it.
-            let big = candidates.iter().any(|c| c.big);
-            let first = if big {
-                candidates.iter().position(|c| !c.big)
-            } else {
-                (!candidates.is_empty()).then_some(0)
-            };
-            let barred = big
-                && !first.is_some_and(|at| match &candidates[at].value {
-                    Some(Some(text)) => holds_known_matches(req, text.json()),
-                    _ => false,
-                });
-            if barred {
-                options.keeper.borrow_mut().note(&req.result_refusal());
+            // The answer Direct would reuse, if the checks would refuse it:
+            // the other answers read are known matches (deviation
+            // `oversized-quorum`).
+            if candidates.first().is_some_and(|first| match &first.value {
+                Some(Some(text)) => refused_by_checks(req, text.json()),
+                _ => false,
+            }) {
                 note_readable_matches(req, &candidates);
             }
-            let fallback = first.filter(|_| !barred).map(|at| {
-                let first = &candidates[at];
+            let fallback = candidates.first().map(|first| {
                 let (agreed, dissented): (Vec<&Candidate>, Vec<&Candidate>) =
                     candidates.iter().partition(|c| c.digest == first.digest);
                 Rc::new(Fallback {
@@ -517,7 +445,6 @@ async fn round(
                     url: c.url,
                     digest: c.digest,
                     value: c.value,
-                    big: c.big,
                 })
                 .collect();
             Err(RoundMiss { error, votes })
@@ -525,11 +452,10 @@ async fn round(
     }
 }
 
-/// Known matches of the readable answers a round's size rules denied
-/// (deviation `oversized-quorum`): those over the result cap were noted as
-/// they came, the others are noted here.
+/// Known matches of the readable answers a round had where the checks would
+/// refuse the one it settles on (deviation `oversized-quorum`).
 fn note_readable_matches(req: &Req, candidates: &[Candidate]) {
-    for candidate in candidates.iter().filter(|c| !c.big) {
+    for candidate in candidates {
         if let Some(Some(text)) = &candidate.value {
             note_known_matches(req, text.json());
         }
@@ -537,24 +463,19 @@ fn note_readable_matches(req: &Req, candidates: &[Candidate]) {
 }
 
 /// A member's vote (`stableValue`, or for the truncation check
-/// `earlierLogsVoteKey`, main's #1650): its answer's digest. An answer past
-/// the bounds' cap (`oversized`) has its own, [`StableDigest::oversized`].
-/// With `earlier_logs`, the one "the blocks before hold logs" vote for such
-/// an answer or any non-empty log list, so members sending the same logs,
-/// one just past the cap and one read, agree, and only an empty list says
-/// there are none.
+/// `earlierLogsVoteKey`, main's #1650): its answer's digest; with
+/// `earlier_logs`, the one "the blocks before hold logs" vote for an answer
+/// over the cap (`oversized`) or any non-empty log list, so members sending
+/// the same logs, one just over the cap and one just under, agree, and only
+/// an empty list says there are none.
 fn vote_digest(
     req: &Req,
     value: &ResultText,
     earlier_logs: bool,
     oversized: bool,
 ) -> Result<StableDigest, super::ctx::Over> {
-    if oversized {
-        return Ok(if earlier_logs {
-            StableDigest::earlier_logs()
-        } else {
-            StableDigest::oversized()
-        });
+    if earlier_logs && oversized {
+        return Ok(StableDigest::earlier_logs());
     }
     if earlier_logs
         && let Some(text) = value
@@ -702,12 +623,8 @@ async fn scan(
                 .cloned()
                 .collect()
         };
-        // An answer over the result cap leads nothing: main's #1650 counts
-        // it as a refusal, not a vote, and asks no round only it could
-        // complete (deviation `oversized-quorum`).
         let leading = votes
             .iter()
-            .filter(|vote| !vote.big)
             .map(|vote| votes.iter().filter(|v| v.digest == vote.digest).count())
             .max()
             .unwrap_or(0);

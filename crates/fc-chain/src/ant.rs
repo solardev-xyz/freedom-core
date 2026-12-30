@@ -28,12 +28,12 @@ pub const ANT_EXCLUDE_SOURCES: [&str; 2] = ["myotis", "colibri"];
 /// full-history answer can take seconds.
 pub const LOG_SCAN_QUORUM_TIMEOUT_MS: u64 = 30_000;
 
-/// The largest result a scan returns (main's #1650, `LOG_SCAN_MAX_RESPONSE`):
-/// Ant halves its window on the refusal of a larger one
-/// ([`oversized_response_text`]). Answers are still read, and counted, to
-/// the bounds' 18 MiB, as before #1650 (deviation `oversized-quorum`): only
-/// the request's outcome is refused, and the main process's bridge never
-/// parses a larger one. Ant v0.5.81's scan
+/// The largest answer a scan takes (main's #1650, `LOG_SCAN_MAX_RESPONSE`):
+/// a larger one is the endpoint's failure, as on main, and Ant halves its
+/// window on its refusal ([`oversized_response_text`]). The core still reads
+/// a body to the bounds' 18 MiB, only for what its logs say (deviation
+/// `oversized-quorum`); the main process's bridge never parses a reply
+/// over the cap. Ant v0.5.81's scan
 /// for the batches another address paid for asks for every `BatchCreated`
 /// log since the contract was deployed: about 44 MB in Dec 2026.
 pub const LOG_SCAN_MAX_RESPONSE: usize = 4 * 1024 * 1024;
@@ -63,12 +63,12 @@ pub fn oversized_block_text(max_bytes: usize) -> String {
 /// keeps it a coded reply the bridge passes on as it is.
 pub const MISSING_LOGS_CODE: i64 = -32603;
 
-/// `MissingLogsError`'s message (deviation `oversized-quorum`): an
-/// unverified answer left out logs an earlier answer over the result cap
-/// held for those blocks. It matches none of Ant's needles, so Ant doesn't
-/// halve (a narrower window wouldn't help) but abandons the recovery pass,
-/// and resumes the same range later from its saved progress, when another
-/// endpoint or a quorum may answer.
+/// `MissingLogsError`'s message (deviation `oversized-quorum`): an answer,
+/// a quorum's included, left out logs an earlier answer held for those
+/// blocks. It matches none of Ant's needles, so Ant doesn't halve (a
+/// narrower window wouldn't help): Ant v0.5.81 returns it from its scan,
+/// keeps the progress, and retries later, when another endpoint or a quorum
+/// may answer.
 pub const MISSING_LOGS_TEXT: &str =
     "log answer leaves out logs an earlier answer held for these blocks; try again later";
 

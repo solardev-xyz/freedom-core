@@ -33,14 +33,6 @@ impl StableDigest {
         Self(Sha256::digest([0xFE]).into())
     }
 
-    /// An answer past the bounds' cap, for a scan with a result cap of its
-    /// own (deviation `oversized-quorum`): a vote of its own, which agrees
-    /// with another such answer and with no answer read. Its tag is the byte
-    /// 0xFD, no string's UTF-8 either.
-    pub(crate) fn oversized() -> Self {
-        Self(Sha256::digest([0xFD]).into())
-    }
-
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }

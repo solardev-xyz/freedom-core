@@ -14,6 +14,7 @@ use fc_naming::session::exec::{Io, Rt, Sleep};
 use super::bounds::Bounds;
 use super::budget::{self, Budget, Charge};
 use super::config::Chain;
+use super::error::OverCap;
 use super::faults::{BackedOff, ColibriFaults};
 use super::io::{Delivered, Ms, Request, Verdict};
 use super::logs::LogState;
@@ -483,6 +484,9 @@ pub(crate) struct Req {
     result_span: Cell<Option<u64>>,
     /// The scan's filter, for its known matches.
     result_filter: RefCell<Option<crate::logs::LogFilter>>,
+    /// The scan has seen an answer over its result cap that says the range
+    /// holds logs (deviation `oversized-quorum`, the `[]` bar).
+    saw_logs_over_cap: Cell<bool>,
 }
 
 impl Req {
@@ -494,6 +498,7 @@ impl Req {
             result_cap: Cell::new(None),
             result_span: Cell::new(None),
             result_filter: RefCell::new(None),
+            saw_logs_over_cap: Cell::new(false),
         }
     }
 
@@ -509,6 +514,7 @@ impl Req {
         self.result_cap.set(cap);
         self.result_span.set(span);
         *self.result_filter.borrow_mut() = filter.filter(|_| cap.is_some());
+        self.saw_logs_over_cap.set(false);
     }
 
     /// The scan's filter, under a result cap.
@@ -521,12 +527,45 @@ impl Req {
         self.result_cap.get()
     }
 
-    /// Whether an answer past the bounds' cap is one too large to read,
-    /// counted as an answer (deviation `oversized-quorum`): under a result
-    /// cap, for a scan of more than one block. One block can't hold that
-    /// many logs, so there it stays the endpoint's failure, as before.
-    pub(crate) fn counts_past_cap(&self) -> bool {
-        self.result_cap().is_some() && self.result_span.get() != Some(1)
+    /// A scan's answer over its result cap, the endpoint's failure: what it
+    /// says of the scan's range (deviation `oversized-quorum`). For the
+    /// scan's own query (a truncation check's isn't), its logs' blocks and
+    /// counts are known matches, and a list of logs, or a body past the
+    /// bounds' cap over more than one block, says the range holds logs. One
+    /// block can't hold 18 MiB of logs (a Gnosis block's gas holds about
+    /// 2 MB of log data), and a body that isn't a list of logs says nothing.
+    pub(crate) fn note_over_cap(&self, params: &str, over: &OverCap) {
+        let Some(filter) = self.result_filter() else {
+            return;
+        };
+        if crate::logs::log_filter(params).as_ref() != Some(&filter) {
+            return;
+        }
+        match over {
+            OverCap::Logs(counts) => {
+                self.saw_logs_over_cap.set(true);
+                let counts: Vec<(u64, u32)> = counts
+                    .iter()
+                    .copied()
+                    .filter(|(block, _)| (filter.from..=filter.to).contains(block))
+                    .collect();
+                let now = self.now();
+                self.ctx.state.borrow_mut().logs.note_known_matches(
+                    self.chain.chain_id,
+                    &filter.key,
+                    &counts,
+                    now,
+                );
+            }
+            OverCap::Past if self.result_span.get() != Some(1) => self.saw_logs_over_cap.set(true),
+            OverCap::Past | OverCap::Junk => {}
+        }
+    }
+
+    /// Whether the scan has seen an answer over its result cap that says
+    /// the range holds logs ([`Req::note_over_cap`]).
+    pub(crate) fn saw_logs_over_cap(&self) -> bool {
+        self.saw_logs_over_cap.get()
     }
 
     /// The read's refusal of a result over its cap

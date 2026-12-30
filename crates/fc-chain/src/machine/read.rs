@@ -63,11 +63,10 @@ pub struct ReadOptions {
     pub quorum_timeout_ms: Option<f64>,
     pub ranker: Option<Ranker>,
     pub cap_reader: Option<CapReader>,
-    /// Caps the read's result below the bounds' 18 MiB (main's #1650,
-    /// `maxResponseBytes`): a larger one is refused at the outcome,
-    /// [`Thrown::result_refusal`], after every source and check has counted
-    /// it as before. Answers are still read to the bounds' cap, and one past
-    /// it is an answer too large to read (deviation `oversized-quorum`).
+    /// Caps each answer below the bounds' 18 MiB (main's #1650,
+    /// `maxResponseBytes`): a larger one is the endpoint's failure, as on
+    /// main, [`Thrown::oversized`]. Answers are still read to the bounds' cap,
+    /// only for what their logs say (deviation `oversized-quorum`).
     pub max_answer_bytes: Option<usize>,
 }
 
@@ -106,9 +105,6 @@ pub(crate) struct SourceResult {
     /// logs: m members' non-empty lists or answers past the bounds' cap
     /// ([`SourceOptions::earlier_logs`]).
     pub earlier_logs: bool,
-    /// The answer was past the bounds' cap, under a result cap: there is no
-    /// result to read, and the read refuses it ([`Thrown::result_refusal`]).
-    pub oversized: bool,
 }
 
 /// A read's result: `{ result, source, verified, trust? }`.
@@ -467,7 +463,7 @@ pub(crate) async fn read(
             {
                 return Ok((answer, Use::Absent));
             }
-            if may_truncate(source) && !answer.oversized {
+            if may_truncate(source) {
                 let direct_url = answered_by.borrow().clone();
                 Box::pin(check_log_truncation(
                     req,
@@ -518,27 +514,18 @@ pub(crate) async fn read(
                 if let Some(key) = &key {
                     req.ctx.state.borrow_mut().adaptive.success(key);
                 }
-                // Main's #1650, at the outcome only: every source, check and
-                // record above took the answer as it would have without the
-                // cap (deviation `oversized-quorum`). A result over it is
-                // refused, and teaches nothing.
-                if let Some(cap) = req.result_cap()
-                    && (answer.oversized
-                        || answer
-                            .result
-                            .as_ref()
-                            .is_some_and(|text| text.json().len() > cap))
-                {
-                    return Err(req.result_refusal());
-                }
                 let reply = answered(req, source, answer, options.include_trust);
-                // Known matches (deviation `oversized-quorum`): an
-                // unverified answer that leaves one out is refused; a
-                // verified one clears those in its range.
-                if within!(misses_known_matches(req, &reply)) {
-                    return Err(Thrown::missing_logs());
-                }
-                return Ok(reply);
+                // The two checks (deviation `oversized-quorum`): they only
+                // turn the answer main's router serves into a refusal.
+                return match within!(check_answer(req, &reply)) {
+                    Checked::Served => Ok(reply),
+                    // The `[]` bar: the request ends with its kept error.
+                    Checked::Empty => Err(keeper
+                        .borrow()
+                        .error()
+                        .map_or_else(|| req.result_refusal(), |error| refusal_of(req, error))),
+                    Checked::Missing => Err(Thrown::missing_logs()),
+                };
             }
             Err(error) if error.agreed => {
                 // The contract's own answer, from as many providers as any
@@ -608,10 +595,10 @@ pub(crate) async fn read(
         return Ok(held);
     }
     if let Some(error) = keeper.borrow().error() {
-        return Err(error.clone());
+        return Err(refusal_of(req, error));
     }
     if let Some(error) = last_rpc_error {
-        return Err(error);
+        return Err(refusal_of(req, &error));
     }
     let parts: Vec<SourceFailure<'_>> = failures
         .iter()
@@ -659,7 +646,6 @@ pub(crate) async fn request_source(
                     .include_trust
                     .then(|| colibri_trust(req.chain.prover.as_ref())),
                 earlier_logs: false,
-                oversized: false,
             })
         }
         "quorum" => {
@@ -772,7 +758,6 @@ async fn myotis_result(
                             result: Some(Rc::new(Retained::new(payload, span, charge))),
                             trust,
                             earlier_logs: false,
-                            oversized: false,
                         })
                     }
                     Err(failure) => Err(within!(charged(myotis_failure(failure), copies))),
@@ -783,7 +768,6 @@ async fn myotis_result(
                     result: within!(owned(json, copies)),
                     trust,
                     earlier_logs: false,
-                    oversized: false,
                 }),
                 Err(failure) => Err(within!(charged(myotis_failure(failure), copies))),
             }
@@ -1018,7 +1002,6 @@ async fn request_direct(
                 )
             }),
             earlier_logs: false,
-            oversized: false,
         });
     }
     let retried: &[String] = if timeout > configured {
@@ -1044,27 +1027,11 @@ async fn request_direct(
         .collect();
     let mut last: Option<Thrown> = None;
     for url in asked {
-        let answer = match exchange(req, url, method, params, timeout).await {
-            Ok(result) => Ok((result, false)),
-            // Past the bounds' cap, under a result cap: an answer, with no
-            // result to read (deviation `oversized-quorum`).
-            Err(error) if error.is_oversized() => Ok((None, true)),
-            Err(error) => Err(error),
-        };
-        match answer {
-            Ok((result, oversized)) => {
-                if let Some(text) = result.as_ref()
-                    && req.result_cap().is_some_and(|cap| text.json().len() > cap)
-                {
-                    note_known_matches(req, text.json());
-                }
+        match exchange(req, url, method, params, timeout).await {
+            Ok(result) => {
                 if let Some(range) = &options.log_range {
                     let mut state = req.ctx.state.borrow_mut();
-                    if oversized {
-                        state.logs.note_unread_answer(chain_id, url, range.span);
-                    } else {
-                        state.logs.note_answer(chain_id, url, range.span);
-                    }
+                    state.logs.note_answer(chain_id, url, range.span);
                 }
                 set(url);
                 return Ok(SourceResult {
@@ -1073,7 +1040,6 @@ async fn request_direct(
                         .include_trust
                         .then(|| direct_trust(chain.user_configured(url), url, None)),
                     earlier_logs: false,
-                    oversized,
                 });
             }
             Err(error) => {
@@ -1110,12 +1076,11 @@ async fn request_direct(
     Err(last.unwrap_or_else(|| Thrown::unavailable("All RPC endpoints failed")))
 }
 
-/// Known matches (deviation `oversized-quorum`): a scan's readable answer
-/// that the size rules denied (one over the result cap, refused for its
-/// size, or one Direct may not reuse after it). The blocks of its logs in the
-/// scan's range are matches no unverified answer for them may leave out. One
-/// that isn't a list of logs, or can't be read within the memory budget,
-/// adds none.
+/// Known matches (deviation `oversized-quorum`): a readable answer of a
+/// round whose answer the checks would refuse. The blocks of its logs in the
+/// scan's range, and their counts, are matches no answer the core serves for
+/// them may leave out. One that isn't a list of logs, or can't be read
+/// within the memory budget, adds none.
 pub(crate) fn note_known_matches(req: &Req, text: &str) {
     let Some(filter) = req.result_filter() else {
         return;
@@ -1145,8 +1110,8 @@ fn answer_counts(req: &Req, text: &str) -> Result<Vec<(u64, u32)>, Over> {
         .unwrap_or_default())
 }
 
-/// Whether an unverified answer for the scan's range leaves out a known
-/// match of its filter (deviation `oversized-quorum`).
+/// Whether an answer for the scan's range leaves out a known match of its
+/// filter (deviation `oversized-quorum`).
 fn leaves_out_known_matches(req: &Req, counts: &[(u64, u32)]) -> bool {
     let Some(filter) = req.result_filter() else {
         return false;
@@ -1162,24 +1127,59 @@ fn leaves_out_known_matches(req: &Req, counts: &[(u64, u32)]) -> bool {
     )
 }
 
-/// Whether a quorum member's answer may be Direct's fallback after an answer
-/// over the result cap (deviation `oversized-quorum`): it holds logs, and
-/// every known match in the scan's range. Fails closed past the memory
-/// budget.
-pub(crate) fn holds_known_matches(req: &Req, text: &str) -> bool {
+/// Whether the two checks would refuse an answer the core would otherwise
+/// serve (deviation `oversized-quorum`): a quorum member's, for its round's
+/// known matches. Not past the memory budget.
+pub(crate) fn refused_by_checks(req: &Req, text: &str) -> bool {
+    if req.result_filter().is_none() {
+        return false;
+    }
     match answer_counts(req, text) {
-        Ok(counts) => !counts.is_empty() && !leaves_out_known_matches(req, &counts),
+        Ok(counts) => {
+            (req.saw_logs_over_cap() && counts.is_empty()) || leaves_out_known_matches(req, &counts)
+        }
         Err(Over) => false,
     }
 }
 
-/// Whether the reply leaves out a known match of the scan's filter: only an
-/// unverified one can. A verified quorum answer clears the matches in its
-/// range, whatever they were.
-fn misses_known_matches(req: &Req, reply: &ReadAnswer) -> Result<bool, Over> {
+/// What the two checks make of the answer main's router would serve.
+enum Checked {
+    Served,
+    /// A `[]` in a request that saw an answer over the cap with logs.
+    Empty,
+    /// It leaves out a known match.
+    Missing,
+}
+
+/// The two checks (deviation `oversized-quorum`), on any answer the core
+/// would serve, a quorum's included. They only refuse:
+/// - **the `[]` bar:** in a request that saw an answer over the result cap
+///   saying the range holds logs, an answer with none is refused;
+/// - **known matches:** an answer that holds fewer logs at a known block in
+///   its range than a live answer saw is refused, and clears nothing; its
+///   own logs become known matches. A verified answer that holds them all
+///   confirms them: it clears those in its range.
+fn check_answer(req: &Req, reply: &ReadAnswer) -> Result<Checked, Over> {
     let Some(filter) = req.result_filter() else {
-        return Ok(false);
+        return Ok(Checked::Served);
     };
+    let counts = match reply.result.as_ref() {
+        Some(text) => answer_counts(req, text.json())?,
+        None => Vec::new(),
+    };
+    if req.saw_logs_over_cap() && counts.is_empty() {
+        return Ok(Checked::Empty);
+    }
+    if leaves_out_known_matches(req, &counts) {
+        let now = req.now();
+        req.ctx.state.borrow_mut().logs.note_known_matches(
+            req.chain.chain_id,
+            &filter.key,
+            &counts,
+            now,
+        );
+        return Ok(Checked::Missing);
+    }
     if reply.verified {
         let now = req.now();
         req.ctx.state.borrow_mut().logs.clear_known_matches(
@@ -1189,13 +1189,18 @@ fn misses_known_matches(req: &Req, reply: &ReadAnswer) -> Result<bool, Over> {
             filter.to,
             now,
         );
-        return Ok(false);
     }
-    let counts = match reply.result.as_ref() {
-        Some(text) => answer_counts(req, text.json())?,
-        None => Vec::new(),
-    };
-    Ok(leaves_out_known_matches(req, &counts))
+    Ok(Checked::Served)
+}
+
+/// The error the read ends with, as Ant gets it: an answer over the result
+/// cap is main's refusal, built here, with the one-block text at one block.
+fn refusal_of(req: &Req, error: &Thrown) -> Thrown {
+    if error.is_oversized() {
+        req.result_refusal()
+    } else {
+        error.clone()
+    }
 }
 
 /// The options the truncation check passes on.
@@ -1411,7 +1416,6 @@ async fn check_log_truncation(
                     result,
                     trust: None,
                     earlier_logs: false,
-                    oversized: false,
                 }),
                 None => {
                     Box::pin(request_source(
@@ -1449,7 +1453,7 @@ async fn check_log_truncation(
     };
     // The quorum agreed there are: m members' lists or answers past the
     // bounds' cap; or Direct's answer is past it.
-    if earlier.earlier_logs || earlier.oversized {
+    if earlier.earlier_logs {
         return Err(probe.error());
     }
     let Some(text) = earlier.result.as_ref() else {
