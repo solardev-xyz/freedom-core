@@ -47,6 +47,8 @@ pub(crate) struct Vote {
     digest: StableDigest,
     /// Kept only for the first vote of each digest.
     value: Option<ResultText>,
+    /// [`Candidate::big`].
+    big: bool,
 }
 
 /// What a log scan's earlier rounds left.
@@ -95,6 +97,9 @@ struct Candidate {
     /// past the bounds' cap was the endpoint's failure: only such an answer
     /// kept the round alive for it (deviation `oversized-quorum`).
     late: bool,
+    /// An answer over the request's result cap, read or not: after one,
+    /// Direct reuses no different answer (deviation `oversized-quorum`).
+    big: bool,
 }
 
 /// `requestQuorumRound`: asks `urls` at once and settles on the first m
@@ -156,6 +161,7 @@ async fn round(
             digest: vote.digest,
             value: vote.value.clone(),
             late: false,
+            big: vote.big,
         });
     }
     candidates.reverse();
@@ -228,9 +234,16 @@ async fn round(
                     fulfilled.push(urls[i].clone());
                     if over_cap && !options.earlier_logs {
                         unread.push(urls[i].clone());
-                        // Too large to read is the request's refusal while
-                        // no answer settles it, one Ant narrows on; it ends
-                        // nothing.
+                    }
+                    // Over the result cap, read or not (main's #1650 counts
+                    // it as a refusal): the request's refusal while no
+                    // answer settles it, one Ant narrows on. It ends nothing
+                    // here.
+                    let big = !options.earlier_logs
+                        && req.result_cap().is_some_and(|cap| {
+                            over_cap || value.as_ref().is_some_and(|text| text.json().len() > cap)
+                        });
+                    if big {
                         options
                             .keeper
                             .borrow_mut()
@@ -247,6 +260,7 @@ async fn round(
                         digest,
                         value: Some(value.clone()),
                         late,
+                        big,
                     });
                     let at = match groups.iter().position(|g| g.digest == digest) {
                         Some(at) => at,
@@ -475,7 +489,16 @@ async fn round(
             }
             candidates.sort_by_key(|c| c.index);
             retain(&mut candidates, &mut groups, 0, scan, &reaches);
-            let fallback = candidates.first().map(|first| {
+            // After an answer over the result cap, read or not, Direct reuses
+            // no different answer, and the request ends with its kept error,
+            // as main's #1650 ends it (deviation `oversized-quorum`). Reused,
+            // the answer over the cap is itself the refusal.
+            let barred = candidates.first().is_some_and(|first| !first.big)
+                && candidates.iter().any(|c| c.big);
+            if barred {
+                options.keeper.borrow_mut().note(&req.result_refusal());
+            }
+            let fallback = candidates.first().filter(|_| !barred).map(|first| {
                 let (agreed, dissented): (Vec<&Candidate>, Vec<&Candidate>) =
                     candidates.iter().partition(|c| c.digest == first.digest);
                 Rc::new(Fallback {
@@ -502,6 +525,7 @@ async fn round(
                     url: c.url,
                     digest: c.digest,
                     value: c.value,
+                    big: c.big,
                 })
                 .collect();
             Err(RoundMiss { error, votes })

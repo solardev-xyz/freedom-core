@@ -4596,9 +4596,10 @@ fn a_stale_empty_list_beside_two_answers_over_the_cap() {
 /// Codex's second case (core #771): a fresh span of 0x4001 blocks, k = 3
 /// and m = 2. a has a stale `[]`, b refuses the range, and c's answer is
 /// over the cap. As before #1650, a and c both served the span, so their
-/// disagreement keeps it the quorum's: in every order Direct isn't asked,
-/// and the request ends with b's hint, as it did; one past the bounds' cap
-/// adds its refusal, which ranks first. Ant narrows on either.
+/// disagreement keeps it the quorum's: in every order Direct isn't asked.
+/// The request ends with c's refusal, which ranks over b's hint, as main's
+/// error does (before #1650 it ended with the hint; main itself serves the
+/// stale `[]` here, freedom-browser #1653). Ant narrows on either.
 #[test]
 fn a_stale_empty_list_a_range_hint_and_one_answer_over_the_cap() {
     const WIDE: &str = r#"[{"fromBlock":"0x0","toBlock":"0x4000"}]"#;
@@ -4608,7 +4609,7 @@ fn a_stale_empty_list_a_range_hint_and_one_answer_over_the_cap() {
             let seen: Vec<usize> = order.iter().map(|(at, _)| *at).collect();
             let (_, reply, rpcs) = scan_in_order(("3", "2"), &["a", "b", "c"], WIDE, order);
             let message = thrown(&reply).0;
-            assert_eq!(message, if past { OVERSIZED } else { HINT }, "{seen:?}");
+            assert_eq!(message, OVERSIZED, "{past} {seen:?}");
             assert!(fc_chain::ant_shrinks_log_scan_on(
                 &message.encode_utf16().collect::<Vec<u16>>()
             ));
@@ -4621,8 +4622,10 @@ fn a_stale_empty_list_a_range_hint_and_one_answer_over_the_cap() {
             assert_eq!(result(&reply), Some("[]"), "{past} {seen:?}: {reply:?}");
         }
         // At m = 3 two answers serve no quorum's span, so Direct reuses the
-        // first, as it did: the one over the cap is refused; a `[]` before
-        // it is served, as it was before #1650.
+        // first, as it did: the one over the cap is refused. A `[]` before it
+        // is no different answer Direct reuses after one over the cap: the
+        // request ends with its kept error, the refusal (before #1650 and on
+        // main, Direct served the `[]`).
         let order = |first: Answer, second: Answer| {
             vec![
                 (0, first),
@@ -4636,8 +4639,14 @@ fn a_stale_empty_list_a_range_hint_and_one_answer_over_the_cap() {
             scan_in_order(("4", "3"), &endpoints, SCAN, order(big(past), ok("[]")));
         assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
         assert_eq!(rpcs, 4, "Direct reuses, and asks no one");
-        let (_, reply, _) = scan_in_order(("4", "3"), &endpoints, SCAN, order(ok("[]"), big(past)));
-        assert_eq!(result(&reply), Some("[]"), "{past}: {reply:?}");
+        let (_, reply, rpcs) =
+            scan_in_order(("4", "3"), &endpoints, SCAN, order(ok("[]"), big(past)));
+        assert_eq!(
+            thrown(&reply),
+            (OVERSIZED.to_owned(), oversized_props()),
+            "{past}"
+        );
+        assert_eq!(rpcs, 4, "{past}: Direct asks no one");
     }
 }
 
@@ -4747,7 +4756,7 @@ fn the_request_keeps_its_first_error_of_the_requests_rank() {
 /// then Direct. Over 65,536 blocks a answers a stale `[]` (it leaves out
 /// logs above 10,000 blocks), b names its 10,000-block cap and c sends logs
 /// over the cap: as before #1650, a and c served the span, so the request
-/// fails and Ant halves. Over 32,768 blocks b is left out and c throttles:
+/// fails, with c's refusal, and Ant halves. Over 32,768 blocks b is left out and c throttles:
 /// both a and c served a wider span, so the quorum keeps it and Ant is told
 /// the widest a quorum serves, never a's `[]`. Over 8,192 a and b agree.
 #[test]
@@ -4769,11 +4778,7 @@ fn a_halved_scan_still_counts_the_answer_over_the_cap() {
             "b" => node_error(-32005, HINT),
             _ => big(past),
         });
-        assert_eq!(
-            thrown(&reply).0,
-            if past { OVERSIZED } else { HINT },
-            "{past}"
-        );
+        assert_eq!(thrown(&reply).0, OVERSIZED, "{past}");
         assert_eq!(asked, ["a", "b", "c"], "{past}: Direct isn't asked");
         let from = world.rpcs().len();
         let id = world.submit(ant_scan(1, &wide("0x7fff")), None);
@@ -4911,9 +4916,10 @@ fn narrowing_can_lose_logs_an_answer_over_the_cap_held_as_on_main() {
 /// the round unable to reach m, and b's error ended it; main's #1650 ends it
 /// the same way. c's vote keeps it open for a, but a's answer, which came
 /// only because of it, is no fallback: the request ends with b's error, and
-/// Direct isn't asked. With c's answer read (5 MiB), the round is the one
-/// before #1650, which waits for a and lets Direct reuse its `[]`; main's
-/// #1650, which counts c's answer as a refusal, ends with b's error there.
+/// Direct isn't asked. With c's answer read (5 MiB) the round waits for a,
+/// as before #1650, but after c's answer over the cap Direct reuses no
+/// different one: the request ends with b's error, as on main (before #1650
+/// Direct served a's `[]`).
 #[test]
 fn an_answer_too_large_to_read_keeps_no_round_alive_for_a_fallback() {
     for past in [true, false] {
@@ -4926,15 +4932,11 @@ fn an_answer_too_large_to_read_keeps_no_round_alive_for_a_fallback() {
             (0, ok("[]")),
         ];
         let (_, reply, rpcs) = scan_in_order(("4", "3"), &["a", "b", "c", "d"], SCAN, order);
-        if past {
-            assert_eq!(
-                thrown(&reply).0,
-                "query returned more than 10000 results",
-                "{reply:?}"
-            );
-        } else {
-            assert_eq!(result(&reply), Some("[]"), "{reply:?}");
-        }
+        assert_eq!(
+            thrown(&reply).0,
+            "query returned more than 10000 results",
+            "{past}: {reply:?}"
+        );
         assert_eq!(rpcs, 4, "{past}: Direct asks no one");
     }
 }
