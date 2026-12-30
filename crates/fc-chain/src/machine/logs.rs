@@ -16,8 +16,8 @@ use super::error::{FailureKind, Thrown};
 use super::io::Ms;
 use crate::ant::{ErrorRank, ReceivedError, log_scan_range_cap, rank_log_scan_error};
 use crate::logs::{
-    LOG_KNOWN_MATCH_ANSWERS, LOG_KNOWN_MATCH_BLOCKS, LOG_KNOWN_MATCH_TOMBSTONE_MS,
-    LOG_KNOWN_MATCHES_TTL_MS, LOG_RANGE_CAP_TTL_MS, LOG_SCAN_COOLDOWN_MS,
+    LOG_KNOWN_MATCH_ANSWERS, LOG_KNOWN_MATCH_BLOCKS, LOG_KNOWN_MATCHES_TTL_MS,
+    LOG_RANGE_CAP_TTL_MS, LOG_SCAN_COOLDOWN_MS,
 };
 
 /// How a ranked caller rates a failure (`rankError`).
@@ -188,13 +188,6 @@ pub struct RangeEntry {
     /// The widest span it has answered (0 while none), lowered when it
     /// names a smaller cap ([`LogState::quorum_serves`]).
     pub served_span: u64,
-    /// The widest span it has sent an answer too large to read for, under
-    /// a result cap (deviation `oversized-quorum`), which counts as served
-    /// as well, lowered as `served_span` is. A failure of the endpoint's own
-    /// at a span no wider withdraws it (a body past the cap for a single
-    /// block is one), and it never counts for one block, which can't hold
-    /// that many logs.
-    pub unread_span: u64,
 }
 
 /// The router's log tables, in insertion order (JavaScript `Map`s).
@@ -214,24 +207,26 @@ pub(crate) struct LogState {
 /// the logs a scan's readable answer held where the size rules denied it,
 /// and how many there. An unverified answer for a range that holds fewer at
 /// one of them is refused; a verified quorum answer clears exactly those in
-/// its range. Expired, it stays a tombstone: its blocks aren't recorded
-/// again for the filter.
+/// its range. 96 bytes, and its two lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownMatches {
     pub chain_id: u64,
-    /// [`crate::logs::LogFilter::key`].
-    pub filter: String,
-    /// Sorted, each once, never empty: blocks no earlier answer of the
-    /// filter still kept had.
+    /// The SHA-256 of [`crate::logs::LogFilter::key`]: a filter's address
+    /// and topics in a fixed 32 bytes, however long they are.
+    pub filter: [u8; 32],
+    /// Sorted, each once, never empty.
     pub blocks: Vec<u64>,
-    /// The logs at each of `blocks`, while they block; released, empty, once
-    /// they don't.
+    /// The logs at each of `blocks`.
     pub counts: Vec<u32>,
-    /// They block until then, 5 minutes from when they were first seen
+    /// They hold until then, 5 minutes after the answer
     /// ([`LOG_KNOWN_MATCHES_TTL_MS`]).
     pub until: Ms,
-    /// Kept as a tombstone until then ([`LOG_KNOWN_MATCH_TOMBSTONE_MS`]).
-    pub kept_until: Ms,
+}
+
+/// [`KnownMatches::filter`].
+fn filter_digest(filter: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(filter.as_bytes()).into()
 }
 
 /// `logRangeKey`.
@@ -297,11 +292,8 @@ impl LogState {
         let served = urls
             .iter()
             .filter(|url| {
-                self.entry(&range_key(chain_id, url)).is_some_and(|entry| {
-                    // One block can't hold an answer too large to read.
-                    let unread = if span > 1 { entry.unread_span } else { 0 };
-                    entry.served_span.max(unread) >= span
-                })
+                self.entry(&range_key(chain_id, url))
+                    .is_some_and(|entry| entry.served_span >= span)
             })
             .count();
         #[allow(clippy::cast_precision_loss)]
@@ -333,16 +325,17 @@ impl LogState {
         self.set(key, entry);
     }
 
-    /// [`LogState::note_answer`] for an answer too large to read: it ends a
-    /// cooldown and clears caps as an answer does, and is kept apart as the
-    /// endpoint's [`RangeEntry::unread_span`].
+    /// [`LogState::note_answer`] for an answer too large to read
+    /// (deviation `oversized-quorum`): it ends a cooldown and clears caps as
+    /// an answer does, but serves no span. Main's #1650 counts it as the
+    /// request's refusal, and the core before it as the endpoint's failure:
+    /// neither has it serve the span.
     pub(crate) fn note_unread_answer(&mut self, chain_id: u64, url: &str, span: u64) {
         let key = range_key(chain_id, url);
         let served = self.entry(&key).map_or(0, |entry| entry.served_span);
         self.note_answer(chain_id, url, span);
         if let Some(slot) = self.range.iter_mut().find(|(k, _)| *k == key) {
             slot.1.served_span = served;
-            slot.1.unread_span = slot.1.unread_span.max(span);
         }
     }
 
@@ -372,14 +365,6 @@ impl LogState {
         let cap = range.cap.cap(error, span).filter(|cap| *cap > 0);
         let rank = range.ranker.map_or(f64::NAN, |ranker| ranker.rank(error));
         let client_timeout = error.failure_kind() == Some(FailureKind::Timeout);
-        // A failure of its own at a span no wider than its unread span
-        // withdraws that: an answer too large to read doesn't outlive the
-        // endpoint's own later failure (deviation `oversized-quorum`).
-        let own =
-            cap.is_some() || client_timeout || rank == TIMEOUT || rank <= ENDPOINT || rank.is_nan();
-        if own && span <= entry.unread_span {
-            entry.unread_span = 0;
-        }
         if let Some(cap) = cap {
             entry.refused_from = Some(match entry.refused_from {
                 Some(refused) if entry.cap_until > now => refused.min(cap + 1),
@@ -389,7 +374,6 @@ impl LogState {
             // A provider that lowered its limit no longer serves what it
             // once did.
             entry.served_span = entry.served_span.min(cap);
-            entry.unread_span = entry.unread_span.min(cap);
         } else if !client_timeout && rank == TIMEOUT {
             entry.slow_from = Some(match entry.slow_from {
                 Some(slow) if entry.slow_until > now => slow.min(span),
@@ -406,11 +390,12 @@ impl LogState {
     }
 
     /// Keeps one answer's blocks and their logs' counts (sorted by block,
-    /// each once) as matches of `filter`: those no answer of the filter kept
-    /// still has, live or as a tombstone, so seeing a match again never
-    /// makes it block longer. They block for 5 minutes on this answer's
-    /// clock ([`LOG_KNOWN_MATCHES_TTL_MS`]). Past the machine's bounds the
-    /// oldest filter's matches are given up whole, never coarsened.
+    /// each once) as matches of `filter`, for 5 minutes on this answer's
+    /// own clock ([`LOG_KNOWN_MATCHES_TTL_MS`]). Each answer's are kept
+    /// apart, so the check holds an answer to the most any live one saw at
+    /// a block, and a fresh answer protects its logs again. Past the
+    /// machine's bounds the oldest filter's matches are given up whole,
+    /// never coarsened.
     pub(crate) fn note_known_matches(
         &mut self,
         chain_id: u64,
@@ -419,55 +404,34 @@ impl LogState {
         now: Ms,
     ) {
         self.sweep_known_matches(now);
-        let new: Vec<(u64, u32)> = {
-            let kept: Vec<&KnownMatches> = self
-                .known
-                .iter()
-                .filter(|known| known.chain_id == chain_id && known.filter == filter)
-                .collect();
-            blocks
-                .iter()
-                .copied()
-                .filter(|(block, _)| {
-                    kept.iter()
-                        .all(|known| known.blocks.binary_search(block).is_err())
-                })
-                .take(LOG_KNOWN_MATCH_BLOCKS)
-                .collect()
-        };
-        if new.is_empty() {
+        if blocks.is_empty() {
             return;
         }
-        while self.known_blocks + new.len() > LOG_KNOWN_MATCH_BLOCKS
+        let blocks = &blocks[..blocks.len().min(LOG_KNOWN_MATCH_BLOCKS)];
+        let filter = filter_digest(filter);
+        while self.known_blocks + blocks.len() > LOG_KNOWN_MATCH_BLOCKS
             || self.known.len() >= LOG_KNOWN_MATCH_ANSWERS
         {
             let Some(oldest) = self.known.front() else {
                 break;
             };
-            let (chain, oldest) = (oldest.chain_id, oldest.filter.clone());
+            let (chain, oldest) = (oldest.chain_id, oldest.filter);
             self.forget_known_matches(|known| known.chain_id == chain && known.filter == oldest);
         }
-        self.known_blocks += new.len();
-        let (blocks, counts) = new.into_iter().unzip();
+        self.known_blocks += blocks.len();
+        let (blocks, counts) = blocks.iter().copied().unzip();
         self.known.push_back(KnownMatches {
             chain_id,
-            filter: filter.to_owned(),
+            filter,
             blocks,
             counts,
             until: now + LOG_KNOWN_MATCHES_TTL_MS,
-            kept_until: now + LOG_KNOWN_MATCH_TOMBSTONE_MS,
         });
     }
 
-    /// Releases what has expired: a match that no longer blocks keeps only
-    /// its blocks, as a tombstone, and a tombstone past its hour goes.
+    /// Releases the matches that have expired.
     fn sweep_known_matches(&mut self, now: Ms) {
-        for known in &mut self.known {
-            if known.until <= now && !known.counts.is_empty() {
-                known.counts = Vec::new();
-            }
-        }
-        self.forget_known_matches(|known| known.kept_until <= now);
+        self.forget_known_matches(|known| known.until <= now);
     }
 
     fn forget_known_matches(&mut self, forget: impl Fn(&KnownMatches) -> bool) {
@@ -483,25 +447,36 @@ impl LogState {
         self.known.shrink_to_fit();
     }
 
-    /// A verified answer for `from..=to`: exactly the matches of `filter`
-    /// still blocking in its range are cleared, their memory released, and
-    /// an emptied answer's entry dropped. Tombstones stay.
-    pub(crate) fn clear_known_matches(&mut self, chain_id: u64, filter: &str, from: u64, to: u64) {
+    /// A verified answer for `from..=to`: exactly the matches of `filter` in
+    /// its range are cleared, their memory released, and an emptied
+    /// answer's entry dropped. Expired ones are released first.
+    pub(crate) fn clear_known_matches(
+        &mut self,
+        chain_id: u64,
+        filter: &str,
+        from: u64,
+        to: u64,
+        now: Ms,
+    ) {
+        self.sweep_known_matches(now);
+        let filter = filter_digest(filter);
         let mut freed = 0;
-        for known in self.known.iter_mut().filter(|known| {
-            known.chain_id == chain_id && known.filter == filter && !known.counts.is_empty()
-        }) {
+        for known in self
+            .known
+            .iter_mut()
+            .filter(|known| known.chain_id == chain_id && known.filter == filter)
+        {
             let before = known.blocks.len();
-            let (blocks, counts): (Vec<u64>, Vec<u32>) = known
+            let (mut blocks, mut counts): (Vec<u64>, Vec<u32>) = known
                 .blocks
                 .iter()
                 .zip(&known.counts)
                 .filter(|(block, _)| **block < from || **block > to)
                 .unzip();
+            blocks.shrink_to_fit();
+            counts.shrink_to_fit();
             known.blocks = blocks;
             known.counts = counts;
-            known.blocks.shrink_to_fit();
-            known.counts.shrink_to_fit();
             freed += before - known.blocks.len();
         }
         self.known_blocks -= freed;
@@ -510,8 +485,9 @@ impl LogState {
 
     /// Whether an unverified answer for `from..=to`, whose logs fall in
     /// `blocks` with their counts (sorted by block), leaves out a known
-    /// match: a known block in its range it holds fewer logs at. It never
-    /// refuses one that holds them all. Releases what has expired first.
+    /// match: a known block in its range it holds fewer logs at than a live
+    /// answer did. It never refuses one that holds them all. Releases what
+    /// has expired first.
     pub(crate) fn misses_known_matches(
         &mut self,
         chain_id: u64,
@@ -522,6 +498,7 @@ impl LogState {
         now: Ms,
     ) -> bool {
         self.sweep_known_matches(now);
+        let filter = filter_digest(filter);
         let held = |block: u64| {
             blocks
                 .binary_search_by_key(&block, |(b, _)| *b)
@@ -529,9 +506,7 @@ impl LogState {
         };
         self.known
             .iter()
-            .filter(|known| {
-                known.chain_id == chain_id && known.filter == filter && !known.counts.is_empty()
-            })
+            .filter(|known| known.chain_id == chain_id && known.filter == filter)
             .any(|known| {
                 let first = known.blocks.partition_point(|block| *block < from);
                 known.blocks[first..]
@@ -701,61 +676,54 @@ mod tests {
         // Other filters and chains aren't bound by them.
         assert!(!logs.misses_known_matches(1, "g", 0, 7_500, &[], 1));
         assert!(!logs.misses_known_matches(2, "f", 0, 7_500, &[], 1));
+        // An entry is 96 bytes, and its two lists.
+        assert_eq!(std::mem::size_of::<KnownMatches>(), 96);
     }
 
-    /// Counts, not just blocks: two logs at one block need two in the
-    /// answer; more pass.
+    /// Counts, not just blocks, and the most any live answer saw: a later
+    /// answer with more logs at a known block raises it, whatever came
+    /// first, and doesn't make the first one live longer.
     #[test]
-    fn known_matches_count_the_logs_at_a_block() {
+    fn known_matches_keep_the_highest_count() {
         let mut logs = LogState::default();
-        logs.note_known_matches(1, "f", &[(16, 2), (32, 1)], 0);
-        assert!(misses(&mut logs, 0, 40, &[(16, 1), (32, 1)], 1));
-        assert!(!misses(&mut logs, 0, 40, &[(16, 2), (32, 1)], 1));
-        assert!(!misses(&mut logs, 0, 40, &[(16, 3), (32, 1)], 1));
+        logs.note_known_matches(1, "f", &[(16, 1), (32, 1)], 0);
+        logs.note_known_matches(1, "f", &[(16, 2)], 60_000);
+        assert!(misses(&mut logs, 0, 40, &[(16, 1), (32, 1)], 60_001));
+        assert!(!misses(&mut logs, 0, 40, &[(16, 2), (32, 1)], 60_001));
+        assert!(!misses(&mut logs, 0, 40, &[(16, 3), (32, 1)], 60_001));
+        // The first answer's 32 expires on its own clock; the second's 16
+        // holds until its own.
+        let first_gone = LOG_KNOWN_MATCHES_TTL_MS;
+        assert!(!misses(&mut logs, 0, 40, &[(16, 2)], first_gone));
+        assert!(misses(&mut logs, 0, 40, &[(16, 1)], first_gone));
     }
 
-    /// A match blocks for 5 minutes from when it was first seen: seeing it
-    /// again, live or expired within the hour, doesn't make it block longer.
-    /// Each answer's matches keep their own clock; a disjoint answer's don't
-    /// touch them.
+    /// Each answer's matches hold 5 minutes after it. A fresh answer that
+    /// holds the same logs again protects them again, for 5 minutes after
+    /// it; a disjoint answer touches no other's clock.
     #[test]
-    fn a_match_blocks_five_minutes_in_any_hour() {
+    fn fresh_evidence_protects_again() {
         let mut logs = LogState::default();
-        logs.note_known_matches(1, "f", &[(10, 1)], 0);
-        logs.note_known_matches(1, "f", &[(10, 1), (1_000, 1)], LOG_KNOWN_MATCHES_TTL_MS - 1);
+        logs.note_known_matches(1, "f", &[(10, 2)], 0);
+        logs.note_known_matches(1, "f", &[(1_000, 1)], LOG_KNOWN_MATCHES_TTL_MS - 1);
         let after = LOG_KNOWN_MATCHES_TTL_MS;
-        assert!(!misses(&mut logs, 0, 100, &[], after), "block 10 expired");
+        assert!(!misses(&mut logs, 0, 100, &[(10, 1)], after), "10 expired");
         assert!(misses(&mut logs, 900, 1_100, &[], after), "1,000 holds");
-        // Seen again within the hour: it doesn't block again.
-        logs.note_known_matches(1, "f", &[(10, 1)], after + 60_000);
-        assert!(!misses(&mut logs, 0, 100, &[], after + 60_001));
-        // After the hour it may: a new sighting.
-        logs.note_known_matches(1, "f", &[(10, 1)], LOG_KNOWN_MATCH_TOMBSTONE_MS);
-        assert!(misses(
-            &mut logs,
-            0,
-            100,
-            &[],
-            LOG_KNOWN_MATCH_TOMBSTONE_MS + 1
-        ));
+        logs.note_known_matches(1, "f", &[(10, 2)], after + 165_000);
+        assert!(misses(&mut logs, 0, 100, &[(10, 1)], after + 165_001));
+        assert!(!misses(&mut logs, 0, 100, &[(10, 2)], after + 165_001));
     }
 
-    /// Every check releases what has expired: counts once a match no longer
-    /// blocks, the whole entry once its tombstone's hour is over.
+    /// Every check, and every verified read, releases what has expired.
     #[test]
-    fn checks_sweep_what_has_expired() {
+    fn checks_and_verified_reads_sweep_what_has_expired() {
         let mut logs = LogState::default();
         logs.note_known_matches(1, "f", &ones(0..100), 0);
         assert!(!misses(&mut logs, 200, 300, &[], LOG_KNOWN_MATCHES_TTL_MS));
-        assert!(logs.known[0].counts.is_empty() && logs.known[0].counts.capacity() == 0);
-        assert_eq!(logs.known_blocks, 100);
-        assert!(!misses(
-            &mut logs,
-            200,
-            300,
-            &[],
-            LOG_KNOWN_MATCH_TOMBSTONE_MS
-        ));
+        assert!(logs.known.is_empty());
+        assert_eq!(logs.known_blocks, 0);
+        logs.note_known_matches(1, "f", &ones(0..100), 0);
+        logs.clear_known_matches(1, "g", 0, 1, LOG_KNOWN_MATCHES_TTL_MS);
         assert!(logs.known.is_empty());
         assert_eq!(logs.known_blocks, 0);
     }
@@ -768,7 +736,7 @@ mod tests {
         let mut logs = LogState::default();
         logs.note_known_matches(1, "f", &ones(0..1_000), 0);
         for cut in 1..=8u64 {
-            logs.clear_known_matches(1, "f", cut * 100, cut * 100 + 9);
+            logs.clear_known_matches(1, "f", cut * 100, cut * 100 + 9, 1);
         }
         logs.note_known_matches(1, "f", &ones([95, 1_500]), 1);
         for cut in 1..=8u64 {
@@ -780,9 +748,10 @@ mod tests {
             assert!(misses(&mut logs, cut * 100 - 1, cut * 100 + 9, &cleared, 2));
         }
         assert!(misses(&mut logs, 1_500, 1_500, &[], 2));
-        assert_eq!(logs.known_blocks, 1_000 - 80 + 1);
+        assert_eq!(logs.known_blocks, 1_000 - 80 + 2);
         assert!(logs.known[0].blocks.capacity() <= 920);
-        logs.clear_known_matches(1, "f", 0, 2_000);
+        assert!(logs.known[0].counts.capacity() <= 920);
+        logs.clear_known_matches(1, "f", 0, 2_000, 2);
         assert!(logs.known.is_empty());
         assert_eq!(logs.known_blocks, 0);
     }
@@ -800,7 +769,11 @@ mod tests {
         // One block too many: "old" goes, both its answers.
         let rest = ones(0..(LOG_KNOWN_MATCH_BLOCKS - 2 * quarter.len()) as u64);
         logs.note_known_matches(1, "newest", &rest, 0);
-        assert!(logs.known.iter().all(|known| known.filter != "old"));
+        assert!(
+            logs.known
+                .iter()
+                .all(|known| known.filter != filter_digest("old"))
+        );
         assert_eq!(logs.known.len(), 2);
         assert_eq!(logs.known_blocks, quarter.len() + rest.len());
         // One maximal answer fits whole.
@@ -813,7 +786,11 @@ mod tests {
             logs.note_known_matches(1, if n == 0 { "first" } else { "f" }, &[(n as u64, 1)], 0);
         }
         logs.note_known_matches(1, "f", &[(u64::MAX - 1, 1)], 0);
-        assert!(logs.known.iter().all(|known| known.filter == "f"));
+        assert!(
+            logs.known
+                .iter()
+                .all(|known| known.filter == filter_digest("f"))
+        );
         assert_eq!(logs.known.len(), LOG_KNOWN_MATCH_ANSWERS);
     }
 }

@@ -4216,9 +4216,8 @@ fn an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request() {
     );
     // One try: the other endpoint isn't asked.
     assert_eq!(world.rpcs().len(), 1);
-    // a sent an answer too large to read for the span, kept apart from the
-    // spans it has served (its unread span); nothing else is learned: no
-    // cap, no cooldown.
+    // a sent an answer too large to read for the span, which serves no span,
+    // and nothing else is learned: no cap, no cooldown.
     let learned = |world: &World| {
         world
             .machine
@@ -4231,11 +4230,11 @@ fn an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request() {
                         && entry.cool_until == 0
                         && entry.slow_from.is_none()
                 );
-                (key.clone(), entry.served_span, entry.unread_span)
+                (key.clone(), entry.served_span)
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(learned(&world), [("1 a".to_owned(), 0, 0x1001)]);
+    assert_eq!(learned(&world), [("1 a".to_owned(), 0)]);
     let again = world.submit(ant_scan(1, SCAN), None);
     let rpcs = world.rpcs();
     assert_eq!(rpcs.len(), 2);
@@ -4250,7 +4249,7 @@ fn an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request() {
         (OVERSIZED.to_owned(), oversized_props())
     );
     assert_eq!(world.rpcs().len(), 2);
-    assert_eq!(learned(&world), [("1 a".to_owned(), 0x1001, 0x1001)]);
+    assert_eq!(learned(&world), [("1 a".to_owned(), 0x1001)]);
     // Another read keeps the bounds' cap and today's text, a source
     // failure: each endpoint is asked.
     let call = world.submit(read(1, "eth_call", CALL), None);
@@ -5014,21 +5013,31 @@ fn a_late_failure_doesnt_lose_the_logs_of_an_answer_over_the_cap() {
     }
 }
 
-/// Codex's sixth review of core #771: the readable answers the size rules
-/// deny are known matches too. k = 3, m = 2, a fresh span of 32,768 blocks:
-/// a answers a small list with a log at block 0x10, b names its 10,000-block
-/// cap, and c's answer is over the cap. Both references reuse a's answer.
-/// The core refuses it, and a's block becomes a known match.
-/// - With c's answer past the bounds' cap, over 16,384 blocks a and c
-///   throttle, withdrawing c's unread span, and Ant is told b's cap. Over
-///   8,192 blocks only b can serve the span, and its stale `[]` leaves out
-///   0x10: it is refused as missing logs, for Ant to retry.
+/// Logs at `blocks`, padded together past the result cap: an answer over
+/// 4 MiB that is read, with those blocks and counts.
+fn big_with(blocks: &[u64]) -> Answer {
+    let pad = "00".repeat(5 * 1024 * 1024 / 2 / blocks.len());
+    let logs: Vec<String> = blocks
+        .iter()
+        .map(|block| format!(r#"{{"blockNumber":"0x{block:x}","data":"0x{pad}"}}"#))
+        .collect();
+    ok(&format!("[{}]", logs.join(",")))
+}
+
+/// Codex's sixth and eighth reviews of core #771: R6. k = 3, m = 2, a fresh
+/// span of 32,768 blocks: a answers a small list with logs at blocks 0x10
+/// and 0x20, b names its 10,000-block cap, and c's answer is over the cap.
+/// - With c's answer past the bounds' cap, a's list holds logs and every
+///   known match, so after c's answer Direct may still reuse it: a's list is
+///   served at once, as both references serve it.
 /// - With c's answer read (5 MiB, different from a's), a and c have served
-///   the span, so the quorum keeps it: over 16,384 blocks and over 8,192 the
-///   request fails rather than serve b's `[]`.
+///   the span, so the quorum keeps it: refused, and over 16,384 and 8,192
+///   blocks the request fails rather than serve b's `[]`. Before #1650 b's
+///   hint won; main's #1650 serves a's list.
 #[test]
-fn readable_answers_the_size_rules_deny_are_known_matches() {
+fn a_list_holding_every_known_match_is_reused_after_an_answer_over_the_cap() {
     let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
+    let list = r#"[{"blockNumber":"0x10"},{"blockNumber":"0x20"}]"#;
     for past in [true, false] {
         let mut world = World::new(
             Bounds::default(),
@@ -5041,49 +5050,66 @@ fn readable_answers_the_size_rules_deny_are_known_matches() {
         );
         let id = world.submit(ant_scan(1, &wide("0x7fff")), None);
         let (reply, asked) = played(&mut world, id, |endpoint| match endpoint {
-            "a" => ok(r#"[{"blockNumber":"0x10"},{"blockNumber":"0x20"}]"#),
+            "a" => ok(list),
             "b" => node_error(-32005, HINT),
             _ => big(past),
         });
-        assert_eq!(
-            thrown(&reply),
-            (OVERSIZED.to_owned(), oversized_props()),
-            "{past}"
-        );
         assert_eq!(asked, ["a", "b", "c"], "{past}");
+        if past {
+            assert_eq!(result(&reply), Some(list), "{reply:?}");
+            continue;
+        }
+        assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
         let from = world.rpcs().len();
         let id = world.submit(ant_scan(1, &wide("0x3fff")), None);
         let (reply, asked) = played_from(&mut world, id, from, |_| {
             node_error(-32005, "rate limit exceeded")
         });
-        assert_eq!(asked, ["a", "c"], "{past}");
-        if past {
-            assert_eq!(thrown(&reply).0, HINT, "{reply:?}");
-        } else {
-            let failed = thrown(&reply).0;
-            assert!(
-                !fc_chain::ant_shrinks_log_scan_on(&failed.encode_utf16().collect::<Vec<u16>>()),
-                "{failed}"
-            );
-        }
+        assert_eq!(asked, ["a", "c"]);
+        let failed = thrown(&reply).0;
+        assert!(
+            !fc_chain::ant_shrinks_log_scan_on(&failed.encode_utf16().collect::<Vec<u16>>()),
+            "{failed}"
+        );
         let from = world.rpcs().len();
         let id = world.submit(ant_scan(1, &wide("0x1fff")), None);
         let (reply, _) = played_from(&mut world, id, from, |_| ok("[]"));
-        if past {
-            assert!(missing_logs(&reply), "{reply:?}");
-        } else {
-            assert_eq!(protocol(&reply), None, "{reply:?}");
-            thrown(&reply);
-        }
+        assert_eq!(protocol(&reply), None, "{reply:?}");
+        thrown(&reply);
     }
 }
 
-/// Codex's seventh review of core #771: a cutoff inside a block. R6's
-/// sequence with c past the bounds' cap: a's list has two logs at block 0x10
-/// and one at 0x20, and both references serve it. The core refuses it, and
-/// keeps how many logs each block held. Over 8,192 blocks b's answer has
-/// every block but only the newer log at 0x10: it is refused as missing
-/// logs. b's complete answer, with the same counts, is served.
+/// Codex's eighth review of core #771, its first case: a fresh span of
+/// 32,768 blocks, k = 4, m = 3. a answers a list under the cap with two
+/// logs at block 0x10, b names its cap, c sends the newest logs over the
+/// cap (one at 0x10, read), and d is offline. a's list holds logs and every
+/// known match, c's one at 0x10 included, so Direct reuses it: served at
+/// once, as both references serve it.
+#[test]
+fn a_fuller_list_is_reused_beside_a_newer_one_over_the_cap() {
+    let a = r#"[{"blockNumber":"0x10","logIndex":"0x0"},{"blockNumber":"0x10","logIndex":"0x1"},{"blockNumber":"0x20","logIndex":"0x0"}]"#;
+    let order = vec![
+        (0, ok(a)),
+        (1, node_error(-32005, HINT)),
+        (2, big_with(&[0x10, 0x20])),
+        (3, Answer::Failed(Transport::Network)),
+    ];
+    let (_, reply, rpcs) = scan_in_order(
+        ("4", "3"),
+        &["a", "b", "c", "d"],
+        r#"[{"fromBlock":"0x0","toBlock":"0x7fff"}]"#,
+        order,
+    );
+    assert_eq!(result(&reply), Some(a), "{reply:?}");
+    assert_eq!(rpcs, 4, "Direct reuses, and asks no one");
+}
+
+/// Codex's seventh review of core #771: a cutoff inside a block. R4.1's
+/// shape: a's answer over the cap is read, with two logs at block 0x10 and
+/// one at 0x20; b and c name caps of 10,000 and 100 blocks. The core refuses
+/// it, and keeps how many logs each block held. Over 8,192 blocks b's
+/// answer has every block but only the newer log at 0x10: it is refused as
+/// missing logs. b's complete answer, with the same counts, is served.
 #[test]
 fn a_cutoff_inside_a_block_is_missing_logs() {
     let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
@@ -5102,15 +5128,16 @@ fn a_cutoff_inside_a_block_is_missing_logs() {
         );
         let id = world.submit(ant_scan(1, &wide("0x7fff")), None);
         let (reply, _) = played(&mut world, id, |endpoint| match endpoint {
-            "a" => ok(both),
+            "a" => big_with(&[0x10, 0x10, 0x20]),
             "b" => node_error(-32005, HINT),
-            _ => Answer::Failed(Transport::TooLarge),
+            _ => node_error(-32005, "query exceeds max block range 100"),
         });
         assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
         let from = world.rpcs().len();
         let id = world.submit(ant_scan(1, &wide("0x3fff")), None);
-        let (reply, _) = played_from(&mut world, id, from, |_| {
-            node_error(-32005, "rate limit exceeded")
+        let (reply, _) = played_from(&mut world, id, from, |endpoint| match endpoint {
+            "a" => node_error(-32005, "rate limit exceeded"),
+            _ => node_error(-32005, "query exceeds max block range 100"),
         });
         assert_eq!(thrown(&reply).0, HINT, "{reply:?}");
         let from = world.rpcs().len();
@@ -5125,43 +5152,76 @@ fn a_cutoff_inside_a_block_is_missing_logs() {
     }
 }
 
-/// Codex's seventh review of core #771: a false match blocks a range at most
-/// 5 minutes in any hour. Direct alone, Ant-style: every minute a wide scan
-/// reads the same answer over the cap, with a log at block 0x10 the chain
-/// doesn't hold, and a narrower one gets the true `[]`. Seeing the match
-/// again doesn't make it block longer: the narrower answer is refused for
-/// the first 5 minutes only, then served, wide restarts and all.
+/// Codex's eighth review of core #771: the highest count wins, whichever
+/// answer came first. A fresh span of 32,768 blocks, k = 3, m = 2: b's
+/// newest logs over the cap (one at block 0x10) come first, then c's list
+/// with both logs at 0x10, then a's stale `[]`. Direct may not reuse a's
+/// `[]`, so the request is refused, and c's two logs at 0x10 are known
+/// beside b's one. Over 16,384 blocks, b and c capped, a's lone list with
+/// one log at 0x10 is refused as missing logs.
 #[test]
-fn a_false_match_seen_again_doesnt_block_longer() {
+fn the_highest_count_seen_at_a_block_holds() {
+    let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
+    let both =
+        r#"[{"blockNumber":"0x10","logIndex":"0x0"},{"blockNumber":"0x10","logIndex":"0x1"}]"#;
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c"],
+            ("3", "2", "5000"),
+        )],
+    );
+    let id = world.submit(ant_scan(1, &wide("0x7fff")), None);
+    let members = world.rpcs();
+    world.answer(members[1].0, big_with(&[0x10]));
+    world.answer(members[2].0, ok(both));
+    world.answer(members[0].0, ok("[]"));
+    assert_eq!(
+        thrown(world.reply(id)),
+        (OVERSIZED.to_owned(), oversized_props())
+    );
+    let from = world.rpcs().len();
+    let id = world.submit(ant_scan(1, &wide("0x3fff")), None);
+    let (reply, asked) = played_from(&mut world, id, from, |endpoint| match endpoint {
+        "a" => ok(r#"[{"blockNumber":"0x10","logIndex":"0x1"}]"#),
+        _ => node_error(-32005, HINT),
+    });
+    assert_eq!(asked, ["a", "b", "c"]);
+    assert!(missing_logs(&reply), "{reply:?}");
+}
+
+/// Codex's eighth review of core #771: fresh evidence after expiry protects
+/// again. Direct alone, a growing head: a wide scan's answer over the cap
+/// holds two logs at block 0x10, and a narrower one only the newer. 7 m 45 s
+/// later, past the 5 minutes, Ant's restart reads the same answer again,
+/// over 93 more blocks: the narrower answer, over its wider window too, is
+/// refused again. Both references served the full answer at once.
+#[test]
+fn fresh_evidence_after_expiry_protects_again() {
     let mut world = World::new(
         Bounds::default(),
         &[chain(1, &["direct"], &["a", "b"], ("2", "2", "5000"))],
     );
+    let cut = r#"[{"blockNumber":"0x10","logIndex":"0x1"}]"#;
     let start = world.machine.now();
-    for minute in 0..=7u64 {
-        world.run(start + minute * 60_000);
+    for (at, wide, narrow) in [(0, "0x270f", "0x200a"), (465_000, "0x276c", "0x2016")] {
+        world.run(start + at);
         let from = world.rpcs().len();
-        let id = world.submit(
-            ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x270f"}]"#),
-            None,
-        );
-        let (reply, _) = played_from(&mut world, id, from, |_| big(false));
+        let filter = format!(r#"[{{"fromBlock":"0x0","toBlock":"{wide}"}}]"#);
+        let id = world.submit(ant_scan(1, &filter), None);
+        let (reply, _) = played_from(&mut world, id, from, |_| big_with(&[0x10, 0x10]));
         assert_eq!(
             thrown(&reply),
             (OVERSIZED.to_owned(), oversized_props()),
-            "{minute}"
+            "{at}"
         );
         let from = world.rpcs().len();
-        let id = world.submit(
-            ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x1387"}]"#),
-            None,
-        );
-        let (reply, _) = played_from(&mut world, id, from, |_| ok("[]"));
-        if minute < 5 {
-            assert!(missing_logs(&reply), "{minute}: {reply:?}");
-        } else {
-            assert_eq!(result(&reply), Some("[]"), "{minute}: {reply:?}");
-        }
+        let filter = format!(r#"[{{"fromBlock":"0x0","toBlock":"{narrow}"}}]"#);
+        let id = world.submit(ant_scan(1, &filter), None);
+        let (reply, _) = played_from(&mut world, id, from, |_| ok(cut));
+        assert!(missing_logs(&reply), "{at}: {reply:?}");
     }
 }
 
@@ -5213,14 +5273,13 @@ fn a_complete_retry_is_served_after_a_size_refusal() {
     assert!(missing_logs(world.reply(id)), "{:?}", world.reply(id));
 }
 
-/// Codex's fifth review of core #771: an unread span doesn't outlive the
-/// endpoint's own later failure. a sends the logs, b is offline and c sends
-/// a body past the bounds' cap: both a and c served the span, so Ant is
-/// refused. Then c goes offline too: its failure withdraws its unread span,
-/// and Direct serves a's logs, as both references do. At one block an
-/// unread span never counts.
+/// Codex's fifth review of core #771, R5.2: an answer too large to read
+/// doesn't strand a healthy provider. a sends the logs, b is offline and c
+/// sends a body past the bounds' cap: a's logs hold every known match, so
+/// Direct reuses them at once, as both references do. At one block, c's body
+/// is its failure, and a's answer is served too.
 #[test]
-fn an_unread_span_doesnt_outlive_its_endpoints_failure() {
+fn an_answer_too_large_to_read_doesnt_strand_a_healthy_provider() {
     let world_of = || {
         World::new(
             Bounds::default(),
@@ -5232,46 +5291,23 @@ fn an_unread_span_doesnt_outlive_its_endpoints_failure() {
             )],
         )
     };
-    let first = |world: &mut World| {
-        let id = world.submit(ant_scan(1, SCAN), None);
-        let (reply, _) = played(world, id, |endpoint| match endpoint {
-            "a" => ok(SPREAD_LOGS),
-            "b" => Answer::Failed(Transport::Network),
-            _ => Answer::Failed(Transport::TooLarge),
-        });
-        assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
-    };
-    let offline = |endpoint: &str| match endpoint {
-        "a" => ok(SPREAD_LOGS),
-        _ => Answer::Failed(Transport::Network),
-    };
     let mut world = world_of();
-    first(&mut world);
-    world.run(world.machine.now() + 60_000);
-    let from = world.rpcs().len();
     let id = world.submit(ant_scan(1, SCAN), None);
-    let (reply, _) = played_from(&mut world, id, from, offline);
+    let (reply, _) = played(&mut world, id, |endpoint| match endpoint {
+        "a" => ok(SPREAD_LOGS),
+        "b" => Answer::Failed(Transport::Network),
+        _ => Answer::Failed(Transport::TooLarge),
+    });
     assert_eq!(result(&reply), Some(SPREAD_LOGS), "{reply:?}");
-    // One block: c's unread span doesn't count there. c fails over a wider
-    // span first, which cools it down without withdrawing the span, so it
-    // isn't asked.
     let mut world = world_of();
-    first(&mut world);
-    let from = world.rpcs().len();
-    let id = world.submit(
-        ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x2000"}]"#),
-        None,
-    );
-    played_from(&mut world, id, from, offline);
-    assert_eq!(cooling(&world), ["b", "c"]);
-    let from = world.rpcs().len();
     let id = world.submit(
         ant_scan(1, r#"[{"fromBlock":"0x10","toBlock":"0x10"}]"#),
         None,
     );
-    let (reply, _) = played_from(&mut world, id, from, |endpoint| match endpoint {
+    let (reply, _) = played(&mut world, id, |endpoint| match endpoint {
         "a" => ok(r#"[{"blockNumber":"0x10"}]"#),
-        _ => Answer::Failed(Transport::Network),
+        "b" => Answer::Failed(Transport::Network),
+        _ => Answer::Failed(Transport::TooLarge),
     });
     assert_eq!(
         result(&reply),

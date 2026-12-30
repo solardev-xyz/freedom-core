@@ -1137,6 +1137,42 @@ pub(crate) fn note_known_matches(req: &Req, text: &str) {
         .note_known_matches(chain_id, &filter.key, &blocks, now);
 }
 
+/// The blocks of an answer's logs with their counts, or none for one that
+/// isn't a list of logs.
+fn answer_counts(req: &Req, text: &str) -> Result<Vec<(u64, u32)>, Over> {
+    Ok(indexed(req, text)?
+        .and_then(|(index, _charge)| log_block_counts(index.root()))
+        .unwrap_or_default())
+}
+
+/// Whether an unverified answer for the scan's range leaves out a known
+/// match of its filter (deviation `oversized-quorum`).
+fn leaves_out_known_matches(req: &Req, counts: &[(u64, u32)]) -> bool {
+    let Some(filter) = req.result_filter() else {
+        return false;
+    };
+    let now = req.now();
+    req.ctx.state.borrow_mut().logs.misses_known_matches(
+        req.chain.chain_id,
+        &filter.key,
+        filter.from,
+        filter.to,
+        counts,
+        now,
+    )
+}
+
+/// Whether a quorum member's answer may be Direct's fallback after an answer
+/// over the result cap (deviation `oversized-quorum`): it holds logs, and
+/// every known match in the scan's range. Fails closed past the memory
+/// budget.
+pub(crate) fn holds_known_matches(req: &Req, text: &str) -> bool {
+    match answer_counts(req, text) {
+        Ok(counts) => !counts.is_empty() && !leaves_out_known_matches(req, &counts),
+        Err(Over) => false,
+    }
+}
+
 /// Whether the reply leaves out a known match of the scan's filter: only an
 /// unverified one can. A verified quorum answer clears the matches in its
 /// range, whatever they were.
@@ -1144,31 +1180,22 @@ fn misses_known_matches(req: &Req, reply: &ReadAnswer) -> Result<bool, Over> {
     let Some(filter) = req.result_filter() else {
         return Ok(false);
     };
-    let chain_id = req.chain.chain_id;
     if reply.verified {
+        let now = req.now();
         req.ctx.state.borrow_mut().logs.clear_known_matches(
-            chain_id,
+            req.chain.chain_id,
             &filter.key,
             filter.from,
             filter.to,
+            now,
         );
         return Ok(false);
     }
-    let blocks = match reply.result.as_ref() {
-        Some(text) => indexed(req, text.json())?
-            .and_then(|(index, _charge)| log_block_counts(index.root()))
-            .unwrap_or_default(),
+    let counts = match reply.result.as_ref() {
+        Some(text) => answer_counts(req, text.json())?,
         None => Vec::new(),
     };
-    let now = req.now();
-    Ok(req.ctx.state.borrow_mut().logs.misses_known_matches(
-        chain_id,
-        &filter.key,
-        filter.from,
-        filter.to,
-        &blocks,
-        now,
-    ))
+    Ok(leaves_out_known_matches(req, &counts))
 }
 
 /// The options the truncation check passes on.

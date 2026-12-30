@@ -26,37 +26,32 @@ pub const LOG_TRUNCATION_MIN_SPAN: u64 = 2 * LOG_TRUNCATION_TAIL_BLOCKS;
 /// The code of a range refusal ([`log_range_refusal_text`]).
 pub const LOG_RANGE_REFUSAL_CODE: i64 = -32005;
 
-/// How long a known match blocks (deviation `oversized-quorum`): the blocks
-/// of the logs, and how many there, a scan's readable answers held where
-/// the size rules denied them. From when a block is first seen, on its
-/// answer's clock: seeing it again doesn't extend it. A size refusal makes
-/// Ant narrow at once, and the narrowing reaches a lone answer within a few
-/// requests, each within the scan's 60 s budget. A verified quorum answer
-/// clears its range at once.
+/// How long one answer's known matches hold (deviation `oversized-quorum`):
+/// the blocks of the logs, and how many there, a scan's readable answer held
+/// where the size rules denied it; 5 minutes after that answer, on its own
+/// clock. A size refusal makes Ant narrow at once, and the narrowing reaches
+/// a lone answer within a few requests, each within the scan's 60 s budget.
+/// A fresh answer that holds the same logs again protects them again: a
+/// lost batch is for good, since Ant saves its progress past it, while a
+/// stall fails closed and ends when the endpoint stops answering so. A
+/// verified quorum answer clears its range at once.
 pub const LOG_KNOWN_MATCHES_TTL_MS: u64 = 5 * 60_000;
 
-/// How long an expired match is kept as a tombstone: its block isn't
-/// recorded again for the filter until then. Ant v0.5.81 retries a failed
-/// scan after 15 s, doubling to at most 5 minutes, and a restart can read
-/// the same answer over the cap with the same false or reorged-out match;
-/// so such a match blocks a range for at most 5 minutes in any hour. Past
-/// that, the core serves what main's #1650 would.
-pub const LOG_KNOWN_MATCH_TOMBSTONE_MS: u64 = 60 * 60_000;
-
-/// The most known blocks kept on a machine, live and tombstones together:
-/// enough for one maximal readable answer whole. An answer is read to the
-/// bounds' 18 MiB (18,874,368 bytes), and the smallest log the core reads
-/// as one, `{"blockNumber":"0x0"}`, is 21 bytes, 22 with the comma between
-/// two: 18,874,368 / 22 = 857,925.8, so at most 857,926 logs. Each distinct
-/// block takes at least one of them, so as many blocks at most, each kept
-/// as an 8-byte number and, while it blocks, a 4-byte count of its logs:
-/// 857,926 × 12 bytes = 9.8 MiB at most. Past it the oldest filter's
-/// matches and tombstones are given up whole.
+/// The most known blocks kept on a machine: enough for one maximal readable
+/// answer whole. An answer is read to the bounds' 18 MiB (18,874,368 bytes),
+/// and the smallest log the core reads as one, `{"blockNumber":"0x0"}`, is
+/// 21 bytes, 22 with the comma between two: 18,874,368 / 22 = 857,925.8, so
+/// at most 857,926 logs. Each distinct block takes at least one of them, so
+/// as many blocks at most, each an 8-byte number and a 4-byte count:
+/// 10,295,112 bytes. With [`LOG_KNOWN_MATCH_ANSWERS`] entries of 96 bytes
+/// (98,304 bytes) and at most 16 bytes of allocator rounding for each of an
+/// entry's two lists (32,768 bytes), the store holds at most 10,426,184
+/// bytes, 9.95 MiB. Past it the oldest filter's matches are given up whole.
 pub const LOG_KNOWN_MATCH_BLOCKS: usize = 18 * 1024 * 1024 / 22 + 1;
 
-/// The most answers whose matches a machine keeps, tombstones included,
-/// over every filter: Ant's narrowing records at most k a request. Past it,
-/// too, the oldest filter is given up whole.
+/// The most answers whose matches a machine keeps, over every filter: Ant's
+/// narrowing records at most k a request. Past it, too, the oldest filter is
+/// given up whole.
 pub const LOG_KNOWN_MATCH_ANSWERS: usize = 1024;
 
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;

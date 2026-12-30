@@ -12,7 +12,7 @@ use super::ctx::{Req, started};
 use super::error::{FailureKind, Fallback, Prop, QuorumMiss, Thrown};
 use super::exchange::{ResultText, digest, exchange, indexed};
 use super::logs::{Keeper, LogRange};
-use super::read::{SourceResult, note_known_matches};
+use super::read::{SourceResult, holds_known_matches, note_known_matches};
 use super::route::CALL_OBJECT_METHODS;
 use super::trust::{direct_level, quorum_trust};
 use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_BUDGETS, log_range_refusal_text};
@@ -467,15 +467,31 @@ async fn round(
                 .collect();
             candidates.sort_by_key(|c| c.index);
             retain(&mut candidates, &mut groups, 0, scan, &reaches);
-            // After an answer over the result cap, read or not, Direct gets
-            // no fallback, and the request ends with its kept error, as main's
-            // #1650 ends it (deviation `oversized-quorum`).
-            let barred = candidates.iter().any(|c| c.big);
+            // After an answer over the result cap, read or not, Direct's
+            // fallback is the first answer under it, as main's #1650 counts
+            // the other a refusal, and only one that holds logs and every
+            // known match (deviation `oversized-quorum`). The answer over the
+            // cap says the range holds logs: a `[]` contradicts it, one that
+            // holds every log the core could read doesn't. Otherwise Direct
+            // gets none, and the request ends with its kept error, as main's
+            // ends it.
+            let big = candidates.iter().any(|c| c.big);
+            let first = if big {
+                candidates.iter().position(|c| !c.big)
+            } else {
+                (!candidates.is_empty()).then_some(0)
+            };
+            let barred = big
+                && !first.is_some_and(|at| match &candidates[at].value {
+                    Some(Some(text)) => holds_known_matches(req, text.json()),
+                    _ => false,
+                });
             if barred {
                 options.keeper.borrow_mut().note(&req.result_refusal());
                 note_readable_matches(req, &candidates);
             }
-            let fallback = candidates.first().filter(|_| !barred).map(|first| {
+            let fallback = first.filter(|_| !barred).map(|at| {
+                let first = &candidates[at];
                 let (agreed, dissented): (Vec<&Candidate>, Vec<&Candidate>) =
                     candidates.iter().partition(|c| c.digest == first.digest);
                 Rc::new(Fallback {
