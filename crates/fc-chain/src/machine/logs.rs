@@ -89,6 +89,8 @@ pub(crate) struct Keeper {
     ranker: Option<Ranker>,
     kept: Option<Thrown>,
     rank: f64,
+    /// A request-ranked failure was noted that ends the request.
+    ends: bool,
 }
 
 impl Keeper {
@@ -97,13 +99,22 @@ impl Keeper {
             ranker,
             kept: None,
             rank: -1.0,
+            ends: false,
         }
     }
 
     /// Keeps `error` when it ranks higher than the kept one, or when both
     /// are timeouts (the later one ended the request).
     pub(crate) fn note(&mut self, error: &Thrown) {
-        self.keep(error, false);
+        self.keep(error, false, true);
+    }
+
+    /// Keeps `error` for the reply, as [`Keeper::note`] does, but ends
+    /// nothing: the refusal of an answer too large to read (deviation
+    /// `oversized-quorum`), which the request ends with only if nothing else
+    /// settles it. What ends the request stays what ended it before #1650.
+    pub(crate) fn note_unending(&mut self, error: &Thrown) {
+        self.keep(error, false, false);
     }
 
     /// The same for an endpoint's failed log scan. `endpoint_cap`: it taught
@@ -111,10 +122,10 @@ impl Keeper {
     /// the endpoint's limit, not the request's: another may serve the span,
     /// so it ranks at most a hint and ends nothing.
     pub(crate) fn note_scan(&mut self, error: &Thrown, endpoint_cap: bool) {
-        self.keep(error, endpoint_cap);
+        self.keep(error, endpoint_cap, true);
     }
 
-    fn keep(&mut self, error: &Thrown, endpoint_cap: bool) {
+    fn keep(&mut self, error: &Thrown, endpoint_cap: bool, ends: bool) {
         let Some(ranker) = self.ranker else { return };
         let mut rank = ranker.rank(error);
         if !rank.is_finite() {
@@ -122,6 +133,9 @@ impl Keeper {
         }
         if endpoint_cap {
             rank = rank.min(HINT);
+        }
+        if ends && rank >= REQUEST {
+            self.ends = true;
         }
         if rank > self.rank || (rank == self.rank && rank == TIMEOUT) {
             self.kept = Some(error.clone());
@@ -131,7 +145,7 @@ impl Keeper {
 
     /// A request-ranked failure ends the request.
     pub(crate) fn is_final(&self) -> bool {
-        self.rank >= REQUEST
+        self.ends
     }
 
     /// Only a failure the caller can act on replaces the router's report.
@@ -168,6 +182,12 @@ pub struct RangeEntry {
     /// The widest span it has answered (0 while none), lowered when it
     /// names a smaller cap ([`LogState::quorum_serves`]).
     pub served_span: u64,
+    /// The widest span it has sent an answer too large to read for, under
+    /// a result cap (deviation `oversized-quorum`), which counts as served
+    /// as well, lowered as `served_span` is. It is forgotten once the
+    /// endpoint sends such a body for a single block, which can't hold that
+    /// many logs: its bodies too large to read are junk, not answers.
+    pub unread_span: u64,
 }
 
 /// The router's log tables, in insertion order (JavaScript `Map`s).
@@ -243,7 +263,7 @@ impl LogState {
             .iter()
             .filter(|url| {
                 self.entry(&range_key(chain_id, url))
-                    .is_some_and(|entry| entry.served_span >= span)
+                    .is_some_and(|entry| entry.served_span.max(entry.unread_span) >= span)
             })
             .count();
         #[allow(clippy::cast_precision_loss)]
@@ -273,6 +293,28 @@ impl LogState {
         }
         entry.served_span = entry.served_span.max(span);
         self.set(key, entry);
+    }
+
+    /// [`LogState::note_answer`] for an answer too large to read: it ends a
+    /// cooldown and clears caps as an answer does, and is kept apart as the
+    /// endpoint's [`RangeEntry::unread_span`].
+    pub(crate) fn note_unread_answer(&mut self, chain_id: u64, url: &str, span: u64) {
+        let key = range_key(chain_id, url);
+        let served = self.entry(&key).map_or(0, |entry| entry.served_span);
+        self.note_answer(chain_id, url, span);
+        if let Some(slot) = self.range.iter_mut().find(|(k, _)| *k == key) {
+            slot.1.served_span = served;
+            slot.1.unread_span = slot.1.unread_span.max(span);
+        }
+    }
+
+    /// The endpoint sent a body too large to read for a single block: its
+    /// [`RangeEntry::unread_span`] no longer counts.
+    pub(crate) fn forget_unread(&mut self, chain_id: u64, url: &str) {
+        let key = range_key(chain_id, url);
+        if let Some(slot) = self.range.iter_mut().find(|(k, _)| *k == key) {
+            slot.1.unread_span = 0;
+        }
     }
 
     fn set(&mut self, key: String, entry: RangeEntry) {
@@ -310,6 +352,7 @@ impl LogState {
             // A provider that lowered its limit no longer serves what it
             // once did.
             entry.served_span = entry.served_span.min(cap);
+            entry.unread_span = entry.unread_span.min(cap);
         } else if !client_timeout && rank == TIMEOUT {
             entry.slow_from = Some(match entry.slow_from {
                 Some(slow) if entry.slow_until > now => slow.min(span),

@@ -91,6 +91,10 @@ struct Candidate {
     digest: StableDigest,
     /// Kept only where it can still be used ([`retain`]).
     value: Option<ResultText>,
+    /// It came after the round would have ended before #1650, when an answer
+    /// past the bounds' cap was the endpoint's failure: only such an answer
+    /// kept the round alive for it (deviation `oversized-quorum`).
+    late: bool,
 }
 
 /// `requestQuorumRound`: asks `urls` at once and settles on the first m
@@ -142,6 +146,8 @@ async fn round(
     // What the caller is told where no member runs its call.
     let mut refusal: Option<(usize, Thrown)> = None;
     let mut fulfilled: Vec<String> = Vec::new();
+    // Of them, those whose answer was too large to read.
+    let mut unread: Vec<String> = Vec::new();
     let mut candidates: Vec<Candidate> = Vec::new();
     for (vote, index) in prior.votes.iter().rev().zip(1..) {
         candidates.push(Candidate {
@@ -149,6 +155,7 @@ async fn round(
             url: vote.url.clone(),
             digest: vote.digest,
             value: vote.value.clone(),
+            late: false,
         });
     }
     candidates.reverse();
@@ -178,6 +185,11 @@ async fn round(
     let mut answered = vec![false; urls.len()];
     let mut pending = urls.len();
     let mut impossible = false;
+    // The round as it ran before #1650, when an answer past the bounds' cap
+    // was the endpoint's failure: whether it could no longer reach m, and
+    // whether it had ended then.
+    let mut legacy_impossible = false;
+    let mut legacy_ended = false;
     let chain_id = chain.chain_id;
 
     #[allow(clippy::cast_precision_loss)]
@@ -199,6 +211,7 @@ async fn round(
             };
             members[i] = None;
             pending -= 1;
+            let late = legacy_ended;
             // An answer past the bounds' cap, under a result cap, is an
             // answer with no value of its own (deviation `oversized-quorum`):
             // it serves the span, votes, and stands among the candidates, as
@@ -214,9 +227,14 @@ async fn round(
                     refusal = None;
                     fulfilled.push(urls[i].clone());
                     if over_cap && !options.earlier_logs {
+                        unread.push(urls[i].clone());
                         // Too large to read is the request's refusal while
-                        // no answer settles it: one Ant narrows on.
-                        options.keeper.borrow_mut().note(&req.result_refusal());
+                        // no answer settles it, one Ant narrows on; it ends
+                        // nothing.
+                        options
+                            .keeper
+                            .borrow_mut()
+                            .note_unending(&req.result_refusal());
                     }
                     let digest = match vote_digest(req, &value, options.earlier_logs, over_cap) {
                         Ok(digest) => digest,
@@ -228,6 +246,7 @@ async fn round(
                         url: urls[i].clone(),
                         digest,
                         value: Some(value.clone()),
+                        late,
                     });
                     let at = match groups.iter().position(|g| g.digest == digest) {
                         Some(at) => at,
@@ -303,6 +322,29 @@ async fn round(
                     return Poll::Ready(End::Failed { deadline: false });
                 }
             }
+            // The same, before #1650: answers past the bounds' cap neither
+            // vote nor stand among the candidates.
+            let read_largest = groups
+                .iter()
+                .filter(|g| g.digest != StableDigest::oversized())
+                .map(|g| g.count)
+                .chain(reverts.iter().map(|r| r.count))
+                .max()
+                .unwrap_or(0);
+            if !reaches(read_largest + pending) {
+                legacy_impossible = true;
+            }
+            let read = candidates
+                .iter()
+                .any(|c| c.digest != StableDigest::oversized());
+            if legacy_impossible
+                && (!options.allow_direct_fallback
+                    || read
+                    || pending == 0
+                    || options.keeper.borrow().is_final())
+            {
+                legacy_ended = true;
+            }
             retain(&mut candidates, &mut groups, pending, scan, &reaches);
             reverts.retain(|r| !impossible && reaches(r.count + pending));
         }
@@ -312,6 +354,13 @@ async fn round(
             timer = None;
             impossible = true;
             reverts.clear();
+            legacy_impossible = true;
+            let read = candidates
+                .iter()
+                .any(|c| c.digest != StableDigest::oversized());
+            if !options.allow_direct_fallback || read || pending == 0 {
+                legacy_ended = true;
+            }
             if !options.allow_direct_fallback || !candidates.is_empty() || pending == 0 {
                 return Poll::Ready(End::Failed { deadline: true });
             }
@@ -327,7 +376,11 @@ async fn round(
         if let Some(range) = &options.log_range {
             let mut state = req.ctx.state.borrow_mut();
             for url in fulfilled {
-                state.logs.note_answer(chain_id, url, range.span);
+                if unread.contains(url) {
+                    state.logs.note_unread_answer(chain_id, url, range.span);
+                } else {
+                    state.logs.note_answer(chain_id, url, range.span);
+                }
             }
         }
     };
@@ -410,6 +463,16 @@ async fn round(
                 .filter(|(i, _)| !answered[*i])
                 .map(|(_, url)| url.clone())
                 .collect();
+            // An answer that came only because one too large to read kept
+            // the round alive is no fallback (deviation `oversized-quorum`):
+            // Direct gets what it got before #1650, the first answer read
+            // before then, or none, and the request ends as it did.
+            if candidates
+                .iter()
+                .any(|c| c.late && c.digest != StableDigest::oversized())
+            {
+                candidates.retain(|c| !c.late && c.digest != StableDigest::oversized());
+            }
             candidates.sort_by_key(|c| c.index);
             retain(&mut candidates, &mut groups, 0, scan, &reaches);
             let fallback = candidates.first().map(|first| {

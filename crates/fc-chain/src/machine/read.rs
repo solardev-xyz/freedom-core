@@ -1050,7 +1050,11 @@ async fn request_direct(
             Ok((result, oversized)) => {
                 if let Some(range) = &options.log_range {
                     let mut state = req.ctx.state.borrow_mut();
-                    state.logs.note_answer(chain_id, url, range.span);
+                    if oversized {
+                        state.logs.note_unread_answer(chain_id, url, range.span);
+                    } else {
+                        state.logs.note_answer(chain_id, url, range.span);
+                    }
                 }
                 set(url);
                 return Ok(SourceResult {

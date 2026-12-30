@@ -547,17 +547,18 @@ The origin is browsing data: it stays in core memory, is never logged and dies w
 
     Only the request's outcome changes. A result over 4 MiB, from the quorum or Direct, fresh or reused, is refused, after the truncation check has run as it would have. Built only then, the refusal teaches nothing: no cap, no cooldown.
   - **An answer past the bounds' cap** (main's `too_large`, which main gives only for a 2xx body) is one too large to read. Before #1650 it was the endpoint's failure. For a scan of more than one block it is now an answer with no result:
-    - it serves the span, as an answer does;
+    - it serves the span, as an answer does, kept apart as the endpoint's *unread span*;
     - it is a vote of its own, which agrees with another such answer and with no answer read;
     - it stands among the candidates Direct may reuse;
     - agreed, or reused by Direct, it is the refusal;
-    - while no answer settles the request, the refusal is the request's kept error, of the request's rank. So a failed request ends with it, unless an error of that rank came first.
+    - it keeps no round alive for a fallback. Where the round would have ended before #1650, with this answer counted as the endpoint's failure, an answer read after that point is no fallback. Direct then gets what it got before #1650: the first answer read before that point, or none;
+    - while no answer settles the request, the refusal is the request's kept error, of the request's rank. It ends nothing, so what ends the request stays what ended it before #1650, and a failed request ends with the refusal unless an error of that rank came first.
 
-    This is the one decision the core adds. One block can't hold 18 MiB of logs: a Gnosis block's gas holds about 2 MB of log data. So at one block such an answer stays the endpoint's failure, as before.
+    This is the one decision the core adds. One block can't hold 18 MiB of logs: a Gnosis block's gas holds about 2 MB of log data. So at one block such an answer stays the endpoint's failure, as before. It also shows that the endpoint's bodies too large to read are junk, so its unread span no longer counts.
   - **A body that isn't a JSON-RPC answer** is the endpoint's failure, as before, at any size up to the bounds' cap.
   - **One block:** a result over the cap there can't be narrowed, so it is refused as `-32005` `log answer over 4194304 bytes for a single block`, which matches none of Ant's needles. Ant abandons the recovery pass on it, and resumes the scan later from its saved progress.
 
-  Where the core's outcome differs from before #1650, it is a refusal Ant narrows on, or at one block one it stops on: never a silent `[]` the core didn't give before.
+  Where the core's outcome for a request differs from before #1650, it is a refusal Ant narrows on, or at one block one it stops on: never a silent `[]` the core didn't give before. Across requests, the narrowing a refusal starts can still reach a stale `[]` that wasn't reached before #1650: a known limit, shared with main ([Main's #1650](#mains-1650)).
 - **The Ant profile's error ranking and range-cap parsing** (`rankLogScanError`, `logScanRangeCap`) are the core's. They read errors as received, before any reply is built. The bridge keeps its localhost server, its reply rewriting and its receipt grace.
 
 ### Results and trust
@@ -1028,7 +1029,7 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 | `rpc-redirects` | ≤ 20 hops unchecked, POST→GET on 301/302 | each hop checked, method and body kept | a refused hop is a source failure |
 | `rpc-id` | `id: Date.now()` | a per-request counter | none for nodes; vectors normalize ids |
 | `response-caps` | none | 18 MiB per answer | `too_large`, a source failure. An Ant scan's 4 MiB result cap is main's #1650, which the core applies at the outcome: deviation `oversized-quorum` |
-| `oversized-quorum` | main since #1650 (freedom-browser #1653): a scan drops each answer past 4 MiB unread, and counts it as a refusal of the request, not as an answer. So it serves no span, and it disagrees with nothing. On a span no quorum serves, Direct then reuses a stale endpoint's `[]`, `verified: false`, and Ant reads the span as holding no logs. That happens beside two answers over the cap, beside one with another endpoint's range refusal, and after Ant has halved, when the wider span's answer over the cap no longer counts | answers are read to the bounds' 18 MiB and counted as before #1650; only a result over 4 MiB is refused, at the outcome, teaching nothing. An answer past 18 MiB, over more than one block, is an answer too large to read: it serves the span, it is a vote of its own, and its refusal is the request's kept error. At one block it is the endpoint's failure, and a result over the cap is refused in words none of Ant's needles match | `-32005` `response size exceeds 4194304 bytes; narrow the block range`; at one block `-32005` `log answer over 4194304 bytes for a single block` |
+| `oversized-quorum` | main since #1650 (freedom-browser #1653): a scan drops each answer past 4 MiB unread, and counts it as a refusal of the request, not as an answer. So it serves no span, and it disagrees with nothing. On a span no quorum serves, Direct then reuses a stale endpoint's `[]`, `verified: false`, and Ant reads the span as holding no logs. That happens beside two answers over the cap, beside one with another endpoint's range refusal, and after Ant has halved, when the wider span's answer over the cap no longer counts | answers are read to the bounds' 18 MiB and counted as before #1650; only a result over 4 MiB is refused, at the outcome, teaching nothing. An answer past 18 MiB, over more than one block, is an answer too large to read: it serves the span (an unread span, forgotten once the endpoint sends such a body for one block), it is a vote of its own, it keeps no round alive for a fallback, and its refusal is the request's kept error, which ends nothing. At one block it is the endpoint's failure, and a result over the cap is refused in words none of Ant's needles match | `-32005` `response size exceeds 4194304 bytes; narrow the block range`; at one block `-32005` `log answer over 4194304 bytes for a single block` |
 | `request-size` | unbounded | one frame (1 MiB) per chain request | `too_large` |
 | `json-depth` | V8's parser, no fixed depth | 512 levels, in answers and Myotis payloads | a source failure |
 | `bigint-width` | `BigInt` of any decimal width, in time quadratic in its length | decimal input, gas prices, a block's base fee and Myotis numbers (balances, nonces, fees, estimates) wider than 4096 bits are refused: such a call-object quantity is left as sent, such a gas price fails its source, such a base fee fails the block read, and such a Myotis number is a plain error; fees computed from an accepted value can print two bits wider (the headroom's 2·base + tip and 125% + floor) | no minutes-long conversions on the chain thread; hex, octal and binary stay exact |
@@ -1293,16 +1294,29 @@ It is the reference patch `direct-scans` (`vectors/generator/chain-direct-scans.
   Patching each case found the next, so the core keeps #1650's outcome and not its bookkeeping. **The invariant:** for an answer between 4 MiB and the bounds' 18 MiB, every decision is the one the core made before #1650 with the full answer. That covers served spans, votes and disagreement, Direct's eligibility and reuse, cooldowns, caps learned, and so what later, narrower requests see. Only the outcome changes: where it would have been a result over 4 MiB, it is the refusal, with no cooldown and no cap. The path before #1650 is kept whole, and the cap is one test at the outcome:
   - **Memory and main's process.** The core read each member's answer to 18 MiB before #1650, so its memory bound is unchanged. #1650 cut the download so that main's process wouldn't parse a large answer. Through the core, main parses none: `shell.rpc` relays the bytes. The bridge, which does parse the core's reply, never gets a result over 4 MiB. The cost is bandwidth: until Ant has narrowed below the cap, a scan of tens of MB downloads up to 18 MiB per member before it is refused, not 4 MiB.
   - **Past the bounds' cap** an answer is too large to read, and before #1650 it was the endpoint's failure. Over more than one block it is now counted the way a read answer would be:
-    - it serves the span;
+    - it serves the span, as an unread span;
     - it is a vote of its own, which agrees with another such answer and with no answer read;
     - it stands among the candidates for Direct's reuse;
     - agreed, or reused, it is the refusal;
-    - while nothing settles the request, the refusal is its kept error, so Ant narrows.
+    - while nothing settles the request, the refusal is its kept error, so Ant narrows. It ends nothing.
 
-    This is the one decision the core adds.
+    This is the one decision the core adds. The fourth review bounded it (below).
   - **A junk body** (the third review) is the endpoint's failure, as before, at any size up to the bounds' cap. With a correct `[]` first, one endpoint offline and a persistent 5 MiB body that isn't JSON, Direct reuses the `[]`, request after request. Past the bounds' cap a body can't be told from an answer, so over more than one block it counts as one, and Ant narrows. One block can't hold that many logs, so there it is the endpoint's failure again, and a junk body can't keep the scan from that block's answer.
   - **One block.** A result over 4 MiB there can't be narrowed, so it is refused in words none of Ant's needles match. Ant abandons the recovery pass and resumes it later from its saved progress. The core's own retries are bounded; Ant's loop isn't verified here.
-  - **Where the core still differs** from before #1650, it is with a refusal Ant narrows on, or at one block one it stops on, never a silent `[]` the core didn't give before. The request's error is the one it was before #1650, the first of the request's rank. An answer past the bounds' cap adds its refusal at that rank, which a request-ranked error before it outranks, as `-32602 query returned more than 10000 results` does. A range refusal that taught its endpoint's cap ranks lower, as a hint.
+  - **Where the core still differs** from before #1650 for a request, it is with a refusal Ant narrows on, or at one block one it stops on, never a silent `[]` the core didn't give before; across requests, see the known limit below. The request's error is the one it was before #1650, the first of the request's rank. An answer past the bounds' cap adds its refusal at that rank, which a request-ranked error before it outranks, as `-32602 query returned more than 10000 results` does. A range refusal that taught its endpoint's cap ranks lower, as a hint.
+- **Codex's fourth review of core #771,** against the invariant, and against main, which is what users have today:
+  - **A known limit shared with main: narrowing can lose logs an answer over the cap held.** k = 3, m = 2, a fresh span of 32,768 blocks. `a` sends 5 MiB of logs, some of them in the first 8,192 blocks; `b` and `c` name caps of 10,000 and 100 blocks.
+    - Before #1650, Direct served `a`'s answer.
+    - Now it is refused, and Ant halves. Over 16,384 blocks only `a` can serve the span; it throttles and cools down, and Ant is told `b`'s cap. Over 8,192 blocks only `b` can, and its stale `[]` is served unchecked.
+
+    Main's #1650 does the same, traced through its router at `e9c5c3975`: its first request ends at `a`'s refusal (request-ranked, with no member answer for Direct), and its later two take the same path. So this is parity, in the same class as freedom-browser #1653. The fix would be evidence of matches kept across requests, for each filter and span, which is not small; it is left. `narrowing_can_lose_logs_an_answer_over_the_cap_held_as_on_main` pins today's behaviour.
+  - **An answer too large to read keeps no round alive for a fallback.** A fresh span, k = 4, m = 3: `b` answers `-32602 query returned more than 10000 results`, `c`'s answer is past the bounds' cap, `a` then answers a stale `[]`, and `d` hangs.
+    - Before #1650, `c`'s failure left the round unable to reach m, and `b`'s error ended it. Main's #1650 ends it the same way.
+    - `c`'s vote kept the round open for `a`, and Direct reused `a`'s `[]`.
+    - Now the round tracks where it would have ended before #1650. An answer read after that point is no fallback, so the request ends with `b`'s error. The refusal of an answer too large to read ends nothing, so the point is the same as before #1650.
+
+    With `c`'s answer read instead (5 MiB), the round is the one before #1650: it waits for `a`, and Direct reuses its `[]`. Main's #1650 counts that answer as a refusal and ends with `b`'s error. Here the core keeps 0.51.0's decision, as the invariant says, and differs from main. It is a stale `[]` that 0.51.0 gave too, from Direct's reuse outranking a request-ranked error.
+  - **One-block recovery after a wider scan.** Over 4,097 blocks, `a` answers `[]`, `b` is offline and `c` sends a body past the bounds' cap. Both `a` and `c` served the span, so Ant is refused and narrows. At one block `c`'s body is its failure, but its earlier body still counted as served, so the quorum kept the span and Direct was barred. Now an answer too large to read is kept apart as the endpoint's unread span, which a body past the cap for one block withdraws. Only `a` has then served the span, and Direct serves its `[]`, as before #1650.
 - **The truncation check's grouping holds for every read,** as on main, where every check groups so (`oversizedVotes: true`): two different non-empty lists establish truncation for a default read's quorum too, whose answers keep the bounds' 18 MiB.
 - **Its boundary vector** (Goals: every deviation has one) belongs in `chain-replay.json`, recorded from the reference with #1650 patched in, which needs the generator run against the reference's install. It isn't generated here. It would hold:
   - `deviation-oversized-quorum-stale-empty`: Gnosis, the Ant profile, read order `[quorum, direct]`, k = 3 and m = 2, a fresh span `0x0`–`0x1000`; `a` answers `[]` at 10 ms, `b` and `c` the same 5 MiB of logs at 20 and 30 ms. The patched reference ends with Direct's reuse of `a`'s `[]` (`source: direct`, `verified: false`); the core, with `-32005` `response size exceeds 4194304 bytes; narrow the block range` after the three exchanges and nothing more asked;
@@ -1317,9 +1331,12 @@ It is the reference patch `direct-scans` (`vectors/generator/chain-direct-scans.
   - `a_junk_body_is_the_endpoints_failure`;
   - `members_out_after_an_answer_over_the_cap_cool_down_as_they_did`;
   - `the_request_keeps_its_first_error_of_the_requests_rank`;
-  - `answers_over_the_cap_agree_across_a_scans_rounds`.
+  - `answers_over_the_cap_agree_across_a_scans_rounds`;
+  - `an_answer_too_large_to_read_keeps_no_round_alive_for_a_fallback`;
+  - `one_block_recovery_after_a_wider_scan`;
+  - `narrowing_can_lose_logs_an_answer_over_the_cap_held_as_on_main`, the known limit.
 
-  All but the last run with an answer over 4 MiB that is read and with one past the bounds' 18 MiB.
+  Most run with an answer over 4 MiB that is read and with one past the bounds' 18 MiB.
 
 ## Implementation steps
 
