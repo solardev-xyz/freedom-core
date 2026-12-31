@@ -66,6 +66,9 @@ fn plans_survive_out_of_order_settlement_and_restarts() {
         .unwrap();
     let mut book = Plans::open(SCOPE, &final_bytes).unwrap();
     assert_eq!(book.spends().unresolved().unwrap().count(), 0);
+    let mut ids = [first, second];
+    ids.sort();
+    assert!(book.ids().unwrap().eq(ids));
     for input in [A, B, C] {
         assert!(book.spends().unavailable(input).unwrap());
     }
@@ -153,6 +156,7 @@ fn commit_failure_never_reissues_authority_or_leaves_a_readable_instance() {
         }),
         Err(Error::Reload)
     );
+    assert!(matches!(book.ids(), Err(Error::Reload)));
     assert_eq!(book.plan(payment), Err(Error::Reload));
     assert_eq!(book.spends().unavailable(A), Err(Error::Reload));
     assert_eq!(
@@ -221,9 +225,76 @@ fn aggregate_limit_includes_settled_records() {
     let mut recovered = Plans::open(SCOPE, &disk).unwrap();
     let inputs = [[0xff; 32]];
     let id = payment_id(SCOPE, &inputs, b"x").unwrap();
+    let original = payment_id(SCOPE, &[[0; 32]], &plan).unwrap();
+    for store in [&mut book, &mut recovered] {
+        assert_eq!(
+            store.reserve(original, &[[0; 32]], &plan, never),
+            Err(Error::Duplicate)
+        );
+        assert_eq!(store.reserve(id, &inputs, b"x", never), Err(Error::Full));
+        assert!(!store.spends().unavailable(inputs[0]).unwrap());
+    }
+}
+
+#[test]
+fn version_one_id_and_snapshot_have_stable_bytes() {
+    // Independent Keccak vector over the domain, scope, count, sorted
+    // inputs and Keccak of the 22 plan bytes.
+    let id = payment_id(SCOPE, &[B, A], FIRST).unwrap();
     assert_eq!(
-        recovered.reserve(id, &inputs, b"x", never),
-        Err(Error::Full)
+        fc_evm::to_hex(&id),
+        "0x74660236633c117e7239bb1dac905102185159938a0e3e16d107e9a5c8f11112"
     );
-    assert!(!recovered.spends().unavailable(inputs[0]).unwrap());
+    let mut expected = b"private-plans\x01".to_vec();
+    expected.extend([0, 0, 0, 147]);
+    expected.extend(b"private-spends\x01");
+    expected.extend(SCOPE);
+    expected.extend([0, 1]);
+    expected.extend(id);
+    expected.push(2);
+    expected.extend(A);
+    expected.extend(B);
+    expected.push(0);
+    expected.extend([0, 0, 0, 22]);
+    expected.extend(FIRST);
+
+    let mut disk = Vec::new();
+    Plans::enroll(SCOPE, |_| true)
+        .unwrap()
+        .reserve(id, &[A, B], FIRST, |s| write(&mut disk, s))
+        .unwrap();
+    assert_eq!(disk, expected);
+    assert_eq!(
+        Plans::open(SCOPE, &expected).unwrap().plan(id).unwrap(),
+        Some(FIRST)
+    );
+}
+
+#[test]
+fn rejects_an_overfull_import_even_if_every_plan_matches() {
+    let plan = vec![1; MAX_PLAN_BYTES];
+    let mut spends = Spends::enroll(SCOPE, |_| true).unwrap();
+    let mut inner = Vec::new();
+    let count = MAX_TOTAL_PLAN_BYTES / MAX_PLAN_BYTES + 1;
+    for i in 0..count {
+        let inputs = [[i as u8; 32]];
+        let id = payment_id(SCOPE, &inputs, &plan).unwrap();
+        spends
+            .reserve(id, &inputs, |bytes| {
+                if i + 1 == count {
+                    inner.extend_from_slice(bytes);
+                }
+                true
+            })
+            .unwrap();
+    }
+    let mut disk = b"private-plans\x01".to_vec();
+    disk.extend((inner.len() as u32).to_be_bytes());
+    disk.extend(inner);
+    for _ in 0..count {
+        disk.extend((plan.len() as u32).to_be_bytes());
+        disk.extend(&plan);
+    }
+    assert!(disk.len() <= MAX_BYTES);
+    assert!(matches!(Plans::open(SCOPE, &disk), Err(Error::Invalid)));
 }

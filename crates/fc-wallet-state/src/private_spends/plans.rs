@@ -16,6 +16,7 @@ use super::{BTreeMap, BTreeSet, Error, Id, MAX_INPUTS, MAX_PAYMENTS, Spends, Sta
 use fc_evm::keccak256;
 
 const HEADER: &[u8] = b"private-plans\x01";
+const ID_DOMAIN: &[u8] = b"private-payment-id\x01";
 const SIZE: usize = 4;
 pub const MAX_PLAN_BYTES: usize = 64 * 1024;
 pub const MAX_TOTAL_PLAN_BYTES: usize = 4 * 1024 * 1024;
@@ -24,6 +25,10 @@ pub const MAX_BYTES: usize =
 
 /// Derive before approval and check again at reservation. Input order is
 /// irrelevant to exclusion. The plan itself is bound byte for byte.
+///
+/// Treat the id as sensitive. It can confirm guesses about predictable
+/// payment details. Keep it inside the encrypted store and the wallet's
+/// approval and recovery logic. Never log it or send it to a relay.
 pub fn payment_id(scope: Id, inputs: &[Id], plan: &[u8]) -> Result<Id, Error> {
     if inputs.is_empty()
         || inputs.len() > MAX_INPUTS
@@ -36,7 +41,7 @@ pub fn payment_id(scope: Id, inputs: &[Id], plan: &[u8]) -> Result<Id, Error> {
     if unique.len() != inputs.len() {
         return Err(Error::Invalid);
     }
-    let mut binding = HEADER.to_vec();
+    let mut binding = ID_DOMAIN.to_vec();
     binding.extend(scope);
     binding.push(inputs.len() as u8);
     for input in unique {
@@ -131,7 +136,7 @@ impl<'a> Plans<'a> {
             let plan = field(&mut rest, MAX_PLAN_BYTES)?;
             total += plan.len();
             if total > MAX_TOTAL_PLAN_BYTES {
-                return Err(Error::Full);
+                return Err(Error::Invalid);
             }
             let inputs: Vec<_> = payment.inputs.iter().copied().collect();
             if payment_id(scope, &inputs, plan)? != *id {
@@ -153,6 +158,13 @@ impl<'a> Plans<'a> {
         &self.spends
     }
 
+    /// Enumerate recovery ids, including those already settled, without
+    /// relying on a separate index file or a transaction hash.
+    pub fn ids(&self) -> Result<impl ExactSizeIterator<Item = Id> + '_, Error> {
+        self.spends.ready()?;
+        Ok(self.records.keys().copied())
+    }
+
     pub fn plan(&self, payment: Id) -> Result<Option<&[u8]>, Error> {
         self.spends.ready()?;
         Ok(self.records.get(&payment).copied())
@@ -171,6 +183,11 @@ impl<'a> Plans<'a> {
         self.spends.ready()?;
         if payment_id(self.spends.scope, inputs, plan)? != approved {
             return Err(Error::Mismatch);
+        }
+        // A retry after a lost reply must still identify the existing
+        // reservation even when no more bytes can be added.
+        if self.records.contains_key(&approved) {
+            return Err(Error::Duplicate);
         }
         if self.total + plan.len() > MAX_TOTAL_PLAN_BYTES {
             return Err(Error::Full);

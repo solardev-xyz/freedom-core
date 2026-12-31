@@ -25,6 +25,7 @@ pub mod plans;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Opaque identifiers, never note secrets, proof material or signed bytes.
+/// Still sensitive. Keep them out of logs and external requests.
 pub type Id = [u8; 32];
 
 /// Per scope. Like the public journal this bounds both reads and live writes.
