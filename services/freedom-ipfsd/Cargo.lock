@@ -1002,8 +1002,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-addr"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "data-encoding",
  "thiserror 2.0.18",
@@ -1012,8 +1012,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-core"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "bytes",
  "cid",
@@ -1026,8 +1026,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-gateway"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1055,8 +1055,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-namesys"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "async-trait",
  "cid",
@@ -1076,8 +1076,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-net"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "data-encoding",
  "either",
@@ -1106,8 +1106,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-retrieval"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "bytes",
  "cid",
@@ -1134,8 +1134,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-routing"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "async-trait",
  "cid",
@@ -1154,8 +1154,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-socks"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "freedom-ipfs-addr",
  "thiserror 2.0.18",
@@ -1163,8 +1163,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-store"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "cid",
  "freedom-ipfs-core",
@@ -1178,8 +1178,8 @@ dependencies = [
 
 [[package]]
 name = "freedom-ipfs-unixfs"
-version = "0.4.6"
-source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=2eacaae23acc103decb0144311a03b4e57f3a1de#2eacaae23acc103decb0144311a03b4e57f3a1de"
+version = "0.5.0"
+source = "git+https://github.com/solardev-xyz/freedom-ipfs?rev=25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8#25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8"
 dependencies = [
  "cid",
  "freedom-ipfs-core",
