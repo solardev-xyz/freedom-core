@@ -18,17 +18,27 @@
 //!
 //! # Host sequencing
 //!
-//! Never hold the control path across disk I/O. Under the single writer,
-//! read durable ciphertext first. In memory, open, validate, and produce
+//! Serialize the entire operation per scope, including across workers
+//! and processes. Start before reading the current snapshot. Keep the
+//! writer exclusive until the durable reservation has been confirmed or
+//! the operation abandoned and all outstanding writes have settled.
+//! Never hold the vault control path across disk I/O.
+//!
+//! Read durable ciphertext first. In memory, open, validate, and produce
 //! the next sealed candidate. Drop all plaintext before giving a worker
 //! only the ciphertext. With a borrowed journal whose commit callback
 //! requires durability, stage the sealed bytes and return false (discard
-//! the journal on Reload). No successful reservation may be inferred
-//! from that result. Check the epoch again at the actual commit point.
-//! Never let a lock wait for a write. If already committed, finish storage
-//! only. Reopen, confirm the exact durable reservation and recheck the
-//! original single-use approval and epoch before handing off anything.
-//! After uncertainty or revocation there is no handoff. See design 0001,
+//! the journal on Reload). That result grants no permission to send.
+//! Check the epoch again at the actual commit point. Never let a lock
+//! wait for a write. If already committed, finish storage only.
+//!
+//! Only the original, still-live operation that staged those bytes can
+//! hand off once. Reopen and confirm that exact durable reservation,
+//! check the original epoch, and consume the operation's authority once
+//! at handoff. If approval was already consumed, retain its result only
+//! in that operation. Never present the token twice. A stored reservation
+//! cannot recreate this authority. After uncertainty, restart, revocation
+//! or a new unlock, reconcile only. See design 0001,
 //! “Concurrency, epochs and revocation”.
 
 use super::{Epoch, VaultState};

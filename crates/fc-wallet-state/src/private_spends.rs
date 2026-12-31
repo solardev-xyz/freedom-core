@@ -2,8 +2,12 @@
 //!
 //! A relayer spends its own nonce. The wallet might never learn the hash.
 //! Before any request that can spend, reserve all the inputs and durably
-//! replace the encrypted snapshot. Only that call may hand off the payment.
-//! A restart, timeout, or missing receipt never authorizes another handoff.
+//! replace the encrypted snapshot. Serialize each operation from reading
+//! through confirmation or abandonment, including any outstanding writes.
+//! Only the in-memory operation that staged and confirmed that reservation
+//! may hand off once. Reopening the file cannot grant this authority.
+//! A restart, new unlock, timeout or missing receipt never authorizes
+//! another handoff.
 //!
 //! The caller owns a single writer, vault lifetime, approval and evidence.
 //! Use one stable scope per profile, protocol, chain and pool, shared by
