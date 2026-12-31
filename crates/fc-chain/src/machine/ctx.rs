@@ -482,7 +482,8 @@ pub(crate) struct Req {
     result_cap: Cell<Option<usize>>,
     /// The scan's span in blocks, where it has one.
     result_span: Cell<Option<u64>>,
-    /// The scan's filter, for its known matches.
+    /// The scan's filter: only its own query's answers count for the `[]`
+    /// bar, a truncation check's don't.
     result_filter: RefCell<Option<crate::logs::LogFilter>>,
     /// The scan has seen an answer over its result cap that says the range
     /// holds logs (deviation `oversized-quorum`, the `[]` bar).
@@ -529,11 +530,11 @@ impl Req {
 
     /// A scan's answer over its result cap, the endpoint's failure: what it
     /// says of the scan's range (deviation `oversized-quorum`). For the
-    /// scan's own query (a truncation check's isn't), its logs' blocks and
-    /// counts are known matches, and a list of logs, or a body past the
-    /// bounds' cap over more than one block, says the range holds logs. One
-    /// block can't hold 18 MiB of logs (a Gnosis block's gas holds about
-    /// 2 MB of log data), and a body that isn't a list of logs says nothing.
+    /// scan's own query (a truncation check's isn't), a list of logs, or a
+    /// body past the bounds' cap over more than one block, says the range
+    /// holds logs. One block can't hold 18 MiB of logs (a Gnosis block's gas
+    /// holds about 2 MB of log data), and a body that isn't a list of logs
+    /// says nothing.
     pub(crate) fn note_over_cap(&self, params: &str, over: &OverCap) {
         let Some(filter) = self.result_filter() else {
             return;
@@ -542,21 +543,7 @@ impl Req {
             return;
         }
         match over {
-            OverCap::Logs(counts) => {
-                self.saw_logs_over_cap.set(true);
-                let counts: Vec<(u64, u32)> = counts
-                    .iter()
-                    .copied()
-                    .filter(|(block, _)| (filter.from..=filter.to).contains(block))
-                    .collect();
-                let now = self.now();
-                self.ctx.state.borrow_mut().logs.note_known_matches(
-                    self.chain.chain_id,
-                    &filter.key,
-                    &counts,
-                    now,
-                );
-            }
+            OverCap::Logs => self.saw_logs_over_cap.set(true),
             OverCap::Past if self.result_span.get() != Some(1) => self.saw_logs_over_cap.set(true),
             OverCap::Past | OverCap::Junk => {}
         }

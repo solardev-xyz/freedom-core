@@ -31,11 +31,11 @@ pub const LOG_SCAN_QUORUM_TIMEOUT_MS: u64 = 30_000;
 /// The largest answer a scan takes (main's #1650, `LOG_SCAN_MAX_RESPONSE`):
 /// a larger one is the endpoint's failure, as on main, and Ant halves its
 /// window on its refusal ([`oversized_response_text`]). The core still reads
-/// a body to the bounds' 18 MiB, only for what its logs say (deviation
-/// `oversized-quorum`); the main process's bridge never parses a reply
-/// over the cap. Ant v0.5.81's scan
-/// for the batches another address paid for asks for every `BatchCreated`
-/// log since the contract was deployed: about 44 MB in Dec 2026.
+/// a body to the bounds' 18 MiB, only to classify it (deviation
+/// `oversized-quorum`, the `[]` bar); the main process's bridge never parses
+/// a reply over the cap. Ant v0.5.81's scan for the batches another address
+/// paid for asks for every `BatchCreated` log since the contract was
+/// deployed: about 44 MB in Dec 2026.
 pub const LOG_SCAN_MAX_RESPONSE: usize = 4 * 1024 * 1024;
 
 /// The code of a scan's answer over [`LOG_SCAN_MAX_RESPONSE`]
@@ -58,19 +58,6 @@ pub fn oversized_response_text(max_bytes: usize) -> String {
 pub fn oversized_block_text(max_bytes: usize) -> String {
     format!("log answer over {max_bytes} bytes for a single block")
 }
-
-/// The code of [`MISSING_LOGS_TEXT`]: JSON-RPC's internal error, which
-/// keeps it a coded reply the bridge passes on as it is.
-pub const MISSING_LOGS_CODE: i64 = -32603;
-
-/// `MissingLogsError`'s message (deviation `oversized-quorum`): an answer,
-/// a quorum's included, left out logs an earlier answer held for those
-/// blocks. It matches none of Ant's needles, so Ant doesn't halve (a
-/// narrower window wouldn't help): Ant v0.5.81 returns it from its scan,
-/// keeps the progress, and retries later, when another endpoint or a quorum
-/// may answer.
-pub const MISSING_LOGS_TEXT: &str =
-    "log answer leaves out logs an earlier answer held for these blocks; try again later";
 
 /// What Ant's `is_range_limit_error` reads as a throttle since v0.5.80: its
 /// scan doesn't halve on an error whose lowercased message contains one,
@@ -373,17 +360,6 @@ mod tests {
             .encode_utf16()
             .collect();
         assert!(!ant_shrinks_log_scan_on(&block));
-        // Missing logs: retried later, not narrowed.
-        let missing: Vec<u16> = MISSING_LOGS_TEXT.encode_utf16().collect();
-        assert!(!ant_shrinks_log_scan_on(&missing));
-        let code = MISSING_LOGS_CODE.to_string();
-        let error = ReceivedError {
-            name: "Error",
-            message: &missing,
-            code: Some(&code),
-            timeout: false,
-        };
-        assert_eq!(rank_log_scan_error(&error), ErrorRank::Endpoint);
         for span in [2, 50_000, 1 << 40] {
             assert_eq!(log_scan_range_cap(&error, Some(span)), None, "{span}");
         }

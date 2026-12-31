@@ -12,7 +12,7 @@ use super::ctx::{Req, started};
 use super::error::{FailureKind, Fallback, Prop, QuorumMiss, Thrown};
 use super::exchange::{ResultText, digest, exchange, indexed};
 use super::logs::{Keeper, LogRange};
-use super::read::{SourceResult, note_known_matches, refused_by_checks};
+use super::read::SourceResult;
 use super::route::CALL_OBJECT_METHODS;
 use super::trust::{direct_level, quorum_trust};
 use crate::logs::{LOG_RANGE_REFUSAL_CODE, LOG_SCAN_QUORUM_BUDGETS, log_range_refusal_text};
@@ -326,13 +326,6 @@ async fn round(
     match end {
         End::Agreed(at) => {
             note_answers(&fulfilled);
-            // The quorum's answer the checks would refuse: the other answers
-            // read are known matches (deviation `oversized-quorum`).
-            if let Some(Some(text)) = &groups[at].value
-                && refused_by_checks(req, text.json())
-            {
-                note_readable_matches(req, &candidates);
-            }
             let group = &mut groups[at];
             let result = group.value.take().flatten();
             let trust = options.include_trust.then(|| {
@@ -410,15 +403,6 @@ async fn round(
                 .collect();
             candidates.sort_by_key(|c| c.index);
             retain(&mut candidates, &mut groups, 0, scan, &reaches);
-            // The answer Direct would reuse, if the checks would refuse it:
-            // the other answers read are known matches (deviation
-            // `oversized-quorum`).
-            if candidates.first().is_some_and(|first| match &first.value {
-                Some(Some(text)) => refused_by_checks(req, text.json()),
-                _ => false,
-            }) {
-                note_readable_matches(req, &candidates);
-            }
             let fallback = candidates.first().map(|first| {
                 let (agreed, dissented): (Vec<&Candidate>, Vec<&Candidate>) =
                     candidates.iter().partition(|c| c.digest == first.digest);
@@ -448,16 +432,6 @@ async fn round(
                 })
                 .collect();
             Err(RoundMiss { error, votes })
-        }
-    }
-}
-
-/// Known matches of the readable answers a round had where the checks would
-/// refuse the one it settles on (deviation `oversized-quorum`).
-fn note_readable_matches(req: &Req, candidates: &[Candidate]) {
-    for candidate in candidates {
-        if let Some(Some(text)) = &candidate.value {
-            note_known_matches(req, text.json());
         }
     }
 }

@@ -26,40 +26,6 @@ pub const LOG_TRUNCATION_MIN_SPAN: u64 = 2 * LOG_TRUNCATION_TAIL_BLOCKS;
 /// The code of a range refusal ([`log_range_refusal_text`]).
 pub const LOG_RANGE_REFUSAL_CODE: i64 = -32005;
 
-/// How far below Ant's head a block is final (deviation `oversized-quorum`):
-/// Gnosis finalises within about 64 blocks, as Ant v0.5.81's `RESCAN_TAIL`
-/// notes. Ant's head is the highest numeric `toBlock` of its scans the core
-/// has served; Ant bounds it with `plausible_head`, and a high one only
-/// holds matches longer.
-pub const LOG_FINALITY_DEPTH: u64 = 64;
-
-/// How long an answer's known matches near the head hold (deviation
-/// `oversized-quorum`): 5 minutes after it, on its own clock. Matches at
-/// final blocks, [`LOG_FINALITY_DEPTH`] below Ant's head, have no time
-/// expiry: they hold until a passing verified answer covers them. Near the
-/// head a reorg can remove a true log, and Ant rereads the 1,024 blocks
-/// below its head on every pass, so a loss there is reread. A fresh answer
-/// that holds the same logs protects them again.
-pub const LOG_KNOWN_MATCHES_TTL_MS: u64 = 5 * 60_000;
-
-/// The most known blocks kept on a machine: enough for one maximal readable
-/// answer whole. An answer is read to the bounds' 18 MiB (18,874,368 bytes),
-/// and the smallest log the core reads as one, `{"blockNumber":"0x0"}`, is
-/// 21 bytes, 22 with the comma between two: 18,874,368 / 22 = 857,925.8, so
-/// at most 857,926 logs. Each distinct block takes at least one of them, so
-/// as many blocks at most, each an 8-byte number and a 4-byte count in lists
-/// sized exactly: 10,295,112 bytes. The entries' deque has a fixed capacity
-/// of [`LOG_KNOWN_MATCH_ANSWERS`] 96-byte entries, 98,304 bytes. So the
-/// store holds at most 10,393,416 bytes, 9.91 MiB, besides the allocator's
-/// own bookkeeping for its at most 2,049 allocations. Past it protection
-/// goes last: live answers near the head first, then the oldest held.
-pub const LOG_KNOWN_MATCH_BLOCKS: usize = 18 * 1024 * 1024 / 22 + 1;
-
-/// The most answers whose matches a machine keeps, over every filter: Ant's
-/// narrowing records at most k a request. Past it, too, protection goes
-/// last.
-pub const LOG_KNOWN_MATCH_ANSWERS: usize = 1024;
-
 const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
 
 /// `blockNumberOf`: a `0x` hex string (any case, `0X` too) whose value is a
@@ -97,15 +63,6 @@ pub(crate) struct LogFilter {
     pub key: String,
     pub from: u64,
     pub to: u64,
-}
-
-/// A scan's numeric `toBlock`, if it has one; a tag such as `latest` isn't.
-pub(crate) fn log_to_block(params: &str) -> Option<u64> {
-    let index = Index::new(params).ok()?;
-    let Some(Element::Value(filter)) = element(index.root(), 0) else {
-        return None;
-    };
-    block_number_value(filter.get("toBlock"))
 }
 
 /// The filter of `params` ([`LogFilter`]), when it has numeric ends.

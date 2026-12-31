@@ -54,8 +54,8 @@ pub use answer::{
 };
 pub use ant::{
     ANT_EXCLUDE_SOURCES, ANT_LOG_SCAN_RATE_LIMIT_NEEDLES, ANT_LOG_SCAN_SHRINK_NEEDLES, ErrorRank,
-    LOG_SCAN_QUORUM_TIMEOUT_MS, MISSING_LOGS_CODE, MISSING_LOGS_TEXT, ReceivedError,
-    ant_shrinks_log_scan_on, log_scan_range_cap, rank_log_scan_error,
+    LOG_SCAN_QUORUM_TIMEOUT_MS, ReceivedError, ant_shrinks_log_scan_on, log_scan_range_cap,
+    rank_log_scan_error,
 };
 pub use bigint::MAX_DECIMAL_BITS;
 pub use broadcast::{AttemptClass, RefusalReason, broadcast_refusal, classify_broadcast_answer};

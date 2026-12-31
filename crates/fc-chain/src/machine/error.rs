@@ -162,8 +162,8 @@ pub struct Thrown {
 /// only for this: the answer is the endpoint's failure, as on main.
 #[derive(Debug, Clone)]
 pub(crate) enum OverCap {
-    /// A list of logs: its blocks and how many logs each, sorted.
-    Logs(Rc<Vec<(u64, u32)>>),
+    /// A list of logs, at least one: the range holds logs.
+    Logs,
     /// Read, but not a list of logs: nothing it says counts.
     Junk,
     /// Past the bounds' cap, unread.
@@ -253,22 +253,6 @@ impl Thrown {
     /// An answer over a scan's result cap ([`Thrown::oversized`]).
     pub(crate) fn is_oversized(&self) -> bool {
         self.over_cap.is_some()
-    }
-
-    /// `MissingLogsError` (deviation `oversized-quorum`): an answer, a
-    /// quorum's included, left out a known match
-    /// ([`crate::ant::MISSING_LOGS_TEXT`]). Ant retries the range later
-    /// rather than narrowing it.
-    pub(crate) fn missing_logs() -> Self {
-        let mut error = Self::core(ErrorClass::Error, crate::ant::MISSING_LOGS_TEXT);
-        error.props = vec![
-            ("name", Prop::string("MissingLogsError")),
-            (
-                "code",
-                Prop::Json(crate::ant::MISSING_LOGS_CODE.to_string().into()),
-            ),
-        ];
-        error
     }
 
     /// The refusal Ant gets for an answer over `max_bytes`, built at the

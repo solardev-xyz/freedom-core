@@ -96,8 +96,8 @@ pub(crate) async fn read(
         // Over a scan's result cap (main's #1650): the endpoint's
         // `OversizedResponseError`, as on main, for every decision. Past the
         // bounds' cap main read a 2xx body (it reads no other) to 18 MiB and
-        // dropped the rest. Under it the core reads the body, only for what
-        // its logs say (deviation `oversized-quorum`, known matches).
+        // dropped the rest. Under it the core reads the body, only to classify
+        // it (deviation `oversized-quorum`, the `[]` bar).
         Answer::Failed(Transport::TooLarge) if let Some(cap) = req.result_cap() => {
             Err(Thrown::oversized(cap, OverCap::Past))
         }
@@ -132,9 +132,9 @@ pub(crate) async fn read(
     }
 }
 
-/// What an answer over a scan's result cap says of its logs, read within
-/// the memory budget: their blocks and counts, or nothing for one that isn't
-/// a list of logs.
+/// What an answer over a scan's result cap says of its range, read within
+/// the memory budget: that it holds logs, or nothing for one that isn't a
+/// list of logs.
 async fn over_cap_logs(req: &Req, status: u16, body: Vec<u8>, charge: Charge) -> OverCap {
     let Ok((answer, held)) = decode(req, status, body, charge).await else {
         return OverCap::Junk;
@@ -145,7 +145,7 @@ async fn over_cap_logs(req: &Req, status: u16, body: Vec<u8>, charge: Charge) ->
     let text = Retained::new(answer.into_text(), span, held);
     match indexed(req, text.json()) {
         Ok(Some((index, _charge))) => match crate::logs::log_block_counts(index.root()) {
-            Some(counts) if !counts.is_empty() => OverCap::Logs(Rc::new(counts)),
+            Some(counts) if !counts.is_empty() => OverCap::Logs,
             _ => OverCap::Junk,
         },
         _ => OverCap::Junk,

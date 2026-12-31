@@ -26,7 +26,7 @@ use crate::ant::{ANT_EXCLUDE_SOURCES, LOG_SCAN_MAX_RESPONSE, LOG_SCAN_QUORUM_TIM
 use crate::js::{Element, JsString, element};
 use crate::logs::{
     LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, block_number_value, log_block_counts,
-    log_filter, log_query_span, log_to_block,
+    log_filter, log_query_span,
 };
 use crate::methods::{
     ColibriParams, LATEST_APPENDED, colibri_latest_appended, colibri_request_params,
@@ -66,7 +66,7 @@ pub struct ReadOptions {
     /// Caps each answer below the bounds' 18 MiB (main's #1650,
     /// `maxResponseBytes`): a larger one is the endpoint's failure, as on
     /// main, [`Thrown::oversized`]. Answers are still read to the bounds' cap,
-    /// only for what their logs say (deviation `oversized-quorum`).
+    /// only to classify them (deviation `oversized-quorum`, the `[]` bar).
     pub max_answer_bytes: Option<usize>,
 }
 
@@ -338,20 +338,10 @@ pub(crate) async fn read(
         (Some(_), Some(_)) => log_query_span(method, params),
         _ => None,
     };
-    // Main's #1650: a log scan's result cap, and its filter for the known
-    // matches.
+    // Main's #1650: a log scan's result cap, and its filter for the `[]`
+    // bar.
     let cap = options.max_answer_bytes.filter(|_| method == "eth_getLogs");
     req.cap_result(cap, span, cap.and_then(|_| log_filter(params)));
-    // Ant's head, for which known matches are final.
-    if cap.is_some()
-        && let Some(to) = log_to_block(params)
-    {
-        req.ctx
-            .state
-            .borrow_mut()
-            .logs
-            .note_scan_head(req.chain.chain_id, to);
-    }
     let log_range = span.and_then(|span| {
         Some(LogRange {
             span,
@@ -525,17 +515,16 @@ pub(crate) async fn read(
                     req.ctx.state.borrow_mut().adaptive.success(key);
                 }
                 let reply = answered(req, source, answer, options.include_trust);
-                // The two checks (deviation `oversized-quorum`): they only
-                // turn the answer main's router serves into a refusal.
-                return match within!(check_answer(req, &reply)) {
-                    Checked::Served => Ok(reply),
-                    // The `[]` bar: the request ends with its kept error.
-                    Checked::Empty => Err(keeper
+                // The `[]` bar (deviation `oversized-quorum`): it only turns
+                // the answer main's router serves into the request's kept
+                // error.
+                if within!(barred_empty(req, &reply)) {
+                    return Err(keeper
                         .borrow()
                         .error()
-                        .map_or_else(|| req.result_refusal(), |error| refusal_of(req, error))),
-                    Checked::Missing => Err(Thrown::missing_logs()),
-                };
+                        .map_or_else(|| req.result_refusal(), |error| refusal_of(req, error)));
+                }
+                return Ok(reply);
             }
             Err(error) if error.agreed => {
                 // The contract's own answer, from as many providers as any
@@ -1086,32 +1075,6 @@ async fn request_direct(
     Err(last.unwrap_or_else(|| Thrown::unavailable("All RPC endpoints failed")))
 }
 
-/// Known matches (deviation `oversized-quorum`): a readable answer of a
-/// round whose answer the checks would refuse. The blocks of its logs in the
-/// scan's range, and their counts, are matches no answer the core serves for
-/// them may leave out. One that isn't a list of logs, or can't be read
-/// within the memory budget, adds none.
-pub(crate) fn note_known_matches(req: &Req, text: &str) {
-    let Some(filter) = req.result_filter() else {
-        return;
-    };
-    let Ok(Some((index, _charge))) = indexed(req, text) else {
-        return;
-    };
-    let Some(mut blocks) = log_block_counts(index.root()) else {
-        return;
-    };
-    drop(index);
-    blocks.retain(|(block, _)| (filter.from..=filter.to).contains(block));
-    let now = req.now();
-    let chain_id = req.chain.chain_id;
-    req.ctx
-        .state
-        .borrow_mut()
-        .logs
-        .note_known_matches(chain_id, &filter.key, &blocks, now);
-}
-
 /// The blocks of an answer's logs with their counts, or none for one that
 /// isn't a list of logs.
 fn answer_counts(req: &Req, text: &str) -> Result<Vec<(u64, u32)>, Over> {
@@ -1120,87 +1083,18 @@ fn answer_counts(req: &Req, text: &str) -> Result<Vec<(u64, u32)>, Over> {
         .unwrap_or_default())
 }
 
-/// Whether an answer for the scan's range leaves out a known match of its
-/// filter (deviation `oversized-quorum`).
-fn leaves_out_known_matches(req: &Req, counts: &[(u64, u32)]) -> bool {
-    let Some(filter) = req.result_filter() else {
-        return false;
-    };
-    let now = req.now();
-    req.ctx.state.borrow_mut().logs.misses_known_matches(
-        req.chain.chain_id,
-        &filter.key,
-        filter.from,
-        filter.to,
-        counts,
-        now,
-    )
-}
-
-/// Whether the two checks would refuse an answer the core would otherwise
-/// serve (deviation `oversized-quorum`): a quorum member's, for its round's
-/// known matches. Not past the memory budget.
-pub(crate) fn refused_by_checks(req: &Req, text: &str) -> bool {
-    if req.result_filter().is_none() {
-        return false;
+/// The `[]` bar (deviation `oversized-quorum`), on the answer main's router
+/// would serve, a quorum's included: in a request that saw an answer over
+/// the result cap saying the range holds logs, an answer with none is
+/// refused. It only refuses.
+fn barred_empty(req: &Req, reply: &ReadAnswer) -> Result<bool, Over> {
+    if !req.saw_logs_over_cap() {
+        return Ok(false);
     }
-    match answer_counts(req, text) {
-        Ok(counts) => {
-            (req.saw_logs_over_cap() && counts.is_empty()) || leaves_out_known_matches(req, &counts)
-        }
-        Err(Over) => false,
-    }
-}
-
-/// What the two checks make of the answer main's router would serve.
-enum Checked {
-    Served,
-    /// A `[]` in a request that saw an answer over the cap with logs.
-    Empty,
-    /// It leaves out a known match.
-    Missing,
-}
-
-/// The two checks (deviation `oversized-quorum`), on any answer the core
-/// would serve, a quorum's included. They only refuse:
-/// - **the `[]` bar:** in a request that saw an answer over the result cap
-///   saying the range holds logs, an answer with none is refused;
-/// - **known matches:** an answer that holds fewer logs at a known block in
-///   its range than a live answer saw is refused, and clears nothing; its
-///   own logs become known matches. A verified answer that holds them all
-///   confirms them: it clears those in its range.
-fn check_answer(req: &Req, reply: &ReadAnswer) -> Result<Checked, Over> {
-    let Some(filter) = req.result_filter() else {
-        return Ok(Checked::Served);
-    };
-    let counts = match reply.result.as_ref() {
-        Some(text) => answer_counts(req, text.json())?,
-        None => Vec::new(),
-    };
-    if req.saw_logs_over_cap() && counts.is_empty() {
-        return Ok(Checked::Empty);
-    }
-    if leaves_out_known_matches(req, &counts) {
-        let now = req.now();
-        req.ctx.state.borrow_mut().logs.note_known_matches(
-            req.chain.chain_id,
-            &filter.key,
-            &counts,
-            now,
-        );
-        return Ok(Checked::Missing);
-    }
-    if reply.verified {
-        let now = req.now();
-        req.ctx.state.borrow_mut().logs.clear_known_matches(
-            req.chain.chain_id,
-            &filter.key,
-            filter.from,
-            filter.to,
-            now,
-        );
-    }
-    Ok(Checked::Served)
+    Ok(match reply.result.as_ref() {
+        Some(text) => answer_counts(req, text.json())?.is_empty(),
+        None => true,
+    })
 }
 
 /// The error the read ends with, as Ant gets it: an answer over the result
