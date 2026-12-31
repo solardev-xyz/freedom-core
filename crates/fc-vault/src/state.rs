@@ -21,6 +21,8 @@
 //! Time is a caller-supplied monotonic millisecond counter; this crate reads
 //! no clock.
 
+pub mod payments;
+
 use fc_keys::freedom::{self, FreedomKeys};
 use fc_keys::{Mnemonic, Secp256k1Key, Seed, WalletPath};
 
