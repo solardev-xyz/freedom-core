@@ -245,23 +245,35 @@ fn version_one_id_and_snapshot_have_stable_bytes() {
         fc_evm::to_hex(&id),
         "0x74660236633c117e7239bb1dac905102185159938a0e3e16d107e9a5c8f11112"
     );
+    let second = payment_id(SCOPE, &[C], SECOND).unwrap();
+    assert_eq!(
+        fc_evm::to_hex(&second),
+        "0x61b2663459ea5fe3fe63ce502c206f1128f551eba39bbef739371b4aa61910f0"
+    );
     let mut expected = b"private-plans\x01".to_vec();
-    expected.extend([0, 0, 0, 147]);
+    expected.extend([0, 0, 0, 213]);
     expected.extend(b"private-spends\x01");
     expected.extend(SCOPE);
-    expected.extend([0, 1]);
+    expected.extend([0, 2]);
+    // The second reservation sorts before the first in both sections.
+    expected.extend(second);
+    expected.push(1);
+    expected.extend(C);
+    expected.push(0);
     expected.extend(id);
     expected.push(2);
     expected.extend(A);
     expected.extend(B);
     expected.push(0);
     expected.extend([0, 0, 0, 22]);
+    expected.extend(SECOND);
+    expected.extend([0, 0, 0, 22]);
     expected.extend(FIRST);
 
     let mut disk = Vec::new();
-    Plans::enroll(SCOPE, |_| true)
-        .unwrap()
-        .reserve(id, &[A, B], FIRST, |s| write(&mut disk, s))
+    let mut book = Plans::enroll(SCOPE, |_| true).unwrap();
+    book.reserve(id, &[A, B], FIRST, |_| true).unwrap();
+    book.reserve(second, &[C], SECOND, |s| write(&mut disk, s))
         .unwrap();
     assert_eq!(disk, expected);
     assert_eq!(
