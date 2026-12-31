@@ -91,6 +91,19 @@ env:
   CARGO_DENY_SHA256: "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
 
 jobs:
+  # Where the macOS jobs run: as in ci.yml (its "Where the macOS jobs run").
+  # Only with the repository variable `MACOS_RUNNER` set to `blacksmith`, on
+  # attempt 1 of a push, the schedule, a dispatch or a pull request from a
+  # branch of this repository (not a fork's), the macOS legs of
+  # `freedom-ipfsd test` and `freedom-radicled test` run on Blacksmith's
+  # `blacksmith-6vcpu-macos-26` (Apple Silicon, macOS 26 like GitHub's
+  # `macos-latest`), because GitHub's macOS runners starve. Otherwise, unset
+  # or any other value included, they run on GitHub's `macos-latest`.
+  # The matrix value stays `macos-latest`, so the check names don't change. A
+  # re-run (attempt 2) lands on GitHub, and `blacksmith-watchdog` (below)
+  # cancels the run when a macOS job gets no runner in 10 minutes, so that
+  # the re-run can move it. The Linux and Windows jobs stay on GitHub.
+  # scripts/test_macos_runners.py pins this.
   ipfsd-lint:
     name: freedom-ipfsd fmt + clippy
     runs-on: ubuntu-latest
@@ -126,7 +139,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # Blacksmith only if MACOS_RUNNER is `blacksmith`; see "Where the macOS jobs run".
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     defaults:
       run:
         working-directory: services/freedom-ipfsd
@@ -216,7 +230,8 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    # Blacksmith only if MACOS_RUNNER is `blacksmith`; see "Where the macOS jobs run".
+    runs-on: ${{ matrix.os == 'macos-latest' && (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' && 'blacksmith-6vcpu-macos-26' || matrix.os }}
     defaults:
       run:
         working-directory: services/freedom-radicled
@@ -271,3 +286,52 @@ jobs:
         run: |
           (cd services/freedom-radicled && cargo fetch --locked)
           python3 scripts/third-party-notices.py --binary freedom-radicled --check
+
+  # Turns a Blacksmith outage into a cancel that a re-run moves to GitHub
+  # (see "Where the macOS jobs run" at the top of `jobs:`). It polls this
+  # run's jobs, and when a job WATCH_JOBS names is still queued with no
+  # runner 10 minutes after it was queued, it fetches that job again and
+  # cancels the run only if it still is (scripts/blacksmith-watchdog.py). It
+  # exits as soon as every one of them has a runner. It has no `needs`, so it
+  # watches from the run's start, and runs only where Blacksmith can be in
+  # use: the macOS jobs' condition without its label. It must not fail a
+  # healthy run: the script never exits non-zero (an API error is logged and
+  # retried, each request gives up after 15 s), stops watching at 16 minutes
+  # and exits by itself at 19, and both steps are `continue-on-error`, with
+  # timeouts that add up to less than the job's. The script runs with
+  # `actions: write`, so it is checked out from a trusted revision, never a
+  # pull request's: the base on a pull request or a merge queue's run, the
+  # commit itself on a push, the schedule or a dispatch. A pull request's
+  # change to it takes effect once merged.
+  # scripts/test_macos_runners.py pins WATCH_JOBS to the jobs whose
+  # `runs-on` can name Blacksmith, and the revision.
+  blacksmith-watchdog:
+    if: ${{ (contains(fromJSON('["merge_group","push","schedule","workflow_dispatch"]'), github.event_name) || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && github.run_attempt == 1 && vars.MACOS_RUNNER == 'blacksmith' }}
+    runs-on: ubuntu-latest
+    # Steps: 3 + 21 min, under the job's 30.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # List this run's jobs and cancel the run.
+      actions: write
+    steps:
+      - name: Check out the watchdog script
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.sha }}
+          sparse-checkout: scripts/blacksmith-watchdog.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Cancel the run if a Blacksmith job gets no runner
+        continue-on-error: true
+        # The script exits by itself at 19 min (HARD_STOP), after the slowest
+        # end of its watch and cancel (18.5 min).
+        timeout-minutes: 21
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          WATCH_JOBS: |
+            freedom-ipfsd test (macos-latest)
+            freedom-radicled test (macos-latest)
+        run: python3 scripts/blacksmith-watchdog.py
