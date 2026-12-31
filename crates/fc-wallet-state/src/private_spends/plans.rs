@@ -20,6 +20,7 @@ const ID_DOMAIN: &[u8] = b"private-payment-id\x01";
 const SIZE: usize = 4;
 pub const MAX_PLAN_BYTES: usize = 64 * 1024;
 pub const MAX_TOTAL_PLAN_BYTES: usize = 4 * 1024 * 1024;
+/// Must fit in the fc-vault private payment envelope (payments::MAX_PLAINTEXT).
 pub const MAX_BYTES: usize =
     HEADER.len() + SIZE + super::MAX_BYTES + SIZE * MAX_PAYMENTS + MAX_TOTAL_PLAN_BYTES;
 
