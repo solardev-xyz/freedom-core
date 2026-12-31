@@ -5165,36 +5165,219 @@ fn the_highest_count_seen_at_a_block_holds() {
 }
 
 /// Codex's eighth review of core #771: fresh evidence after expiry protects
-/// again. Direct alone, a growing head: a wide scan's answer over the cap
-/// holds two logs at block 0x10, and a narrower one only the newer. 7 m 45 s
-/// later, past the 5 minutes, Ant's restart reads the same answer again,
-/// over 93 more blocks: the narrower answer, over its wider window too, is
-/// refused again. Both references served the full answer at once.
+/// again, near the head. Direct alone, a growing head: a wide scan's answer
+/// over the cap holds two logs at block 0x2708, within 64 of Ant's head,
+/// and a narrower one only the newer. 7 m 45 s later, past the 5 minutes,
+/// with the head 30 blocks higher and 0x2708 still near it, Ant's restart
+/// reads the same answer again: the narrower answer is refused again.
 #[test]
 fn fresh_evidence_after_expiry_protects_again() {
     let mut world = World::new(
         Bounds::default(),
         &[chain(1, &["direct"], &["a", "b"], ("2", "2", "5000"))],
     );
-    let cut = r#"[{"blockNumber":"0x10","logIndex":"0x1"}]"#;
+    let cut = r#"[{"blockNumber":"0x2708","logIndex":"0x1"}]"#;
     let start = world.machine.now();
-    for (at, wide, narrow) in [(0, "0x270f", "0x200a"), (465_000, "0x276c", "0x2016")] {
+    for (at, head) in [(0, "0x270f"), (465_000, "0x272d")] {
         world.run(start + at);
         let from = world.rpcs().len();
-        let filter = format!(r#"[{{"fromBlock":"0x0","toBlock":"{wide}"}}]"#);
+        let filter = format!(r#"[{{"fromBlock":"0x0","toBlock":"{head}"}}]"#);
         let id = world.submit(ant_scan(1, &filter), None);
-        let (reply, _) = played_from(&mut world, id, from, |_| big_with(&[0x10, 0x10]));
+        let (reply, _) = played_from(&mut world, id, from, |_| big_with(&[0x2708, 0x2708]));
         assert_eq!(
             thrown(&reply),
             (OVERSIZED.to_owned(), oversized_props()),
             "{at}"
         );
         let from = world.rpcs().len();
-        let filter = format!(r#"[{{"fromBlock":"0x0","toBlock":"{narrow}"}}]"#);
+        let filter = format!(r#"[{{"fromBlock":"0x2600","toBlock":"{head}"}}]"#);
         let id = world.submit(ant_scan(1, &filter), None);
         let (reply, _) = played_from(&mut world, id, from, |_| ok(cut));
         assert!(missing_logs(&reply), "{at}: {reply:?}");
     }
+}
+
+/// Logs at `blocks`, small: one object each.
+fn logs_at(blocks: &[u64]) -> String {
+    let logs: Vec<String> = blocks
+        .iter()
+        .map(|block| format!(r#"{{"blockNumber":"0x{block:x}"}}"#))
+        .collect();
+    format!("[{}]", logs.join(","))
+}
+
+/// Answers the RPCs `id` made from the `from`th on in `order`, by endpoint,
+/// each unless the round has cancelled it; the rest hang. The reply.
+fn answer_in(world: &mut World, id: u64, from: usize, order: Vec<(&str, Answer)>) -> Reply {
+    let rpcs: Vec<_> = world.rpcs().into_iter().skip(from).collect();
+    for (endpoint, answer) in order {
+        if world.replied(id) {
+            break;
+        }
+        if let Some((io, ..)) = rpcs
+            .iter()
+            .find(|rpc| rpc.2 == endpoint && world.cancelled(rpc.0).is_none())
+        {
+            world.answer(*io, answer);
+        }
+    }
+    world.run(world.machine.now() + 1_000);
+    world.reply(id).clone()
+}
+
+/// Codex's tenth review of core #771: a refused answer's logs hold while Ant
+/// retries. A fresh span of 32,700 blocks, k = 3, m = 2. Events every 500
+/// blocks from block 16; the user's is at 25,016. b's answer, over the cap,
+/// has the oldest 50; a and c agree on the newest 10, the user's the oldest
+/// of them. Main and the core before #1650 serve a and c's. The core refuses
+/// it for b's logs, and keeps its own. Then one new event displaces the
+/// user's from their newest 10. At 15, 45, 105, 225 and 330 s a and c agree
+/// again, b cut, and are refused: every match is final, at least 64 below
+/// Ant's head, so none expires at 5 minutes. At 465 s the span passes 32,768
+/// blocks, all three name that cap, and Ant halves. Both halves' newest 10
+/// are refused, and the second half's complete answer, holding the user's
+/// log, is served. The user's log is never left out.
+#[test]
+fn a_refused_answers_logs_hold_while_ant_retries() {
+    let events: Vec<u64> = (0..60).map(|n| 16 + 500 * n).collect();
+    let newest = |events: &[u64], count: usize| logs_at(&events[events.len() - count..]);
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c"],
+            ("3", "2", "5000"),
+        )],
+    );
+    let wide = r#"[{"fromBlock":"0x0","toBlock":"0x7fbb"}]"#;
+    let from = world.rpcs().len();
+    let id = world.submit(ant_scan(1, wide), None);
+    let reply = answer_in(
+        &mut world,
+        id,
+        from,
+        vec![
+            ("b", big_with(&events[..50])),
+            ("a", ok(&newest(&events, 10))),
+            ("c", ok(&newest(&events, 10))),
+        ],
+    );
+    assert!(missing_logs(&reply), "{reply:?}");
+    let mut grown = events.clone();
+    grown.push(30_016);
+    let shifted = newest(&grown, 10);
+    assert!(!shifted.contains("0x61b8"), "25,016 left out");
+    let start = world.machine.now();
+    for at in [15_000, 45_000, 105_000, 225_000, 330_000] {
+        world.run(start + at);
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, wide), None);
+        let reply = answer_in(
+            &mut world,
+            id,
+            from,
+            vec![("a", ok(&shifted)), ("c", ok(&shifted))],
+        );
+        assert!(missing_logs(&reply), "{at}: {reply:?}");
+    }
+    world.run(start + 465_000);
+    let cap = || node_error(-32005, "query exceeds max block range 32768");
+    let from = world.rpcs().len();
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x8018"}]"#),
+        None,
+    );
+    let reply = answer_in(
+        &mut world,
+        id,
+        from,
+        vec![("a", cap()), ("b", cap()), ("c", cap())],
+    );
+    assert!(result(&reply).is_none(), "{reply:?}");
+    let halves = [
+        (r#"[{"fromBlock":"0x0","toBlock":"0x400b"}]"#, 0..=0x400b),
+        (
+            r#"[{"fromBlock":"0x400c","toBlock":"0x8018"}]"#,
+            0x400c..=0x8018,
+        ),
+    ];
+    for (filter, range) in &halves {
+        let inside: Vec<u64> = grown
+            .iter()
+            .copied()
+            .filter(|b| range.contains(b))
+            .collect();
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, filter), None);
+        let reply = answer_in(
+            &mut world,
+            id,
+            from,
+            vec![
+                ("a", ok(&newest(&inside, 10))),
+                ("c", ok(&newest(&inside, 10))),
+            ],
+        );
+        assert!(missing_logs(&reply), "{filter}: {reply:?}");
+    }
+    let inside: Vec<u64> = grown
+        .iter()
+        .copied()
+        .filter(|b| halves[1].1.contains(b))
+        .collect();
+    let complete = logs_at(&inside);
+    assert!(complete.contains("0x61b8"));
+    let from = world.rpcs().len();
+    let id = world.submit(ant_scan(1, halves[1].0), None);
+    let reply = answer_in(
+        &mut world,
+        id,
+        from,
+        vec![("a", ok(&complete)), ("c", ok(&complete))],
+    );
+    assert_eq!(result(&reply), Some(complete.as_str()), "{reply:?}");
+}
+
+/// A reorg near the head heals after the 5 minutes. Direct alone: a wide
+/// scan's answer over the cap holds logs at block 0x10, final, and at
+/// 0x2700, within 64 of Ant's head. The chain reorgs the second out. A
+/// narrower answer without it is refused for 5 minutes, then served, the
+/// head unchanged: Ant rereads its 1,024 blocks below the head on every
+/// pass. The final one holds past that, through many retries, until an
+/// answer holding it passes.
+#[test]
+fn a_reorg_near_the_head_heals_and_a_final_match_holds() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(1, &["direct"], &["a", "b"], ("2", "2", "5000"))],
+    );
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x270f"}]"#),
+        None,
+    );
+    let (reply, _) = played(&mut world, id, |_| big_with(&[0x10, 0x2700]));
+    assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
+    let start = world.machine.now();
+    let scan = |world: &mut World, filter: &str, answer: &str| {
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, filter), None);
+        played_from(world, id, from, |_| ok(answer)).0
+    };
+    let near = r#"[{"fromBlock":"0x2600","toBlock":"0x270f"}]"#;
+    let low = r#"[{"fromBlock":"0x0","toBlock":"0x1387"}]"#;
+    world.run(start + 60_000);
+    assert!(missing_logs(&scan(&mut world, near, "[]")));
+    world.run(start + 300_000);
+    let healed = scan(&mut world, near, "[]");
+    assert_eq!(result(&healed), Some("[]"), "{healed:?}");
+    for minutes in [6, 10, 20, 40, 80] {
+        world.run(start + minutes * 60_000);
+        assert!(missing_logs(&scan(&mut world, low, "[]")), "{minutes}");
+    }
+    let holding = r#"[{"blockNumber":"0x10"}]"#;
+    let served = scan(&mut world, low, holding);
+    assert_eq!(result(&served), Some(holding), "{served:?}");
 }
 
 /// Logs at the given blocks, each padded to about 1 KiB.

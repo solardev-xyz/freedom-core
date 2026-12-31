@@ -26,7 +26,7 @@ use crate::ant::{ANT_EXCLUDE_SOURCES, LOG_SCAN_MAX_RESPONSE, LOG_SCAN_QUORUM_TIM
 use crate::js::{Element, JsString, element};
 use crate::logs::{
     LOG_TRUNCATION_MIN_SPAN, LOG_TRUNCATION_TAIL_BLOCKS, block_number_value, log_block_counts,
-    log_filter, log_query_span,
+    log_filter, log_query_span, log_to_block,
 };
 use crate::methods::{
     ColibriParams, LATEST_APPENDED, colibri_latest_appended, colibri_request_params,
@@ -342,6 +342,16 @@ pub(crate) async fn read(
     // matches.
     let cap = options.max_answer_bytes.filter(|_| method == "eth_getLogs");
     req.cap_result(cap, span, cap.and_then(|_| log_filter(params)));
+    // Ant's head, for which known matches are final.
+    if cap.is_some()
+        && let Some(to) = log_to_block(params)
+    {
+        req.ctx
+            .state
+            .borrow_mut()
+            .logs
+            .note_scan_head(req.chain.chain_id, to);
+    }
     let log_range = span.and_then(|span| {
         Some(LogRange {
             span,

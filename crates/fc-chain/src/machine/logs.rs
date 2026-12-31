@@ -10,13 +10,13 @@
 //!   logs an answer over a scan's result cap held, which no unverified
 //!   answer for those blocks may leave out.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use super::error::{FailureKind, Thrown};
 use super::io::Ms;
 use crate::ant::{ErrorRank, ReceivedError, log_scan_range_cap, rank_log_scan_error};
 use crate::logs::{
-    LOG_KNOWN_MATCH_ANSWERS, LOG_KNOWN_MATCH_BLOCKS, LOG_KNOWN_MATCHES_TTL_MS,
+    LOG_FINALITY_DEPTH, LOG_KNOWN_MATCH_ANSWERS, LOG_KNOWN_MATCH_BLOCKS, LOG_KNOWN_MATCHES_TTL_MS,
     LOG_RANGE_CAP_TTL_MS, LOG_SCAN_COOLDOWN_MS,
 };
 
@@ -187,6 +187,22 @@ pub(crate) struct LogState {
     pub known: VecDeque<KnownMatches>,
     /// The blocks they hold together, at most [`LOG_KNOWN_MATCH_BLOCKS`].
     pub known_blocks: usize,
+    /// Per chain, the highest numeric `toBlock` of the Ant scans the core
+    /// has served: Ant's own head ([`LOG_FINALITY_DEPTH`]).
+    pub heads: BTreeMap<u64, u64>,
+}
+
+/// [`KnownMatches::until`] of an entry whose blocks are all final: held,
+/// with no time expiry, until a passing verified answer covers them.
+const HELD: Ms = Ms::MAX;
+
+/// Whether `block` is final on `chain_id`: at least [`LOG_FINALITY_DEPTH`]
+/// blocks below the highest `toBlock` of the Ant scans the core has served
+/// there, judged when the core checks.
+fn final_block(heads: &BTreeMap<u64, u64>, chain_id: u64, block: u64) -> bool {
+    heads
+        .get(&chain_id)
+        .is_some_and(|head| block.saturating_add(LOG_FINALITY_DEPTH) <= *head)
 }
 
 /// One answer's known matches (deviation `oversized-quorum`): the blocks of
@@ -204,8 +220,9 @@ pub struct KnownMatches {
     pub blocks: Vec<u64>,
     /// The logs at each of `blocks`.
     pub counts: Vec<u32>,
-    /// They hold until then, 5 minutes after the answer
-    /// ([`LOG_KNOWN_MATCHES_TTL_MS`]).
+    /// Its blocks near the head expire then, 5 minutes after the answer
+    /// ([`LOG_KNOWN_MATCHES_TTL_MS`]); its final blocks are held from then
+    /// on, and it is [`HELD`].
     pub until: Ms,
 }
 
@@ -361,13 +378,22 @@ impl LogState {
         cap.is_some()
     }
 
+    /// Ant's head on `chain_id`: the highest numeric `toBlock` of its scans
+    /// the core has served, the current one included.
+    pub(crate) fn note_scan_head(&mut self, chain_id: u64, to: u64) {
+        let head = self.heads.entry(chain_id).or_insert(0);
+        *head = (*head).max(to);
+    }
+
     /// Keeps one answer's blocks and their logs' counts (sorted by block,
-    /// each once) as matches of `filter`, for 5 minutes on this answer's
-    /// own clock ([`LOG_KNOWN_MATCHES_TTL_MS`]). Each answer's are kept
-    /// apart, so the check holds an answer to the most any live one saw at
-    /// a block, and a fresh answer protects its logs again. Past the
-    /// machine's bounds the oldest filter's matches are given up whole,
-    /// never coarsened.
+    /// each once) as matches of `filter`. Each answer's are kept apart, so
+    /// the check holds an answer to the most any kept one saw at a block,
+    /// and a fresh answer protects its logs again. Its blocks near the head
+    /// expire 5 minutes after it; its final ones are held until a passing
+    /// verified answer covers them ([`LogState::sweep_known_matches`]).
+    /// Past the machine's bounds, answers are given up in this order:
+    /// those near the head (none of whose blocks is final), oldest first;
+    /// then the oldest held, a named limit.
     pub(crate) fn note_known_matches(
         &mut self,
         chain_id: u64,
@@ -384,11 +410,18 @@ impl LogState {
         while self.known_blocks + blocks.len() > LOG_KNOWN_MATCH_BLOCKS
             || self.known.len() >= LOG_KNOWN_MATCH_ANSWERS
         {
-            let Some(oldest) = self.known.front() else {
+            let heads = &self.heads;
+            let near_head = self.known.iter().position(|known| {
+                known.until != HELD
+                    && !known
+                        .blocks
+                        .first()
+                        .is_some_and(|block| final_block(heads, known.chain_id, *block))
+            });
+            let Some(gone) = self.known.remove(near_head.unwrap_or(0)) else {
                 break;
             };
-            let (chain, oldest) = (oldest.chain_id, oldest.filter);
-            self.forget_known_matches(|known| known.chain_id == chain && known.filter == oldest);
+            self.known_blocks -= gone.blocks.len();
         }
         self.known_blocks += blocks.len();
         let (mut blocks, mut counts): (Vec<u64>, Vec<u32>) = blocks.iter().copied().unzip();
@@ -408,9 +441,31 @@ impl LogState {
         });
     }
 
-    /// Releases the matches that have expired.
+    /// Releases what has expired: an answer's blocks near the head, 5
+    /// minutes after it. Its final blocks are held from then on, and the
+    /// answer goes once none is left. The head only grows, so a block once
+    /// final stays so.
     fn sweep_known_matches(&mut self, now: Ms) {
-        self.forget_known_matches(|known| known.until <= now);
+        let heads = &self.heads;
+        let mut freed = 0;
+        for known in self.known.iter_mut().filter(|known| known.until <= now) {
+            let before = known.blocks.len();
+            let chain_id = known.chain_id;
+            let (mut blocks, mut counts): (Vec<u64>, Vec<u32>) = known
+                .blocks
+                .iter()
+                .zip(&known.counts)
+                .filter(|(block, _)| final_block(heads, chain_id, **block))
+                .unzip();
+            blocks.shrink_to_fit();
+            counts.shrink_to_fit();
+            known.blocks = blocks;
+            known.counts = counts;
+            known.until = HELD;
+            freed += before - known.blocks.len();
+        }
+        self.known_blocks -= freed;
+        self.forget_known_matches(|known| known.blocks.is_empty());
     }
 
     fn forget_known_matches(&mut self, forget: impl Fn(&KnownMatches) -> bool) {
@@ -748,41 +803,100 @@ mod tests {
         assert_eq!(logs.known.capacity(), LOG_KNOWN_MATCH_ANSWERS);
     }
 
-    /// The machine keeps at most one maximal answer's blocks and so many
-    /// answers; past either, the oldest filter is given up whole.
+    /// A match at a final block, at least 64 below Ant's head, has no time
+    /// expiry: it holds, however long, until a passing verified answer
+    /// covers it. One near the head expires 5 minutes after its answer.
     #[test]
-    fn past_the_bounds_the_oldest_filter_goes_whole() {
+    fn final_matches_are_held_and_near_head_ones_expire() {
         let mut logs = LogState::default();
-        let quarter = ones(0..(LOG_KNOWN_MATCH_BLOCKS / 4) as u64);
-        logs.note_known_matches(1, "old", &quarter, 0);
-        logs.note_known_matches(1, "old", &[(u64::MAX - 1, 1)], 0);
-        logs.note_known_matches(1, "new", &quarter, 0);
-        assert_eq!(logs.known.len(), 3);
-        // One block too many: "old" goes, both its answers.
-        let rest = ones(0..(LOG_KNOWN_MATCH_BLOCKS - 2 * quarter.len()) as u64);
-        logs.note_known_matches(1, "newest", &rest, 0);
-        assert!(
-            logs.known
-                .iter()
-                .all(|known| known.filter != filter_digest("old"))
-        );
-        assert_eq!(logs.known.len(), 2);
-        assert_eq!(logs.known_blocks, quarter.len() + rest.len());
-        // One maximal answer fits whole.
-        logs.note_known_matches(1, "max", &ones(0..LOG_KNOWN_MATCH_BLOCKS as u64), 0);
-        assert_eq!(logs.known.len(), 1);
-        assert_eq!(logs.known_blocks, LOG_KNOWN_MATCH_BLOCKS);
-        // So many answers at most.
+        logs.note_scan_head(1, 1_000);
+        logs.note_known_matches(1, "f", &[(16, 1), (990, 1)], 0);
+        let later = 12 * LOG_KNOWN_MATCHES_TTL_MS;
+        assert!(misses(&mut logs, 0, 100, &[], later), "16 is held");
+        assert!(!misses(&mut logs, 900, 1_000, &[], later), "990 expired");
+        assert_eq!(logs.known[0].blocks, [16]);
+        assert_eq!(logs.known[0].until, HELD);
+        assert_eq!(logs.known_blocks, 1);
+        // A passing verified answer covering it clears it.
+        logs.clear_known_matches(1, "f", 0, 100, later);
+        assert!(logs.known.is_empty());
+        // Tags don't move the head; a lower toBlock doesn't either.
+        logs.note_scan_head(1, 10);
+        assert_eq!(logs.heads[&1], 1_000);
+    }
+
+    /// Finality is judged when the core checks: a match recorded near the
+    /// head is held once the head has moved 64 past it.
+    #[test]
+    fn a_near_head_match_is_held_once_the_head_moves_past_it() {
         let mut logs = LogState::default();
-        for n in 0..LOG_KNOWN_MATCH_ANSWERS {
-            logs.note_known_matches(1, if n == 0 { "first" } else { "f" }, &[(n as u64, 1)], 0);
+        logs.note_scan_head(1, 1_000);
+        logs.note_known_matches(1, "f", &[(990, 1)], 0);
+        logs.note_scan_head(1, 1_100);
+        assert!(misses(
+            &mut logs,
+            900,
+            1_100,
+            &[],
+            3 * LOG_KNOWN_MATCHES_TTL_MS
+        ));
+        // Without the head moving, it expires.
+        let mut logs = LogState::default();
+        logs.note_scan_head(1, 1_000);
+        logs.note_known_matches(1, "f", &[(990, 1)], 0);
+        assert!(!misses(
+            &mut logs,
+            900,
+            1_000,
+            &[],
+            LOG_KNOWN_MATCHES_TTL_MS
+        ));
+        assert!(logs.known.is_empty());
+    }
+
+    /// At capacity, protection goes last: expired matches near the head
+    /// first, then live answers near the head, oldest first, then the
+    /// oldest held answer.
+    #[test]
+    fn eviction_drops_protection_last() {
+        let mut logs = LogState::default();
+        let head = 1_000_000;
+        logs.note_scan_head(1, head);
+        logs.note_known_matches(1, "expired near", &[(head - 10, 1)], 0);
+        logs.note_known_matches(1, "held", &[(10, 1)], 0);
+        let ttl = LOG_KNOWN_MATCHES_TTL_MS;
+        logs.note_known_matches(1, "near", &[(head - 11, 1)], ttl);
+        assert_eq!(logs.known.len(), 2, "the expired one near the head is gone");
+        assert_eq!(logs.known[0].until, HELD);
+        for n in 0..LOG_KNOWN_MATCH_ANSWERS - 2 {
+            logs.note_known_matches(1, "final", &[(100 + n as u64, 1)], ttl);
         }
-        logs.note_known_matches(1, "f", &[(u64::MAX - 1, 1)], 0);
+        assert_eq!(logs.known.len(), LOG_KNOWN_MATCH_ANSWERS);
+        let filters = |logs: &LogState| -> Vec<[u8; 32]> {
+            logs.known.iter().map(|known| known.filter).collect()
+        };
+        logs.note_known_matches(1, "final", &[(50, 1)], ttl);
         assert!(
-            logs.known
-                .iter()
-                .all(|known| known.filter == filter_digest("f"))
+            !filters(&logs).contains(&filter_digest("near")),
+            "near the head goes first"
+        );
+        assert!(filters(&logs).contains(&filter_digest("held")));
+        logs.note_known_matches(1, "final", &[(51, 1)], ttl);
+        assert!(
+            !filters(&logs).contains(&filter_digest("held")),
+            "then the oldest held"
         );
         assert_eq!(logs.known.len(), LOG_KNOWN_MATCH_ANSWERS);
+        assert_eq!(logs.known.capacity(), LOG_KNOWN_MATCH_ANSWERS);
+        // Past the block bound too, the same order.
+        let mut logs = LogState::default();
+        logs.note_scan_head(1, head);
+        let half = |from: u64| ones(from..from + (LOG_KNOWN_MATCH_BLOCKS / 2) as u64);
+        logs.note_known_matches(1, "held", &half(0), 0);
+        logs.note_known_matches(1, "near", &[(head - 5, 1)], 0);
+        logs.note_known_matches(1, "more", &half(500_000), 0);
+        assert!(!filters(&logs).contains(&filter_digest("near")));
+        assert!(filters(&logs).contains(&filter_digest("held")));
+        assert!(logs.known_blocks <= LOG_KNOWN_MATCH_BLOCKS);
     }
 }
