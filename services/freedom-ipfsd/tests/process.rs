@@ -155,7 +155,7 @@ fn the_handshake() {
     let result = &hello["result"];
     assert_eq!(result["protocol"], 1);
     assert_eq!(result["service_version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(result["freedom_ipfs"]["version"], "0.4.6");
+    assert_eq!(result["freedom_ipfs"]["version"], "0.5.0");
     let commit = result["freedom_ipfs"]["git_commit"].as_str().unwrap();
     assert!(
         commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),

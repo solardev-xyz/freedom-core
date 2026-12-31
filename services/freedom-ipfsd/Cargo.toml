@@ -9,7 +9,7 @@
 [package]
 name = "freedom-ipfsd"
 description = "The freedom-ipfs service process: IPFS nodes as owned instances, over stdin and stdout frames (design 0007)"
-version = "0.6.5"
+version = "0.6.6"
 edition = "2024"
 rust-version = "1.99"
 publish = false
@@ -74,12 +74,21 @@ fc-service = { path = "../../crates/fc-service" }
 # triggers it. Then an offline node's miss leaves no provider record (#95;
 # freedom-browser #1476): an empty provider set an offline lookup found is no
 # longer cached for 30 s in the store an online node shares, so switching
-# IPFS on serves at once. src/build_info.rs reports the same commit.
+# IPFS on serves at once. Then v0.5.0 (#96), the workspace's version alone,
+# which `ipfs.hello`'s `freedom_ipfs.version` reports. Then identity CIDs
+# and records on one URL (#97; freedom-core #767): an identity CID's block
+# is answered from the CID, by the store's reads and by the provider fetch,
+# before any router or provider is asked, and a put stores nothing; the
+# streaming delegated lookup counts records that share an HTTP URL once
+# toward its target, so three records on one dead gateway no longer end it
+# before another provider's URL arrives; and a stream cut short after
+# records that met the old target keeps them. src/build_info.rs reports the
+# same version and commit.
 # freedom-ipfs-core: the memory budget's `Reservation`, which the gateway
 # crate doesn't re-export, and `CoreError`, which the test hooks inject.
-freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "2eacaae23acc103decb0144311a03b4e57f3a1de" }
-freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "2eacaae23acc103decb0144311a03b4e57f3a1de", features = ["socks"] }
-freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "2eacaae23acc103decb0144311a03b4e57f3a1de" }
+freedom-ipfs-core = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8" }
+freedom-ipfs-gateway = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8", features = ["socks"] }
+freedom-ipfs-store = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8" }
 # A DNS configuration as freedom-ipfs-net's `DnsConfig::custom` takes it:
 # `--network none`'s, with no server (src/network.rs), and the test hooks'
 # fixture one (src/testhooks.rs, FREEDOM_IPFSD_TEST_DNS_SERVERS), a
@@ -104,7 +113,7 @@ tokio = { version = "1", default-features = false, features = ["rt-multi-thread"
 hickory-proto = { version = "0.26.2", default-features = false, features = ["std"] }
 # Upstream's SOCKS5 test proxy and test servers (its `test-util` feature),
 # for the `socks5` tests through the binary; the same pin as the gateway's.
-freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "2eacaae23acc103decb0144311a03b4e57f3a1de", features = ["test-util"] }
+freedom-ipfs-net = { git = "https://github.com/solardev-xyz/freedom-ipfs", rev = "25bc9cb4dd8d0d4e4c2cd6a6d97eaa0910cbd5f8", features = ["test-util"] }
 tempfile = "3"
 
 # tests/confinement.rs: the kernel's Landlock ABI, which the report must name
