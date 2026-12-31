@@ -4351,6 +4351,10 @@ fn an_oversized_direct_truncation_check_cuts_the_answer_short() {
     assert_eq!(rpcs[1].2, "a");
     world.answer(rpcs[1].0, Answer::Failed(Transport::TooLarge));
     assert!(truncated(world.reply(id)), "{:?}", world.reply(id));
+    // The scan's and its probe's ids are as wide as main's.
+    for (io, ..) in &rpcs {
+        assert_eq!(rpc_id(&world, *io).len(), 13);
+    }
 }
 
 /// The check's later rounds count votes the same way (main's #1650): with
@@ -5441,6 +5445,87 @@ fn a_stale_empty_list_is_reused_and_the_second_half_read_as_on_main() {
     assert_eq!(result(&reply), Some(logs.as_str()), "{reply:?}");
 }
 
+/// The JSON-RPC id of RPC `io`'s request body, as its text.
+fn rpc_id(world: &World, io: u64) -> String {
+    world
+        .requests
+        .iter()
+        .find_map(|(id, _, request, _)| match request {
+            Request::Rpc { body, .. } if *id == io => body
+                .split("\"id\":")
+                .nth(1)
+                .and_then(|rest| rest.split(',').next())
+                .map(str::to_owned),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// An answer to RPC `io` that echoes its id, as endpoints do.
+fn echoed(world: &World, io: u64, result: &str) -> Answer {
+    Answer::Rpc {
+        status: 200,
+        body: exact(format!(
+            r#"{{"jsonrpc":"2.0","id":{},"result":{result}}}"#,
+            rpc_id(world, io)
+        )),
+    }
+}
+
+/// Codex's thirteenth review of core #771: endpoints echo the request's
+/// JSON-RPC id, so its width counts toward the 4 MiB. Main's is
+/// `Date.now()`, 13 digits, and so is an Ant scan's. A fresh span of
+/// 1,000,000 blocks, k = 3, m = 2: a answers first with its newest logs, a
+/// body of 4,194,295 bytes with an id of 1 and 4,194,307 with main's width,
+/// so over the cap, as on main; b's and c's bodies cross 4 MiB. The request
+/// ends with the refusal, Direct unasked, as on main. With an id of 1, a's
+/// answer would be under the cap, and Direct would reuse it.
+#[test]
+fn an_ant_scans_rpc_id_is_as_wide_as_mains() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c"],
+            ("3", "2", "5000"),
+        )],
+    );
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0xf423f"}]"#),
+        None,
+    );
+    let members = world.rpcs();
+    let frame = |id: &str, result: &str| {
+        format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{result}}}"#).len()
+    };
+    let log = |data: &str| format!(r#"[{{"blockNumber":"0x30d40","data":"0x{data}"}}]"#);
+    let data = "0".repeat(4_194_295 - frame("1", &log("")));
+    let newest = log(&data);
+    assert_eq!(frame("1", &newest), 4_194_295);
+    let answer = echoed(&world, members[0].0, &newest);
+    let echoed_len = match &answer {
+        Answer::Rpc { body, .. } => body.len(),
+        other => panic!("{other:?}"),
+    };
+    world.answer(members[0].0, answer);
+    for (io, ..) in &members[1..] {
+        if !world.replied(id) {
+            world.answer(*io, Answer::Failed(Transport::TooLarge));
+        }
+    }
+    world.run(world.machine.now() + 1_000);
+    assert_eq!(
+        thrown(world.reply(id)),
+        (OVERSIZED.to_owned(), oversized_props())
+    );
+    assert_eq!(world.rpcs().len(), 3, "Direct isn't asked");
+    assert_eq!(echoed_len, 4_194_307);
+    for (io, ..) in &members {
+        assert_eq!(rpc_id(&world, *io).len(), 13);
+    }
+}
+
 /// Logs at the given blocks, each padded to about 1 KiB.
 fn padded_logs(blocks: impl Iterator<Item = u64>) -> String {
     let logs: Vec<String> = blocks
@@ -5652,6 +5737,7 @@ fn a_default_reads_truncation_check_groups_earlier_logs_alike() {
     let id = world.submit(read(1, "eth_getLogs", SCAN), None);
     assert!(max_bytes(&world).iter().all(|max| *max == 18 * 1024 * 1024));
     let members = world.rpcs();
+    assert_eq!(rpc_id(&world, members[0].0), "1", "a counter, as before");
     world.answer(members[0].0, ok(TAIL_LOGS));
     world.answer(members[1].0, ok(TAIL_LOGS));
     let checks: Vec<_> = world.rpcs().into_iter().skip(3).collect();

@@ -85,7 +85,7 @@ All accept caller kinds `chrome` and `shell`.
   - **`max_bytes`**: the answer cap the core accepts, 18 MiB for chain data ([Transport](#transport)), and 4 MiB for an Ant scan, where main stops reading the moment a body passes it (main's #1650, [Logs](#logs)); naming stays at 720 KiB.
   - Redirects follow naming's rule: each hop is checked against the endpoint policy and the onion gate, and the method and body are kept (deviation `rpc-redirects`).
 - **`not_sent`** is main's reply when it performed nothing: a stale generation, a cancel before the exchange started, or an endpoint refused before connecting. It proves that no byte of the request left main, which [broadcasts](#broadcast) rely on. Any other failure may have followed a send.
-- **The body** is today's `JSON.stringify({ jsonrpc: '2.0', id, method, params })`, with `id` a per-request counter (deviation `rpc-id`).
+- **The body** is today's `JSON.stringify({ jsonrpc: '2.0', id, method, params })`, with `id` a per-request counter (deviation `rpc-id`). An Ant scan's counter, its truncation probe's included, starts at 10^12, so its id is 13 digits wide, as main's `Date.now()` is: endpoints echo the id, and the scan's 4 MiB counts the whole answer (main's #1650).
 - **Fixed-width numbers.** The core makes a request's frame before the request takes its slot at main ([Deadlines](#deadlines)). Its message `id` and its `deadline_ms` are then written into that frame as 20 characters each: spaces, then the digits (`"deadline_ms":                4850`). JSON allows whitespace before a value, so `JSON.parse` reads them as it reads any number.
 
 ### Frames
@@ -1019,7 +1019,7 @@ Naming's rule is that server text never reaches a reply (0004 *Secrets*). Chain 
 |---|---|---|---|
 | `transport` | Node's undici, outside the session | the session's stack | `.onion` RPCs work under Tor; a missing route fails closed |
 | `rpc-redirects` | ≤ 20 hops unchecked, POST→GET on 301/302 | each hop checked, method and body kept | a refused hop is a source failure |
-| `rpc-id` | `id: Date.now()` | a per-request counter | none for nodes; vectors normalize ids |
+| `rpc-id` | `id: Date.now()` | a per-request counter; an Ant scan's from 10^12, 13 digits as `Date.now()` is | none for nodes, and an echoed id counts toward a scan's 4 MiB as on main; vectors normalize ids |
 | `response-caps` | none | 18 MiB per answer | `too_large`, a source failure. An Ant scan's 4 MiB is main's #1650, and no deviation |
 | `request-size` | unbounded | one frame (1 MiB) per chain request | `too_large` |
 | `json-depth` | V8's parser, no fixed depth | 512 levels, in answers and Myotis payloads | a source failure |
@@ -1283,7 +1283,10 @@ It is the reference patch `direct-scans` (`vectors/generator/chain-direct-scans.
   - **The invariant:** for the same endpoint events in the same order, a body crossing 4 MiB included, the core's answer to Ant is main's.
   - **Memory and main's process.** #1650 cut the download so that main's process wouldn't parse a large answer. Through the core, main parses none: `shell.rpc` relays the bytes, at most 4 MiB for a scan. The bridge, which does parse the core's reply, never gets a result over 4 MiB.
   - **One block.** Main refuses an answer over 4 MiB there in the same words. Ant v0.5.81 halves only a window wider than one block (`scan_logs_with`, `crates/ant-chain/src/discover.rs` at its `v0.5.81` tag). So it returns the error from its scan, keeps its progress, and retries a failed rediscovery after 15 s, doubling to at most 5 minutes. Up to the twelfth review the core sent its own one-block text there, and Ant did the same with it.
-  - **Main's executor** (freedom-browser, `naming-shell.js`) refuses at once, at its headers, a body whose `Content-Length` declares more than `max_bytes`. Main's router reads such a body until it crosses. Only the moment of that failure differs, and only for a body that declares its length. Matching it is a change to the browser's executor, not to the core.
+  - **The JSON-RPC id's width.** Endpoints echo the id, so its width counts toward the 4 MiB. Main's is `Date.now()`, 13 digits. An Ant scan's id, its probe's included, is a counter from 10^12, 13 digits too, so an answer crosses 4 MiB in the core exactly where it does on main (the thirteenth review). Its value doesn't matter, and the logic crate reads no clock for it.
+  - **Transport differences out of #771's scope,** in integration's `shell.rpc` executor (freedom-browser, `naming-shell.js`), not in the core:
+    - **`Content-Length`.** The executor refuses at once, at its headers, a body whose `Content-Length` declares more than `max_bytes`. Main's router reads such a body until it crosses. Only the moment of that failure differs, and only for a body that declares its length. A browser fix is planned.
+    - **Redirects** (deviation `rpc-redirects`). The executor re-POSTs only to an allowed same-origin target, while main's `fetch` follows any redirect and turns a POST into a GET on 301 and 302. So a redirecting endpoint can answer differently through the core. The difference predates #771, applies to every chain read, and is deliberate, for safety. freedom-core #767 tracks it.
 - **Named limits, shared with main** (freedom-browser #1653). The first three reviews found ways #1650 loses logs Ant used to get, and main has them:
   - **A stale `[]` beside two answers over the cap.** On a span no quorum is known to serve (k = 3, m = 2), a stale endpoint answers `[]`, then two members send the same 5 MiB of logs. Before #1650 those two agreed. Under #1650 only the `[]` served the span, and Direct reuses it, `verified: false`. An empty answer has no truncation check, so Ant reads the span as holding no logs.
   - **One answer over the cap beside a range hint.** Over `0x0`–`0x4000`, `a` answers a stale `[]`, `b` `-32005 query exceeds max block range 10000`, and `c` 5 MiB. Before #1650 `a` and `c` both served the span, and Ant narrowed on `b`'s hint. Under #1650 Direct reuses the `[]` in the four orders where it comes before the round ends.
@@ -1310,7 +1313,7 @@ It is the reference patch `direct-scans` (`vectors/generator/chain-direct-scans.
   | R4.1: `a` over the cap, `b` cap 10,000, `c` cap 100; 32,768 → 16,384 → 8,192 | refusal, `b`'s cap, `b`'s `[]` | 5 MiB: the logs at once; past: `[]` at the third |
   | R4.2: k4, m3: `b` `-32602`, `c` over the cap, `a`'s stale `[]`, `d` hangs | `-32602` | 5 MiB: `[]` |
   | R5.1: `a` over the cap, `b` cap 10,000, `c` a late 503 (cut), then `c`'s logs | refusal, then `c`'s logs | 5 MiB: the logs at once; past: `[]` at the third |
-  | R5.2: `a`'s logs, `b` offline, `c` over the cap | `a`'s logs at once, at one block too | |
+  | R5.2: `a`'s logs, `b` offline, `c` over the cap, past 18 MiB or unreadable | `a`'s logs at once, at one block too | |
   | R6: `a`'s list (0x10, 0x20), `b` cap, `c` over the cap | `a`'s list at once | 5 MiB: `b`'s hint |
   | R6 (B): Direct alone, 5,000 blocks in 5 MiB, then halved | refusal, then the halved answer, complete or one short | the logs at once |
   | R7 cutoff, R4.1's shape: `a` with two logs at 0x10, `b` later the newer only | refusal, `b`'s cap, `b`'s short answer | the logs at once |
@@ -1323,14 +1326,16 @@ It is the reference patch `direct-scans` (`vectors/generator/chain-direct-scans.
   | The eleventh review's reorg: all three over the cap with a genuine tip event, reorged out before the halves | refusal, then both corrected halves, then the tail's rereads | the answer over the cap at once, with the orphaned event |
   | The twelfth review's first case: caps of 500,000 blocks; in the first half a stale `[]`, then two answers over the cap; then the second half | the cap, then `[]`, then the second half's logs with the user's batch | the cap, then the two answers' logs, then the second half |
   | The twelfth review's crossing order: `b` and `c` cross 4 MiB before `a`'s newest 1,000 is in, and would end after it | refusal, `a` cut at `c`'s crossing, then both complete halves | `b` and `c`'s logs at once |
+  | The thirteenth review's echoed id: `a`'s newest logs 4,194,295 bytes with an id of 1, 4,194,307 with main's 13 digits; `b` and `c` cross 4 MiB | refusal | `b` and `c`'s logs at once |
   | Junk over the cap: correct `[]`, one offline, twice; over many blocks or one | `[]` every time | |
-  | One block after a wider scan, `a` `[]`, `b` offline, `c` over the cap | `[]`, `[]` | |
+  | One block after a wider scan, `a` `[]`, `b` offline, `c` over the cap, past 18 MiB or unreadable | `[]`, `[]` | |
   | One block, two answers over the cap | refusal, in main's words | 5 MiB: the logs |
 - **The truncation check's grouping holds for every read,** as on main, where every check groups so (`oversizedVotes: true`): two different non-empty lists establish truncation for a default read's quorum too, whose answers keep the bounds' 18 MiB.
 - **Its record** is #1650's reference patch (above), which isn't generated here. Its scenarios would port #1650's tests and the cases above. Until it is generated, these `fc-chain` tests hold the rule, each against main's outcome:
   - `an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request` (the 4 MiB `max_bytes`) and `an_ant_scans_quorum_over_4_mib_doesnt_go_on_to_direct`;
   - `a_body_crossing_4_mib_ends_the_round_when_mains_does` (the twelfth review's crossing order, with main's transport stopping at `max_bytes`);
   - `a_stale_empty_list_is_reused_and_the_second_half_read_as_on_main` (the twelfth review's first case);
+  - `an_ant_scans_rpc_id_is_as_wide_as_mains` (the thirteenth review's echoed id);
   - `a_stale_empty_list_beside_two_answers_over_the_cap` (R1);
   - `a_stale_empty_list_a_range_hint_and_one_answer_over_the_cap` (R2 in every order, m = 3);
   - `members_out_after_an_answer_over_the_cap_end_as_on_main`;

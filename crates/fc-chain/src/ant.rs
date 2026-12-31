@@ -37,6 +37,12 @@ pub const LOG_SCAN_QUORUM_TIMEOUT_MS: u64 = 30_000;
 /// Dec 2026.
 pub const LOG_SCAN_MAX_RESPONSE: usize = 4 * 1024 * 1024;
 
+/// Where a scan's JSON-RPC ids start, 10^12: 13 digits, the width of
+/// main's `id: Date.now()` (a millisecond timestamp from 2001 to 2286).
+/// Endpoints echo the id, so its width counts toward
+/// [`LOG_SCAN_MAX_RESPONSE`] as on main; its value doesn't matter.
+pub const LOG_SCAN_RPC_ID_BASE: u64 = 1_000_000_000_000;
+
 /// The code of a scan's answer over [`LOG_SCAN_MAX_RESPONSE`]
 /// (`OversizedResponseError`): JSON-RPC's "limit exceeded", which keeps it
 /// a coded refusal of the request rather than an endpoint's failure.

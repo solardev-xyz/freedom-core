@@ -503,10 +503,19 @@ impl Req {
         self.result_cap.get()
     }
 
+    /// The next JSON-RPC id: a per-request counter (deviation `rpc-id`).
+    /// Under a result cap, an Ant scan's and its truncation probe's, it is 13
+    /// digits wide, as main's `Date.now()` is: endpoints echo it, and the cap
+    /// counts the whole answer (main's #1650). A request makes far fewer
+    /// than 9 * 10^12 exchanges, so it stays 13 digits.
     pub(crate) fn next_rpc_id(&self) -> u64 {
         let id = self.rpc_id.get() + 1;
         self.rpc_id.set(id);
-        id
+        if self.result_cap().is_some() {
+            crate::ant::LOG_SCAN_RPC_ID_BASE + id
+        } else {
+            id
+        }
     }
 
     pub(crate) fn now(&self) -> Ms {
