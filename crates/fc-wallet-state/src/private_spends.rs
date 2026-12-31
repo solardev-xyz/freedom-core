@@ -11,6 +11,7 @@
 //! stay stable across reimport and key rotation. Bind the payment id to the
 //! entire approved plan, including its scope, inputs, outputs and fees.
 //! Keep the private plan with this snapshot in one authenticated commit.
+//! Use [plans] to persist both if the host has no such format already.
 //! Before opening the bytes, authenticate, check freshness and confirm
 //! durability, even if a failed commit left a readable file. A missing or
 //! damaged enrolled store is an error. Never initialize over it.
@@ -19,9 +20,13 @@
 //! capacity. It has no expiry, pruning or release based on negative evidence.
 //! The caller must reconcile with the protocol before offering other funds.
 
+pub mod plans;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Opaque identifiers, never note secrets, proof material or signed bytes.
+/// Keep scope, input and payment ids out of logs and external requests.
+/// Transaction hashes can be used to look up receipts.
 pub type Id = [u8; 32];
 
 /// Per scope. Like the public journal this bounds both reads and live writes.
