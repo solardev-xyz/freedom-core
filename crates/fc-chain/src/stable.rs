@@ -25,6 +25,14 @@ impl StableDigest {
         Self(Sha256::digest([0xFF]).into())
     }
 
+    /// The truncation check's "the blocks before hold logs" vote (main's
+    /// #1650, `earlierLogsVoteKey`): a member's answer over the scan's cap,
+    /// or any non-empty log list. Its tag is the byte 0xFE, which, as
+    /// [`StableDigest::undefined`]'s, is no string's UTF-8.
+    pub(crate) fn earlier_logs() -> Self {
+        Self(Sha256::digest([0xFE]).into())
+    }
+
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }

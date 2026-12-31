@@ -679,6 +679,7 @@ async fn other(req: &Req, source: &str) -> Result<FeeQuote, SourceFailure> {
         quorum_timeout: None,
         log_range: None,
         answered_by: None,
+        earlier_logs: false,
     };
     // A quorum with m = 1 is one endpoint's answer (deviation
     // `singleton-quorum`), its last resort's included.

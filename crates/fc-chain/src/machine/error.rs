@@ -152,6 +152,9 @@ pub struct Thrown {
     /// A node error's charge against its request's budget, held while any
     /// copy of it lives (`memory-budgets`).
     pub(crate) charge: Option<Rc<Charge>>,
+    /// An answer over a scan's result cap (main's #1650,
+    /// [`Thrown::oversized`]).
+    pub(crate) oversized: bool,
 }
 
 /// What two endpoints' contract errors have to share to be the same one.
@@ -208,7 +211,34 @@ impl Thrown {
             reverted: false,
             agreed: false,
             charge: None,
+            oversized: false,
         }
+    }
+
+    /// `new OversizedResponseError(maxBytes)` (main's #1650): a scan's
+    /// answer over its result cap, the endpoint's failure as on main. Coded
+    /// and worded as a response-size limit: the Ant profile ranks it as the
+    /// request's, so it ends the request, and learns no block-range cap or
+    /// cooldown from it. Ant halves its window on it.
+    pub(crate) fn oversized(max_bytes: usize) -> Self {
+        let mut error = Self::core(
+            ErrorClass::Error,
+            crate::ant::oversized_response_text(max_bytes).as_str(),
+        );
+        error.props = vec![
+            ("name", Prop::string("OversizedResponseError")),
+            (
+                "code",
+                Prop::Json(crate::ant::OVERSIZED_RESPONSE_CODE.to_string().into()),
+            ),
+        ];
+        error.oversized = true;
+        error
+    }
+
+    /// An answer over a scan's result cap ([`Thrown::oversized`]).
+    pub(crate) fn is_oversized(&self) -> bool {
+        self.oversized
     }
 
     /// A plain `Error` with the core's text.
@@ -270,6 +300,7 @@ impl Thrown {
             reverted: reports_revert(error),
             agreed: false,
             charge: None,
+            oversized: false,
         }
     }
 

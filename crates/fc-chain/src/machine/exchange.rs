@@ -53,7 +53,9 @@ pub(crate) fn rpc_request(
     let request = Request::Rpc {
         endpoint: endpoint.to_owned(),
         body: rpc_body(id, method, params),
-        max_bytes: req.ctx.bounds.answer_bytes,
+        // A scan's result cap (main's #1650): main stops reading the body
+        // the moment it passes it, as main's `readBoundedJson` does.
+        max_bytes: req.result_cap().unwrap_or(req.ctx.bounds.answer_bytes),
         deadline_ms: ms(timeout),
     };
     req.ctx.pend(made);
@@ -85,6 +87,22 @@ pub(crate) async fn read(
 ) -> Result<ResultText, Thrown> {
     let Delivered { answer, charge, .. } = delivered;
     match answer {
+        // Over a scan's result cap (main's #1650): main stopped reading the
+        // 2xx body (it reads no other) the moment it passed the cap, and
+        // the exchange is the endpoint's `OversizedResponseError`, as main's
+        // `readBoundedJson` throws, for every decision. A body delivered
+        // over the cap anyway is the same, dropped unread.
+        Answer::Failed(Transport::TooLarge) if let Some(cap) = req.result_cap() => {
+            Err(Thrown::oversized(cap))
+        }
+        Answer::Rpc { status, body }
+            if (200..=299).contains(&status)
+                && let Some(cap) = req.result_cap()
+                && body.len() > cap =>
+        {
+            drop((body, charge));
+            Err(Thrown::oversized(cap))
+        }
         Answer::Rpc { status, body } => {
             let (answer, held) = match decode(req, status, body, charge).await {
                 Ok(decoded) => decoded,

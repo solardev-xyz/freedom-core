@@ -475,6 +475,10 @@ pub(crate) struct Req {
     pub chain: Rc<Chain>,
     /// JSON-RPC ids, per request (deviation `rpc-id`).
     rpc_id: Cell<u64>,
+    /// The most its result may be, below the bounds' answer cap (the Ant
+    /// profile's 4 MiB, main's #1650); `None` for the bounds' alone. Main
+    /// stops reading an answer the moment it passes it.
+    result_cap: Cell<Option<usize>>,
 }
 
 impl Req {
@@ -483,13 +487,35 @@ impl Req {
             ctx,
             chain,
             rpc_id: Cell::new(0),
+            result_cap: Cell::new(None),
         }
     }
 
+    /// Caps the request's result at `cap` bytes, where below the bounds'
+    /// `answer_bytes`.
+    pub(crate) fn cap_result(&self, cap: Option<usize>) {
+        self.result_cap
+            .set(cap.filter(|cap| *cap < self.ctx.bounds.answer_bytes));
+    }
+
+    /// The request's result cap, where its profile sets one.
+    pub(crate) fn result_cap(&self) -> Option<usize> {
+        self.result_cap.get()
+    }
+
+    /// The next JSON-RPC id: a per-request counter (deviation `rpc-id`).
+    /// Under a result cap, an Ant scan's and its truncation probe's, it is 13
+    /// digits wide, as main's `Date.now()` is: endpoints echo it, and the cap
+    /// counts the whole answer (main's #1650). A request makes far fewer
+    /// than 9 * 10^12 exchanges, so it stays 13 digits.
     pub(crate) fn next_rpc_id(&self) -> u64 {
         let id = self.rpc_id.get() + 1;
         self.rpc_id.set(id);
-        id
+        if self.result_cap().is_some() {
+            crate::ant::LOG_SCAN_RPC_ID_BASE + id
+        } else {
+            id
+        }
     }
 
     pub(crate) fn now(&self) -> Ms {
