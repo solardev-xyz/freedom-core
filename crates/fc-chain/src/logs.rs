@@ -56,56 +56,6 @@ pub(crate) fn block_number_value(value: Option<Value<'_, '_>>) -> Option<u64> {
         .and_then(|value| block_number_of(value.units()))
 }
 
-/// An `eth_getLogs` filter apart from its block range: its `address` and
-/// `topics` as sent (the params normalized), and the range's ends.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LogFilter {
-    pub key: String,
-    pub from: u64,
-    pub to: u64,
-}
-
-/// The filter of `params` ([`LogFilter`]), when it has numeric ends.
-pub(crate) fn log_filter(params: &str) -> Option<LogFilter> {
-    let index = Index::new(params).ok()?;
-    let Some(Element::Value(filter)) = element(index.root(), 0) else {
-        return None;
-    };
-    let from = block_number_value(filter.get("fromBlock"))?;
-    let to = block_number_value(filter.get("toBlock"))?;
-    let raw = |key: &str| filter.get(key).map_or("", |value| value.raw());
-    Some(LogFilter {
-        key: format!("{}\n{}", raw("address"), raw("topics")),
-        from,
-        to,
-    })
-}
-
-/// The blocks of an answer's logs, sorted, each once with how many logs it
-/// holds there; `None` for an answer that isn't a list of logs, each with a
-/// numeric `blockNumber`.
-pub(crate) fn log_block_counts(root: Value<'_, '_>) -> Option<Vec<(u64, u32)>> {
-    if root.kind() != Kind::Array {
-        return None;
-    }
-    let mut blocks = Vec::new();
-    for entry in root.children() {
-        if entry.kind() != Kind::Object {
-            return None;
-        }
-        blocks.push(block_number_value(entry.get("blockNumber"))?);
-    }
-    blocks.sort_unstable();
-    let mut counts: Vec<(u64, u32)> = Vec::new();
-    for block in blocks {
-        match counts.last_mut() {
-            Some((last, count)) if *last == block => *count = count.saturating_add(1),
-            _ => counts.push((block, 1)),
-        }
-    }
-    Some(counts)
-}
-
 /// `logQuerySpan`: the blocks an `eth_getLogs` filter covers, both ends
 /// included, when `params[0]` has numeric `fromBlock` and `toBlock` (`to >=
 /// from`). `None` for a tag, a missing end or another method: such a query

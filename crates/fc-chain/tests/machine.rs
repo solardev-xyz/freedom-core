@@ -4194,13 +4194,14 @@ fn oversized_props() -> Vec<(&'static str, Option<String>)> {
     ]
 }
 
-/// An Ant scan reads answers to the bounds' 18 MiB, and an answer over 4 MiB
-/// is the endpoint's failure, as main's #1650 makes it: the coded
+/// An Ant scan's requests carry main's 4 MiB (main's #1650): main stops
+/// reading a body the moment it passes it, as main's `readBoundedJson` does,
+/// and the exchange is the endpoint's failure, as on main: the coded
 /// response-size refusal Ant halves its window on, ranked as the request's,
 /// so through Direct the request ends at its first endpoint. It serves no
 /// span and teaches no range cap or cooldown, so the next scan asks the same
-/// endpoint the same span. Any other read keeps today's `too_large`, a
-/// source failure.
+/// endpoint the same span. Any other read keeps the bounds' 18 MiB and
+/// today's `too_large`, a source failure.
 #[test]
 fn an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request() {
     let mut world = World::new(
@@ -4208,7 +4209,7 @@ fn an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request() {
         &[chain(1, &["direct"], &["a", "b"], ("2", "2", "5000"))],
     );
     let id = world.submit(ant_scan(1, SCAN), None);
-    assert_eq!(max_bytes(&world), [18 * 1024 * 1024]);
+    assert_eq!(max_bytes(&world), [4 * 1024 * 1024]);
     world.answer(world.rpcs()[0].0, Answer::Failed(Transport::TooLarge));
     assert_eq!(
         thrown(world.reply(id)),
@@ -4224,7 +4225,7 @@ fn an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request() {
     let rpcs = world.rpcs();
     assert_eq!(rpcs.len(), 2);
     assert_eq!(rpcs[1].2, "a");
-    // An answer read and over 4 MiB: the same.
+    // A body delivered over the cap anyway: the same, unread.
     world.answer(
         rpcs[1].0,
         ok(&format!(r#"["{}"]"#, "a".repeat(4 * 1024 * 1024))),
@@ -4244,9 +4245,8 @@ fn an_ant_scan_over_4_mib_is_a_coded_refusal_of_the_request() {
     assert_eq!(thrown(world.reply(call)).0, "The RPC answer is too large");
 }
 
-/// Through the quorum, members past the bounds' cap agree that the answer is
-/// too large to read: the request ends with the refusal, and Direct after
-/// it isn't asked.
+/// Through the quorum, members whose bodies pass the cap end the request
+/// with the refusal, and Direct after it isn't asked, as on main.
 #[test]
 fn an_ant_scans_quorum_over_4_mib_doesnt_go_on_to_direct() {
     let mut world = World::new(
@@ -4412,9 +4412,9 @@ const SPREAD_LOGS: &str = r#"[{"blockNumber":"0x10"},{"blockNumber":"0xfff"}]"#;
 /// The range refusal a capped endpoint gives.
 const HINT: &str = "query exceeds max block range 10000";
 
-/// An answer over the profile's 4 MiB: 5 MiB of logs, read and parsed as
-/// before #1650 (`past: false`), or one past the bounds' 18 MiB, which main
-/// drops (`past: true`).
+/// An answer over the profile's 4 MiB: main's `too_large`, sent the moment
+/// the body passes the request's `max_bytes` (`past: true`), or 5 MiB of logs
+/// delivered whole anyway (`past: false`), which the core refuses alike.
 fn big(past: bool) -> Answer {
     if past {
         Answer::Failed(Transport::TooLarge)
@@ -4544,30 +4544,26 @@ fn played(world: &mut World, id: u64, answer: impl Fn(&str) -> Answer) -> (Reply
     played_from(world, id, 0, answer)
 }
 
-/// The invariant (deviation `oversized-quorum`): the core serves exactly what
-/// main's router serves, except a `[]` in a request that saw an answer over
-/// the cap saying the range holds logs, which it refuses (the `[]` bar), with
-/// the request's kept error. Codex's first case (core #771): on a fresh
-/// span, a stale `[]`, then two answers over the cap, each the endpoint's
-/// failure as on main. Main reuses the `[]`; the `[]` bar refuses it, so Ant
-/// narrows. With the `[]` last, main's round ends before it and both refuse.
-/// Answers agreeing under the cap are served, as on main, unless an answer
-/// over the cap came first and they agree on `[]`.
+/// The invariant: for the same endpoint events in the same order, a body
+/// crossing 4 MiB included, the core's answer to Ant is main's #1650's.
+/// Codex's first case (core #771): on a fresh span, a stale `[]`, then two
+/// answers over the cap, each the endpoint's failure as on main: Direct
+/// reuses the `[]`, as main does (freedom-browser #1653). With the `[]` last,
+/// main's round ends before it, and the request ends with the refusal.
+/// Answers agreeing under the cap are served, as on main.
 #[test]
 fn a_stale_empty_list_beside_two_answers_over_the_cap() {
     for past in [false, true] {
-        for answers in [
-            [ok("[]"), big(past), big(past)],
-            [big(past), big(past), ok("[]")],
-        ] {
-            let (reply, rpcs) = fresh_scan(answers);
-            assert_eq!(
-                thrown(&reply),
-                (OVERSIZED.to_owned(), oversized_props()),
-                "{past}"
-            );
-            assert_eq!(rpcs, 3, "{past}: Direct isn't asked");
-        }
+        let (reply, rpcs) = fresh_scan([ok("[]"), big(past), big(past)]);
+        assert_eq!(result(&reply), Some("[]"), "{past}: {reply:?}");
+        assert_eq!(rpcs, 3, "{past}: Direct reuses, and asks no one");
+        let (reply, rpcs) = fresh_scan([big(past), big(past), ok("[]")]);
+        assert_eq!(
+            thrown(&reply),
+            (OVERSIZED.to_owned(), oversized_props()),
+            "{past}"
+        );
+        assert_eq!(rpcs, 3, "{past}: Direct isn't asked");
         for answers in [
             [ok(SPREAD_LOGS), ok(SPREAD_LOGS), big(past)],
             [big(past), ok(SPREAD_LOGS), ok(SPREAD_LOGS)],
@@ -4576,21 +4572,16 @@ fn a_stale_empty_list_beside_two_answers_over_the_cap() {
             assert_eq!(result(&reply), Some(SPREAD_LOGS), "{past}: {reply:?}");
         }
         let (reply, _) = fresh_scan([ok("[]"), big(past), ok("[]")]);
-        assert_eq!(
-            thrown(&reply),
-            (OVERSIZED.to_owned(), oversized_props()),
-            "{past}"
-        );
+        assert_eq!(result(&reply), Some("[]"), "{past}: {reply:?}");
     }
 }
 
 /// Codex's second case (core #771): a fresh span of 0x4001 blocks, k = 3
 /// and m = 2. a has a stale `[]`, b refuses the range, and c's answer is
-/// over the cap, the endpoint's failure as on main. Main reuses the `[]` in
-/// the four orders where it comes before the round ends, and refuses in the
-/// two with it last (freedom-browser #1653). The core refuses in every
-/// order: the `[]` bar. Its kept error is c's refusal, which ranks over b's
-/// hint, as on main.
+/// over the cap, the endpoint's failure as on main. As main does, the core
+/// reuses the `[]` in the four orders where it comes before the round ends,
+/// and refuses in the two with it last (freedom-browser #1653), with c's
+/// refusal, which ranks over b's hint.
 #[test]
 fn a_stale_empty_list_a_range_hint_and_one_answer_over_the_cap() {
     const WIDE: &str = r#"[{"fromBlock":"0x0","toBlock":"0x4000"}]"#;
@@ -4599,27 +4590,25 @@ fn a_stale_empty_list_a_range_hint_and_one_answer_over_the_cap() {
         for order in orders(answers) {
             let seen: Vec<usize> = order.iter().map(|(at, _)| *at).collect();
             let (_, reply, rpcs) = scan_in_order(("3", "2"), &["a", "b", "c"], WIDE, order);
-            let message = thrown(&reply).0;
-            assert_eq!(message, OVERSIZED, "{past} {seen:?}");
-            assert!(fc_chain::ant_shrinks_log_scan_on(
-                &message.encode_utf16().collect::<Vec<u16>>()
-            ));
-            assert_eq!(rpcs, 3, "{past} {seen:?}: Direct isn't asked");
-        }
-        // Two agreeing on `[]` are served, as on main, unless the answer over
-        // the cap came before they agreed: the `[]` bar.
-        for order in orders([ok("[]"), ok("[]"), big(past)]) {
-            let seen: Vec<usize> = order.iter().map(|(at, _)| *at).collect();
-            let over_first = seen.iter().position(|at| *at == 2) < Some(2);
-            let (_, reply, _) = scan_in_order(("3", "2"), &["a", "b", "c"], SCAN, order);
-            if over_first {
-                assert_eq!(thrown(&reply).0, OVERSIZED, "{past} {seen:?}");
+            if seen.last() == Some(&0) {
+                let message = thrown(&reply).0;
+                assert_eq!(message, OVERSIZED, "{past} {seen:?}");
+                assert!(fc_chain::ant_shrinks_log_scan_on(
+                    &message.encode_utf16().collect::<Vec<u16>>()
+                ));
             } else {
                 assert_eq!(result(&reply), Some("[]"), "{past} {seen:?}: {reply:?}");
             }
+            assert_eq!(rpcs, 3, "{past} {seen:?}: Direct asks no one");
         }
-        // At m = 3, main reuses the `[]` beside the answer over the cap,
-        // either way round; the `[]` bar refuses it.
+        // Two agreeing on `[]` are served, as on main, in every order.
+        for order in orders([ok("[]"), ok("[]"), big(past)]) {
+            let seen: Vec<usize> = order.iter().map(|(at, _)| *at).collect();
+            let (_, reply, _) = scan_in_order(("3", "2"), &["a", "b", "c"], SCAN, order);
+            assert_eq!(result(&reply), Some("[]"), "{past} {seen:?}: {reply:?}");
+        }
+        // At m = 3, Direct reuses the `[]` beside the answer over the cap,
+        // either way round, as main does.
         let order = |first: Answer, second: Answer| {
             vec![
                 (0, first),
@@ -4629,18 +4618,12 @@ fn a_stale_empty_list_a_range_hint_and_one_answer_over_the_cap() {
             ]
         };
         let endpoints = ["a", "b", "c", "d"];
-        let (_, reply, rpcs) =
-            scan_in_order(("4", "3"), &endpoints, SCAN, order(big(past), ok("[]")));
-        assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
-        assert_eq!(rpcs, 4, "Direct reuses, and asks no one");
-        let (_, reply, rpcs) =
-            scan_in_order(("4", "3"), &endpoints, SCAN, order(ok("[]"), big(past)));
-        assert_eq!(
-            thrown(&reply),
-            (OVERSIZED.to_owned(), oversized_props()),
-            "{past}"
-        );
-        assert_eq!(rpcs, 4, "{past}: Direct asks no one");
+        for (first, second) in [(big(past), ok("[]")), (ok("[]"), big(past))] {
+            let (_, reply, rpcs) =
+                scan_in_order(("4", "3"), &endpoints, SCAN, order(first, second));
+            assert_eq!(result(&reply), Some("[]"), "{past}: {reply:?}");
+            assert_eq!(rpcs, 4, "{past}: Direct reuses, and asks no one");
+        }
     }
 }
 
@@ -4742,16 +4725,14 @@ fn the_request_keeps_its_first_error_of_the_requests_rank() {
     }
 }
 
-/// Codex's third case (core #771), on one machine: k = 3, m = 2, the quorum
-/// then Direct. Over 65,536 blocks a answers a stale `[]`, b names its
-/// 10,000-block cap and c's answer is over the cap, the endpoint's failure
-/// as on main. Main reuses a's `[]`; the `[]` bar refuses it, and Ant halves.
-/// Over 32,768 blocks b is left out and c throttles, and main reuses a's
-/// `[]` again. That request saw no answer over the cap, so the core serves
-/// the `[]` too: a named limit shared with main, which serves it at the
-/// first request.
+/// Codex's third case (core #771): k = 3, m = 2, the quorum then Direct.
+/// Over 65,536 blocks a answers a stale `[]`, b names its 10,000-block cap
+/// and c's answer is over the cap, the endpoint's failure as on main. Direct
+/// reuses a's `[]` at once, as main does: a named limit shared with main.
+/// Before #1650, with c's answer read, Ant halved and narrowed until a and b
+/// agreed.
 #[test]
-fn a_halved_scans_second_request_is_mains() {
+fn a_wide_scan_reuses_the_stale_empty_list_as_on_main() {
     let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
     for past in [false, true] {
         let mut world = World::new(
@@ -4769,29 +4750,24 @@ fn a_halved_scans_second_request_is_mains() {
             "b" => node_error(-32005, HINT),
             _ => big(past),
         });
-        assert_eq!(thrown(&reply).0, OVERSIZED, "{past}");
-        assert_eq!(asked, ["a", "b", "c"], "{past}: Direct isn't asked");
-        let from = world.rpcs().len();
-        let id = world.submit(ant_scan(1, &wide("0x7fff")), None);
-        let (reply, asked) = played_from(&mut world, id, from, |endpoint| match endpoint {
-            "a" => ok("[]"),
-            _ => node_error(-32005, "rate limit exceeded"),
-        });
-        assert_eq!(asked, ["a", "c"], "{past}: b is left out");
         assert_eq!(result(&reply), Some("[]"), "{past}: {reply:?}");
+        assert_eq!(
+            asked,
+            ["a", "b", "c"],
+            "{past}: Direct reuses, and asks no one"
+        );
     }
 }
 
-/// A junk body over the cap is the endpoint's failure, as on main, and says
-/// nothing: with a correct `[]` first and one endpoint offline, Direct
-/// reuses the `[]` on a fresh span, request after request, as on main. A
-/// body past the bounds' cap can't be read, so over more than one block it
-/// could hold logs: the `[]` bar refuses the `[]` there, and Ant narrows. One
-/// block can't hold that many logs, so there the `[]` is served, as on main.
-/// A one-block answer over 4 MiB, which Ant can't narrow, is refused in words
-/// that match none of Ant's needles: Ant stops the pass, to retry later.
+/// A junk body over the cap is unread, and the endpoint's failure, as on
+/// main: with a correct `[]` first and one endpoint offline, Direct reuses
+/// the `[]` on a fresh span, request after request, as main does, and so
+/// beside a body main stopped at the cap, over many blocks or one. A
+/// one-block answer over 4 MiB gets main's refusal too: Ant v0.5.81 halves
+/// only a window wider than one block, so it returns that error from its
+/// scan, keeps its progress and retries later.
 #[test]
-fn a_junk_body_is_the_endpoints_failure() {
+fn a_junk_body_over_the_cap_is_the_endpoints_failure() {
     let junk = || Answer::Rpc {
         status: 200,
         body: exact("x".repeat(5 * 1024 * 1024)),
@@ -4818,8 +4794,8 @@ fn a_junk_body_is_the_endpoints_failure() {
     }
     let answers = || [ok("[]"), Answer::Failed(Transport::Network), big(true)];
     let (reply, rpcs) = fresh_scan(answers());
-    assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
-    assert_eq!(rpcs, 3, "Direct isn't asked");
+    assert_eq!(result(&reply), Some("[]"), "{reply:?}");
+    assert_eq!(rpcs, 3, "Direct reuses, and asks no one");
     // One block.
     const BLOCK: &str = r#"[{"fromBlock":"0x5","toBlock":"0x5"}]"#;
     let order = answers().into_iter().enumerate().collect();
@@ -4828,12 +4804,7 @@ fn a_junk_body_is_the_endpoints_failure() {
     assert_eq!(cooling(&world), ["b"]);
     let order = vec![(0, big(false)), (1, big(false))];
     let (_, reply, _) = scan_in_order(("3", "2"), &["a", "b", "c"], BLOCK, order);
-    let (refused, props) = thrown(&reply);
-    assert_eq!(refused, "log answer over 4194304 bytes for a single block");
-    assert_eq!(props, oversized_props());
-    assert!(!fc_chain::ant_shrinks_log_scan_on(
-        &refused.encode_utf16().collect::<Vec<u16>>()
-    ));
+    assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
 }
 
 /// Codex's fourth review of core #771, R4.1: narrowing after an answer over
@@ -4843,9 +4814,9 @@ fn a_junk_body_is_the_endpoints_failure() {
 /// Ant halves.
 /// - Over 16,384 blocks a throttles and c, cut before it named its cap, is
 ///   asked too, as on main; Ant is told b's cap.
-/// - Over 8,192 blocks only b can serve the span. That request saw no answer
-///   over the cap, so b's stale `[]` is served, as on main: a named limit
-///   shared with main, whose narrowing loses the log at 0x10 the same way.
+/// - Over 8,192 blocks only b can serve the span, and its stale `[]` is
+///   served, as on main: a named limit shared with main, whose narrowing
+///   loses the log at 0x10 the same way.
 #[test]
 fn narrowing_after_an_answer_over_the_cap_serves_mains_answer() {
     let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
@@ -4947,8 +4918,8 @@ fn big_with(blocks: &[u64]) -> Answer {
 /// Codex's sixth and eighth reviews of core #771: R6. k = 3, m = 2, a fresh
 /// span of 32,768 blocks: a answers a small list with logs at blocks 0x10
 /// and 0x20, b names its 10,000-block cap, and c's answer is over the cap,
-/// the endpoint's failure as on main. Main reuses a's list; it holds logs, so
-/// the `[]` bar lets it be, and the core serves it too.
+/// the endpoint's failure as on main. Direct reuses a's list at once, as
+/// main does.
 #[test]
 fn a_list_with_logs_is_reused_after_an_answer_over_the_cap() {
     let list = r#"[{"blockNumber":"0x10"},{"blockNumber":"0x20"}]"#;
@@ -4970,8 +4941,8 @@ fn a_list_with_logs_is_reused_after_an_answer_over_the_cap() {
 /// asked yet. As on main, a's answer is its failure: the request is refused,
 /// and Ant halves. Over 16,384 blocks a throttles and d sends both logs: as
 /// on main, Direct serves d's list. A narrower request where b and c agree
-/// on a list without the log at 0x10, or on `[]`, saw no answer over the
-/// cap: their answer is served, as on main, a named limit shared with it.
+/// on a list without the log at 0x10, or on `[]`, is served their answer, as
+/// on main: a named limit shared with it.
 #[test]
 fn a_narrower_quorum_after_an_answer_over_the_cap_is_mains() {
     let wide = |to: &str| format!(r#"[{{"fromBlock":"0x0","toBlock":"{to}"}}]"#);
@@ -5023,9 +4994,8 @@ fn a_narrower_quorum_after_an_answer_over_the_cap_is_mains() {
 /// Codex's eighth review of core #771, its first case: a fresh span of
 /// 32,768 blocks, k = 4, m = 3. a answers a list under the cap with two
 /// logs at block 0x10, b names its cap, c sends the newest logs over the
-/// cap (one at 0x10, read), and d is offline. a's list holds logs, so the
-/// `[]` bar lets Direct reuse it: served at once, as both references serve
-/// it.
+/// cap (one at 0x10), and d is offline. Direct reuses a's list: served at
+/// once, as both references serve it.
 #[test]
 fn a_fuller_list_is_reused_beside_a_newer_one_over_the_cap() {
     let a = r#"[{"blockNumber":"0x10","logIndex":"0x0"},{"blockNumber":"0x10","logIndex":"0x1"},{"blockNumber":"0x20","logIndex":"0x0"}]"#;
@@ -5196,9 +5166,8 @@ fn answer_in(world: &mut World, id: u64, from: usize, order: Vec<(&str, Answer)>
 /// Codex's tenth review of core #771, R10's opening: a fresh span of 32,700
 /// blocks, k = 3, m = 2. Events every 500 blocks from block 16; the user's is
 /// at 25,016. b's answer, over the cap, has the oldest 50; a and c agree on
-/// the newest 10, the user's the oldest of them. Their answer holds logs, so
-/// the `[]` bar lets it be: the core serves it at once, holding the user's
-/// log, as main does. b's older logs are lost, as on main: a named limit
+/// the newest 10, the user's the oldest of them. The core serves their
+/// answer at once, holding the user's log, as main does. b's older logs are lost, as on main: a named limit
 /// shared with it.
 #[test]
 fn an_agreeing_quorum_beside_an_answer_over_the_cap_is_served_at_once() {
@@ -5288,6 +5257,190 @@ fn an_honest_reorg_at_the_tip_serves_both_corrected_halves() {
     }
 }
 
+/// Main's transport, as main's `readBoundedJson` reads: the RPCs `id` made
+/// from the `from`th on stream their endpoints' `bodies`, in the order of
+/// `events`, each unless the round has cut it. At `(endpoint, Some(n))` its
+/// body has `n` bytes in, and past its request's `max_bytes` main stops it
+/// there with `too_large`; at `(endpoint, None)` its body ends, and main
+/// delivers it.
+fn streamed(
+    world: &mut World,
+    id: u64,
+    from: usize,
+    bodies: &[(&str, Answer)],
+    events: &[(&str, Option<usize>)],
+) {
+    let members: Vec<(u64, String, usize)> = world
+        .rpcs()
+        .into_iter()
+        .zip(max_bytes(world))
+        .skip(from)
+        .map(|((io, _, endpoint, _), max)| (io, endpoint, max))
+        .collect();
+    let mut ended: Vec<u64> = Vec::new();
+    for (endpoint, at) in events {
+        if world.replied(id) {
+            break;
+        }
+        let Some((io, _, max)) = members
+            .iter()
+            .find(|(io, name, _)| name == endpoint && !ended.contains(io))
+        else {
+            continue;
+        };
+        if world.cancelled(*io).is_some() {
+            continue;
+        }
+        match at {
+            Some(n) if n > max => {
+                world.answer(*io, Answer::Failed(Transport::TooLarge));
+                ended.push(*io);
+            }
+            Some(_) => {}
+            None => {
+                let body = bodies
+                    .iter()
+                    .find(|(name, _)| name == endpoint)
+                    .map(|(_, body)| body.clone())
+                    .unwrap();
+                world.answer(*io, body);
+                ended.push(*io);
+            }
+        }
+    }
+    world.run(world.machine.now() + 1_000);
+}
+
+/// Just past the Ant profile's 4 MiB: where a body crosses it.
+const CROSSING: Option<usize> = Some(4 * 1024 * 1024 + 1);
+
+/// Codex's twelfth review of core #771: a body crossing 4 MiB is the
+/// endpoint's failure at that moment, as main's `readBoundedJson` throws
+/// it, with the other members still out. A fresh span of 1,000,000 blocks,
+/// k = 3, m = 2, 5,000 logs evenly spread. b's and c's bodies, all 5,000,
+/// pass 4 MiB before a's newest 1,000 is in, and would end after it. As main
+/// does, the core cuts a at c's crossing, and the request ends with the
+/// refusal, Direct unasked. Ant halves: each half's 2,500 logs are under the
+/// cap, b and c agree on them, and every log is served, as main serves it.
+/// 0.51.0 took b's and c's 5,000 at once.
+#[test]
+fn a_body_crossing_4_mib_ends_the_round_when_mains_does() {
+    let blocks: Vec<u64> = (0..5_000).map(|n| 200 * n).collect();
+    let newest = |inside: &[u64]| padded_logs(inside[inside.len() - 1_000..].iter().copied());
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c"],
+            ("3", "2", "5000"),
+        )],
+    );
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0xf423f"}]"#),
+        None,
+    );
+    let all = ok(&padded_logs(blocks.iter().copied()));
+    streamed(
+        &mut world,
+        id,
+        0,
+        &[("a", ok(&newest(&blocks))), ("b", all.clone()), ("c", all)],
+        &[
+            ("b", CROSSING),
+            ("c", CROSSING),
+            ("a", None),
+            ("b", None),
+            ("c", None),
+        ],
+    );
+    assert_eq!(
+        thrown(world.reply(id)),
+        (OVERSIZED.to_owned(), oversized_props())
+    );
+    assert!(world.cancelled(world.rpcs()[0].0).is_some(), "a is cut");
+    assert_eq!(world.rpcs().len(), 3, "Direct isn't asked");
+    for (filter, range) in [
+        (r#"[{"fromBlock":"0x0","toBlock":"0x7a11f"}]"#, 0..500_000),
+        (
+            r#"[{"fromBlock":"0x7a120","toBlock":"0xf423f"}]"#,
+            500_000..1_000_000,
+        ),
+    ] {
+        let inside: Vec<u64> = blocks
+            .iter()
+            .copied()
+            .filter(|b| range.contains(b))
+            .collect();
+        let complete = padded_logs(inside.iter().copied());
+        let from = world.rpcs().len();
+        let id = world.submit(ant_scan(1, filter), None);
+        let (reply, _) = played_from(&mut world, id, from, |endpoint| match endpoint {
+            "a" => ok(&newest(&inside)),
+            _ => ok(&complete),
+        });
+        assert_eq!(result(&reply), Some(complete.as_str()), "{filter}");
+    }
+}
+
+/// Codex's twelfth review of core #771, its first case, which the core now
+/// answers as main does. A fresh span of 1,000,000 blocks, k = 3, m = 2,
+/// every endpoint capped at 500,000 blocks: Ant is told the cap, and reads
+/// the first half. There a answers a stale `[]` first, then b's and c's
+/// 5,000 logs pass the cap: Direct reuses a's `[]`, as main does, losing
+/// them, a named limit shared with main. Ant reads the second half next, and
+/// b and c agree on its logs, the user's batch at block 510,000 among them:
+/// served, as both references serve it.
+#[test]
+fn a_stale_empty_list_is_reused_and_the_second_half_read_as_on_main() {
+    let mut world = World::new(
+        Bounds::default(),
+        &[chain(
+            1,
+            &["quorum", "direct"],
+            &["a", "b", "c"],
+            ("3", "2", "5000"),
+        )],
+    );
+    let cap = "query exceeds max block range 500000";
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0xf423f"}]"#),
+        None,
+    );
+    let (reply, _) = played(&mut world, id, |_| node_error(-32005, cap));
+    assert_eq!(thrown(&reply).0, cap, "{reply:?}");
+    let from = world.rpcs().len();
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x0","toBlock":"0x7a11f"}]"#),
+        None,
+    );
+    let over = ok(&padded_logs((0..5_000).map(|n| 100 * n)));
+    streamed(
+        &mut world,
+        id,
+        from,
+        &[("a", ok("[]")), ("b", over.clone()), ("c", over)],
+        &[("a", None), ("b", CROSSING), ("c", CROSSING)],
+    );
+    assert_eq!(result(world.reply(id)), Some("[]"), "{:?}", world.reply(id));
+    assert_eq!(
+        world.rpcs().len(),
+        from + 3,
+        "Direct reuses, and asks no one"
+    );
+    let logs = logs_at(&[510_000, 700_000]);
+    let from = world.rpcs().len();
+    let id = world.submit(
+        ant_scan(1, r#"[{"fromBlock":"0x7a120","toBlock":"0xf423f"}]"#),
+        None,
+    );
+    let (reply, _) = played_from(&mut world, id, from, |endpoint| match endpoint {
+        "a" => ok("[]"),
+        _ => ok(&logs),
+    });
+    assert_eq!(result(&reply), Some(logs.as_str()), "{reply:?}");
+}
+
 /// Logs at the given blocks, each padded to about 1 KiB.
 fn padded_logs(blocks: impl Iterator<Item = u64>) -> String {
     let logs: Vec<String> = blocks
@@ -5338,8 +5491,8 @@ fn a_retry_after_a_size_refusal_is_served_as_on_main() {
 
 /// Codex's fifth review of core #771, R5.2: an answer too large to read
 /// doesn't strand a healthy provider. a sends the logs, b is offline and c
-/// sends a body past the bounds' cap: a's list holds logs, so the `[]` bar
-/// lets Direct reuse it at once, as both references do. At one block, c's body
+/// sends a body over the cap: Direct reuses a's list at once, as both
+/// references do. At one block, c's body
 /// is its failure, and a's answer is served too.
 #[test]
 fn an_answer_too_large_to_read_doesnt_strand_a_healthy_provider() {
@@ -5381,8 +5534,8 @@ fn an_answer_too_large_to_read_doesnt_strand_a_healthy_provider() {
 
 /// Codex's fourth review of core #771: an answer over the cap keeps no round
 /// alive for a stale answer. A fresh span, k = 4 and m = 3: b refuses with a
-/// result-count error, c's answer is over the cap (read, or past the bounds'
-/// cap), a would answer a stale `[]`, and d hangs. Main's #1650 counts c's
+/// result-count error, c's answer is over the cap (stopped at it, or
+/// delivered whole), a would answer a stale `[]`, and d hangs. Main's #1650 counts c's
 /// answer as a refusal: the others can't reach m, so its round ends there,
 /// with b's error. The core's ends at the same point, a and d cut, and
 /// Direct gets no fallback after c's answer: b's error, Direct unasked.
@@ -5409,12 +5562,11 @@ fn an_answer_over_the_cap_keeps_no_round_alive_for_a_fallback() {
     }
 }
 
-/// One-block recovery on a machine that has done the wider scan (Codex's
-/// fourth review of core #771). Over 4,097 blocks a answers `[]`, b is
-/// offline and c sends a body past the bounds' cap: both a and c served the
-/// span, so Ant is refused and narrows. At one block c's body says nothing,
-/// one block can't hold that many logs, and only a has served the span:
-/// Direct serves a's `[]`, as main does.
+/// One block on a machine that has done the wider scan (Codex's fourth
+/// review of core #771). Over 4,097 blocks a answers `[]`, b is offline and
+/// main stops c's body at the cap: only a has served the span, and Direct
+/// reuses its `[]`, as main does. At one block the same, request after
+/// request.
 #[test]
 fn one_block_recovery_after_a_wider_scan() {
     let mut world = World::new(
@@ -5433,7 +5585,7 @@ fn one_block_recovery_after_a_wider_scan() {
     };
     let id = world.submit(ant_scan(1, SCAN), None);
     let (reply, _) = played(&mut world, id, answer);
-    assert_eq!(thrown(&reply), (OVERSIZED.to_owned(), oversized_props()));
+    assert_eq!(result(&reply), Some("[]"), "{reply:?}");
     for wait in [0, 60_000] {
         world.run(world.machine.now() + wait);
         let from = world.rpcs().len();

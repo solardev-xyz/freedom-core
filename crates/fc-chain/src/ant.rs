@@ -29,13 +29,12 @@ pub const ANT_EXCLUDE_SOURCES: [&str; 2] = ["myotis", "colibri"];
 pub const LOG_SCAN_QUORUM_TIMEOUT_MS: u64 = 30_000;
 
 /// The largest answer a scan takes (main's #1650, `LOG_SCAN_MAX_RESPONSE`):
-/// a larger one is the endpoint's failure, as on main, and Ant halves its
-/// window on its refusal ([`oversized_response_text`]). The core still reads
-/// a body to the bounds' 18 MiB, only to classify it (deviation
-/// `oversized-quorum`, the `[]` bar); the main process's bridge never parses
-/// a reply over the cap. Ant v0.5.81's scan for the batches another address
-/// paid for asks for every `BatchCreated` log since the contract was
-/// deployed: about 44 MB in Dec 2026.
+/// main stops reading a body the moment it passes it, as main's
+/// `readBoundedJson` does, and the exchange is the endpoint's failure, as on
+/// main. Ant halves its window on its refusal ([`oversized_response_text`]).
+/// Ant v0.5.81's scan for the batches another address paid for asks for
+/// every `BatchCreated` log since the contract was deployed: about 44 MB in
+/// Dec 2026.
 pub const LOG_SCAN_MAX_RESPONSE: usize = 4 * 1024 * 1024;
 
 /// The code of a scan's answer over [`LOG_SCAN_MAX_RESPONSE`]
@@ -49,14 +48,6 @@ pub const OVERSIZED_RESPONSE_CODE: i64 = -32005;
 /// size, which depends on the filter).
 pub fn oversized_response_text(max_bytes: usize) -> String {
     format!("response size exceeds {max_bytes} bytes; narrow the block range")
-}
-
-/// The refusal of a one-block scan's result over [`LOG_SCAN_MAX_RESPONSE`],
-/// with [`OVERSIZED_RESPONSE_CODE`]: one block can't be narrowed, so its
-/// text matches none of Ant's needles. Ant abandons the recovery pass on
-/// it, and resumes the scan later from its saved progress.
-pub fn oversized_block_text(max_bytes: usize) -> String {
-    format!("log answer over {max_bytes} bytes for a single block")
 }
 
 /// What Ant's `is_range_limit_error` reads as a throttle since v0.5.80: its
@@ -355,11 +346,6 @@ mod tests {
         };
         assert_eq!(rank_log_scan_error(&error), ErrorRank::Request);
         assert!(ant_shrinks_log_scan_on(&message));
-        // One block: nothing to narrow, so none of Ant's needles.
-        let block: Vec<u16> = oversized_block_text(LOG_SCAN_MAX_RESPONSE)
-            .encode_utf16()
-            .collect();
-        assert!(!ant_shrinks_log_scan_on(&block));
         for span in [2, 50_000, 1 << 40] {
             assert_eq!(log_scan_range_cap(&error, Some(span)), None, "{span}");
         }

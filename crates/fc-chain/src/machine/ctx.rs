@@ -14,7 +14,6 @@ use fc_naming::session::exec::{Io, Rt, Sleep};
 use super::bounds::Bounds;
 use super::budget::{self, Budget, Charge};
 use super::config::Chain;
-use super::error::OverCap;
 use super::faults::{BackedOff, ColibriFaults};
 use super::io::{Delivered, Ms, Request, Verdict};
 use super::logs::LogState;
@@ -477,17 +476,9 @@ pub(crate) struct Req {
     /// JSON-RPC ids, per request (deviation `rpc-id`).
     rpc_id: Cell<u64>,
     /// The most its result may be, below the bounds' answer cap (the Ant
-    /// profile's 4 MiB, main's #1650); `None` for the bounds' alone. Answers
-    /// are still read to the bounds' cap.
+    /// profile's 4 MiB, main's #1650); `None` for the bounds' alone. Main
+    /// stops reading an answer the moment it passes it.
     result_cap: Cell<Option<usize>>,
-    /// The scan's span in blocks, where it has one.
-    result_span: Cell<Option<u64>>,
-    /// The scan's filter: only its own query's answers count for the `[]`
-    /// bar, a truncation check's don't.
-    result_filter: RefCell<Option<crate::logs::LogFilter>>,
-    /// The scan has seen an answer over its result cap that says the range
-    /// holds logs (deviation `oversized-quorum`, the `[]` bar).
-    saw_logs_over_cap: Cell<bool>,
 }
 
 impl Req {
@@ -497,71 +488,19 @@ impl Req {
             chain,
             rpc_id: Cell::new(0),
             result_cap: Cell::new(None),
-            result_span: Cell::new(None),
-            result_filter: RefCell::new(None),
-            saw_logs_over_cap: Cell::new(false),
         }
     }
 
-    /// Caps the result of a scan over `span` blocks, with `filter`, at
-    /// `cap` bytes, where below the bounds' `answer_bytes`.
-    pub(crate) fn cap_result(
-        &self,
-        cap: Option<usize>,
-        span: Option<u64>,
-        filter: Option<crate::logs::LogFilter>,
-    ) {
-        let cap = cap.filter(|cap| *cap < self.ctx.bounds.answer_bytes);
-        self.result_cap.set(cap);
-        self.result_span.set(span);
-        *self.result_filter.borrow_mut() = filter.filter(|_| cap.is_some());
-        self.saw_logs_over_cap.set(false);
-    }
-
-    /// The scan's filter, under a result cap.
-    pub(crate) fn result_filter(&self) -> Option<crate::logs::LogFilter> {
-        self.result_filter.borrow().clone()
+    /// Caps the request's result at `cap` bytes, where below the bounds'
+    /// `answer_bytes`.
+    pub(crate) fn cap_result(&self, cap: Option<usize>) {
+        self.result_cap
+            .set(cap.filter(|cap| *cap < self.ctx.bounds.answer_bytes));
     }
 
     /// The request's result cap, where its profile sets one.
     pub(crate) fn result_cap(&self) -> Option<usize> {
         self.result_cap.get()
-    }
-
-    /// A scan's answer over its result cap, the endpoint's failure: what it
-    /// says of the scan's range (deviation `oversized-quorum`). For the
-    /// scan's own query (a truncation check's isn't), a list of logs, or a
-    /// body past the bounds' cap over more than one block, says the range
-    /// holds logs. One block can't hold 18 MiB of logs (a Gnosis block's gas
-    /// holds about 2 MB of log data), and a body that isn't a list of logs
-    /// says nothing.
-    pub(crate) fn note_over_cap(&self, params: &str, over: &OverCap) {
-        let Some(filter) = self.result_filter() else {
-            return;
-        };
-        if crate::logs::log_filter(params).as_ref() != Some(&filter) {
-            return;
-        }
-        match over {
-            OverCap::Logs => self.saw_logs_over_cap.set(true),
-            OverCap::Past if self.result_span.get() != Some(1) => self.saw_logs_over_cap.set(true),
-            OverCap::Past | OverCap::Junk => {}
-        }
-    }
-
-    /// Whether the scan has seen an answer over its result cap that says
-    /// the range holds logs ([`Req::note_over_cap`]).
-    pub(crate) fn saw_logs_over_cap(&self) -> bool {
-        self.saw_logs_over_cap.get()
-    }
-
-    /// The read's refusal of a result over its cap
-    /// ([`Thrown::result_refusal`]).
-    pub(crate) fn result_refusal(&self) -> super::error::Thrown {
-        super::error::Thrown::result_refusal(
-            self.result_cap().unwrap_or(self.ctx.bounds.answer_bytes),
-            self.result_span.get(),
-        )
     }
 
     pub(crate) fn next_rpc_id(&self) -> u64 {
