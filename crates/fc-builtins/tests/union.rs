@@ -222,15 +222,24 @@ fn addresses_are_checksummed() {
 
 /// Whether `text` is a bare `https` origin: `https://` and a host of
 /// lower-case DNS labels, and nothing else (no port, path, query, fragment
-/// or credentials). Desktop refuses an explorer whose `new URL(text).origin`
-/// isn't the text itself, or that has credentials; this is at least as
-/// strict.
+/// or credentials). Its last label isn't a number (digits, or `0x` and hex
+/// digits), which the WHATWG URL parser would read as an IPv4 address and
+/// rewrite (`https://127.1` is `https://127.0.0.1`). Desktop refuses an
+/// explorer whose `new URL(text).origin` isn't the text itself, or that has
+/// credentials; this is at least as strict.
 fn bare_https_origin(text: &str) -> bool {
     let Some(host) = text.strip_prefix("https://") else {
         return false;
     };
+    let labels: Vec<&str> = host.split('.').collect();
+    let numeric = |label: &str| {
+        label.bytes().all(|b| b.is_ascii_digit())
+            || label
+                .strip_prefix("0x")
+                .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
     !host.is_empty()
-        && host.split('.').all(|label| {
+        && labels.iter().all(|label| {
             !label.is_empty()
                 && !label.starts_with('-')
                 && !label.ends_with('-')
@@ -238,6 +247,7 @@ fn bare_https_origin(text: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
+        && labels.last().is_some_and(|last| !numeric(last))
 }
 
 #[test]
@@ -246,6 +256,8 @@ fn an_explorer_is_a_bare_https_origin() {
         "https://etherscan.io",
         "https://gnosisscan.io",
         "https://a-b.example",
+        "https://x1.example",
+        "https://0xabc.example",
     ] {
         assert!(bare_https_origin(good), "{good}");
     }
@@ -266,6 +278,12 @@ fn an_explorer_is_a_bare_https_origin() {
         "https://-etherscan.io",
         "https://ether scan.io",
         "etherscan.io",
+        // A number last: an IPv4 address the parser rewrites.
+        "https://127.1",
+        "https://1.2.3.4",
+        "https://example.123",
+        "https://example.0x1f",
+        "https://example.0x",
     ] {
         assert!(!bare_https_origin(bad), "{bad}");
     }
@@ -286,6 +304,9 @@ fn each_entry_is_well_formed() {
         assert!(plain(c.name) && plain(c.native.symbol) && plain(c.native.name));
         assert!(c.native.decimals <= 36);
     }
+    // Desktop refuses a list without these two: Ethereum, whose policy
+    // naming reads, and Gnosis Chain, which the core pins for Safes and Swarm.
+    assert!(chain(1).is_some() && chain(100).is_some());
     for t in TOKENS {
         assert!(chain(t.chain_id).is_some(), "{}", t.chain_id);
         assert!(plain(t.symbol) && plain(t.name), "{}", t.symbol);
