@@ -220,10 +220,61 @@ fn addresses_are_checksummed() {
     }
 }
 
+/// Whether `text` is a bare `https` origin: `https://` and a host of
+/// lower-case DNS labels, and nothing else (no port, path, query, fragment
+/// or credentials). Desktop refuses an explorer whose `new URL(text).origin`
+/// isn't the text itself, or that has credentials; this is at least as
+/// strict.
+fn bare_https_origin(text: &str) -> bool {
+    let Some(host) = text.strip_prefix("https://") else {
+        return false;
+    };
+    !host.is_empty()
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
+#[test]
+fn an_explorer_is_a_bare_https_origin() {
+    for good in [
+        "https://etherscan.io",
+        "https://gnosisscan.io",
+        "https://a-b.example",
+    ] {
+        assert!(bare_https_origin(good), "{good}");
+    }
+    for bad in [
+        "https://etherscan.io/",
+        "https://etherscan.io/tx",
+        "https://etherscan.io?x=1",
+        "https://etherscan.io#x",
+        "https://u:p@etherscan.io",
+        "https://u@etherscan.io",
+        "https://etherscan.io:443",
+        "https://etherscan.io:8443",
+        "http://etherscan.io",
+        "https://Etherscan.io",
+        "https://",
+        "https://.io",
+        "https://etherscan..io",
+        "https://-etherscan.io",
+        "https://ether scan.io",
+        "etherscan.io",
+    ] {
+        assert!(!bare_https_origin(bad), "{bad}");
+    }
+}
+
 /// What the apps rely on: each token's chain is listed; IDs are EIP-155's
-/// (positive, below 2^53); an explorer is an `https` origin the apps append
-/// paths to; decimals are within what a `10^decimals` can hold; texts are
-/// plain, printable and short.
+/// (positive, below 2^53); an explorer is a bare `https` origin the apps
+/// append paths to; decimals are within what a `10^decimals` can hold;
+/// texts are plain, printable and short.
 #[test]
 fn each_entry_is_well_formed() {
     fn plain(text: &str) -> bool {
@@ -231,12 +282,7 @@ fn each_entry_is_well_formed() {
     }
     for c in CHAINS {
         assert!((1..1u64 << 53).contains(&c.chain_id), "{}", c.chain_id);
-        let host = c.explorer.strip_prefix("https://").unwrap_or_default();
-        assert!(
-            !host.is_empty() && !host.contains('/') && !host.contains('?'),
-            "{}",
-            c.explorer
-        );
+        assert!(bare_https_origin(c.explorer), "{}", c.explorer);
         assert!(plain(c.name) && plain(c.native.symbol) && plain(c.native.name));
         assert!(c.native.decimals <= 36);
     }

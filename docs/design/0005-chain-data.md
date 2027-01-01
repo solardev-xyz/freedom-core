@@ -350,7 +350,7 @@ The options weighed are kept below.
   ```
 - **It agrees with the rest of the core.** The chains the core pins are built in: Gnosis for Safes, Swarm's storage and sign-in, and the chrome's fallback; x402's V1 networks. x402's V1 USDC, and its default assets that are built-in tokens, have the list's addresses and decimals. A test holds both. x402's own lists stay as ported: they are what its client library allowed, not the wallet's list.
 - **Changing the list** is a core change: a token is read on its chain before it is added, with its reading, and the apps take it with the next release.
-- **Desktop** reads the list at each start of the core. Its token and network registries take their built-ins from it, and its shipped `tokens.json` and `chains.json` keep only what is desktop's own. A custom token or chain the user added stays in `custom-tokens.json` or `custom-chains.json`, but a custom token never shadows a built-in one at the same address.
+- **Desktop** reads the list at each start of the core. Its token and network registries take their built-ins from it, and its shipped `tokens.json` and `chains.json` keep only what is desktop's own. Main configures chain data and naming for a start only once it has answered a valid list, and nothing for a core too old to name `builtins.list`. A custom token or chain the user added stays in `custom-tokens.json` or `custom-chains.json`, but never shadows a built-in one at the same address or chain ID.
 
 ## The router machine
 
