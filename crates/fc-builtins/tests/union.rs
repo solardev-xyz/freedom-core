@@ -224,9 +224,13 @@ fn addresses_are_checksummed() {
 /// lower-case DNS labels, and nothing else (no port, path, query, fragment
 /// or credentials). Its last label isn't a number (digits, or `0x` and hex
 /// digits), which the WHATWG URL parser would read as an IPv4 address and
-/// rewrite (`https://127.1` is `https://127.0.0.1`). Desktop refuses an
-/// explorer whose `new URL(text).origin` isn't the text itself, or that has
-/// credentials; this is at least as strict.
+/// rewrite (`https://127.1` is `https://127.0.0.1`).
+///
+/// Desktop refuses an explorer whose `new URL(text).origin` isn't the text
+/// itself, or that has credentials. This test covers those of its
+/// constraints listed here, not the parser's IDNA rules: a `xn--` label
+/// that isn't valid Punycode (`https://xn--a.example`) passes here and
+/// fails there. Every explorer in the list has plain ASCII labels.
 fn bare_https_origin(text: &str) -> bool {
     let Some(host) = text.strip_prefix("https://") else {
         return false;
