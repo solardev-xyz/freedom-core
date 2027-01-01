@@ -1,6 +1,6 @@
 # 0005: Chain data in the core
 
-**Status:** proposed. Builds on [0001](0001-freedom-cored.md) (process, framing, deadlines), [0002](0002-signing.md) (signing) and [0004](0004-naming-sessions.md) (sessions, `shell.*` requests, verified operations, endpoint references, budgets). It is roadmap item 3.4: freedom-browser's chain-data router moves into the core.
+**Status:** proposed. Builds on [0001](0001-freedom-cored.md) (process, framing, deadlines), [0002](0002-signing.md) (signing) and [0004](0004-naming-sessions.md) (sessions, `shell.*` requests, verified operations, endpoint references, budgets). It is roadmap item 3.4: freedom-browser's chain-data router moves into the core. Amended 2027-01-01 with [Built-in chains and tokens](#built-in-chains-and-tokens-784): one list for every app, the user's decision.
 
 **The reference** is `src/main/networks/chain-data-router.js` at freedom-browser `fb540328`, with the Ant bridge's router options (`swarm/ant-chain-bridge.js`).
 - **Five later rules** are ported without moving the pin:
@@ -327,6 +327,30 @@ The options weighed are kept below.
   - When the user adds or edits a source, main checks it before saving. A mismatch refuses the save, with a message that the endpoint serves another chain.
   - A check that merely fails (the endpoint is down, or times out) doesn't refuse it: the source is saved, and stays out until a retry succeeds.
   - A builtin endpoint that answers another chain is left out, as any endpoint is.
+
+## Built-in chains and tokens (#784)
+
+**Status:** decided (the user, 2027-01-01): one list in the core, and it is every chain and token any app has built in today. The users' own chains and tokens stay in each app ([0013](0013-profiles.md), Q14). Desktop reads the list from the core release that has it; the iPhone and Android apps once they are on the core.
+
+- **Why.** Desktop, the iPhone app and the Android app each had their own list, and they had drifted apart ([#759](https://github.com/solardev-xyz/freedom-core/issues/759), row 3): USDC on Base only on desktop, USDC on Gnosis only on the iPhone, and Android with two Gnosis tokens. A wrong address or number of decimals means a wrong amount.
+- **The list is `fc-builtins`:** a logic crate with no dependencies. Not `fc-chain`: that is the router, which knows no chain until main configures one, and needs no list.
+- **The core holds what decides an amount or a destination:**
+  - each chain's ID, name, native currency (symbol, name, decimals) and block explorer;
+  - each token's chain, contract (EIP-55 checksummed), symbol, name and decimals.
+- **Each app keeps** artwork, display order, routing policy ([Configuration](#configuration): main still sends it in `chain.configure`), endpoints, and links of its own, such as desktop's swap link for xBZZ. The list's order has no meaning.
+- **Each token is checked on its chain.** Its `symbol()` and `decimals()` were read on 2027-01-01 from two public endpoints per chain, each asked `eth_chainId` first, and `fc-builtins`' tests hold the readings and each app's list. One symbol differs on purpose: Gnosis Chain's bridged BZZ answers `BZZ`, and every app shows `xBZZ`, as Swarm does. The names are the ones the apps showed; three contracts name themselves otherwise (`BZZ`, `BZZ on xDai`, `Monerium EURe`).
+- **`builtins.list`:** callers `chrome` and `shell`; answered at once on the loop, with no deadline; a read; served in an app before what the old app kept is taken over ([0021](0021-what-the-old-app-left.md)); named in `core.hello`'s capabilities. Its params are none or `{}`. The answer:
+
+  ```jsonc
+  { "chains": [ { "chain_id": 100, "name": "Gnosis Chain",
+                  "native": { "symbol": "xDAI", "name": "xDAI", "decimals": 18 },
+                  "explorer": "https://gnosisscan.io" }, … ],
+    "tokens": [ { "chain_id": 100, "address": "0x2a22f9c3b484c3629090FeED35F17Ff8F88f76F0",
+                  "symbol": "USDC.e", "name": "Bridged USDC (Gnosis)", "decimals": 6 }, … ] }
+  ```
+- **It agrees with the rest of the core.** The chains the core pins are built in: Gnosis for Safes, Swarm's storage and sign-in, and the chrome's fallback; x402's V1 networks. x402's V1 USDC, and its default assets that are built-in tokens, have the list's addresses and decimals. A test holds both. x402's own lists stay as ported: they are what its client library allowed, not the wallet's list.
+- **Changing the list** is a core change: a token is read on its chain before it is added, with its reading, and the apps take it with the next release.
+- **Desktop** reads the list at each start of the core. Its token and network registries take their built-ins from it, and its shipped `tokens.json` and `chains.json` keep only what is desktop's own. A custom token or chain the user added stays in `custom-tokens.json` or `custom-chains.json`, but a custom token never shadows a built-in one at the same address.
 
 ## The router machine
 

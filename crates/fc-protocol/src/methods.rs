@@ -617,6 +617,9 @@ pub const METHODS: &[Method] = &[
     row("swarm.identities", CS, false, NOW),
     row("swarm.history", CS, false, NOW),
     row("swarm.manifest", SHELL, false, NOW),
+    // Design 0005, "Built-in chains and tokens" (#784): the list every app
+    // has built in, from constants, answered at once; a page reads none.
+    row("builtins.list", CS, false, NOW).early(),
     row("chain.configure", CS, false, NOW).early(),
     row("chain.availability", CS, false, NOW).early(),
     row("chain.request", CS, false, SESSION).early(),
@@ -956,6 +959,7 @@ pub const REPLIES: &[(&str, Reply)] = {
                 failure: Some("error_typed"),
             },
         ),
+        ("builtins.list", READ),
         ("chain.configure", CHANGE),
         // Main's word on a chain's availability, kept.
         ("chain.availability", CHANGE),
@@ -1877,6 +1881,7 @@ mod tests {
                 "dweb.open",
                 "dweb.verify",
                 "dweb.forget",
+                "builtins.list",
                 "chain.configure",
                 "chain.availability",
                 "chain.request",

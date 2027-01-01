@@ -41,6 +41,7 @@ mod accounts;
 mod app_nodes;
 mod approvals;
 mod bee;
+mod builtins;
 mod chain;
 mod clock;
 mod confine;

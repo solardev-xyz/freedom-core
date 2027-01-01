@@ -225,6 +225,7 @@ freedom-cored profile open --app-root <dir> --lock-dir <dir>
 
 - **The alternative, not chosen ([Q14](#open-questions)):** every Freedom store, sets A and B, in the core. That is one more method family per store, for data whose loss is a preference. Set B can still move later, through the same `fc-store`, without a format change.
 - **Main keeps the agent's stores** (6.2) and the nodes' own data.
+- **The built-in chains and tokens aren't a store.** They are the core's list ([0005, Built-in chains and tokens](0005-chain-data.md#built-in-chains-and-tokens-784), #784, 2027-01-01), which every app reads. The users' own, `custom-chains.json` and `custom-tokens.json`, stay in set B, as Q14 decided.
 
 ### How the core writes them
 

@@ -80,7 +80,7 @@ use crate::swarm::thread as swarm;
 use crate::transport::{self, Allowance, Credits, Link, Pending, Pipe, Route, StreamKey, Watchdog};
 use crate::vault::{FileSnapshot, Finished, NodeRecovery, Out, Vault};
 use crate::worker::Worker;
-use crate::{chain, gate, hardening, journal, log, naming, old_app};
+use crate::{builtins, chain, gate, hardening, journal, log, naming, old_app};
 #[cfg(feature = "testhooks")]
 use crate::{testhooks, testmethods};
 
@@ -471,6 +471,8 @@ const CAPABILITIES: &[&str] = &[
     "swarm.identities",
     "swarm.history",
     "swarm.manifest",
+    // Design 0005: the chains and tokens every app has built in (#784).
+    "builtins.list",
 ];
 
 /// [`CAPABILITIES`], less the methods only the other host's core serves
@@ -2320,6 +2322,10 @@ impl Core {
                 }
             }
             "eip1193.request" => self.eip1193(id, params, context),
+            method if builtins::handles(method) => match builtins::answer(params) {
+                Ok(result) => self.result(id, &result),
+                Err(error) => self.error(id, error),
+            },
             "remote.open" | "remote.close" | "remote.request" => self.remote(id, method, params),
             method if ledger::handles(method) => self.ledger_request(id, method, params),
             method if Vault::handles(method) => {
@@ -3677,6 +3683,7 @@ mod tests {
                     || dweb::handles(name)
                     || swarm::handles(name)
                     || ledger::handles(name)
+                    || builtins::handles(name)
                     || matches!(
                         name,
                         "eip1193.request" | "remote.open" | "remote.request" | "remote.close"
