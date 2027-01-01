@@ -160,10 +160,12 @@ pub struct Entry<'a> {
 }
 
 /// All entries in payment id order. One incompatible record refuses the
-/// whole view. Use a dedicated scope. For migration or a mixed scope,
-/// enumerate [Plans::ids] and [decode] each record separately, preserving
-/// input exclusions even for unsupported records. Callers may sort by created_ms, then payment, for display.
-/// Never publish this history to the public transaction database.
+/// whole view. Prefer one format per scope. Payments that can spend
+/// the same inputs must always share one scope. For migration, enumerate
+/// [Plans::ids] and [decode] each record separately. Preserve input
+/// exclusions even for unsupported records. For display, callers can sort
+/// by created_ms, then payment. Keep this history out of the public
+/// transaction database.
 pub fn history<'a>(book: &'a Plans<'_>) -> Result<Vec<Entry<'a>>, Error> {
     book.ids()?
         .map(|payment| {
