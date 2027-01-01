@@ -637,6 +637,11 @@ fn a_closing_binds_every_transaction_in_order() {
         let params = json!({ "intent_id": intent, "block": block, "token": token });
         (params.clone(), days.payer.call("send.close", params))
     };
+    // An empty token is given, not missing: the closing is offered, and the
+    // token refused.
+    let params = json!({ "intent_id": intent, "block": 100, "token": "" });
+    let empty = days.payer.call("send.close", params);
+    assert_eq!(empty["error"]["data"]["reason"], "no_token", "{empty}");
     let another = json!("another-payment-0001");
     for (of, hashes) in [(&intent, [second, first]), (&another, [first, second])] {
         let (_, refused) = close(&mut days, of, hashes, 100);

@@ -137,6 +137,15 @@ fn what_the_switch_refuses_main() {
             let refused = payer.shell.call("shell", method, params);
             assert_eq!(code(&refused), "invalid_argument", "{method}: {refused}");
         }
+        // An empty one is given, not missing: the resend is offered, and its
+        // token refused.
+        let empty = payer.shell.call(
+            "shell",
+            "send.again",
+            json!({ "intent_id": intent, "token": "" }),
+        );
+        assert_eq!(code(&empty), "not_authorized", "{empty}");
+        assert_eq!(empty["error"]["data"]["reason"], "no_token", "{empty}");
         // One for anything else is spent, and refused: nothing goes out.
         let resend = |payer: &mut Payer, hash: &Value, nonce: &str| {
             let payload = json!({
