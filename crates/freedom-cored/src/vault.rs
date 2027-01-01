@@ -2964,12 +2964,9 @@ impl Vault {
             // refused once the core sends the payments.
             _ if crate::payments_store::METHODS.contains(&method) => {
                 let wall_ms = self.clocks().wall_ms;
-                let refused = match self.sends {
-                    true => self.payments.refuse_rows_of_intents(method, raw, wall_ms),
-                    false => Ok(()),
-                };
-                refused
-                    .and_then(|()| self.payments.request(method, raw, wall_ms, reply_room(id)))
+                let room = reply_room(id);
+                self.payments
+                    .mains_request(method, raw, wall_ms, room, self.sends)
                     .map(|result| json_result(id, &result))
             }
             // x402's payments (X402-1): the caps, the token and the

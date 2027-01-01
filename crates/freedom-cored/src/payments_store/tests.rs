@@ -1342,3 +1342,117 @@ fn an_unproven_file_in_the_freedom_root_is_never_imported() {
     )
     .unwrap();
 }
+
+/// Main's request, while the core sends the payments when `sends` (design
+/// 0025, Q35).
+fn mains(store: &mut Store, method: &str, params: &str, sends: bool) -> Result<JsValue, ErrorBody> {
+    store
+        .mains_request(method, Some(params), T, usize::MAX, sends)
+        .map(|raw| fc_json::parse(raw.get()).unwrap())
+}
+
+const OF_AN_INTENT: &str = r#"{"entry":{"kind":"wallet-send","chainId":100,"amount":"5","metadata":{"intentId":"intent-0001"}}}"#;
+
+/// Design 0025 (Q35): while the core sends the payments, main writes no row
+/// of an intent, nor makes one, and nothing is written. Its x402 row stays
+/// its own; without the switch main writes as before, and the core's own
+/// writes are never refused.
+#[test]
+fn mains_writes_of_the_rows_of_intents_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut store = named(root);
+    call(&mut store, "payments.append", OF_AN_INTENT).unwrap();
+    let x402 =
+        r#"{"entry":{"kind":"x402","chainId":8453,"amount":"1","metadata":{"scheme":"exact"}}}"#;
+    mains(&mut store, "payments.append", x402, true).unwrap();
+    let table = table_at(root);
+    for (method, params) in [
+        ("payments.append", OF_AN_INTENT),
+        ("payments.update", r#"{"id":1,"patch":{"status":"failed"}}"#),
+        (
+            "payments.update",
+            r#"{"id":2,"patch":{"metadata":{"intentId":"intent-0001"}}}"#,
+        ),
+        (
+            "payments.mark_confirmed",
+            r#"{"id":1,"receipt":{"gasUsed":"1"}}"#,
+        ),
+        ("payments.mark_failed", r#"{"id":1,"info":{"reason":"no"}}"#),
+        ("payments.mark_dropped", r#"{"id":1}"#),
+        ("payments.set_dropped_seen", r#"{"id":1,"seen_at":5}"#),
+    ] {
+        let refused = mains(&mut store, method, params, true).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{method} {params}");
+    }
+    assert_eq!(table_at(root), table);
+    let patch = r#"{"id":2,"patch":{"status":"settled"}}"#;
+    mains(&mut store, "payments.update", patch, true).unwrap();
+    let patch = r#"{"id":1,"patch":{"txHash":"0x1"}}"#;
+    mains(&mut store, "payments.update", patch, false).unwrap();
+    call(&mut store, "payments.mark_dropped", r#"{"id":1}"#).unwrap();
+    let row = call(&mut store, "payments.get_by_id", r#"{"id":1}"#).unwrap();
+    let status = row.get("payment").and_then(|row| row.get("status"));
+    assert_eq!(status, Some(&JsValue::string("dropped")));
+}
+
+/// Main's first request under the switch, refused by the reference's own
+/// checks or because it would name an intent, opens nothing: no database,
+/// and `x402-receipts.json` left where it is, unimported.
+#[test]
+fn mains_refused_first_write_opens_nothing() {
+    for (method, params, code) in [
+        (
+            "payments.update",
+            r#"{"id":1,"patch":null}"#,
+            ErrorCode::InvalidArgument,
+        ),
+        ("payments.append", OF_AN_INTENT, ErrorCode::Forbidden),
+        (
+            "payments.update",
+            r#"{"id":1,"patch":{"metadata":{"intentId":"intent-0001"}}}"#,
+            ErrorCode::Forbidden,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join(LEGACY_FILE), RECEIPTS).unwrap();
+        let mut store = named(root);
+        let refused = mains(&mut store, method, params, true).unwrap_err();
+        assert_eq!(refused.code, code, "{method} {params}");
+        assert!(store.open.is_none(), "{method} {params}");
+        assert_eq!(all_files(root), [LEGACY_FILE], "{method} {params}");
+    }
+}
+
+/// Whether a row names an intent is read inside the write's own
+/// transaction: an open that fails, or a transaction that can't begin, fails
+/// main's write with nothing written, and the next request reads the row
+/// again, which still refuses.
+#[test]
+fn a_failed_open_or_read_fails_mains_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    {
+        let conn = rusqlite::Connection::open(root.join(DB_FILE)).unwrap();
+        conn.execute_batch("PRAGMA user_version = 7").unwrap();
+    }
+    let bytes = std::fs::read(root.join(DB_FILE)).unwrap();
+    let mut store = named(root);
+    let patch = r#"{"id":1,"patch":{"status":"failed"}}"#;
+    let failed = mains(&mut store, "payments.update", patch, true).unwrap_err();
+    assert_eq!(storage_kind(&failed), "unreadable");
+    assert_eq!(std::fs::read(root.join(DB_FILE)).unwrap(), bytes);
+    std::fs::remove_file(root.join(DB_FILE)).unwrap();
+    call(&mut store, "payments.append", OF_AN_INTENT).unwrap();
+    let table = table_at(root);
+    let other = rusqlite::Connection::open(root.join(DB_FILE)).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let busy = mains(&mut store, "payments.update", patch, true).unwrap_err();
+    assert_eq!(storage_kind(&busy), "busy");
+    other.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(table_at(root), table);
+    let refused = mains(&mut store, "payments.update", patch, true).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
+    assert_eq!(table_at(root), table);
+}

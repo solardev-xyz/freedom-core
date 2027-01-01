@@ -3,7 +3,9 @@
 //! on desktop beside the app's (`sends::again_on_desktop`,
 //! `follow::again_on_desktop`).
 
-use super::sends::{Payer, accepts, coins, journal, keys, params_of, unsent};
+use super::sends::{
+    GWEI, Payer, accepts, coins, hash_of, journal, keys, params_of, refuses, unsent,
+};
 use super::*;
 
 /// 0022's methods but `send.discard`, which a desktop never serves (Q32).
@@ -261,6 +263,133 @@ fn a_core_killed_in_a_send_loses_no_payment() {
         assert_eq!(payer.sent(), [raw.as_str().unwrap()]);
         let next = payer.sends(&coins(7));
         assert_eq!(next["result"]["nonce"], 8, "{next}");
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// Killed between the two writes of step 5 (design 0022): the payment is
+/// committed and synced, and never handed over. The next start lists it as
+/// never sent, its nonce stays taken, and the bytes signed then are what goes
+/// out when it is sent again.
+#[test]
+fn a_core_killed_between_the_commit_and_the_handoff() {
+    const COMMITTED: &str = "FREEDOM_CORED_TEST_SEND_COMMITTED";
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let marker = root.path().join("committed");
+        let env = [(COMMITTED, marker.as_os_str())];
+        let name = "desktop_sends::a_core_killed_between_the_commit_and_the_handoff";
+        if !in_child(name, &env) {
+            return;
+        }
+        let marker = std::path::PathBuf::from(std::env::var_os(COMMITTED).unwrap());
+        let mut payer = Payer::new(root.path());
+        payer.holds("eth_getTransactionCount");
+        payer.starts(0, &coins(5));
+        payer.holding(1);
+        payer.lets_go();
+        wait_for("the commit", || marker.exists());
+        let lines = journal(root.path());
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0]["type"], "commit");
+        let raw = lines[0]["raw"].as_str().unwrap().to_owned();
+        let Payer { shell, .. } = payer;
+        shell.killed();
+        assert_eq!(journal(root.path()).len(), 1);
+        let mut payer = Payer::over(root.path());
+        payer.opens();
+        let held = payer.held_payments();
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(
+            (&held[0]["attention"], &held[0]["nonce"], &held[0]["may"]),
+            (&json!("not-sent"), &json!(7), &json!(["again"]))
+        );
+        assert_eq!(held[0]["hash"], json!(hash_of(&raw)));
+        let next = payer.sends(&coins(6));
+        assert_eq!(next["result"]["nonce"], 8, "{next}");
+        let again = payer.call("send.again", json!({ "intent_id": held[0]["intent_id"] }));
+        assert_eq!(again["result"]["outcome"], "sent", "{again}");
+        let sent = payer.sent();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1], raw);
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// A desktop resends a payment's latest transaction, with the user's yes to
+/// it (design 0025, Q33), as the reference's Payments waiting does: a yes
+/// given before a replacement, or to another payment, sends nothing, nor
+/// does one given twice, and no earlier transaction goes out again.
+#[test]
+fn a_resend_is_of_the_latest_transaction_the_user_saw() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let mut payer = Payer::new(root.path());
+        let busy = || refuses(-32603, "busy");
+        payer.broadcasts = VecDeque::from([busy()]);
+        let first = payer.sends(&coins(5));
+        let intent = first["result"]["intent_id"].clone();
+        payer.broadcasts = VecDeque::from([busy()]);
+        let other = payer.sends(&coins(6))["result"]["intent_id"].clone();
+        let resend = |payer: &mut Payer, intent: &Value, nonce: u64, hash: &Value| {
+            let payload = json!({
+                "intent_id": intent, "chain_id": "100", "sender": WALLET,
+                "nonce": nonce.to_string(), "hash": hash,
+            });
+            payer.issues(json!({ "kind": "intent-resend", "payload": payload }))
+        };
+        let held = payer.held_payments();
+        let (seen, others) = (held[0]["hash"].clone(), held[1]["hash"].clone());
+        let before = resend(&mut payer, &intent, 7, &seen);
+        // Replaced between the prompt and the turn.
+        let fees = json!({
+            "max_fee_per_gas": (78 * GWEI).to_string(),
+            "max_priority_fee_per_gas": (3 * GWEI).to_string(),
+        });
+        let token = payer.issues(json!({
+            "kind": "intent-replace", "fee_ack": true,
+            "payload": { "intent_id": intent, "fees": fees },
+        }));
+        payer.broadcasts = VecDeque::from([busy()]);
+        let params = json!({ "intent_id": intent, "fees": fees, "token": token });
+        let replaced = payer.call("send.replace", params);
+        let latest = replaced["result"]["hash"].clone();
+        assert!(latest.is_string() && latest != seen, "{replaced}");
+        let tried = payer.sent().len();
+        let stale = payer.call(
+            "send.again",
+            json!({ "intent_id": intent, "token": before }),
+        );
+        assert_eq!(stale["error"]["data"]["reason"], "mismatch", "{stale}");
+        // An earlier transaction isn't offered, whatever the token.
+        let token = resend(&mut payer, &intent, 7, &latest);
+        let params = json!({ "intent_id": intent, "hash": seen, "token": token });
+        let older = payer.call("send.again", params);
+        assert_eq!(
+            older["error"]["data"]["code"], "SEND_NOT_OFFERED",
+            "{older}"
+        );
+        // A yes to another payment.
+        let token = resend(&mut payer, &other, 8, &others);
+        let wrong = payer.call("send.again", json!({ "intent_id": intent, "token": token }));
+        assert_eq!(wrong["error"]["data"]["reason"], "mismatch", "{wrong}");
+        assert_eq!(payer.sent().len(), tried);
+        // The user's yes to the latest, once.
+        let token = resend(&mut payer, &intent, 7, &latest);
+        let params = json!({ "intent_id": intent, "hash": latest, "token": token });
+        payer.broadcasts = VecDeque::from([accepts()]);
+        let again = payer.call("send.again", params.clone());
+        assert_eq!(again["result"]["hash"], latest, "{again}");
+        let replay = payer.call("send.again", params);
+        assert_eq!(
+            replay["error"]["data"]["reason"], "unknown_token",
+            "{replay}"
+        );
+        let sent = payer.sent();
+        assert_eq!(sent.len(), tried + 1);
+        assert_eq!(json!(hash_of(&sent[tried])), latest);
         assert_eq!(payer.shell.close(), End::Closed);
     });
 }

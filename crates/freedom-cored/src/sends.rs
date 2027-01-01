@@ -27,7 +27,8 @@
 //!   the same, with main in the app's place, and two differences. What acts
 //!   is main's own, and a resend or a closing spends the user's token that
 //!   main presents (`intent-resend`, `intent-close`), bound to the payment
-//!   as the core's journal has it (Q33). And a payment is never given up:
+//!   as the core's journal has it (Q33): a resend is of its latest
+//!   transaction only, as the reference's. And a payment is never given up:
 //!   `send.discard` isn't served, nor offered (Q32).
 //! - Nothing here logs an address, a hash or a node's text.
 
@@ -1027,8 +1028,11 @@ impl Hold<'_> {
     }
 
     /// Spends main's `intent-resend` token on the held payment `intent` as the
-    /// journal has it, and the transaction that goes out: `hash`, or its latest
-    /// (`intent-ipc.js` `resendBinding`). A token for anything else is refused,
+    /// journal has it now, under the account's turn, with its latest
+    /// transaction, the one that goes out (`intent-ipc.js` `resendBinding`,
+    /// which binds the latest it reads and resends it). A desktop resends no
+    /// earlier transaction: a `hash` that names another isn't offered. So a
+    /// token given before a replacement, or for anything else, is refused,
     /// and nothing goes out.
     fn resend_spent(
         &mut self,
@@ -1038,12 +1042,15 @@ impl Hold<'_> {
         token: &str,
     ) -> Result<(), ErrorBody> {
         let record = self.record(intent)?;
+        if hash.is_some_and(|hash| !hash.eq_ignore_ascii_case(&record.hash)) {
+            return Err(not_offered());
+        }
         let payload = json!({
             "intent_id": record.intent,
             "chain_id": record.chain_id.to_string(),
             "sender": record.sender,
             "nonce": record.nonce.to_string(),
-            "hash": hash.unwrap_or(&record.hash),
+            "hash": record.hash,
         });
         let kind = fc_approval::Kind::IntentResend;
         let clocks = self.clocks;
@@ -1211,6 +1218,7 @@ impl Hold<'_> {
         let intent = intent.and_then(JsValue::as_str).map(str::to_owned);
         let intent = intent.ok_or_else(crate::vault::internal)?;
         self.notes.wrote.push(intent.clone());
+        crate::testhooks::send_committed();
         Ok(intent)
     }
 

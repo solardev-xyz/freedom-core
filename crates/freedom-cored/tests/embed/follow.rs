@@ -581,6 +581,87 @@ fn a_desktop_reads_whatever_lifecycle_says() {
     days.ends();
 }
 
+/// On desktop the user's `intent-close` binds every transaction of the
+/// payment, in the journal's order (design 0025, Q33): in another order, for
+/// another payment, or given twice, it closes nothing. Desktop's alone
+/// ([`again_on_desktop`]).
+fn a_closing_binds_every_transaction_in_order() {
+    let name = "again_on_desktop::a_closing_binds_every_transaction_in_order";
+    let Some((_alone, _root, mut days)) = begin(name) else {
+        return;
+    };
+    days.payer.broadcasts = VecDeque::from([refuses(-32603, "busy")]);
+    let sent = days.payer.sends(&coins(5));
+    let intent = intent_of(&sent);
+    let fees = json!({
+        "max_fee_per_gas": (78 * GWEI).to_string(),
+        "max_priority_fee_per_gas": (3 * GWEI).to_string(),
+    });
+    let token = days.payer.issues(json!({
+        "kind": "intent-replace", "fee_ack": true,
+        "payload": { "intent_id": intent, "fees": fees },
+    }));
+    let params = json!({ "intent_id": intent, "fees": fees, "token": token });
+    let replaced = days.payer.call("send.replace", params);
+    assert_eq!(replaced["result"]["outcome"], "uncertain", "{replaced}");
+    let (first, second) = (&sent["result"]["hash"], &replaced["result"]["hash"]);
+    // Its nonce is used at the finalized block, by neither, for a day.
+    let chain = |fails: Value| {
+        json!({
+            "head": 120, "finalized": 100, "txs": [mined(&json!(word("dd", 1)), 90)],
+            "patches": fails,
+        })
+    };
+    days.chain_with(chain(json!({ "count": { "fails": true } })));
+    days.pass(MINUTE);
+    days.quiet();
+    days.pass(24 * HOUR - 1);
+    days.quiet();
+    days.pass(10 * MINUTE);
+    days.quiet();
+    days.chain_with(chain(json!({ "block": { "fails": true } })));
+    days.pass(2 * MINUTE);
+    days.until("the evidence", |payer| {
+        payer.held_payments()[0]["couldnt_confirm"]["block"] == 100
+    });
+    let may = days.held()["may"].clone();
+    assert!(may.as_array().unwrap().contains(&json!("close")), "{may}");
+    let close = |days: &mut Days, of: &Value, hashes: [&Value; 2], block: u64| {
+        let payload = json!({
+            "intent_id": of, "chain_id": "100", "sender": WALLET, "nonce": "7",
+            "hashes": hashes,
+        });
+        let token = days
+            .payer
+            .issues(json!({ "kind": "intent-close", "payload": payload }));
+        let params = json!({ "intent_id": intent, "block": block, "token": token });
+        (params.clone(), days.payer.call("send.close", params))
+    };
+    let another = json!("another-payment-0001");
+    for (of, hashes) in [(&intent, [second, first]), (&another, [first, second])] {
+        let (_, refused) = close(&mut days, of, hashes, 100);
+        assert_eq!(refused["error"]["data"]["reason"], "mismatch", "{refused}");
+        assert_eq!(days.held()["intent_id"], intent);
+    }
+    // Spent on a block that wasn't shown, it is gone.
+    let (mut params, refused) = close(&mut days, &intent, [first, second], 99);
+    assert_eq!(
+        refused["error"]["data"]["code"], "SEND_NOT_OFFERED",
+        "{refused}"
+    );
+    params["block"] = json!(100);
+    let replay = days.payer.call("send.close", params);
+    assert_eq!(
+        replay["error"]["data"]["reason"], "unknown_token",
+        "{replay}"
+    );
+    assert_eq!(days.held()["intent_id"], intent);
+    let (_, closed) = close(&mut days, &intent, [first, second], 100);
+    assert_eq!(closed["result"], json!({}), "{closed}");
+    assert!(days.payer.held_payments().is_empty());
+    days.ends();
+}
+
 /// The receipt is looked for every two seconds for a minute, then every two
 /// minutes, and every ten once the payment is an hour old.
 #[test]
@@ -1308,13 +1389,19 @@ fn only_its_own_receipt_says_what_became_of_it() {
 /// 0025, DSK-1): the tracker and the sweep begin at main's hello that takes
 /// `sends`, and `send.changed` goes to main. One is an app's alone: a
 /// desktop's wallet runs all the time, whatever `host.lifecycle` says, which
-/// the first test here shows.
+/// the first test here shows. The second is desktop's too: its closing
+/// takes the user's token.
 mod again_on_desktop {
     use super::super::on_desktop;
 
     #[test]
     fn a_desktop_reads_whatever_lifecycle_says() {
         on_desktop(super::a_desktop_reads_whatever_lifecycle_says);
+    }
+
+    #[test]
+    fn a_closing_binds_every_transaction_in_order() {
+        on_desktop(super::a_closing_binds_every_transaction_in_order);
     }
 
     #[test]

@@ -1929,14 +1929,28 @@ mod tests {
         const CALLERS: [CallerKind; 3] = [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell];
         let sending = |name, caller| admit_with(name, caller, V2, Host::Process, true);
         let allowed = |name, caller| matches!(sending(name, caller), Admission::Allowed(_));
+        // Without the switch, and in an app with it, each row admits as its
+        // own fields say, read here without `callers_on`: unknown on a host
+        // that doesn't serve it, then allowed to its callers and forbidden
+        // to the others.
+        let expected = |m: &'static Method, caller, host| match (
+            m.since <= V2 && m.served.on(host),
+            m.callers.allow(caller),
+        ) {
+            (false, _) => Admission::Unknown,
+            (true, true) => Admission::Allowed(m),
+            (true, false) => Admission::Forbidden,
+        };
         for m in METHODS {
             for caller in CALLERS {
                 for host in [Host::Process, Host::App] {
-                    let before = super::admit(m.name, caller, V2, host);
-                    assert_eq!(admit_with(m.name, caller, V2, host, false), before);
+                    let admitted = admit_with(m.name, caller, V2, host, false);
+                    assert_eq!(admitted, expected(m, caller, host), "{} {caller:?}", m.name);
+                    let admitted = super::admit(m.name, caller, V2, host);
+                    assert_eq!(admitted, expected(m, caller, host), "{} {caller:?}", m.name);
                 }
-                let app = super::admit(m.name, caller, V2, Host::App);
-                assert_eq!(admit_with(m.name, caller, V2, Host::App, true), app);
+                let app = admit_with(m.name, caller, V2, Host::App, true);
+                assert_eq!(app, expected(m, caller, Host::App), "{} {caller:?}", m.name);
             }
             // Only an app's rows are served under it, and only desktop's
             // withdrawn.

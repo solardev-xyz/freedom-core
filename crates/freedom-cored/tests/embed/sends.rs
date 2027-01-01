@@ -290,10 +290,10 @@ impl Payer {
 
     /// `params`, with the token desktop's main presents for a resend or a
     /// closing (`intent-ipc.js` `resendBinding`, `closeBinding`): minted for
-    /// the payment as the journal has it, and the hash that goes out, or
-    /// every hash it has. For one the journal doesn't have main mints none
-    /// (`heldView`): the test presents one that names nothing, and hears the
-    /// core's refusal.
+    /// the payment as the journal has it, with its latest hash, the one a
+    /// desktop resends, or every hash it has. For one the journal doesn't
+    /// have main mints none (`heldView`): the test presents one that names
+    /// nothing, and hears the core's refusal.
     fn mains_token(&mut self, method: &str, mut params: Value) -> Value {
         let kind = match method {
             "send.again" => "intent-resend",
@@ -314,9 +314,7 @@ impl Payer {
             "sender": view["sender"], "nonce": view["nonce"].to_string(),
         });
         match kind {
-            "intent-resend" => {
-                payload["hash"] = params.get("hash").unwrap_or(&view["hash"]).clone();
-            }
+            "intent-resend" => payload["hash"] = view["hash"].clone(),
             _ => {
                 let hashes = view["hashes"].as_array().unwrap().iter();
                 payload["hashes"] = hashes.map(|of| of["hash"].clone()).collect();
@@ -588,6 +586,22 @@ impl Payer {
                     let mut params = json!({ "intent_id": intent });
                     if let Some(of) = step["of"].as_u64() {
                         params["hash"] = hashes[of as usize].clone();
+                    }
+                    // A desktop resends only the latest transaction, as the
+                    // reference's Payments waiting does (design 0025, Q33):
+                    // an earlier one isn't offered, and nothing is written
+                    // or sent.
+                    if desktop()
+                        && params
+                            .get("hash")
+                            .is_some_and(|of| hashes.last() != Some(of))
+                    {
+                        let refused = payer.call("send.again", params);
+                        let code = &refused["error"]["data"]["code"];
+                        assert_eq!(code, "SEND_NOT_OFFERED", "{place}: {refused}");
+                        assert_eq!(payer.journal().len(), before.0, "{place}");
+                        assert_eq!(payer.sent().len(), before.1, "{place}");
+                        continue;
                     }
                     payer.call("send.again", params)
                 }
@@ -1631,20 +1645,32 @@ fn either_transaction_goes_out_again() {
     );
     let older = json!({ "intent_id": intent, "hash": first["result"]["hash"] });
     let again = payer.call("send.again", older);
-    assert_eq!(again["result"]["hash"], first["result"]["hash"], "{again}");
+    // A desktop resends only the latest (design 0025, Q33).
+    match desktop() {
+        false => assert_eq!(again["result"]["hash"], first["result"]["hash"], "{again}"),
+        true => assert_eq!(
+            again["error"]["data"]["code"], "SEND_NOT_OFFERED",
+            "{again}"
+        ),
+    }
     let latest = payer.call("send.again", json!({ "intent_id": intent }));
     assert_eq!(
         latest["result"]["hash"], second["result"]["hash"],
         "{latest}"
     );
     let sent = payer.sent();
-    assert_eq!([&sent[0], &sent[1]], [&sent[2], &sent[3]]);
+    let tries = if desktop() { 3 } else { 4 };
+    assert_eq!(sent.len(), tries, "{sent:?}");
+    assert_eq!(sent[tries - 1], sent[1]);
+    if !desktop() {
+        assert_eq!(sent[2], sent[0]);
+    }
     let price = decoded(&sent[1]).gas_price().unwrap().to_decimal();
     assert_eq!(json!(price), fees["gas_price"]);
     let unknown = json!({ "intent_id": intent, "hash": format!("0x{}", "11".repeat(32)) });
     let refused = payer.call("send.again", unknown);
     assert!(refused["error"].is_object(), "{refused}");
-    assert_eq!(payer.sent().len(), 4);
+    assert_eq!(payer.sent().len(), tries);
     assert_eq!(payer.history().len(), 1);
     assert_eq!(payer.shell.close(), End::Closed);
 }
