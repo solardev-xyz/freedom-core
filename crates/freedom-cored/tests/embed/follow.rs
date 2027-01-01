@@ -608,7 +608,12 @@ fn a_payment_the_app_ended_in_is_found_again() {
     days.told();
     days.chain(122, 100, json!([mined(&hash, 121)]));
     assert_eq!(days.asked_in(15 * SECOND - 1), [""; 0]);
+    // The receipt sweep and the first label check start together. Keep
+    // the label from producing its own send.changed before we count the
+    // recovered row and the receipt.
+    days.payer.holds("eth_getTransactionCount");
     days.pass(1);
+    days.payer.holding(1);
     days.until("the receipt", |payer| {
         payer
             .history()
@@ -630,8 +635,13 @@ fn a_payment_the_app_ended_in_is_found_again() {
     assert_eq!(row["metadata"]["outcome"], "uncertain");
     assert_eq!(row["metadata"]["intentId"], intent);
     // Its label is read in the same first look.
+    days.payer.lets_go();
+    days.until("the label change", |payer| {
+        payer.events.iter().any(|event| event == "send.changed")
+    });
     days.quiet();
     assert_eq!(days.last_line()["type"], "track");
+    assert_eq!(days.told(), 1);
     // One that never left has none, however often it is looked at.
     days.payer.broadcasts = VecDeque::from([unsent()]);
     days.payer.sends(&coins(6));
