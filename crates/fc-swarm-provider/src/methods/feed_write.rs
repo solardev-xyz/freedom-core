@@ -1032,15 +1032,21 @@ impl FeedWrite {
 /// Where every check passes: `{ identityId, owner }`, the identity the
 /// write signs with (its `id`, or `null` where it has none) and its key's
 /// owner, checksummed as the identity reads give owners. The write signs
-/// as that owner unless the site's identities, the seed or the feed change
-/// first, which a write the user approved for it refuses `signer_changed`.
+/// as that owner while the feed, the site's identities and the seed stay
+/// as they are.
 ///
-/// Parity is of these read-only checks only. The request can still be
-/// refused first by what comes after them or changes in between: its
-/// readiness, its history row (insert or trim, before `/stamps`), the
-/// node (a taken explicit index comes before an empty entry's refusal), a
-/// feed gone or now another wallet's (`feed_not_found`,
-/// `feed_owner_changed`, before any `signer_changed`).
+/// Parity is of these read-only checks only. The request's own order puts
+/// the rest among them: the connection, the params, the feed grant, the
+/// record (`feed_not_found`, before readiness), #89's refusal, readiness,
+/// the key, the owner and the owner against the record
+/// (`feed_owner_changed`, after readiness), the approval (the rule's
+/// `not_auto_approved`; `signer_changed` only against the `approved_owner`
+/// a user-approved write carries), then the history row, `/stamps`, the
+/// topic's turn and the index (a taken explicit index), then an empty
+/// entry's refusal, and at the signature the vault's own owner check
+/// (`signer_changed` again only against the approved owner). A feed,
+/// identity or seed changed in between is refused at its own place in
+/// that order.
 pub(crate) struct Describe {
     name: JsString,
     identity: Value,
