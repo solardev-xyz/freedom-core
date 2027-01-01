@@ -1,20 +1,23 @@
 # 0025: Desktop sends through the core
 
-**Status:** proposed. This is [#785](https://github.com/solardev-xyz/freedom-core/issues/785), from row 1 of [#759](https://github.com/solardev-xyz/freedom-core/issues/759). The user decided on 2027-01-01 that desktop moves onto the core's send code before the integration branch is handed over for review. It stands on [0022](0022-sending-payments.md) (the send machine), [0016](0016-ledger-safe.md) (Ledger and Safe), [0012](0012-approvals.md) (tokens, a page's send, phone jobs), [0023](0023-the-phone-as-signer.md) (the phone's end) and [0013](0013-profiles.md) (the journal and the history as the core's stores). **Scope:** every transaction desktop sends for the user, from the yes to its final state: from a vault account, a Ledger, and a Safe's executor. **Not here:** a phone account's payment, which the phone's core sends ([0023](0023-the-phone-as-signer.md)); the Swarm node's own transactions; x402, which signs no transaction. [Amends](#amendments) 0002, 0005, 0012, 0013, 0016 and 0022. The user decides the [open questions](#open-questions), Q32 to Q38.
+**Status:** proposed. This is [#785](https://github.com/solardev-xyz/freedom-core/issues/785), from row 1 of [#759](https://github.com/solardev-xyz/freedom-core/issues/759). The user decided on 2027-01-01 that desktop moves onto the core's send code before the integration branch is handed over for review. It stands on [0022](0022-sending-payments.md) (the send machine), [0016](0016-ledger-safe.md) (Ledger and Safe), [0012](0012-approvals.md) (tokens, a page's send, phone jobs), [0023](0023-the-phone-as-signer.md) (the phone's end) and [0013](0013-profiles.md) (the journal and the history as the core's stores). **Scope:** every transaction desktop sends for the user, from the yes to its final state: from a vault account, a Ledger, and a Safe's executor. **Not here:** a phone account's payment, which the phone's core sends ([0023](0023-the-phone-as-signer.md)); the Swarm node's own transactions; x402, which signs no transaction. [Amends](#amendments) 0002, 0005, 0012, 0013, 0016 and 0022. The user decides the [open questions](#open-questions), Q32 to Q40.
 
-**The reference** is freedom-browser at `066a2a429` (`integration/rust-core`), in `src/main/`: `wallet/transaction-service.js`, `nonce-reservations.js`, `intent-store.js`, `intent-tracker.js`, `intent-labels.js`, `intent-ipc.js`, `tx-recorder.js`, `auto-approve-pause.js`, `wallet-ipc.js` (`handleSendTransaction`), `domain-transactions.js`, `signers.js`, `safe/core-sends.js`, `safe/core-accounts.js`; `page/page-core-sends.js`; `agent/agent-wallet-controller.js`; `payment-history.js`. What each does today, and what the core lacks for it, is [the inventory on #785](https://github.com/solardev-xyz/freedom-core/issues/785#issuecomment-8291333782).
+**The reference** is freedom-browser at `066a2a429` (`integration/rust-core`), in `src/main/`: `wallet/transaction-service.js`, `nonce-reservations.js`, `intent-store.js`, `intent-tracker.js`, `intent-labels.js`, `intent-ipc.js`, `tx-recorder.js`, `auto-approve-pause.js`, `wallet-ipc.js` (`handleSendTransaction`), `domain-transactions.js`, `signers.js`, `safe/core-sends.js`, `safe/core-accounts.js`; `page/page-core-sends.js`, `page/page-eip1193.js`; `core/ledger-relay.js`, `core/ledger-grammar.js`; `agent/agent-wallet-controller.js`; `payment-history.js`; and in `src/renderer/lib/wallet/`, `send.js` and `intent-texts.js`. What each does today, and what the core lacks for it, is [the inventory on #785](https://github.com/solardev-xyz/freedom-core/issues/785#issuecomment-8291333782).
+
+**D13** below is the user's decision from 0005's step 5 (the wallet's texts), as freedom-browser records it in `intent-texts.js` (`SITE_OUTCOME_UNKNOWN`): a payment whose answer was lost may have been sent, so it is never told as failed or as 4001 "User rejected the request", and never offered as a fresh send.
 
 ## Summary
 
 - **Desktop takes 0022's methods whole.** One hello field, `sends`, gives the core the nonce, the journal's order, the broadcast and the following of every payment desktop sends. Main stops writing the journal and stops asking for transaction signatures.
-- **All or nothing.** While the field stands, the core refuses main's journal writes and `sign.transaction` of a transaction. So main declares it only once the core covers every kind of send desktop has.
+- **All or nothing.** While the field stands, the core refuses main's journal writes and `sign.transaction` of a transaction. So the core takes the field only once it covers every kind of send desktop has, and main then requires it of every start of the core.
 - **A vault account's send is 0022's,** step for step. Only the answer's way changes: to main, not to an app.
-- **A Ledger's send adds a device step.** The nonce is read at the account's turn, and the device signs in the user's time. Then the checked signature, the last look, the commit and the handoff follow with nothing awaited but the look.
-- **A Safe's executor sends through the same machine,** under the intent key that the core's own Safe step names.
+- **A lost answer is an unknown outcome, end to end.** Each send carries an attempt key that the journal keeps, so main finds the payment again, offers only that one payment again, and never a fresh form.
+- **A Ledger's send adds a device step.** The nonce is read at the account's turn. Main learns it in a preparation exchange, from which it derives every APDU as today. The device signs in the user's time; then the checked signature, the last look, the commit and the handoff follow with nothing awaited but the look.
+- **A Safe's executor sends through the same machine,** under the intent key that the core's own Safe step names, and a held execution goes again from its board under the same turn and guard as a first one.
 - **A phone's payment isn't desktop's to send.** The phone's core sends it (0023). Desktop keeps the phone job and its history row.
-- **Tokens stay where a renderer can be taken over.** On desktop `send.again` and `send.close` are main's own, with the user's token, as today.
+- **Tokens stay where a renderer can be taken over.** On desktop `send.again` and `send.close` are main's own, with the user's token as today; the one exception is a Safe's board, which the core checks for itself.
 - **No data moves.** The journal and the history have been the core's stores since 0013, and the machine reads them as main left them.
-- **Main loses roughly 4,000 lines of money code,** and their tests: the nonce's locks, the tracker, the labels, the pause, and the send half of five more files.
+- **Main loses about 3,500 lines of money code,** and their tests: the nonce's locks, the tracker, the labels, the pause, and the send half of six more files.
 
 ## Goals and non-goals
 
@@ -22,7 +25,7 @@
 - The hardest money code exists once, for desktop and the iPhone app.
 - 0022's guarantees on desktop: one intent never pays twice, whatever a node says and wherever a process ends; every outcome is told as what it is; unknown is never shown as failed.
 - Nothing in JavaScript can pay twice or send what isn't in the journal: main signs no transaction and writes no journal line.
-- Every account desktop sends from keeps working, and the user sees the same screens, texts and offers.
+- Every account desktop sends from keeps working, and the user sees the same screens, texts and offers, but where [Deviations](#deviations) says otherwise.
 
 **Non-goals**
 - New rules. Where this differs from the reference, [Deviations](#deviations) says so.
@@ -34,30 +37,34 @@
 
 | Desktop | What it means here |
 |---|---|
-| Two processes | A lost answer between main and the core. Main reads it as *may have been sent* ([Two processes](#two-processes)) |
+| Two processes | A lost answer between main and the core, which main reads as unknown ([An unknown outcome](#an-unknown-outcome)) |
 | A chrome that can be taken over | Every `send.*` method that acts is main's own (`shell`), and resending and closing keep the user's token |
 | A wallet that runs all the time | No `host.lifecycle`: the tracker and the sweep run always |
-| Ledger accounts | The user's time between the nonce and the commit ([A Ledger's send](#a-ledgers-send)) |
+| Ledger accounts | Main's relay derives every APDU itself; the user's time between the nonce and the commit ([A Ledger's send](#a-ledgers-send)) |
 | Safes | The executor's sends under intent keys; a site's SafeTx executed later, from its board |
 | Phone accounts | The phone sends, not this core ([A phone's payment](#a-phones-payment)) |
 | The agent | Transfers and domain steps that the Agent's own surface approves, with no token today |
+| Several windows and profiles | Each window sees the same payments; each profile runs its own core and hello |
 | Existing data | The same stores, written by main's runs ([The data](#the-data)) |
 
 ## The switch
 
 - **`sends` in `core.hello`.** Main declares `sends: true`, and the core echoes it only if `store_moved` names `intents` and `payments`, as it echoes `safe3`.
+- **Only a complete core takes it.** Until DSK-6 is released, the core echoes `sends` only in a `testhooks` build, so a release with part of this design never tells main it covers everything. From DSK-8 main refuses a hello without the echo, as `core-client.js` refuses one without `safe3`, on every start of the core.
 - **With the echo, on desktop:**
   - `send.list`, `send.fees`, `send.start`, `send.replace`, `send.again`, `send.close` and `send.withdraw_origin` ([A Safe's executor](#a-safes-executor)) are served. `send.discard` isn't ([Q32](#open-questions)).
-  - The writes of `intents.*` (`commit`, `handoff`, `outcome`, `settle`, `void`, `retire`, `track`, `withdraw_origin`, `compact`) answer `unknown_method`, as an app's core answers them. The reads stay.
+  - The writes of `intents.*` (`commit`, `handoff`, `outcome`, `settle`, `void`, `retire`, `track`, `withdraw_origin`, `compact`) answer `unknown_method`, as an app's core answers them. The reads stay, `intents.by_key`, `.fields` and `.hashes` among them.
   - `sign.transaction` of a transaction is refused for every key and caller ([Q37](#open-questions)). Messages and typed data sign as today.
-  - `payments.append`, `.update` and `.mark_*` are refused for a row whose `metadata.intentId` is set, or would be ([Q35](#open-questions)). Main's x402 and phone rows go on as today.
+  - `payments.append`, `.update` and `.mark_*` are refused for a row whose `metadata.intentId` is set, or would be ([Q35](#open-questions)). Phone and x402 rows carry none, and go on as today.
   - `eip1193.request` answers a vault's or a Ledger's `eth_sendTransaction` with the hash. A phone's and a Safe's still answer `{ device }`.
   - `world.paused` isn't read: the core knows the site's turn and its held payments.
   - The tracker and the sweep begin at the hello (`Sends::begin`, which today only an app's hello calls).
   - `send.changed {}` goes to main.
+- **Main, with the echo,** starts neither of today's jobs at a core's start: not its tracker (`index.js`, `getIntentTracker().start()`), and not its history sweep (`payment-history.js` `attachCore`'s repoll, whose kept appends and re-read after a lost write stay). After each new hello it tells every window to read again (`wallet:intents-changed`, `payments:tx-recorded { id: null }`).
+- **Nothing is rerouted.** A request that was under way when the core ended is answered as lost ([An unknown outcome](#an-unknown-outcome)). Main never sends it again to the new core, by either path.
 - **Without the echo** nothing changes. Today's desktop protocol, `{ send }` and the journal's writes included, stays until [Q38](#open-questions)'s step.
 - **Why all or nothing:** whoever takes the turns must also write the journal (0022, *Desktop*). One account sends by several paths (the send screen, a page, the agent, a Safe's execution), so no split by path or kind keeps one writer per account.
-- **Going back** to a main without `sends` needs nothing either: main's path reads what the core wrote as an earlier run's.
+- **Going back** to a main without `sends` needs nothing either: main's path reads what the core wrote as an earlier run's, its open handoffs possibly sent.
 
 ## One send on desktop, step by step
 
@@ -73,23 +80,46 @@
 5. **One step of the loop:** as in 0022 for a vault key. A Ledger's is [below](#a-ledgers-send).
 6. **The broadcast, 7. the outcome, 8. the answer:** as in 0022. The answer is a `send.*` reply to main, or the page request's reply.
 
-**A cancel** is main's 0001 cancel of the request. It works until the commit: for a vault key that is step 5, as in 0022; for a Ledger, the step after the device.
+**A cancel** is main's 0001 cancel of the request. It works until the commit: for a vault key that is step 5, as in 0022; for a Ledger, the step after the device. Main shows a cancel as asked for until the answer comes: `cancelled`, with nothing written, or the send's own outcome, once it had passed the commit.
 
 ## What the one step becomes
 
 ### Two processes
 
 - **Inside the core nothing changes.** For a vault key, signing, writing and handing over are one step of the loop, as in an app.
-- **Between main and the core, an answer can be lost.** If the core dies or hangs with a `send.start`, `send.replace` or `send.again` under way, the payment may be anywhere from not started to broadcast. Main says so, with today's texts: `INTENT_COMMIT_UNKNOWN`, or `INTENT_REPLACEMENT_UNKNOWN` for a replacement. It never says *not sent*.
-- **A page's lost answer,** after the user's yes, is `-32603` with `data.outcome: "unknown"`, never 4001 (D13), as `page-eip1193.js` answers a `state_unknown` today.
-- **A core that starts again** has a new run. 0022's table for an app that iOS ends holds, with the core in the app's place: an intent committed and never handed over is listed; one handed over is possibly sent, gets its row and is followed. Main reads `send.list` after the new hello.
+- **Between main and the core, an answer can be lost.** If the core dies or hangs with a `send.start`, `send.replace` or `send.again` under way, the payment may be anywhere from not started to broadcast. [An unknown outcome](#an-unknown-outcome) says what main and the chrome do.
+- **A core that starts again** has a new run. 0022's table for an app that iOS ends holds, with the core in the app's place: an intent committed and never handed over is listed; one handed over is possibly sent, gets its row and is followed.
 
 ### The user's time on a device
 
 - **A Ledger's signature can take ten minutes:** 5 to wait for the lane and 5 to confirm (0016, question 5). The nonce has to come before it, since it is in the signed bytes.
 - **So nothing is written until the signature is back and checked.** Then the last look, and in the step of its answer the commit and the handoff. Between the checked signature and the handoff nothing is awaited but the look.
-- **The account's turn is held the whole time.** Another send of the account waits 2 minutes, then ends `send_waiting`. Today it waits 3, and the holder is never cut short either (`nonce-reservations.js`).
+- **The account's turn is held the whole time.** Another send of the account waits 2 minutes, then ends `send_waiting`; so a send behind a device rarely gets its turn. Today it waits 3, and the holder is never cut short either (`nonce-reservations.js`).
 - **A phone's time isn't this.** The phone takes its own one step, in its own core (0023).
+
+### Clocks
+
+- **The token bounds the wait.** A `wallet-send`, `executor-send` or `intent-replace` token lives 2 minutes from its minting, and the turns wait at most 2 minutes from the request. A token that dies first ends the send `not_authorized` ("confirmation expired") before anything is signed or written, and the nonce stays free.
+- **The authorization is spent as the signature is prepared:** at once for a vault key, and for a Ledger at `signing::prepare`, before the lane (`signing.rs` `prepare`). The device's time isn't the token's.
+- **The first look** has what is left of 30 seconds counted from the count's request (`sends.rs`, `Step::Count`'s `since`), as in 0022.
+- **A Ledger's second look,** after the device, has 30 seconds of its own from the checked signature. Past them nothing is written, the signed bytes are dropped (they were never anywhere but in the core's memory), and a page hears that its deadline passed.
+- **The broadcast** has its 60 seconds, as in 0022, and main's watchdog adds 0001's 15-second margin ([Methods](#methods-and-protocol)).
+
+## An unknown outcome
+
+D13, from the moment a request is sent until the payment is found again.
+
+- **When.** `send.start`, `send.replace` or `send.again` ends without the core's answer: `core_unavailable` (the core died, or main's watchdog ended it), `state_unknown`, or main's own timeout. So does a page's `eip1193.request` for `eth_sendTransaction` after the user's yes, or at any time for one a rule answered, since there was no prompt.
+- **Today's texts don't fit.** `transaction-service.js` says, for a lost commit (`commitUnknown`, `INTENT_COMMIT_UNKNOWN`): "The wallet couldn't confirm it recorded this payment, and sent nothing. If it shows under Payments waiting, send it again from there rather than starting a new one." For a replacement (`replacementUnknown`, `INTENT_REPLACEMENT_UNKNOWN`): "The wallet couldn't confirm it recorded this replacement, and sent nothing for it. The payment may still go through at its earlier fee: check Payments waiting before trying again." Both were true because the commit came before the handoff, in main. A lost `send.start` can have been broadcast.
+- **The new answer,** `SEND_OUTCOME_UNKNOWN` (new texts, to settle in the browser's review):
+  - a send: "The wallet lost track of this payment while sending it, so it may have been sent. Check Payments waiting and the history before you send anything again.";
+  - a replacement or a send again: "The wallet lost track of this payment while sending it again. It may go through at its earlier fee or the new one: check Payments waiting before trying again.";
+  - a page: `-32603`, "The payment's outcome is unknown: it may have been sent. Check the wallet before retrying.", `data: { outcome: "unknown" }` (`SITE_OUTCOME_UNKNOWN`, word for word), never 4001.
+- **Over IPC:** `wallet:send-transaction` replies `{ success: false, code: "SEND_OUTCOME_UNKNOWN", outcome: "unknown", attempt, error }`; `wallet:intent-resend` and `wallet:intent-replace` the same, with their `intentId`.
+- **In the send screen,** `send.js` `showSendErrorView` treats `SEND_OUTCOME_UNKNOWN` as it treats `REMOTE_OUTCOME_UNKNOWN` today: the title "Outcome unknown", and its button closes the screen. It never goes back to the form (`handleSendRetry`).
+- **The attempt key.** Main gives each approved `send.start` an `attempt`, 16 random bytes in hex. The core writes it as the new intent's journal key, `send:<attempt>` (a Safe's send has the Safe step's key instead, which main looks up the same way), and copies an intent's journal key into `metadata.key` of every row it writes for it. A `send.start` whose attempt a held intent has already is refused `INTENT_HELD`, naming it, with nothing signed.
+- **Found again.** Once a core answers again, main looks for the attempt: `intents.by_key` for a held intent, then the history for a row whose `metadata.key` is it (`payments.by_key`, a new read). A held one is the payment: the screen, if it is still open, offers to send that one again (`sendFailedIntent`, with its `intent-resend` token), and Payments waiting lists it anyway. A row is shown as the row says. Neither leaves the screen as it is: the history's row writes are best-effort, so no record is no proof that nothing went out.
+- **Refused after an earlier try.** 0022's `earlier_out` reaches the chrome as `earlierOut`. A retry refused, or not sent, while an earlier try may be out is titled "Outcome unknown", with "An earlier try of this payment may have gone out, so it may already be paid.", and the payment stays offered from Payments waiting. Never "Not sent" or "Refused" alone.
 
 ## The accounts
 
@@ -99,16 +129,25 @@
 
 ### A Ledger's send
 
+Today main's relay builds each Ledger operation's whole APDU stream from the request main sent (`ledger-grammar.js`, `Admission`, `transactionStream`, `unsignedTransaction`), the nonce included, and admits nothing else (0016, *The APDU grammar*). With the core choosing the nonce, main needs it before the first APDU.
+
 1. **The turns and the nonce,** as for a vault key. `send.start`'s `account` is the Ledger record's index, with `expect: { address, kind: "ledger" }`. The core builds the key reference from its own record (`{ kind: "ledger", index, path, address }`), never from main.
 2. **The first look,** for a page's send: 0022's last look, before the device is asked. It reads custody too, as today's `beforeSign` does.
-3. **Prepared:** `signing::prepare` with the Ledger key: the public work, the record, fc-ledger's operation, and the authorization spent. The operation goes to the lane. Nothing is written.
-4. **The device,** within the lane's bounds. A cancel ends the operation and lets the device go. The turn passes on, nothing is written, and the next send gets the same nonce.
-5. **Checked:** `signing::finish`, the signature recovered against the record over the confirmed digest. A page's "Always allow" is written here, by `Approvals::device_signed`, as today.
-6. **The last look again,** for a page's send, as the reference looks after its signer's wait (`afterSignature`).
-7. **In the step of the last answer** (for the wallet's own, of the device's): the commit, the handoff, both turns end. Then 0022's broadcast, outcome and answer.
+3. **The preparation exchange:** the core asks main `shell.ledger_prepare { for, tx }`: `for` the request (`send.start`, `send.replace`, or the page's `eip1193.request`), `tx` the transaction in `sign.transaction`'s form with the nonce. Main:
+   - finds `for` open in this start of the core (the relay's registry, opened at the request's `onSent` with its generation), else refuses it `parent`;
+   - compares `tx` without its nonce with what main holds: for `send.start`, its own params' `tx`; for `send.replace`, the transaction its `intent-replace` token binds, whose nonce `tx` must carry too; for a page's send, what `page-eip1193.js` `preparedTx` checks today: the page's `to`, `value` and `data`, its chain, and the gas limit and fees of the prompt main approved on that request's handle. Any other difference is `payload`;
+   - takes the nonce, a decimal of at most 2^53 − 1, as `unsignedTransaction` does. It is the only byte main takes from the core;
+   - builds the `sign.transaction` stream from its own transaction, that nonce and the record's path from its own snapshot (`getWalletRecord`), and answers `{}`. One exchange per request; from then the relay admits that request's APDUs by that stream.
 
-- **A page's Ledger send** goes to the machine as a vault's approve does (`send::Judged::Device` of a Ledger to `Connects::pay`), no longer as `{ device }`.
-- **`send.replace`** of a Ledger account's payment takes the same device step at the payment's nonce, and `send.list`'s `may` offers it (today `sends/held.rs` offers it only to a vault signer).
+   A refusal ends the send with nothing signed.
+4. **Prepared:** `signing::prepare` with the Ledger key: the public work, the record, fc-ledger's operation, and the authorization spent. The operation goes to the lane. Nothing is written.
+5. **The device,** within the lane's bounds. A cancel ends the operation and lets the device go. The turn passes on, nothing is written, and the next send gets the same nonce.
+6. **Checked:** `signing::finish`, the signature recovered against the record over the confirmed digest. A page's "Always allow" is written here, by `Approvals::device_signed`, as today.
+7. **The last look again,** for a page's send, with its own 30 seconds, as the reference looks after its signer's wait (`afterSignature`).
+8. **In the step of the last answer** (for the wallet's own, of the device's): the commit, the handoff, both turns end. Then 0022's broadcast, outcome and answer.
+
+- **A page's Ledger send** goes to the machine as a vault's approve does (`send::Judged::Device` of a Ledger to `Connects::pay`), no longer as `{ device }`. No rule answers a device's send, as today (0012, *fc-eip1193 and approval.request*).
+- **`send.replace`** of a Ledger account's payment takes the same device step at the payment's nonce, and `send.list`'s `may` offers it (today `sends/held.rs` `signable` offers it only to a vault signer).
 - **Main's Cancel** (the send screen's, the page's Reject, a chrome that goes, a deadline) cancels the request. Before the commit's step it ends everything; after it, it reaches nothing, and the answer says what went out.
 - **Main's hold of the approvals panel** for the device's wait runs from the first `shell.ledger_apdu` whose `for` names the request, until the confirming APDU is answered or the request ends.
 - **Unplugged:** `LEDGER_DISCONNECTED`, nothing written, the nonce free.
@@ -117,47 +156,67 @@
 
 The Safe's own signatures (`safe.propose`, `safe.sign_owner`, `safe.message_*`) are no transactions and don't change. The executor is always a vault account (0016, *The executor*).
 
-- **`safe.execute` and `safe.deploy` answer as today:** `{ send: { account, tx, token } }` with an `executor-send` token, `{ fee_check }`, or `{ superseded }`. Main presents the `{ send }` to `send.start`, not to `sign.transaction`.
-- **The key is the core's.** For each `executor-send` token a Safe step mints, the core keeps that step's intent key: `safe-exec:<chain>:<safeTxHash>` from `safe.execute`, `safe-deploy:<chain>:<address>` from `safe.deploy`. `send.start` with the token commits under it. No key comes from main.
-- **A payment held under the key:**
-  - an execution's is sent again, its bytes as they are, and the token is burnt unused (`sendUnderKey`);
-  - a deployment's is refused with `INTENT_HELD`, naming it, and nothing is signed (`freshOnly`). It goes again only on its own prompt;
+- **`safe.execute` and `safe.deploy` answer as today:** `{ send: { account, tx, token } }` with an `executor-send` token, `{ fee_check }`, `{ superseded }` from `safe.execute`, and `{ deployed: true }` from `safe.deploy` for a Safe already deployed. Main presents a `{ send }` to `send.start`, not to `sign.transaction`.
+- **The key is the core's.** For each `executor-send` token a Safe step mints, the core keeps that step's intent key: `safe-exec:<chain>:<safeTxHash>` from `safe.execute`, `safe-deploy:<chain>:<address>` from `safe.deploy`. `send.start` with the token commits under it, and the journal's kind follows it (`safe-send`, `safe-deploy`). No key comes from main.
+- **A payment held under the key, at `send.start`:**
+  - an execution's bytes go again as they are, and the token is burnt unused (`sendUnderKey`);
+  - a deployment's is refused with `INTENT_HELD`, naming it, and nothing is signed (`freshOnly`). It goes again only on its own prompt, below;
   - one of another chain, sender or kind is refused with `INTENT_KEY_MISMATCH`, as today.
-- **A held execution whose fee needs the user** (`{ fee_check }`) goes again with no question, as today: `send.again` under its Safe's step ([Q33](#open-questions)).
-- **A deployment's speed-up** is `send.replace { intent_id, tx, token }` with the `executor-send` token of a new `safe.deploy`: the same payment, each fee at least 10% higher (`replaceIntentWith`). An `intent-replace` token is refused for a deployment, as `safe3` refuses it today, and `send.list` says so in `may` and names the Safe, so the chrome offers the activation's speed-up.
-- **A site's SafeTx** is executed from its board long after the page's request has answered `{ device }`. Its execution:
-  - waits for the site's turn, which `Connects` keeps, as today's `executeOnce` takes it;
-  - carries `look: true`, so the core asks main `shell.send_look { request }` right before the signature, and before a held execution's handoff. Main runs the site's guard (`guardSiteSafeSend`: the name, the key, the grant, the document) and answers `{ go }`. On `go: false` nothing is signed, and the send ends `not_authorized`, which main reads as `SAFE_SITE_WITHDRAWN`;
-  - if a held execution's site is taken back, main writes that with `send.withdraw_origin { intent_id }` (today's `withdrawSite`).
-- **`safe.executed` and `safe.deployed`** stay main's calls, after the send's answer and after the receipt, as today.
-- **The row** says what the Safe paid: kind `safe-send` or `safe-deploy`, the Safe as `from_address`, and the board's `to_address`, `asset` and `amount` ([Methods](#methods-and-protocol)).
+- **The board's "Try again" of a held execution.** The board's execute runs as today (`core-sends.js` `execute`): main takes the Safe's step, reads the board's SafeTx, and asks `safe.execute`, which reads the Safe again; `{ superseded }` ends it. Then, if `intents.by_key` finds the execution held, whatever else `safe.execute` answered (a `{ send }`, whose token is burnt unused, or a `{ fee_check }`, which needs no new decision for bytes signed at their fee), main sends it again:
+  - `send.again { intent_id, hash, safe_step: { safe, safe_tx_hash }, look }`: `hash` the held payment's latest, as main read it; `look: true` for a site's SafeTx;
+  - the core takes the site's turn, for the site the journal's `origin` names, unless it was withdrawn; then the account's turn; and under them checks that the intent is still held, that its latest transaction is `hash`, that its key is `safe-exec:<chain>:<safe_tx_hash>`, and that the Safe's pending SafeTx in the core's own `safe-pending.json` has that hash. Anything else ends it with nothing handed over;
+  - with `look`, `shell.send_look` to main, and the handoff in the step of main's `{ go: true }`, as today's `resendIntent` takes its handoff in the same run as the guard, after the account's lock (`guardHandoff`).
+- **Without a token** a `send.again` goes only as above ([Q33](#open-questions)). Every other needs an `intent-resend` token.
+- **A held deployment** goes again only on its own prompt: `resendHeld`, the same `intent-resend` prompt Payments waiting asks (`intent-ipc.js` `resendWithApproval`), then `send.again` with that token.
+- **A deployment's speed-up** is `send.replace { intent_id, tx, token }` with the `executor-send` token of a new `safe.deploy`: under the account's turn, the intent still held under the token's key, the same payment (`to`, `value`, `data`) and each fee at least 10% above its latest transaction, as the journal holds it then (`replaceIntentWith`). An `intent-replace` token is refused for a deployment, as `safe3` refuses it today, and `send.list` says so in `may` and names the Safe, so the chrome offers the activation's speed-up.
+- **A site's SafeTx** is executed from its board long after the page's request has answered `{ device }`. A first execution (`send.start` with `look`) and a held one's (`send.again` above) each:
+  - wait for the site's turn, which `Connects` keeps, as `executeOnce` takes it today;
+  - ask main `shell.send_look { request }` under the turns. Main runs the site's guard (`guardSiteSafeSend`: the name, the key, the grant, the document) and answers `{ go }`. Today that guard runs after the executor's signature, before main's commit request; here it runs before the signature. The executor is a vault key, whose signature takes no time, so the guard's answer still comes one step before the commit, as main's check came one request before it;
+  - on `go: false`, or no guard (its request ended, its page gone, main restarted), nothing is signed or handed over, and the send ends `not_authorized`, which main reads as `SAFE_SITE_WITHDRAWN`. For a held execution main then writes the withdrawal, `send.withdraw_origin { intent_id }`, synced before its answer, and only then marks the SafeTx withdrawn, as `withdrawSite` does. If the write fails nothing changes (`SAFE_SITE_WITHDRAWING`), and the next attempt tries again.
+- **`safe.executed` and `safe.deployed`** stay main's calls, after the send's answer and after the receipt, as today (`finishExecuted`, `finishDeployment`).
+- **The row** the core derives ([The row](#the-row)).
 
 ### A phone's payment
 
 - **Unchanged.** The phone sends it with 0022 in its own core: its turns, its journal, its broadcast. This core never holds a signed byte of it.
-- **Desktop keeps** `phone.job`, main's bridge, `phone.checked`, and the row main writes. No journal line, no nonce, no replacement, as today.
+- **Desktop keeps** `phone.job`, main's bridge, `phone.checked`, and the row main writes (`tx-recorder.js` `signAndRecord`'s phone branch, `writeSendRow`, `phoneChecked`). No journal line, no nonce, no replacement, as today. The agent's transfers and the domain steps from a phone account keep that path too.
 - **The site's turn:** today main takes it and gives it back at once. Here the page's request ends at `{ device }`, and the turn with it.
+
+## The row
+
+`sends/history.rs` `entry` builds a row from the journal's bytes alone. Desktop's callers pass more today (`tx-recorder.js` `signAndRecord`'s context). The core derives it by operation, from the journal's bytes and key, so a row written after a restart is the same:
+
+| Operation | `kind` | `fromAddress` | `toAddress`, `asset`, `amount` | `metadata` the core writes |
+|---|---|---|---|---|
+| A send (no key, or `send:`) | the journal's (`wallet-send`, `dapp-send`) | the sender | from the bytes: the value, or an ERC-20 `transfer`'s recipient, token and amount | `intentId`, `key`, `outcome` |
+| An execution (`safe-exec:`) | `safe-send` | the Safe, the outer transaction's `to` | from the inner call that the outer `execTransaction(to, value, data, …)` carries, read the same way | those, and `safeAddress`, `safeTxHash` (from the key), `executor` (the sender) |
+| A deployment (`safe-deploy:`) | `safe-deploy` | the executor, the sender | the Safe's address, from the key; no asset; amount `0` | those, and `safeAddress`, `executor` |
+
+- **Bounds:** the core writes only what it parsed from the journal: addresses of 20 bytes, checksummed; the asset a contract's address or none; the amount an atomic decimal below 2^256. The store itself checks no more than a digit-string amount (fc-wallet-state `payments.rs`, `append`), so nothing main passes reaches these members.
+- **Main's display metadata,** `send.start`'s `row.metadata` (the agent's `source` and `assetSymbol`, a domain step's `domainOperationId`, `domain` and `domainStep`), is written with the row's first write only. A row written at a later start, for a payment whose core ended between the handoff and the row, has none: the journal keeps only `kind`, `origin`, `key` and `walletIndex` in an intent's context. Nothing in main or the chrome reads those members (the payments page reads `finality` and `phoneCheck`).
 
 ## The paths
 
 ### The wallet's own send
 
 - **The send screen doesn't change:** `wallet:confirm-signing` mints the `wallet-send` token after the fee check, and `wallet:send-transaction` asks main to send.
-- **Main** calls `send.start { account, expect, tx, token, row }` as `shell`, and maps the answer to today's reply: `hash`, `intentId`, `outcome`, the payment's summary, and `reason` as today's text.
-- **The chrome calls no `send.*` method that acts.** On desktop `send.start`, `send.replace`, `send.again` and `send.close` are `shell`'s.
+- **Main** calls `send.start { account, expect, tx, token, attempt, row: { kind: "wallet-send" } }` as `shell`, and maps the answer to today's reply: `hash`, `intentId`, `outcome`, the payment's summary, and `reason` as today's text; or [an unknown outcome](#an-unknown-outcome).
+- **The chrome calls no `send.*` method that acts.** On desktop `send.start`, `send.replace`, `send.again`, `send.close` and `send.withdraw_origin` are `shell`'s.
 
 ### The agent's
 
-- **Transfers and domain steps.** After the Agent's approval and main's checks, main mints a `wallet-send` token for exactly that transaction (`approval.issue`, as `shell`) and calls `send.start` with its row ([Q36](#open-questions)):
+- **Transfers and domain steps, from a vault or a Ledger account.** After the Agent's approval, main checks the account again as today (`#signingWallet`, `DomainTransactions` `account`, the signer's address), then mints a `wallet-send` token for exactly that transaction (`approval.issue` as `shell`, without `fee_ack`) and calls `send.start` with `expect` and the row ([Q36](#open-questions)):
   - a transfer: origin `freedom-agent`, `metadata { source: "agent", assetSymbol }`;
-  - a domain step: kind `dapp-send`, `metadata { domainOperationId, domain, domainStep }`, after `context.beforeSend()` as today. A send that ended before it was written down (`vault_locked`, `send_waiting`, `cancelled`, or `send_failed` without `intent_id`) is `DOMAIN_NOT_BROADCAST`; anything else, a lost answer included, is `DOMAIN_BROADCAST_UNKNOWN`, as `redactedSendError` decides today.
-- **A page's send in a tab the Agent holds** is a page's. Custody is read in the last look, before the device too, and after it. The core's answer to main carries `payment_id` beside the hash, for the Agent's receipt; main keeps it from the page, as `sendAnswer` does today.
-- **No rule answers in a tab the Agent holds,** as today.
+  - a domain step: kind `dapp-send`, `metadata { domainOperationId, domain, domainStep }`.
+- **The fee check at minting.** `approval.issue` runs 0005's check (`approvals.rs`, the fee check at minting), and a fee above its threshold is refused `not_authorized` with `data.reason: "fee_check"` until the fee is confirmed. The Agent's surface confirms no fee, as its sheet doesn't (A7-5, `agent-wallet-controller.js` `#answerSend`). So main ends the transfer or the step as a policy refusal with today's `FEE_CHECK_ASK_AGAIN` text, nothing minted or sent ([Q40](#open-questions)). For a domain step this comes before `context.beforeSend()`, so no dispatch marker is written and the step stays ready to run again.
+- **The domains' errors.** A send that ended before it was written down (`vault_locked`, `send_waiting`, `cancelled`, `not_authorized`, or `send_failed` without `intent_id`) is `DOMAIN_NOT_BROADCAST`; anything else, a lost answer included, is `DOMAIN_BROADCAST_UNKNOWN`, as `redactedSendError` decides today.
+- **Whose word the token is.** It records the Agent's approval and main's checks, not the approvals document's. The core can't tell the two apart, both minted by `shell`, which 0012 accepts: Stage 1 trusts main. No standing rule is involved: a site's rule answers only a page's send.
+- **A page's send in a tab the Agent holds** is a page's. Custody is read in the last look, before the device too, and after it. The core's answer to main carries `payment_id` beside the hash, for the Agent's receipt; main keeps it from the page, as `sendAnswer` does today. No rule answers in a tab the Agent holds, as today.
 
 ### The page's
 
 - **`{ send }` becomes the hash.** For a vault or Ledger account, `eip1193.request` answers `{ result: "0x…", payment_id }`, and main relays `{ result }`.
-- **Main's steps for it go:** `page-core-sends.js` `pay`, `standing`, `confirmed` and `sendDappPayment`, and the vault and Ledger half of `device`. A phone's `{ device }` and a Safe's stay.
+- **Main's steps for it go:** `page-core-sends.js` `pay`, `standing`, `confirmed` and `sendDappPayment`, and the Ledger half of `device`. A phone's `{ device }` and a Safe's stay.
 - **Whose time it is:** 0022's. The device's wait isn't the page's, as a prompt's isn't.
 - **Main cuts URLs and keys** out of every answer (`redactRpcText`), as today.
 
@@ -165,85 +224,102 @@ The Safe's own signatures (`safe.propose`, `safe.sign_owner`, `safe.message_*`) 
 
 | Method | On desktop |
 |---|---|
-| `send.list { limit?, cursor? }` | 0022's, plus a keyed payment's kind of key (`safe-exec`, `safe-deploy`) and its Safe's index, where one record holds it. Main maps it to today's summaries for the chrome |
+| `send.list { limit?, cursor? }` | 0022's, plus each payment's `reason_class` where its last try was refused, its journal key's kind (`safe-exec`, `safe-deploy`) and its Safe's index where one record holds it, and `account` resolved as below. Main maps it to today's summaries for the chrome |
 | `send.fees { intent_id }` | 0022's |
-| `send.again { intent_id, hash?, token? }` | `shell`. For the chrome's request main presents the `intent-resend` token it asks for today, built from the core's record, and the core spends it. Under a Safe's step main sends none ([Q33](#open-questions)) |
+| `send.again { intent_id, hash?, token?, safe_step?, look? }` | `shell`. The `intent-resend` token main asks for today, built from the core's record, which the core spends. Without one only for a Safe's board ([A Safe's executor](#a-safes-executor)) |
 | `send.replace { intent_id, fees, token }` | `intent-replace`, for a vault or a Ledger account. A deployment's is `{ intent_id, tx, token }` with `executor-send` |
 | `send.close { intent_id, block, token }` | `shell`, with the `intent-close` token that binds every hash, spent by the core. `block` as in 0022 |
 | `send.discard` | not on desktop ([Q32](#open-questions)) |
 | `send.withdraw_origin { intent_id }` | `shell`, desktop only: a site's SafeTx taken back from the site |
 
-An execution's resend or replacement runs under its Safe's step, which is main's state (`takeSafeStep`), as today.
+- **The account that signs a payment again** is found as `intent-ipc.js` `replacementAccountOf` finds it: the account the core resolves for the payment's sender, preferring its recorded index (`accounts.resolve { address, prefer_index }`). Older agent, domain and Safe payments have no recorded index (`tx-recorder.js` `signAndRecord` passes `walletIndex` only for the send screen), so the core's own `record.index` (`sends/held.rs` `signable`, `replacement`; `sends.rs` `Hold::replace`) isn't enough. A phone or a Safe is none: no replacement is offered, as today.
+- **What a prompt binds** comes from the bounded reads that stay: `intents.fields` (the payment's whole transaction, its data in pages) and `intents.hashes` (every hash an `intent-close` binds).
+- **A Safe execution's resend or replacement** from Payments waiting runs under its Safe's step, main's state (`takeSafeStep`), with its token, as today.
 
 ## Following a payment
 
 - **0022's tracker and sweep, all the time.** The first pass and the first sweep come 15 seconds after the hello, as today's first pass.
 - **By the vault's clock,** which counts sleep. A desktop's clock can be set back too, so 0022's deviation holds.
-- **Rows without an intent** that carry `txFrom` and `txNonce` were written before the journal (`tx-recorder.js` `withSentFields`). The sweep marks them `dropped` as `payment-history.js` does, seen twice 2 minutes apart. 0022's "stays `pending`" holds for rows of intents, which on desktop never carried a nonce.
+- **Rows without an intent** that carry `txFrom` and `txNonce` were written before the journal (`tx-recorder.js` `withSentFields`). The sweep marks them `dropped` as `payment-history.js` `repollPendingOnce` does:
+  - a sighting needs the sender's `latest` nonce past the row's, read from a source that answers no receipt with null (not Myotis or Colibri), and the receipt read again from that same source, with `exclude_sources` (`transaction-service.js` `nonceTakenByAnotherTransaction`);
+  - the first sighting writes `txDroppedSeenAt` (`payments.set_dropped_seen`), a read that finds the row pending clears it, and a second sighting at least 2 minutes after the first marks the row `dropped`;
+  - the confirming read is scheduled 2 minutes after a sighting, whatever the row's age. 0022's sweep reads a row older than a day once per start (`sends/follow.rs` `Sends::sweep`), which would leave a sighted old row waiting for the next start.
+- **0022's "stays `pending`"** holds for rows of intents, which on desktop never carried a nonce.
 - **A phone's row** is read for its receipt once it is `pending`, as today. One `unverified` waits for `phone.checked`, which stays main's to write.
-- **`send.changed {}`** reaches main, which tells the chrome (`wallet:intents-changed`, `payments:tx-recorded`).
+- **`send.changed {}`** reaches main, which tells every window (`wallet:intents-changed`, `payments:tx-recorded`).
 
 ## The data
 
 - **The same stores.** `wallet-intents.jsonl` has been the core's since 0013's PRF-6(b2), and `payment-history.sqlite` since PRF-6(c). The machine reads and writes them through the same code (`IntentStore::own_write`, the payments store). The switch moves no byte and converts nothing.
 - **The run.** Each line main wrote carries main's run. The machine writes its own, made at each start of the core. So everything main wrote is an earlier run's: its open handoffs are possibly sent, and none of its intents can be discarded. That is today's state after any restart of the core (`intents-core-restart`).
 - **The lock.** Main's `lock: true` on `void` and `retire` becomes the account's turn.
+- **The keys.** The journal's `key` is text of at most 256 characters, unique among held intents (fc-wallet-state). `send:<attempt>` keys are new values in it, not a new format.
 - **The tracker's lines** (`track`) are fc-wallet-state's format, whoever wrote them.
-- **Rows of intents** have the same members in both (`metadata.intentId`, `outcome`, `finality`). The core finds a row by its intent, where main looked among the newest 500, so a payment held for long doesn't get a second one. Main's phone, x402 and pre-journal rows stay as they are.
+- **Rows of intents** have the same members in both (`metadata.intentId`, `outcome`, `finality`), and gain `metadata.key`. The core finds a row by its intent, where main looked among the newest 500, so a payment held for long doesn't get a second one. Main's phone, x402 and pre-journal rows stay as they are.
 
 ## What main deletes, and what stays main's
 
 **Deleted** (DSK-9):
 - `wallet/nonce-reservations.js`, `intent-tracker.js`, `intent-labels.js`, `auto-approve-pause.js`, whole;
-- `wallet/transaction-service.js`: `commitNewIntent`, `handOff`, `broadcastIntent`, `resendIntent`, `replaceIntent`, `replaceIntentWith`, `sendUnderKey`, `signAndSendTransaction` but its phone branch, `getTransactionStatus`, `waitForTransaction`;
+- `wallet/transaction-service.js`: `commitNewIntent`, `handOff`, `broadcastIntent`, `resendIntent`, `replaceIntent`, `replaceIntentWith`, `sendUnderKey`, and `signAndSendTransaction` but its phone branch;
 - `wallet/intent-store.js`: every write;
-- `wallet/tx-recorder.js`: `signAndRecord`, `recordSend`, `resendAndRecord`, `replaceAndRecord`, `replaceWithAndRecord`, `recordSettlement`;
+- `wallet/tx-recorder.js`: `resendAndRecord`, `replaceAndRecord`, `replaceWithAndRecord`, `recordSettlement`, and `signAndRecord` but its phone branch;
 - `wallet/intent-ipc.js`: `attentionOf`, `replacementOffer` and the summaries, which the core's `send.list` gives;
 - `page/page-core-sends.js`: `pay`, `standing`, `confirmed`, `sendDappPayment`;
-- `payment-history.js`: `repollPending` and the `dropped` sweep.
+- `payment-history.js`: `repollPending`, `repollPendingOnce` and the `dropped` bookkeeping.
+
+**Kept, and what replaces the rest first:**
+- `transaction-service.js` `getTransactionStatus` and `waitForTransaction`, which are reads: `wallet:get-transaction-status` and `wallet:wait-for-transaction` (`wallet-ipc.js`), `finishDeployment`'s wait for the receipt, and a phone row's poll use them. The `dropped` branch they carry for the sweep goes with it;
+- the phone's path in `signAndSendTransaction` (`sendThroughDevice`) and `tx-recorder.js` (`signAndRecord`'s phone branch, `recordSend`, `writeSendRow`, `phoneChecked`, `resumePhoneChecks`, `attachPhoneEvents`);
+- `payment-history.js`'s `attachCore` but the repoll, and x402's `appendOnce`.
 
 **Main's:**
 - every screen: the send screen, the approvals document and its fee check, Payments waiting, the Safe's board and activation panel, the phone panel;
 - minting tokens through `approval.issue`, and asking for the user's token before a resend or a close;
-- the Ledger's USB device and the APDU relay with its grammar (0016);
+- the Ledger's USB device and the APDU relay with its grammar (0016), which now admits a send's stream from `shell.ledger_prepare`;
 - a phone's payment: the bridge, its row, `phone.checked`'s row updates;
 - x402's rows;
 - the domains' own journal and its errors;
 - the send screen's and the agent's estimates and quotes, which are reads;
-- answering `approval.recheck` and `shell.send_look`, and cancelling requests;
+- answering `approval.recheck`, `shell.send_look` and `shell.ledger_prepare`, and cancelling requests;
+- finding a lost send again by its attempt ([An unknown outcome](#an-unknown-outcome));
 - Safe steps (`takeSafeStep`, the site's guard), `safe.executed` and `safe.deployed`.
 
 ## Who is trusted with what
 
 | Who | What they can do |
 |---|---|
-| Main (trusted in Stage 1, 0001) | Withhold or delay a send, cancel it before its commit, answer `approval.recheck` or `shell.send_look` wrongly, drop an answer. It can no longer sign a transaction, choose a nonce, write the journal, or send bytes the journal doesn't have |
+| Main (trusted in Stage 1, 0001) | Withhold or delay a send, cancel it before its commit, answer `approval.recheck`, `shell.send_look` or `shell.ledger_prepare` wrongly, drop an answer. It can no longer sign a transaction, choose a nonce, write the journal, or send bytes the journal doesn't have |
 | A chrome taken over | Ask main for what its channels offer. Each send needs a token from the approvals document, which is main's own view. It reaches no `send.*` method that acts |
-| A faulty core | What it could before: it holds the keys |
+| A faulty core | What it could before: it holds the keys. It now also chooses a Ledger send's nonce, which main's relay takes as the core says (0016's amendment below): a wrong one can replace a held payment of the account, as the core's other wrong nonces can |
 
 ## Methods and protocol
 
 - **`core.hello { sends: true }`,** echoed as above.
 - **Who calls, on desktop:** `send.start`, `.replace`, `.again`, `.close` and `.withdraw_origin` are `shell`'s; `send.list` and `.fees` the chrome's or `shell`'s; `send.discard` stays an app's. Without the echo a desktop core answers every `send.*` method `unknown_method`, as today.
-- **`send.start { account, expect, tx, token, asset?, row?, look? }`:**
+- **`send.start { account, expect, tx, token, attempt, asset?, row?, look? }`:**
   - `token`: a `wallet-send`, or an `executor-send` a Safe step minted;
   - `expect.kind`: `vault` or `ledger`;
-  - `row`, desktop only: `kind` (`wallet-send`, `dapp-send`, `safe-send`, `safe-deploy`; a `safe-*` kind only with an `executor-send` token, and that token only with one), `origin` (a site's key or `freedom-agent`, at most 2048 characters), `from_address`, `to_address`, `asset`, `amount` (atomic units, decimal), and `metadata`, an object of at most 4 KiB that may not set the machine's own members (`intentId`, `outcome`, `finality`, `phoneCheck`). The journal's `kind` and `origin` come from it, or are 0022's;
+  - `attempt`, desktop only and required there: 32 lowercase hex digits ([An unknown outcome](#an-unknown-outcome));
+  - `row`, desktop only: `kind` (`wallet-send` or `dapp-send`, and none with an `executor-send` token, whose kind is its key's), `origin` (a site's key or `freedom-agent`, at most 2048 characters), and `metadata`, an object of at most 4 KiB that may not set the core's own members (`intentId`, `key`, `outcome`, `finality`, `phoneCheck`, `safeAddress`, `safeTxHash`, `executor`). The journal's `kind` and `origin` come from it, or are 0022's;
   - `look: true` asks main before the signature ([A Safe's executor](#a-safes-executor)).
+- **`send.again { intent_id, hash?, token?, safe_step?, look? }`:** `safe_step: { safe, safe_tx_hash }` only without a token, and only as [A Safe's executor](#a-safes-executor) says.
 - **`shell.send_look { request }` → `{ go }`:** a core-to-main request, within the 30 seconds steps 3 and 4 have. A late or malformed answer ends the send unsigned.
+- **`shell.ledger_prepare { for, tx }` → `{}`:** a core-to-main request under 0001's immediate watchdog, as [A Ledger's send](#a-ledgers-send) says. Main's refusals are `invalid_argument` with `data: { rule }`, as `shell.ledger_apdu`'s are; anything else is a protocol error.
+- **`payments.by_key { key }`:** the rows whose `metadata.key` is `key`, newest first, at most 8. A read, `shell`'s.
 - **`eip1193.request`** answers a sent payment `{ result, payment_id }` to main while `sends` stands.
 - **Refusals** before anything is written keep today's codes as `data.code` of `invalid_argument`: `INTENT_HELD`, `INTENT_KEY_MISMATCH`, `INTENT_REPLACEMENT_MISMATCH`, `INTENT_FEE_TOO_LOW`. The rest are 0022's (`send_failed`, `send_waiting`).
-- **Deadlines:** `send.*` keep 0022's `send` class, 4 minutes. For a Ledger account's `send.start` or `send.replace`, and a page's send from one, main's watchdog adds the lane's 5 minutes of waiting until a `shell.ledger_apdu` names the request, then follows 0016's rule for each APDU, then gives the broadcast its 60 seconds and 0001's margin. Main knows the account's kind from `accounts.resolve` before it asks.
-- **Bounds:** 0022's.
+- **Deadlines,** fc-protocol's classes as 0022 set them: `send.start`, `.replace`, `.again`, `.discard` and `.close` are `send`'s, 4 minutes; `send.fees` is `session`'s; `send.list` is answered at once; `send.withdraw_origin` and `payments.by_key` are answered at once. For a Ledger account's `send.start` or `send.replace`, and a page's send from one, main's watchdog adds the lane's 5 minutes of waiting until a `shell.ledger_apdu` names the request, then follows 0016's rule for each APDU, then gives the second look its 30 seconds and the broadcast its 60, with 0001's 15-second margin. Main knows the account's kind from `accounts.resolve` before it asks.
+- **Bounds:** 0022's: 8 wait at a site's turn and 8 at an account's, 64 are under way at once.
 
 ## Vectors
 
 `vectors/sends.json` gains desktop's cases, recorded from the reference's modules over a scripted chain and clock:
 - the rows `tx-recorder.js` writes for each caller: the wallet, the agent, a domain step, a Safe's execution and its deployment;
 - keyed sends: a first send, a retry after each failure point, a deployment held and asked again, a speed-up;
-- the `dropped` sweep over rows without an intent.
+- the `dropped` sweep over rows without an intent, one sighting and two, a sighting cleared, and a row older than a day.
 
-The core's own cases beside them: each refusal with `sends` and without; a Ledger's send cancelled at each point; the core killed between a device's answer and the commit; a site's SafeTx whose page goes before the signature.
+The core's own cases beside them: each refusal with `sends` and without; a lost answer after the commit, after the handoff and after the settlement, each found again by its attempt; a Ledger's send cancelled at each point; the core killed between a device's answer and the commit, and between a handoff and its row; a site's SafeTx whose page goes before the signature; 9 sends at one account's turn and 65 under way.
 
 ## Deviations
 
@@ -252,12 +328,13 @@ From the desktop reference:
 | Where | The reference | Here | Why |
 |---|---|---|---|
 | Who sends | main: the nonce, the journal, the broadcast, the tracker | the core | 0022: one send code, and nothing in JS can pay twice |
-| A lost answer | of the commit (`INTENT_COMMIT_UNKNOWN`) | of the whole request, with the same texts | the commit is inside the core |
+| A lost answer | of the commit: `INTENT_COMMIT_UNKNOWN`, "sent nothing" | of the whole request: `SEND_OUTCOME_UNKNOWN`, may have been sent, found again by its attempt | the commit and the handoff are inside the core |
+| A Ledger send's nonce | chosen by main under the account's lock | chosen by the core, and given to main's relay by `shell.ledger_prepare` | the core takes the turns |
 | Waiting for the account's turn | 3 minutes | 2 minutes | 0022's |
 | A rule's send while the site has another under way | refused | the user is asked | 0022's |
 | The last look for a vault key | before and after the signature | before it | 0022's |
-| The agent's transfers and domain steps | signed with no token | under a `wallet-send` token main mints after the Agent's approval | the core's send needs a yes ([Q36](#open-questions)) |
-| A site's SafeTx's guard | in main's run, then main's commit request | main's answer to `shell.send_look`, then the commit in the core's step of that answer | the commit is the core's. The window between main's check and the write is the one today's two processes had already |
+| The agent's transfers and domain steps | signed with no token, and no fee check | under a `wallet-send` token main mints after the Agent's approval; a fee above the check's threshold is refused | the core's send needs a yes, and minting checks the fee ([Q36](#open-questions), [Q40](#open-questions)) |
+| A site's SafeTx's guard | after the executor's signature, in main's run, then main's commit request | before the signature: main's answer to `shell.send_look`, then the signature, the commit and the handoff in the core's step of that answer | the commit is the core's. The window between main's check and the write is one message, as today |
 | The tracker's passes | by the wall clock | by the vault's | 0022's |
 | A payment's row | among the 500 newest | by its intent | 0022's |
 | What 0022 changes of outcomes and receipts: `earlier_out`, *refused* after a next try that never left, a receipt that the final chain lacks, two transactions for one nonce, an unwritten handoff end, the `pending` count, a receipt without a status or of another transaction | as 0022's *The reference* | as 0022's *Here* | 0022's |
@@ -266,8 +343,8 @@ Where 0022 deviates for an app and desktop doesn't:
 
 | 0022's deviation | On desktop |
 |---|---|
-| `send.again` and `send.close` without a token | doesn't hold: they are main's own, with the user's token where main asks for one today |
-| `INTENT_COMMIT_UNKNOWN` can't happen | holds inside the core. A lost answer of the request remains ([Two processes](#two-processes)) |
+| `send.again` and `send.close` without a token | doesn't hold: they are main's own, with the user's token, but for a Safe's board |
+| `INTENT_COMMIT_UNKNOWN` can't happen | holds inside the core. A lost answer of the request remains ([An unknown outcome](#an-unknown-outcome)) |
 | The last look before the signature only | holds for a vault key. A Ledger's looks before the device and after it, as the reference |
 | A pending row that can't be mined stays `pending` | holds for rows of intents. Rows without one keep `dropped` |
 | Following only while the app is in front | doesn't apply: always |
@@ -277,14 +354,14 @@ Where 0022 deviates for an app and desktop doesn't:
 
 | Step | Contents | Proof |
 |---|---|---|
-| DSK-1 | The switch: `sends` in the hello, the refusals, `send.list`, `.fees`, `.start`, `.replace` on desktop for a vault account, `send.again` and `send.close` as `shell`'s with their tokens, the tracker and the sweep from the hello, `send.changed` | 0022's end-to-end tests again under a desktop hello with `sends`; each refusal with it; the method tables without it unchanged; the core killed at each write of step 5 under a desktop hello, then started again |
-| DSK-2 | A page's send on desktop: the hash for a vault account, `payment_id` to main, the site's turns, `world.paused` unread | 0012's vectors for a page's send with the hash in place of `{ send }`, under a desktop hello; D12's cases; a send the Agent's sheet approved keeps its payment's id |
-| DSK-3 | `send.start`'s `row` | the rows equal `tx-recorder.js`'s for each caller, recorded; each bound refused |
-| DSK-4 | A Ledger's send: `send.start`, `send.replace` and a page's send, the deadline rule | LDG-3's device recordings replayed through each; a cancel in the lane's queue, at each APDU, after the checked signature before the commit's step, and after it; unplugged; a second send of the account behind the device; the core killed between the device's answer and the commit |
-| DSK-5 | A Safe's executor: the key from the Safe step, `executor-send`, `send.withdraw_origin`, `look` and `shell.send_look`, the site's turn, `send.list`'s keys | SAFE-3's execution and activation cases end to end, the journal's lines and the rows equal to the reference's; a retry after each failure point; two activations of one Safe at once; a site's SafeTx whose page goes before the signature; `intent-replace` refused for a deployment |
-| DSK-6 | `dropped` for rows without an intent | `payment-history.js`'s sweep cases, recorded |
-| DSK-7 | Main's sends through the core, behind the echo: one module for `send.*`, and each caller on it when the hello echoed `sends` (7a the send screen and Payments waiting, 7b pages, 7c the agent and domains, 7d Safe), lost answers, the watchdog, the device-wait hold, `send.changed` relayed | each caller's tests on both paths; the harness's send flows against a core that echoes |
-| DSK-8 | The switch in main: it declares `sends`, with the `freedom-cored` release that has DSK-1 to DSK-6 | a live run on a scratch profile whose journal and history come from before: held payments listed, sent again, replaced and closed; a send from a vault, a Ledger, a page under a rule and under a yes, a Safe's execution and activation, an agent transfer, a domain step; the core killed in the middle of a send |
+| DSK-1 | The switch, echoed only in `testhooks` builds: `sends` in the hello, the refusals, `send.list`, `.fees`, `.start`, `.replace` on desktop for a vault account, the attempt key, `metadata.key` and `payments.by_key`, `send.again` and `send.close` as `shell`'s with their tokens, the tracker and the sweep from the hello, `send.changed` | 0022's end-to-end tests again under a desktop hello with `sends`; each refusal with it; the method tables without it unchanged; the core killed at each write of step 5 under a desktop hello, then started again, and each lost answer found by its attempt; 9 sends at one account's turn and 65 under way |
+| DSK-2 | A page's send on desktop: the hash for a vault account, `payment_id` to main, the site's turns, `world.paused` unread | 0012's vectors for a page's send with the hash in place of `{ send }`, under a desktop hello; D12's cases, 9 at one site's turn; a send the Agent's sheet approved keeps its payment's id; a rule's send whose answer is lost |
+| DSK-3 | The row: derived by operation, and `send.start`'s `row` | the rows equal `tx-recorder.js`'s for each caller, recorded; each bound refused; the core killed between a handoff and its row, and the row written at the next start |
+| DSK-4 | A Ledger's send: `shell.ledger_prepare`, `send.start`, `send.replace` and a page's send, the second look's clock, the deadline rule | LDG-3's device recordings replayed through each, with main's relay (`ledger-relay.js`, `ledger-grammar.js`) answering `shell.ledger_prepare` and admitting the APDUs; each of the relay's refusals of `shell.ledger_prepare`; a cancel in the lane's queue, at each APDU, after the checked signature before the commit's step, and after it; unplugged; a second send of the account behind the device; the core killed between the device's answer and the commit |
+| DSK-5 | A Safe's executor: the key from the Safe step, `executor-send`, `send.again`'s `safe_step`, `send.withdraw_origin`, `look` and `shell.send_look`, the site's turn, `send.list`'s keys | SAFE-3's execution and activation cases end to end, the journal's lines and the rows equal to the reference's; a retry from the board after each failure point, with `{ send }` and with `{ fee_check }`; a held execution whose latest hash moved, or whose pending SafeTx changed, refused; two activations of one Safe at once; a speed-up below 10% of the latest; a site's SafeTx whose page goes before the signature, first and held; `intent-replace` refused for a deployment |
+| DSK-6 | `dropped` for rows without an intent; then `sends` echoed by release builds | `payment-history.js`'s sweep cases, recorded; a release build's hello with and without `sends` |
+| DSK-7 | Main's sends through the core, behind the echo: one module for `send.*`, and each caller on it when the hello echoed `sends` (7a the send screen, Payments waiting and the unknown outcome in the chrome, 7b pages, 7c the agent and domains, 7d Safe, 7e the relay's `shell.ledger_prepare` and the new parents), the watchdog, the device-wait hold, `send.changed` relayed, the startup jobs gated | each caller's tests on both paths; the harness's send flows against a `testhooks` core that echoes; the relay's grammar vectors for the three new parents |
+| DSK-8 | The switch in main: it declares `sends` and requires the echo, with the `freedom-cored` release that has DSK-1 to DSK-6 | a live run on a scratch profile whose journal and history come from before: held payments listed, sent again, replaced and closed; a send from a vault, a Ledger, a page under a rule and under a yes, a Safe's execution and activation, an agent transfer, a domain step; the core killed in the middle of a send, and the payment found again; two windows; two profiles; a core without the echo refused; a downgrade to the previous main with a handoff open |
 | DSK-9 | Main deletes its send code ([above](#what-main-deletes-and-what-stays-mains)) | the deleted modules' tests go with them; the rest of the suite and lint; the harness's flows |
 | DSK-10 | After one browser release with DSK-8: `{ send }`, the journal's writes and `sign.transaction` of a transaction leave the desktop protocol ([Q38](#open-questions)) | the method tables |
 
@@ -293,12 +370,14 @@ Where 0022 deviates for an app and desktop doesn't:
 ## Open questions
 
 - **Q32. Discarding on desktop.** Desktop has never offered to give up a payment that never left (`intent-store.js`'s `void` has no caller). 0022's `send.discard` does. Proposal: not in this design. `send.discard` stays an app's, and a payment never sent stays in Payments waiting until it is sent again or replaced, as today.
-- **Q33. Who may send again without the user's token.** Today main asks for an `intent-resend` token before a resend from Payments waiting, and none before a held Safe execution goes again from its board. Proposal: the same. `send.again` is `shell`'s on desktop, the core spends a token where main presents one, and requires none. The alternative, a token always, needs a new kind for the Safe's "Try again".
+- **Q33. Who may send again without the user's token.** Today main asks for an `intent-resend` token before a resend from Payments waiting and before a held deployment goes again, and none before a held Safe execution goes again from its board. Proposal: the same, with the board's case checked by the core: `send.again` without a token only with `safe_step`, for an intent held under that Safe's `safe-exec` key whose pending SafeTx the core still has, at the hash main read. The alternative, a token always, needs a new kind for the board's "Try again".
 - **Q34. How a site's SafeTx's guard reaches main.** Proposal: `shell.send_look`, right before the signature. The alternative keeps the page's request open in the core until the board executes, so that 0022's own last look runs. That changes 0016's site send, which ends at `{ device }` today, and holds a core request open for as long as a board stays open, which can be hours.
 - **Q35. Phone and x402 rows.** Proposal: they stay main's writes, and the core refuses main's writes of rows of intents only. Later the core can write a phone payment's row from its job (`phone.rs` has what it needs) and x402's from `x402.settle`, and close the history's writes to main.
 - **Q36. The agent's and the domains' yes.** Proposal: main mints a `wallet-send` token after the Agent's approval. It checks nothing against main, which mints it, but it keeps one path into the machine: no send without a token the core issued, bound to exactly that transaction. The alternative: `send.start` without a token for `shell`.
 - **Q37. `sign.transaction` of a transaction on desktop.** After DSK-9 no caller is left (the inventory, section 0). Proposal: refused while `sends` stands, as in an app. Messages, typed data and x402 are unchanged.
 - **Q38. How long a desktop core keeps today's protocol.** Proposal: until one browser release with DSK-8 has shipped; then DSK-10. A main without `sends` can't send after that, which its pinned core version already rules out.
+- **Q39. How a lost send is found again.** Proposal: the attempt key, kept as the journal's `key` and the row's `metadata.key`. The alternative matches held payments by what they pay (the approved transaction without its nonce), which needs no new key but can't tell two identical payments apart, and finds nothing once the payment has settled.
+- **Q40. A fee above the check's threshold in an agent transfer or a domain step.** Today neither is fee-checked. Proposal: refused, as the Agent's sheet refuses such a page's send (A7-5), since the Agent's surface confirms no fee. The alternative asks the user in the approvals document, which the Agent's flows don't use today.
 
 ## Amendments
 
@@ -310,11 +389,13 @@ Each takes effect with the step that builds it.
   - *Transaction building:* while `sends` stands, desktop's column moves to the core: the nonce, the final transaction, the journal and the broadcast. APR-6 is done.
   - D12's pause is the core's, and `world.paused` isn't read.
   - A page's `eth_sendTransaction` from a vault or a Ledger account is answered with the hash; `{ send }`, and a Ledger's `{ device }` for a send, go.
-- **0013:** while `sends` stands, the journal's writes are the core's own, and so are the history's rows of intents. The account's lock and the run are the core's.
+- **0013:** while `sends` stands, the journal's writes are the core's own, and so are the history's rows of intents. The account's lock and the run are the core's. *Payment history*'s "The repoll timers stay main's" becomes the core's sweep, its `dropped` timer included; the history gains `payments.by_key`.
 - **0016:**
+  - *Goals:* "Main never chooses a byte the device signs, but the nonce, which it keeps choosing under the account's lock until 0013 moves the intent journal" becomes: main never chooses a byte the device signs; a send's nonce is the core's, which main's relay takes from `shell.ledger_prepare`. "A faulty core can't make the device sign anything main didn't derive itself from the request it sent or the approval it recorded" holds but for that nonce;
+  - *The APDU grammar* and *`shell.ledger_apdu`:* `send.start`, `send.replace` and a page's `eip1193.request` are parents of `sign.transaction`'s row, each once main has admitted its `shell.ledger_prepare`, and none before;
   - a Ledger's transaction is signed inside the send machine, on the same lane;
-  - the executor's `{ send }` goes to `send.start`, and the core names its intent key. "Main chooses the nonce under the executor's lock, has `sign.transaction` sign the prepared transaction …, journals it and broadcasts it" becomes the core's. `safe.executed` and `safe.deployed` stay main's.
+  - *The executor:* its `{ send }` goes to `send.start`, and the core names its intent key. "Main chooses the nonce under the executor's lock, has `sign.transaction` sign the prepared transaction …, journals it and broadcasts it" becomes the core's. `safe.executed` and `safe.deployed` stay main's.
 - **0022:**
   - *Desktop* is replaced by this design;
-  - the methods are served on desktop while `sends` stands, with `row`, `look`, `executor-send`, `send.withdraw_origin` and the Ledger's step;
-  - `send.again` and `send.close` are `shell`'s on desktop, and spend a token main presents.
+  - the methods are served on desktop while `sends` stands, with `attempt`, `row`, `look`, `safe_step`, `executor-send`, `send.withdraw_origin` and the Ledger's step;
+  - `send.again` and `send.close` are `shell`'s on desktop, and spend a token main presents, but for a Safe's board.
