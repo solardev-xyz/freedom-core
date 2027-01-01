@@ -1,5 +1,7 @@
 //! A payment sent by the engine itself (design 0022, SND-3): the real engine
-//! in this process, with the test playing the app and the chain's node.
+//! in this process, with the test playing the app and the chain's node. And
+//! again by desktop's core, under main's hello that takes `sends` (design
+//! 0025, DSK-1), with the test playing main ([`again_on_desktop`]).
 
 use fc_evm::{SignedTx, decode_signed, parse_bytes};
 
@@ -274,8 +276,54 @@ impl Payer {
     }
 
     pub fn call(&mut self, method: &str, params: Value) -> Value {
-        let id = self.shell.begin("shell", method, params);
+        let id = self.begin(method, params);
         self.answer(id)
+    }
+
+    /// Begins the app's `method`, or main's. On desktop a resend and a
+    /// closing present the user's token, as main asks for it today (design
+    /// 0025, Q33), unless the test gives one.
+    pub fn begin(&mut self, method: &str, params: Value) -> u64 {
+        let params = self.mains_token(method, params);
+        self.shell.begin("shell", method, params)
+    }
+
+    /// `params`, with the token desktop's main presents for a resend or a
+    /// closing (`intent-ipc.js` `resendBinding`, `closeBinding`): minted for
+    /// the payment as the journal has it, and the hash that goes out, or
+    /// every hash it has. For one the journal doesn't have main mints none
+    /// (`heldView`): the test presents one that names nothing, and hears the
+    /// core's refusal.
+    fn mains_token(&mut self, method: &str, mut params: Value) -> Value {
+        let kind = match method {
+            "send.again" => "intent-resend",
+            "send.close" => "intent-close",
+            _ => return params,
+        };
+        if !desktop() || params.get("token").is_some() {
+            return params;
+        }
+        let got = self.call("intents.get", json!({ "intent_id": params["intent_id"] }));
+        let view = &got["result"]["intent"];
+        if !view.is_object() {
+            params["token"] = json!("none");
+            return params;
+        }
+        let mut payload = json!({
+            "intent_id": view["intentId"], "chain_id": view["chainId"].to_string(),
+            "sender": view["sender"], "nonce": view["nonce"].to_string(),
+        });
+        match kind {
+            "intent-resend" => {
+                payload["hash"] = params.get("hash").unwrap_or(&view["hash"]).clone();
+            }
+            _ => {
+                let hashes = view["hashes"].as_array().unwrap().iter();
+                payload["hashes"] = hashes.map(|of| of["hash"].clone()).collect();
+            }
+        }
+        params["token"] = json!(self.issues(json!({ "kind": kind, "payload": payload })));
+        params
     }
 
     /// The user's yes to `tx` from account `index`: a token.
@@ -286,9 +334,40 @@ impl Payer {
     }
 
     pub fn issues(&mut self, params: Value) -> String {
+        let params = self.mains_form(params);
         let issued = self.call("approval.issue", params);
         let token = issued["result"]["token"].as_str();
         token.unwrap_or_else(|| panic!("{issued}")).to_owned()
+    }
+
+    /// An `intent-replace` as desktop's main asks for it: the payment as the
+    /// journal has it, at its nonce and with the new fees, for the account
+    /// that signed it (`intent-ipc.js` `replaceBinding`). An app names only
+    /// the payment and the fees, and the core reads the rest.
+    fn mains_form(&mut self, mut params: Value) -> Value {
+        let asked = &params["payload"];
+        if !desktop() || params["kind"] != "intent-replace" || asked.get("fees").is_none() {
+            return params;
+        }
+        let fees = asked["fees"].clone();
+        let got = self.call("intents.get", json!({ "intent_id": asked["intent_id"] }));
+        let (view, fields) = (&got["result"]["intent"], &got["result"]["intent"]["fields"]);
+        let mut tx = fees.clone();
+        tx["type"] = json!(if fees.get("gas_price").is_some() {
+            0
+        } else {
+            2
+        });
+        tx["chain_id"] = json!(view["chainId"].to_string());
+        tx["nonce"] = json!(view["nonce"].to_string());
+        tx["gas_limit"] = fields["gasLimit"].clone();
+        for member in ["to", "value", "data"] {
+            tx[member] = fields[member].clone();
+        }
+        params["account"] = view["context"]["walletIndex"].clone();
+        params["payload"] =
+            json!({ "intent_id": view["intentId"], "sender": view["sender"], "tx": tx });
+        params
     }
 
     /// Starts sending `tx`, approved, from the wallet's account `index`.
@@ -382,6 +461,15 @@ pub fn sender_of(tx: &SignedTx) -> String {
 
 pub fn hash_of(raw: &str) -> String {
     fc_evm::to_hex(&fc_evm::keccak256(&parse_bytes(raw, "raw").unwrap()))
+}
+
+/// What a held payment's `may` says, as the core this test runs says it: on
+/// desktop never `discard` (design 0025, Q32).
+pub fn may(offered: &[&str]) -> Value {
+    let offered = offered
+        .iter()
+        .filter(|may| !desktop() || **may != "discard");
+    json!(offered.collect::<Vec<_>>())
 }
 
 /// A payment of `value` to the shop.
@@ -706,7 +794,7 @@ fn every_ending_is_told_as_what_it_is() {
         }
         assert_eq!(
             (&last["attention"], &last["may"]),
-            (&json!(attention), &json!(may)),
+            (&json!(attention), &self::may(&may)),
             "{answer}"
         );
     }
@@ -717,7 +805,12 @@ fn every_ending_is_told_as_what_it_is() {
     // One that a later payment waits behind can't be given up.
     assert_eq!(held[2]["may"], json!(["again"]), "{held:?}");
     let refused = payer.call("send.discard", json!({ "intent_id": held[2]["intent_id"] }));
-    assert_eq!(code(&refused), "invalid_argument", "{refused}");
+    let unserved = if desktop() {
+        "unknown_method"
+    } else {
+        "invalid_argument"
+    };
+    assert_eq!(code(&refused), unserved, "{refused}");
     assert_eq!(held[4]["may"], json!(["again", "replace"]));
     // Without a network now, the two that a node refused have left the phone
     // before, and what each was refused for still says what helps.
@@ -825,9 +918,13 @@ fn a_held_payment_goes_out_again() {
     let again = payer.call("send.again", json!({ "intent_id": intent }));
     assert_eq!(again["result"]["outcome"], "uncertain", "{again}");
     payer.holds("eth_sendRawTransaction");
-    let id = payer
-        .shell
-        .begin("chrome", "send.again", json!({ "intent_id": intent }));
+    // The app's chrome, or main: what acts is main's on desktop.
+    let id = match desktop() {
+        false => payer
+            .shell
+            .begin("chrome", "send.again", json!({ "intent_id": intent })),
+        true => payer.begin("send.again", json!({ "intent_id": intent })),
+    };
     payer.holding(1);
     let held = payer.held_payments();
     assert_eq!(held[0]["attention"], "sending");
@@ -911,7 +1008,7 @@ fn a_replacement_pays_more_for_the_same() {
     let params = json!({ "intent_id": intent, "fees": raised, "token": token });
     payer.holds("eth_sendRawTransaction");
     let again = json!({ "intent_id": intent });
-    let again = payer.shell.begin("shell", "send.again", again);
+    let again = payer.begin("send.again", again);
     payer.holding(1);
     let early = payer.call("send.replace", params.clone());
     assert_eq!(
@@ -1153,14 +1250,20 @@ fn a_yes_covers_what_was_shown() {
         let refused = payer.shell.chrome(method, json!({}));
         assert_eq!(code(&refused), "forbidden", "{method}");
     }
-    // And nothing else signs one, or writes what the core writes.
-    for method in [
-        "sign.transaction",
-        "intents.commit",
-        "intents.held",
-        "payments.append",
-        "payments.pending",
-    ] {
+    // And nothing else signs one, or writes what the core writes. Desktop's
+    // main still reads the journal, and writes the rows that aren't of
+    // payments the core sends (design 0025, Q35): `desktop_sends` has those.
+    let unserved: &[&str] = match desktop() {
+        false => &[
+            "sign.transaction",
+            "intents.commit",
+            "intents.held",
+            "payments.append",
+            "payments.pending",
+        ],
+        true => &["sign.transaction", "intents.commit"],
+    };
+    for method in unserved {
         let refused = payer.shell.call("shell", method, json!({}));
         assert_eq!(code(&refused), "unknown_method", "{method}");
     }
@@ -1246,7 +1349,7 @@ fn what_cant_be_written_down_isnt_sent() {
     assert_eq!(held[0]["intent_id"], sent["error"]["data"]["intent_id"]);
     assert_eq!(
         (&held[0]["attention"], &held[0]["may"]),
-        (&json!("not-sent"), &json!(["again", "discard"]))
+        (&json!("not-sent"), &may(&["again", "discard"]))
     );
     assert!(payer.sent().is_empty());
     assert_eq!(sent["error"]["data"]["earlier_out"], false);
@@ -1255,7 +1358,7 @@ fn what_cant_be_written_down_isnt_sent() {
     payer.holds("eth_sendRawTransaction");
     let low = || refuses(-32000, "nonce too low");
     payer.broadcasts = VecDeque::from([low(), low(), accepts()]);
-    let refused = payer.shell.begin("shell", "send.again", first.clone());
+    let refused = payer.begin("send.again", first.clone());
     payer.holding(1);
     std::fs::write(&fails, "intents:write").unwrap();
     payer.lets_go();
@@ -1566,5 +1669,100 @@ fn an_app_that_keeps_its_own_records_sends_itself() {
         let refused = shell.call("shell", "send.start", params);
         assert_eq!(code(&refused), "not_moved", "{refused}");
         assert_eq!(shell.close(), End::Closed);
+    }
+}
+
+/// Design 0022's tests of a payment again, on desktop (design 0025, DSK-1):
+/// `freedom-cored serve` under main's hello that takes `sends`, with the test
+/// as main. Two are an app's alone: desktop gives no payment up (Q32), and
+/// its switch has tests of its own (`desktop_sends`). A desktop core takes
+/// `sends` only in a build with the test hooks, until DSK-6.
+#[cfg(feature = "testhooks")]
+mod again_on_desktop {
+    use super::super::on_desktop;
+
+    #[test]
+    fn the_references_payments_go_the_same_way() {
+        on_desktop(super::the_references_payments_go_the_same_way);
+    }
+
+    #[test]
+    fn a_payment_goes_out_and_is_kept() {
+        on_desktop(super::a_payment_goes_out_and_is_kept);
+    }
+
+    #[test]
+    fn every_ending_is_told_as_what_it_is() {
+        on_desktop(super::every_ending_is_told_as_what_it_is);
+    }
+
+    #[test]
+    fn an_account_sends_in_order() {
+        on_desktop(super::an_account_sends_in_order);
+    }
+
+    #[test]
+    fn a_payment_without_a_count_isnt_sent() {
+        on_desktop(super::a_payment_without_a_count_isnt_sent);
+    }
+
+    #[test]
+    fn a_held_payment_goes_out_again() {
+        on_desktop(super::a_held_payment_goes_out_again);
+    }
+
+    #[test]
+    fn a_replacement_pays_more_for_the_same() {
+        on_desktop(super::a_replacement_pays_more_for_the_same);
+    }
+
+    #[test]
+    fn a_cancel_ends_what_isnt_signed() {
+        on_desktop(super::a_cancel_ends_what_isnt_signed);
+    }
+
+    #[test]
+    fn there_is_an_end_to_what_waits() {
+        on_desktop(super::there_is_an_end_to_what_waits);
+    }
+
+    #[test]
+    fn a_locked_wallet_sends_nothing() {
+        on_desktop(super::a_locked_wallet_sends_nothing);
+    }
+
+    #[test]
+    fn a_yes_covers_what_was_shown() {
+        on_desktop(super::a_yes_covers_what_was_shown);
+    }
+
+    #[test]
+    fn a_turn_is_waited_for_two_minutes() {
+        on_desktop(super::a_turn_is_waited_for_two_minutes);
+    }
+
+    #[test]
+    fn what_cant_be_written_down_isnt_sent() {
+        on_desktop(super::what_cant_be_written_down_isnt_sent);
+    }
+
+    #[test]
+    fn an_app_that_ends_loses_no_payment() {
+        on_desktop(super::an_app_that_ends_loses_no_payment);
+    }
+
+    #[test]
+    fn a_token_is_paid_by_its_contract() {
+        on_desktop(super::a_token_is_paid_by_its_contract);
+    }
+
+    #[test]
+    fn the_held_payments_come_in_order() {
+        on_desktop(super::the_held_payments_come_in_order);
+    }
+
+    #[test]
+    fn either_transaction_goes_out_again() {
+        on_desktop(super::either_transaction_goes_out_again);
     }
 }

@@ -1,5 +1,7 @@
 //! What went out is followed until it is final (design 0022, SND-5): the real
-//! engine, with the test as the app, the chain's nodes and both clocks.
+//! engine, with the test as the app, the chain's nodes and both clocks. And
+//! on desktop from its hello on, under main's `sends` (design 0025, DSK-1):
+//! [`again_on_desktop`].
 
 use super::chain::{Chain, word};
 use super::sends::{GWEI, Payer, accepts, coins, method_of, refuses, runs, unsent};
@@ -449,7 +451,7 @@ fn what_cant_be_confirmed_is_closed_by_hand() {
     // Found while it goes out once more: it can't be closed until that ends.
     days.payer.holds("eth_sendRawTransaction");
     let params = json!({ "intent_id": intent });
-    let again = days.payer.shell.begin("shell", "send.again", params);
+    let again = days.payer.begin("send.again", params);
     days.payer.holding(1);
     days.pass(SECOND);
     days.until("the evidence", |payer| {
@@ -465,6 +467,21 @@ fn what_cant_be_confirmed_is_closed_by_hand() {
     refused(close(&mut days, json!(99)));
     let form = close(&mut days, json!("100"));
     assert_eq!(form["error"]["code"], "invalid_argument", "{form}");
+    // On desktop the user's token binds the payment and every hash it has
+    // (design 0025, Q33): one for another hash is spent, and closes nothing.
+    if desktop() {
+        let payload = json!({
+            "intent_id": intent, "chain_id": "100", "sender": WALLET, "nonce": "7",
+            "hashes": [format!("0x{}", "ee".repeat(32))],
+        });
+        let token = days
+            .payer
+            .issues(json!({ "kind": "intent-close", "payload": payload }));
+        let params = json!({ "intent_id": intent, "block": 100, "token": token });
+        let other = days.payer.call("send.close", params);
+        assert_eq!(other["error"]["code"], "not_authorized", "{other}");
+        assert_eq!(days.held()["intent_id"], intent);
+    }
     let closed = close(&mut days, json!(100));
     assert_eq!(closed["result"], json!({}), "{closed}");
     assert!(days.payer.held_payments().is_empty());
@@ -538,6 +555,29 @@ fn an_app_that_is_away_reads_nothing() {
     }
     assert!(days.payer.held_payments().is_empty());
     assert_eq!(days.row()["metadata"]["finality"]["label"], "paid");
+    days.ends();
+}
+
+/// A desktop's wallet runs all the time (design 0025, "Following a
+/// payment"): a `host.lifecycle` puts none of its reads off. Desktop's alone
+/// ([`again_on_desktop`]).
+fn a_desktop_reads_whatever_lifecycle_says() {
+    let name = "again_on_desktop::a_desktop_reads_whatever_lifecycle_says";
+    let Some((_alone, _root, mut days)) = begin(name) else {
+        return;
+    };
+    days.chain(120, 100, json!([]));
+    let sent = days.payer.sends(&coins(5));
+    let hash = sent["result"]["hash"].clone();
+    days.quiet();
+    days.chain(122, 100, json!([mined(&hash, 121)]));
+    let left = json!({ "state": "background", "left_at_ms": START + days.at });
+    days.lifecycle(left);
+    let asked = days.asked_in(2 * SECOND);
+    assert!(asked.iter().any(|method| method == RECEIPT), "{asked:?}");
+    days.until("the receipt", |payer| {
+        payer.history()[0]["status"] == "confirmed"
+    });
     days.ends();
 }
 
@@ -1262,4 +1302,118 @@ fn only_its_own_receipt_says_what_became_of_it() {
         days.pass(2 * SECOND);
     }
     days.ends();
+}
+
+/// Design 0022's tests of following a payment again, on desktop (design
+/// 0025, DSK-1): the tracker and the sweep begin at main's hello that takes
+/// `sends`, and `send.changed` goes to main. One is an app's alone: a
+/// desktop's wallet runs all the time, whatever `host.lifecycle` says, which
+/// the first test here shows.
+mod again_on_desktop {
+    use super::super::on_desktop;
+
+    #[test]
+    fn a_desktop_reads_whatever_lifecycle_says() {
+        on_desktop(super::a_desktop_reads_whatever_lifecycle_says);
+    }
+
+    #[test]
+    fn a_payment_is_followed_until_it_is_final() {
+        on_desktop(super::a_payment_is_followed_until_it_is_final);
+    }
+
+    #[test]
+    fn the_references_ends_are_the_same() {
+        on_desktop(super::the_references_ends_are_the_same);
+    }
+
+    #[test]
+    fn what_cant_be_confirmed_is_closed_by_hand() {
+        on_desktop(super::what_cant_be_confirmed_is_closed_by_hand);
+    }
+
+    #[test]
+    fn a_receipt_is_looked_for_ever_less_often() {
+        on_desktop(super::a_receipt_is_looked_for_ever_less_often);
+    }
+
+    #[test]
+    fn a_payment_the_app_ended_in_is_found_again() {
+        on_desktop(super::a_payment_the_app_ended_in_is_found_again);
+    }
+
+    #[test]
+    fn a_payment_on_its_way_gets_one_row() {
+        on_desktop(super::a_payment_on_its_way_gets_one_row);
+    }
+
+    #[test]
+    fn a_payment_sent_again_is_looked_for_anew() {
+        on_desktop(super::a_payment_sent_again_is_looked_for_anew);
+    }
+
+    #[test]
+    fn a_row_without_a_payment_is_looked_for_too() {
+        on_desktop(super::a_row_without_a_payment_is_looked_for_too);
+    }
+
+    #[test]
+    fn an_earlier_transaction_can_be_the_one() {
+        on_desktop(super::an_earlier_transaction_can_be_the_one);
+    }
+
+    #[test]
+    fn a_late_receipt_changes_nothing() {
+        on_desktop(super::a_late_receipt_changes_nothing);
+    }
+
+    #[test]
+    fn one_nodes_word_ends_nothing() {
+        on_desktop(super::one_nodes_word_ends_nothing);
+    }
+
+    #[test]
+    fn a_cleared_history_gets_what_ends() {
+        on_desktop(super::a_cleared_history_gets_what_ends);
+    }
+
+    #[test]
+    fn a_held_payment_comes_back_into_the_history() {
+        on_desktop(super::a_held_payment_comes_back_into_the_history);
+    }
+
+    #[test]
+    fn a_receipt_whose_block_is_gone_is_taken_back() {
+        on_desktop(super::a_receipt_whose_block_is_gone_is_taken_back);
+    }
+
+    #[test]
+    fn a_row_the_app_ended_in_gets_its_end() {
+        on_desktop(super::a_row_the_app_ended_in_gets_its_end);
+    }
+
+    #[test]
+    fn colibri_is_asked_only_for_what_just_went_out() {
+        on_desktop(super::colibri_is_asked_only_for_what_just_went_out);
+    }
+
+    #[test]
+    fn a_payment_that_ends_while_it_goes_out_has_one_row() {
+        on_desktop(super::a_payment_that_ends_while_it_goes_out_has_one_row);
+    }
+
+    #[test]
+    fn a_replacement_that_comes_too_late_leaves_the_row_alone() {
+        on_desktop(super::a_replacement_that_comes_too_late_leaves_the_row_alone);
+    }
+
+    #[test]
+    fn an_old_payment_keeps_its_one_row() {
+        on_desktop(super::an_old_payment_keeps_its_one_row);
+    }
+
+    #[test]
+    fn only_its_own_receipt_says_what_became_of_it() {
+        on_desktop(super::only_its_own_receipt_says_what_became_of_it);
+    }
 }

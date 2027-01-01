@@ -1,5 +1,6 @@
 //! Following the payments that went out (design 0022, "Following a payment";
-//! SND-5), while the app is in front.
+//! SND-5), while the app is in front, and on desktop all the time (design
+//! 0025, "Following a payment").
 //!
 //! - **Until it is final:** fc-sends' [`Tracker`] reads each held payment's
 //!   label. It gets the journal from here ([`Records`]), and the chain's
@@ -18,6 +19,7 @@ use std::collections::VecDeque;
 use fc_chain::machine::ReadOptions;
 use fc_evm::{parse_address, parse_bytes, to_hex};
 use fc_json::JsValue;
+use fc_protocol::message::Context;
 use fc_sends::labels::{Answer, Bracket, End, Hash, Subject};
 use fc_sends::receipt::{self, Mined};
 use fc_sends::tracker::{self, AFTER_START_MS, Ask, FAST_MS, Now, Records, SLOW_MS, Tracker};
@@ -125,8 +127,9 @@ impl Receipts {
 }
 
 impl Sends {
-    /// At an app's hello, once its journal and its history are the core's: the
-    /// first look comes a little later.
+    /// At an app's hello, once its journal and its history are the core's, or
+    /// at a desktop's that took `sends` (design 0025): the first look comes a
+    /// little later.
     pub fn begin(&mut self, vault: &mut Vault) {
         let hold = vault.sends();
         let now = hold.now();
@@ -309,10 +312,33 @@ impl Hold<'_> {
     }
 
     /// Ends the held payment `intent` by hand (0005's retirement), on the
-    /// evidence of block `block`, which the app showed.
-    pub fn close(&mut self, intent: &str, block: u64) -> Result<(), super::ErrorBody> {
+    /// evidence of block `block`, which the app showed. On desktop main
+    /// presents the user's `intent-close` token, which binds the payment and
+    /// every hash it has, in order (design 0025; `intent-ipc.js`
+    /// `closeBinding`), as the journal has them: spent first, as the
+    /// reference spends it before it reads the evidence.
+    pub fn close(
+        &mut self,
+        context: &Context,
+        intent: &str,
+        block: u64,
+        token: Option<&str>,
+    ) -> Result<(), super::ErrorBody> {
         let record = self.record(intent)?;
         let payment = self.get(intent).ok_or_else(super::not_offered)?;
+        if let Some(token) = token {
+            let hashes: Vec<String> = payment.of.hashes.iter().map(|hash| to_hex(hash)).collect();
+            let payload = json!({
+                "intent_id": intent,
+                "chain_id": record.chain_id.to_string(),
+                "sender": record.sender,
+                "nonce": record.nonce.to_string(),
+                "hashes": hashes,
+            });
+            let (kind, clocks) = (fc_approval::Kind::IntentClose, self.clocks);
+            self.approvals
+                .spend_intent(context.caller, token, kind, &payload, clocks)?;
+        }
         let evidence = self.tracker.close_evidence(&payment, self.now());
         if evidence.map(|used| used.block) != Some(block) {
             return Err(super::not_offered());

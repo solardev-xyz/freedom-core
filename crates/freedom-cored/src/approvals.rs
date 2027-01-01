@@ -1638,6 +1638,31 @@ impl Approvals {
         self.tokens.discard(token);
     }
 
+    /// Spends a token of a kind that binds no account (`intent-resend`,
+    /// `intent-close`) on `payload`, as `approval.spend` would for a request
+    /// of `caller`'s: desktop's `send.again` and `send.close` (design 0025,
+    /// Q33), whose payload the core builds from its own journal. Burnt
+    /// whatever the answer.
+    pub fn spend_intent(
+        &mut self,
+        caller: CallerKind,
+        token: &str,
+        kind: Kind,
+        payload: &Value,
+        clocks: Clocks,
+    ) -> Result<(), ErrorBody> {
+        let request = Request {
+            kind,
+            account: None,
+            payload,
+            page: None,
+        };
+        self.tokens
+            .spend_as(minter(caller), token, &request, clocks.vault_ms)
+            .map(drop)
+            .map_err(refusal)
+    }
+
     /// Design 0015's D15: a page's SOC that the swarm thread hands the
     /// vault, checked again (`page_soc`) over the Swarm grants as they
     /// stand, though the machine already checked: the site connected, with

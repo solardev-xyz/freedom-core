@@ -1,6 +1,10 @@
 //! The engine in an app's process (design 0018, `src/embed.rs`): the real
 //! engine on this test's own threads, and beside it `freedom-cored` as a
 //! process, over the same profile.
+//!
+//! Design 0022's tests of payments run again on desktop (design 0025,
+//! DSK-1): `freedom-cored serve` in the engine's place, under a desktop hello
+//! that takes `sends`, with the test as main ([`on_desktop`]).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -13,6 +17,11 @@ mod chain;
 mod common;
 #[path = "embed/copies.rs"]
 mod copies;
+// A desktop core takes `sends` only in a build with the test hooks, until
+// DSK-6 (design 0025).
+#[cfg(feature = "testhooks")]
+#[path = "embed/desktop_sends.rs"]
+mod desktop_sends;
 #[cfg(feature = "testhooks")]
 #[path = "embed/follow.rs"]
 mod follow;
@@ -36,7 +45,9 @@ mod remote;
 #[path = "embed/sends.rs"]
 mod sends;
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
+use std::io::{BufRead as _, Read as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -61,6 +72,32 @@ fn alone() -> MutexGuard<'static, ()> {
     static ONE: Mutex<()> = Mutex::new(());
     ONE.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+thread_local! {
+    /// This test runs on desktop ([`on_desktop`]).
+    static DESKTOP: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Set in the process [`in_child`] starts for a test on desktop.
+const DESKTOP_CHILD: &str = "FREEDOM_EMBED_TEST_DESKTOP";
+
+/// Whether this test plays main to `freedom-cored serve`, under a desktop
+/// hello that takes `sends` (design 0025, DSK-1), rather than the app to the
+/// engine.
+fn desktop() -> bool {
+    DESKTOP.with(Cell::get) || std::env::var_os(DESKTOP_CHILD).is_some()
+}
+
+/// Runs `test` on desktop: design 0022's test of a payment, under design
+/// 0025's switch.
+#[cfg(feature = "testhooks")]
+fn on_desktop(test: fn()) {
+    DESKTOP.with(|desktop| desktop.set(true));
+    test();
+}
+
+/// What desktop's main unlocks its vault with.
+const PASSWORD: &str = "testpass1";
 
 enum Call {
     Frame(u8, Vec<u8>),
@@ -91,9 +128,12 @@ impl App for Calls {
     }
 }
 
-/// The app's side of one engine.
+/// The app's side of one engine, or main's of one desktop core.
 struct Shell {
     engine: Option<Engine>,
+    /// On desktop, `freedom-cored serve` in the engine's place: its frames
+    /// come on `calls`, as the engine's do.
+    process: Option<Serving>,
     app: Arc<Calls>,
     calls: Receiver<Call>,
     root: std::path::PathBuf,
@@ -104,6 +144,19 @@ struct Shell {
     /// the permission files.
     moved: Vec<&'static str>,
     grants: Vec<&'static str>,
+}
+
+/// `freedom-cored serve` over a test's profile, as main runs it.
+struct Serving {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+}
+
+impl Drop for Serving {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 fn profile(root: &Path) -> Profile {
@@ -128,9 +181,19 @@ impl Shell {
             lines: Mutex::default(),
             frames: Mutex::default(),
         });
-        let engine = Engine::open(profile(root), stores, Arc::clone(&app) as Arc<dyn App>).unwrap();
+        let (engine, process) = match desktop() {
+            false => {
+                let app = Arc::clone(&app) as Arc<dyn App>;
+                (
+                    Some(Engine::open(profile(root), stores, app).unwrap()),
+                    None,
+                )
+            }
+            true => (None, Some(Shell::serve(root, &app))),
+        };
         Shell {
-            engine: Some(engine),
+            engine,
+            process,
             app,
             calls,
             root: root.to_owned(),
@@ -141,8 +204,65 @@ impl Shell {
         }
     }
 
+    /// `freedom-cored serve` over `root`'s profile, at its places in an app's
+    /// ([`profile`]): each frame it writes goes to `app` as the engine's
+    /// would, then its end.
+    fn serve(root: &Path, app: &Arc<Calls>) -> Serving {
+        for dir in ["identity", "userData"] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let mut command = std::process::Command::new(common::BIN);
+        command
+            .arg("serve")
+            .arg("--data-dir")
+            .arg(root.join("identity"))
+            .arg("--lock-dir")
+            .arg(root.join("locks"))
+            .arg("--grant-root")
+            .arg(root.join("userData"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = {
+            let _spawning = common::spawning();
+            command.spawn().unwrap()
+        };
+        let stdin = child.stdin.take().unwrap();
+        let mut stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let frames = Arc::clone(app);
+        std::thread::spawn(move || {
+            let mut header = [0u8; 5];
+            while stdout.read_exact(&mut header).is_ok() {
+                let length = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
+                let Some(length) = (length as usize).checked_sub(1) else {
+                    break;
+                };
+                let mut payload = vec![0u8; length];
+                if stdout.read_exact(&mut payload).is_err() {
+                    break;
+                }
+                frames.frame(header[4], &payload);
+            }
+            frames.ended(End::Closed);
+        });
+        let lines = Arc::clone(app);
+        std::thread::spawn(move || {
+            for line in std::io::BufReader::new(stderr).lines() {
+                let Ok(line) = line else { return };
+                lines.log(&line);
+            }
+        });
+        Serving { child, stdin }
+    }
+
     fn send(&self, message: &Value) {
         let payload = serde_json::to_vec(message).unwrap();
+        if let Some(process) = &self.process {
+            let frame = common::raw_frame(0x01, &payload);
+            (&process.stdin).write_all(&frame).unwrap();
+            return;
+        }
         self.engine.as_ref().unwrap().send(0x01, &payload).unwrap();
     }
 
@@ -182,6 +302,19 @@ impl Shell {
         let root = self.root.join("userData");
         let mut stores = vec!["vault_meta", "rpc_api_keys"];
         stores.extend(&self.moved);
+        // Main's, as it will be from DSK-7: it sends every payment through
+        // the core.
+        if desktop() {
+            return self.begin(
+                "shell",
+                "core.hello",
+                json!({
+                    "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                    "frames": ["stream"], "grant_root": root, "grant_moved": self.grants,
+                    "store_moved": stores, "sends": true,
+                }),
+            );
+        }
         self.begin(
             "shell",
             "core.hello",
@@ -204,6 +337,15 @@ impl Shell {
         let id = self.begin_hello();
         let reply = self.answer(id)?;
         assert!(reply["result"].is_object(), "{reply}");
+        // A desktop's core takes `sends` only with both records (design
+        // 0025, "The switch").
+        if desktop() {
+            let records = ["intents", "payments"]
+                .iter()
+                .all(|store| self.moved.contains(store));
+            let echoed = reply["result"].get("sends").cloned();
+            assert_eq!(echoed, records.then(|| json!(true)), "{reply}");
+        }
         Some(reply)
     }
 
@@ -213,6 +355,10 @@ impl Shell {
     }
 
     fn opens(&mut self) -> Value {
+        if desktop() {
+            let password = json!({ "password_b64": b64(PASSWORD) });
+            return self.chrome("vault.unlock", password);
+        }
         self.chrome("quick_unlock.unlock", json!({}))
     }
 
@@ -243,11 +389,38 @@ impl Shell {
     }
 
     fn close(mut self) -> End {
+        if self.process.is_some() {
+            return self.shuts_down();
+        }
         let end = self.engine.take().unwrap().close().unwrap();
         assert_eq!(self.ended(), end);
         // Nothing after the end.
         assert!(self.calls.try_recv().is_err());
         end
+    }
+
+    /// Main ends desktop's core: `core.shutdown`, its answer and its exit.
+    fn shuts_down(mut self) -> End {
+        let id = self.begin("shell", "core.shutdown", json!({}));
+        let answer = self.answer(id);
+        assert!(answer.is_some_and(|answer| answer["result"].is_object()));
+        let end = self.ended();
+        let mut process = self.process.take().unwrap();
+        let status = process.child.wait().unwrap();
+        let lines = self.app.lines.lock().unwrap().join("\n");
+        assert!(status.success(), "{status}: {lines}");
+        assert!(self.calls.try_recv().is_err());
+        end
+    }
+
+    /// Desktop's core is killed where it stands, as main's watchdog or the
+    /// OS may.
+    #[cfg(feature = "testhooks")]
+    fn killed(mut self) {
+        let mut process = self.process.take().unwrap();
+        process.child.kill().unwrap();
+        process.child.wait().unwrap();
+        assert_eq!(self.ended(), End::Closed);
     }
 }
 
@@ -259,7 +432,11 @@ fn in_child(name: &str, env: &[(&str, &std::ffi::OsStr)]) -> bool {
     if std::env::var_os(CHILD).is_some() {
         return true;
     }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+    if desktop() {
+        child.env(DESKTOP_CHILD, "1");
+    }
+    let output = child
         .args([name, "--exact", "--nocapture"])
         .env(CHILD, "1")
         .envs(env.iter().copied())
@@ -320,8 +497,15 @@ fn b64(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(text)
 }
 
-/// `vault.import` and `vault.create` on a phone (design 0019).
+/// `vault.import` and `vault.create` on a phone (design 0019), and on
+/// desktop, under a password, in a test that runs there.
 fn import() -> Value {
+    if desktop() {
+        return json!({
+            "mnemonic_b64": b64(ABANDON_MNEMONIC), "password_b64": b64(PASSWORD),
+            "user_knows_password": true,
+        });
+    }
     json!({ "mnemonic_b64": b64(ABANDON_MNEMONIC), "policy": "user_presence", "copy": false })
 }
 

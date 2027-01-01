@@ -434,6 +434,9 @@
 //! - `FREEDOM_CORED_TEST_WALK_BUDGET_ZERO`: the relaunched `serve`'s ACL
 //!   walk stops before it writes anything, unfinished, so its broker serves
 //!   this start on step 1 (fc-service's `Options::walk_budget`; Windows).
+//! - Not a variable: a desktop core takes main's `sends` (design 0025, "The
+//!   switch") only in a build with the feature, until DSK-6
+//!   ([`takes_sends`]).
 
 use std::time::Duration;
 
@@ -1242,6 +1245,19 @@ pub fn mains_word() -> bool {
 
 #[cfg(not(feature = "testhooks"))]
 pub fn mains_word() -> bool {
+    false
+}
+
+/// Whether a desktop core takes main's `sends` (design 0025, "The switch"):
+/// only in a build with the test hooks, until DSK-6 is released, so that no
+/// release with part of the design tells main that it covers every send.
+#[cfg(feature = "testhooks")]
+pub const fn takes_sends() -> bool {
+    true
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub const fn takes_sends() -> bool {
     false
 }
 

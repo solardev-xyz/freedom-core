@@ -23,6 +23,12 @@
 //!   ([`crate::eip1193`]), once nothing is left to ask. Between the count and
 //!   the signature that request looks at the page one last time, and every
 //!   answer goes back through it ([`page`]).
+//! - **On desktop** (design 0025, DSK-1), once main's hello took `sends`:
+//!   the same, with main in the app's place, and two differences. What acts
+//!   is main's own, and a resend or a closing spends the user's token that
+//!   main presents (`intent-resend`, `intent-close`), bound to the payment
+//!   as the core's journal has it (Q33). And a payment is never given up:
+//!   `send.discard` isn't served, nor offered (Q32).
 //! - Nothing here logs an address, a hash or a node's text.
 
 mod follow;
@@ -105,8 +111,11 @@ pub struct Hold<'a> {
     pub payments: &'a mut crate::payments_store::Store,
     pub tracker: &'a mut Tracker,
     pub clocks: Clocks,
-    /// The app is in front.
+    /// The app is in front; a desktop always is.
     pub front: bool,
+    /// Desktop's core, under design 0025's switch: a resend and a closing
+    /// take main's token, and nothing is given up.
+    pub desktop: bool,
     pub notes: Notes,
 }
 
@@ -177,6 +186,8 @@ enum Work {
     Again {
         intent: String,
         hash: Option<String>,
+        /// Desktop's: the `intent-resend` token main presents.
+        token: Option<Zeroizing<String>>,
     },
     Replace {
         intent: String,
@@ -190,6 +201,8 @@ enum Work {
         intent: String,
         /// Where the app was told that its nonce is used.
         block: u64,
+        /// Desktop's: the `intent-close` token main presents.
+        token: Option<Zeroizing<String>>,
     },
 }
 
@@ -198,7 +211,10 @@ impl Work {
         match self {
             Work::Start(start) => start.token(),
             Work::Replace { token, .. } => Some(token),
-            Work::Again { .. } | Work::Discard { .. } | Work::Close { .. } => None,
+            Work::Again { token, .. } | Work::Close { token, .. } => {
+                token.as_deref().map(String::as_str)
+            }
+            Work::Discard { .. } => None,
         }
     }
 }
@@ -371,14 +387,22 @@ impl Sends {
                 (account, Work::Start(start))
             }
             "send.again" => {
-                let fields = object(params, &["intent_id"], &["hash"])?;
+                let fields = object(params, &hold.token_named(&["intent_id"]), &["hash"])?;
                 let record = hold.record(text(fields, "intent_id")?)?;
                 let hash = match fields.get("hash") {
                     None => None,
                     Some(_) => Some(text(fields, "hash")?.to_owned()),
                 };
+                let token = token_of(fields)?;
                 let intent = record.intent.clone();
-                (record.account(), Work::Again { intent, hash })
+                (
+                    record.account(),
+                    Work::Again {
+                        intent,
+                        hash,
+                        token,
+                    },
+                )
             }
             "send.replace" => {
                 let fields = object(params, &["intent_id", "fees", "token"], &[])?;
@@ -396,20 +420,30 @@ impl Sends {
                     },
                 )
             }
-            "send.discard" => {
+            // Never a desktop's (Q32): its table doesn't serve it.
+            "send.discard" if !hold.desktop => {
                 let fields = object(params, &["intent_id"], &[])?;
                 let record = hold.record(text(fields, "intent_id")?)?;
                 let intent = record.intent.clone();
                 (record.account(), Work::Discard { intent })
             }
             "send.close" => {
-                let fields = object(params, &["intent_id", "block"], &[])?;
+                let named = hold.token_named(&["intent_id", "block"]);
+                let fields = object(params, &named, &[])?;
                 let record = hold.record(text(fields, "intent_id")?)?;
                 let block = fields["block"]
                     .as_u64()
                     .ok_or_else(|| invalid("block: expected a block's number"))?;
+                let token = token_of(fields)?;
                 let intent = record.intent.clone();
-                (record.account(), Work::Close { intent, block })
+                (
+                    record.account(),
+                    Work::Close {
+                        intent,
+                        block,
+                        token,
+                    },
+                )
             }
             _ => return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method")),
         };
@@ -585,8 +619,15 @@ impl Sends {
     ) -> Result<Option<Handed>, Refusal> {
         let broadcasting = self.broadcasting();
         match work {
-            Work::Again { intent, hash } => {
+            Work::Again {
+                intent,
+                hash,
+                token,
+            } => {
                 hold.offered(intent, &broadcasting, |may| may.again)?;
+                if let Some(token) = token {
+                    hold.resend_spent(context, intent, hash.as_deref(), token)?;
+                }
                 hold.hand_over(intent, hash.as_deref(), None).map(Some)
             }
             Work::Replace {
@@ -602,9 +643,18 @@ impl Sends {
                 hold.discard(intent)?;
                 Ok(None)
             }
-            Work::Close { intent, block } => {
+            Work::Close {
+                intent,
+                block,
+                token,
+            } => {
                 hold.offered(intent, &broadcasting, |may| may.close)?;
-                hold.close(intent, *block)?;
+                hold.close(
+                    context,
+                    intent,
+                    *block,
+                    token.as_deref().map(String::as_str),
+                )?;
                 Ok(None)
             }
             Work::Start(_) => Err(crate::vault::internal().into()),
@@ -963,6 +1013,42 @@ impl Hold<'_> {
         } else {
             Err(crate::vault::locked())
         }
+    }
+
+    /// A request's `required` members, and on desktop its `token` too (design
+    /// 0025, Q33): a resend or a closing there is main's, with the user's
+    /// token it asked for, as today.
+    fn token_named<'a>(&self, required: &[&'a str]) -> Vec<&'a str> {
+        let mut named = required.to_vec();
+        if self.desktop {
+            named.push("token");
+        }
+        named
+    }
+
+    /// Spends main's `intent-resend` token on the held payment `intent` as the
+    /// journal has it, and the transaction that goes out: `hash`, or its latest
+    /// (`intent-ipc.js` `resendBinding`). A token for anything else is refused,
+    /// and nothing goes out.
+    fn resend_spent(
+        &mut self,
+        context: &Context,
+        intent: &str,
+        hash: Option<&str>,
+        token: &str,
+    ) -> Result<(), ErrorBody> {
+        let record = self.record(intent)?;
+        let payload = json!({
+            "intent_id": record.intent,
+            "chain_id": record.chain_id.to_string(),
+            "sender": record.sender,
+            "nonce": record.nonce.to_string(),
+            "hash": hash.unwrap_or(&record.hash),
+        });
+        let kind = fc_approval::Kind::IntentResend;
+        let clocks = self.clocks;
+        self.approvals
+            .spend_intent(context.caller, token, kind, &payload, clocks)
     }
 
     /// A new payment's one step (design 0022, "One send, step by step", 5):
@@ -1379,6 +1465,14 @@ fn text<'a>(fields: &'a Map<String, Value>, name: &str) -> Result<&'a str, Error
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| invalid(format!("{name}: expected a string")))
+}
+
+/// A request's `token`, where it names one.
+fn token_of(fields: &Map<String, Value>) -> Result<Option<Zeroizing<String>>, ErrorBody> {
+    match fields.get("token") {
+        None => Ok(None),
+        Some(_) => Ok(Some(Zeroizing::new(text(fields, "token")?.to_owned()))),
+    }
 }
 
 fn object_of(members: Vec<(&str, JsValue)>) -> JsValue {

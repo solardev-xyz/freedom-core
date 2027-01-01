@@ -92,6 +92,22 @@ impl Served {
     }
 }
 
+/// What design 0025's switch changes of a row on desktop ("The switch"):
+/// main's hello declares `sends`, the core echoes it, and from then the core
+/// sends every payment desktop sends for the user. In an app, and on desktop
+/// without the echo, no row changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnderSends {
+    /// Nothing.
+    Same,
+    /// Served on desktop too, to these callers: 0022's `send.*`, the acting
+    /// ones main's alone.
+    Served(Callers),
+    /// Not served on desktop any more, as in an app: what the core now does
+    /// itself (the journal's writes, a transaction's signature).
+    Withdrawn,
+}
+
 /// The deadline the core applies to a method (design 0001, "Deadlines,
 /// cancellation and commit").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +264,8 @@ pub struct Method {
     /// before it kept (design 0021, "What has been taken"). The stores aren't
     /// loaded until then, so what reads or writes one isn't early.
     pub early: bool,
+    /// What design 0025's `sends` changes of it on desktop.
+    pub sends: UnderSends,
 }
 
 const fn row(name: &'static str, callers: Callers, mutates: bool, deadline: Deadline) -> Method {
@@ -259,6 +277,7 @@ const fn row(name: &'static str, callers: Callers, mutates: bool, deadline: Dead
         served: Served::Everywhere,
         since: crate::PROTOCOL_VERSION,
         early: false,
+        sends: UnderSends::Same,
     }
 }
 
@@ -274,6 +293,33 @@ impl Method {
         Method {
             served: Served::Only(host),
             ..self
+        }
+    }
+
+    /// Served on desktop too once `sends` is taken, to `callers`.
+    const fn under_sends(self, callers: Callers) -> Method {
+        Method {
+            sends: UnderSends::Served(callers),
+            ..self
+        }
+    }
+
+    /// Not served on desktop once `sends` is taken.
+    const fn withdrawn_by_sends(self) -> Method {
+        Method {
+            sends: UnderSends::Withdrawn,
+            ..self
+        }
+    }
+
+    /// The callers a core that `host` runs serves it to, if it serves it:
+    /// `sends` is whether main's hello took design 0025's switch, which only
+    /// a desktop core takes.
+    pub fn callers_on(&self, host: Host, sends: bool) -> Option<Callers> {
+        match (host, sends, self.sends) {
+            (Host::Process, true, UnderSends::Served(callers)) => Some(callers),
+            (Host::Process, true, UnderSends::Withdrawn) => None,
+            _ => self.served.on(host).then_some(self.callers),
         }
     }
 }
@@ -417,16 +463,33 @@ pub const METHODS: &[Method] = &[
     // request may drive a Ledger (design 0016, LDG-2): the `device` class.
     // `swarm.sign_soc` has no row from SWM-9 (design 0002's amendment): the
     // core signs SOCs only inside its own Swarm machine (design 0015).
-    row("sign.transaction", PCS, false, DEVICE).only(PROCESS),
+    // Design 0025, "The switch": once desktop's core sends the payments,
+    // nothing else there signs a transaction either (Q37).
+    row("sign.transaction", PCS, false, DEVICE)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
     // Design 0022: an app's engine sends a payment itself, so nothing else
-    // there signs one, or writes the journal or the history of them.
-    row("send.start", SHELL, false, SEND).only(APP),
-    row("send.again", CS, false, SEND).only(APP),
-    row("send.replace", SHELL, false, SEND).only(APP),
+    // there signs one, or writes the journal or the history of them. Design
+    // 0025: desktop's core too, once main's hello took `sends`, where what
+    // acts is main's own (the user's token is main's to ask for), and a
+    // payment is never given up (Q32).
+    row("send.start", SHELL, false, SEND)
+        .only(APP)
+        .under_sends(SHELL),
+    row("send.again", CS, false, SEND)
+        .only(APP)
+        .under_sends(SHELL),
+    row("send.replace", SHELL, false, SEND)
+        .only(APP)
+        .under_sends(SHELL),
     row("send.discard", CS, false, SEND).only(APP),
-    row("send.close", CS, false, SEND).only(APP),
-    row("send.fees", CS, false, SESSION).only(APP),
-    row("send.list", CS, false, NOW).only(APP),
+    row("send.close", CS, false, SEND)
+        .only(APP)
+        .under_sends(SHELL),
+    row("send.fees", CS, false, SESSION)
+        .only(APP)
+        .under_sends(CS),
+    row("send.list", CS, false, NOW).only(APP).under_sends(CS),
     row("sign.message", PCS, false, DEVICE),
     row("sign.typed_data", PCS, false, DEVICE),
     // Design 0016, "Accounts" (LDG-2's L3): a Ledger's discovery, with its
@@ -551,16 +614,36 @@ pub const METHODS: &[Method] = &[
     row("payments.clear", CS, false, NOW),
     // Design 0013, "The intent journal" (PRF-5e-3): main's send paths
     // only; no channel reaches the records. Reads from the start; writes
-    // once `intents` is in `store_moved`, `not_moved` before.
-    row("intents.commit", SHELL, false, NOW).only(PROCESS),
-    row("intents.handoff", SHELL, false, NOW).only(PROCESS),
-    row("intents.outcome", SHELL, false, NOW).only(PROCESS),
-    row("intents.settle", SHELL, false, NOW).only(PROCESS),
-    row("intents.void", SHELL, false, NOW).only(PROCESS),
-    row("intents.retire", SHELL, false, NOW).only(PROCESS),
-    row("intents.track", SHELL, false, NOW).only(PROCESS),
-    row("intents.withdraw_origin", SHELL, false, NOW).only(PROCESS),
-    row("intents.compact", SHELL, false, NOW).only(PROCESS),
+    // once `intents` is in `store_moved`, `not_moved` before. Design 0025:
+    // the writes are the core's own once main's hello took `sends`; the
+    // reads stay.
+    row("intents.commit", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("intents.handoff", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("intents.outcome", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("intents.settle", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("intents.void", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("intents.retire", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("intents.track", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("intents.withdraw_origin", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("intents.compact", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
     row("intents.get", SHELL, false, NOW).only(PROCESS),
     row("intents.by_key", SHELL, false, NOW).only(PROCESS),
     row("intents.held", SHELL, false, NOW).only(PROCESS),
@@ -1013,10 +1096,27 @@ pub enum Admission {
 /// connection at `protocol` to a core that `host` runs: a method served only
 /// from a later version, or on the other host, is unknown.
 pub fn admit(name: &str, caller: CallerKind, protocol: u32, host: Host) -> Admission {
-    match method(name) {
-        Some(row) if row.since > protocol || !row.served.on(host) => Admission::Unknown,
+    admit_with(name, caller, protocol, host, false)
+}
+
+/// [`admit`], with `sends` whether the connection's hello took design
+/// 0025's switch ([`Method::callers_on`]): on desktop it serves the rows
+/// [`UnderSends::Served`] names to their callers there, and none that
+/// [`UnderSends::Withdrawn`] names. Without it, or in an app, it is
+/// [`admit`].
+pub fn admit_with(
+    name: &str,
+    caller: CallerKind,
+    protocol: u32,
+    host: Host,
+    sends: bool,
+) -> Admission {
+    let Some(row) = method(name).filter(|row| row.since <= protocol) else {
+        return Admission::Unknown;
+    };
+    match row.callers_on(host, sends) {
         None => Admission::Unknown,
-        Some(row) if row.callers.allow(caller) => Admission::Allowed(row),
+        Some(callers) if callers.allow(caller) => Admission::Allowed(row),
         Some(_) => Admission::Forbidden,
     }
 }
@@ -1817,6 +1917,104 @@ mod tests {
         }
         assert_eq!(vault_ms(Host::Process), 30_000);
         assert_eq!(vault_ms(Host::App), 300_000);
+    }
+
+    /// Design 0025, "The switch": once main's hello took `sends`, a desktop
+    /// core serves 0022's methods but `send.discard` (Q32), what acts main's
+    /// alone, and no longer the journal's writes or `sign.transaction`
+    /// (Q37); the journal's reads stay. Without it, and in an app, every row
+    /// is as it was.
+    #[test]
+    fn sends_gives_desktop_the_send_methods() {
+        const CALLERS: [CallerKind; 3] = [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell];
+        let sending = |name, caller| admit_with(name, caller, V2, Host::Process, true);
+        let allowed = |name, caller| matches!(sending(name, caller), Admission::Allowed(_));
+        for m in METHODS {
+            for caller in CALLERS {
+                for host in [Host::Process, Host::App] {
+                    let before = super::admit(m.name, caller, V2, host);
+                    assert_eq!(admit_with(m.name, caller, V2, host, false), before);
+                }
+                let app = super::admit(m.name, caller, V2, Host::App);
+                assert_eq!(admit_with(m.name, caller, V2, Host::App, true), app);
+            }
+            // Only an app's rows are served under it, and only desktop's
+            // withdrawn.
+            match m.sends {
+                UnderSends::Same => {}
+                UnderSends::Served(_) => {
+                    assert_eq!(m.served, Served::Only(Host::App), "{}", m.name);
+                }
+                UnderSends::Withdrawn => {
+                    assert_eq!(m.served, Served::Only(Host::Process), "{}", m.name);
+                }
+            }
+        }
+        for (name, chrome, shell) in [
+            ("send.start", false, true),
+            ("send.again", false, true),
+            ("send.replace", false, true),
+            ("send.discard", false, false),
+            ("send.close", false, true),
+            ("send.fees", true, true),
+            ("send.list", true, true),
+        ] {
+            for (caller, is) in [
+                (CallerKind::Page, false),
+                (CallerKind::Chrome, chrome),
+                (CallerKind::Shell, shell),
+            ] {
+                assert_eq!(allowed(name, caller), is, "{name} {caller:?}");
+            }
+        }
+        assert_eq!(
+            sending("send.discard", CallerKind::Shell),
+            Admission::Unknown
+        );
+        assert_eq!(
+            sending("send.again", CallerKind::Chrome),
+            Admission::Forbidden
+        );
+        let withdrawn: Vec<&str> = METHODS
+            .iter()
+            .filter(|m| m.sends == UnderSends::Withdrawn)
+            .map(|m| m.name)
+            .collect();
+        assert_eq!(
+            withdrawn,
+            [
+                "sign.transaction",
+                "intents.commit",
+                "intents.handoff",
+                "intents.outcome",
+                "intents.settle",
+                "intents.void",
+                "intents.retire",
+                "intents.track",
+                "intents.withdraw_origin",
+                "intents.compact",
+            ]
+        );
+        for name in withdrawn {
+            for caller in CALLERS {
+                assert_eq!(sending(name, caller), Admission::Unknown, "{name}");
+            }
+        }
+        for name in [
+            "intents.get",
+            "intents.by_key",
+            "intents.held_page",
+            "intents.fields",
+            "intents.hashes",
+            "payments.append",
+            "payments.get_recent",
+            "sign.message",
+            "sign.typed_data",
+            "approval.issue",
+            "approval.spend",
+        ] {
+            assert!(allowed(name, CallerKind::Shell), "{name}");
+        }
     }
 
     /// Design 0002's amendment (SWM-9): `swarm.sign_soc` has no row, so

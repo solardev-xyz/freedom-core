@@ -226,6 +226,71 @@ impl Store {
         RawValue::from_string(text).map_err(|_| crate::vault::internal())
     }
 
+    /// Design 0025 (Q35): once a desktop core sends the payments, the rows of
+    /// intents are its own. Main's `payments.append` of a row whose
+    /// `metadata.intentId` is set, and its `update`, `mark_*` and
+    /// `set_dropped_seen` of a row that names an intent, or whose patch would
+    /// name one, are refused `forbidden`, before anything is written. Phone,
+    /// x402 and older rows name none, and go on as before. A request this
+    /// can't read, or a database that doesn't open, is left to the method's
+    /// own answer.
+    pub fn refuse_rows_of_intents(
+        &mut self,
+        method: &str,
+        raw: Option<&str>,
+        now_ms: u64,
+    ) -> Result<(), ErrorBody> {
+        const WRITES: &[&str] = &[
+            "payments.append",
+            "payments.update",
+            "payments.mark_confirmed",
+            "payments.mark_failed",
+            "payments.mark_dropped",
+            "payments.set_dropped_seen",
+        ];
+        if !WRITES.contains(&method) {
+            return Ok(());
+        }
+        let Some(roots) = &self.roots else {
+            return Ok(());
+        };
+        let Some(params) = raw.and_then(|text| fc_json::parse(text).ok()) else {
+            return Ok(());
+        };
+        let names = |metadata: Option<&JsValue>| {
+            let intent = metadata.and_then(|metadata| metadata.get("intentId"));
+            intent.is_some_and(|intent| !matches!(intent, JsValue::Null | JsValue::Undefined))
+        };
+        let given = match method {
+            "payments.append" => params.get("entry").and_then(|entry| entry.get("metadata")),
+            "payments.update" => params.get("patch").and_then(|patch| patch.get("metadata")),
+            _ => None,
+        };
+        let mut refused = names(given);
+        if !refused && method != "payments.append" {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "Date.now(), a JS number of milliseconds"
+            )]
+            let now = now_ms as f64;
+            let Ok(payments) = Store::opened(roots, &mut self.open, || now) else {
+                return Ok(());
+            };
+            const UNDEFINED: &JsValue = &JsValue::Undefined;
+            let id = params.get("id").unwrap_or(UNDEFINED);
+            if let Ok(row) = payments.get_by_id(id) {
+                refused = names(row.get("metadata"));
+            }
+        }
+        if refused {
+            return Err(ErrorBody::new(
+                ErrorCode::Forbidden,
+                "the core writes the rows of the payments it sends",
+            ));
+        }
+        Ok(())
+    }
+
     /// The rows that name the payment `intent`, or without one those that
     /// name any and don't say how it ended ([`codec::of_intents`]): an app's
     /// payments read them, and no method does.
