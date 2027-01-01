@@ -4,7 +4,9 @@ use fc_evm::U256;
 use fc_wallet_state::private_spends::{
     Error, Id, State,
     plans::{MAX_PLAN_BYTES, Plans, Snapshot, payment_id},
-    review::{self, Approved, Current, Decision, Kind, MAX_AGE_MS, Refusal, Terms},
+    review::{
+        self, Approved, Current, Decision, HANDOFF_MARGIN_MS, Kind, MAX_AGE_MS, Refusal, Terms,
+    },
 };
 
 const SCOPE: Id = [1; 32];
@@ -39,7 +41,8 @@ fn now(t: u64) -> Current {
     }
 }
 fn approve(plan: &[u8]) -> Approved {
-    review::request(SCOPE, &[A], plan, now(10), |t, packet| {
+    review::request(SCOPE, &[A], plan, now(10), |t, inputs, packet| {
+        assert_eq!(inputs, &[A]);
         assert_eq!(t.recipient, b"recipient");
         assert_eq!(packet, PACKET);
         Decision::Approve
@@ -71,13 +74,13 @@ fn receipt_recovery_and_both_kinds_of_history_survive_reopening() {
     let mut next = Vec::new();
     {
         let mut book = Plans::open(SCOPE, &disk).unwrap();
-        let reply = permit
+        permit.check_commit(&now(11)).unwrap();
+        permit
             .dispatch(&book, &disk, now(12), |packet| {
                 assert_eq!(packet, PACKET);
-                None::<Id> // reply lost
+                // Admit the request locally. No reply arrives.
             })
             .unwrap();
-        assert_eq!(reply, None);
         assert!(book.spends().unavailable(A).unwrap());
         assert!(matches!(
             review::history(&book).unwrap()[0].state,
@@ -103,7 +106,8 @@ fn receipt_recovery_and_both_kinds_of_history_survive_reopening() {
         },
         b"adapter v2",
     );
-    let withdrawal = review::request(SCOPE, &[B], &second, now(13), |t, bytes| {
+    let withdrawal = review::request(SCOPE, &[B], &second, now(13), |t, inputs, bytes| {
+        assert_eq!(inputs, &[B]);
         assert!(t.kind == Kind::Withdrawal && t.change.is_zero());
         assert_eq!(bytes, b"adapter v2");
         Decision::Approve
@@ -211,7 +215,7 @@ fn changed_terms_packet_scope_and_inputs_cannot_spend_an_approval() {
             .is_err()
     );
     assert!(matches!(
-        review::request(SCOPE, &[A], &plan, now(10), |_, _| Decision::Decline),
+        review::request(SCOPE, &[A], &plan, now(10), |_, _, _| Decision::Decline),
         Err(Refusal::Declined)
     ));
 }
@@ -259,12 +263,11 @@ fn changed_session_backward_clock_and_exact_deadlines_refuse_after_review_and_wr
             session: [5; 32],
             ..now(12)
         },
-        now(9),
-        now(10 + MAX_AGE_MS),
         Current {
-            unix_ms: 509,
+            ticks_ms: 9,
             ..now(12)
         },
+        now(10 + MAX_AGE_MS),
         Current {
             unix_ms: 5_000_000,
             ..now(12)
@@ -283,36 +286,49 @@ fn changed_session_backward_clock_and_exact_deadlines_refuse_after_review_and_wr
             Err(Refusal::Stale)
         ));
     }
-    for bad in [
-        now(10),
-        Current {
-            unix_ms: 510,
-            ..now(12)
-        },
-    ] {
-        let (p, b) = approve(&plan)
+    let fresh = || {
+        approve(&plan)
             .stage(blank(), &[A], &plan, now(11), seal)
-            .unwrap();
-        assert_eq!(
-            p.dispatch(&Plans::open(SCOPE, &b).unwrap(), &b, bad, no_send),
-            Err(Refusal::Stale)
-        );
-    }
+            .unwrap()
+    };
+    let (p, b) = fresh();
+    let backwards = Current {
+        ticks_ms: 10,
+        ..now(12)
+    };
+    assert_eq!(p.check_commit(&backwards), Err(Refusal::Stale));
+    assert_eq!(
+        p.dispatch(&Plans::open(SCOPE, &b).unwrap(), &b, backwards, no_send),
+        Err(Refusal::Stale)
+    );
+    let (p, b) = fresh();
+    let corrected = || Current {
+        unix_ms: 499,
+        ..now(12)
+    };
+    assert!(matches!(
+        approve(&plan).stage(blank(), &[A], &plan, corrected(), never),
+        Err(Refusal::Stale)
+    ));
+    assert_eq!(p.check_commit(&corrected()), Err(Refusal::Stale));
+    // After commit the wall clock can regress. The monotonic cap still holds.
+    p.dispatch(&Plans::open(SCOPE, &b).unwrap(), &b, corrected(), |_| ())
+        .unwrap();
     let short = encode(
         &Terms {
-            expires_ms: 520,
+            expires_ms: 520 + HANDOFF_MARGIN_MS,
             ..terms()
         },
         PACKET,
     );
-    for unix_ms in [499, 520] {
+    for unix_ms in [499, 521, 520 + HANDOFF_MARGIN_MS] {
         assert!(matches!(
             review::request(
                 SCOPE,
                 &[A],
                 &short,
                 Current { unix_ms, ..now(12) },
-                |_, _| panic!("unexpected review")
+                |_, _, _| panic!("unexpected review")
             ),
             Err(Refusal::Stale)
         ));
@@ -327,7 +343,7 @@ fn changed_session_backward_clock_and_exact_deadlines_refuse_after_review_and_wr
             &b,
             Current {
                 unix_ms: 511,
-                ..now(20)
+                ..now(20 + HANDOFF_MARGIN_MS)
             },
             no_send
         ),
@@ -411,4 +427,81 @@ fn bounded_format_amounts_and_complete_history() {
         .unwrap();
     }
     assert!(matches!(review::history(&book), Err(Error::Invalid)));
+}
+
+#[test]
+fn keep_the_handoff_margin_until_the_write_is_claimed() {
+    let edge = 510 + HANDOFF_MARGIN_MS;
+    let short = encode(
+        &Terms {
+            expires_ms: edge,
+            ..terms()
+        },
+        PACKET,
+    );
+    assert!(matches!(
+        review::request(SCOPE, &[A], &short, now(11), |_, _, _| panic!(
+            "late prompt"
+        )),
+        Err(Refusal::Stale)
+    ));
+    let plan = encode(&terms(), PACKET);
+    for (bytes, at) in [(&short, 10), (&plan, 10 + MAX_AGE_MS - HANDOFF_MARGIN_MS)] {
+        let (p, b) = approve(bytes)
+            .stage(blank(), &[A], bytes, now(at), seal)
+            .unwrap();
+        p.check_commit(&now(at)).unwrap();
+        assert_eq!(p.check_commit(&now(at + 1)), Err(Refusal::Stale));
+        assert!(matches!(
+            approve(bytes).stage(blank(), &[A], bytes, now(at + 1), never),
+            Err(Refusal::Stale)
+        ));
+        // A write that really did finish before expiry still permits admission.
+        p.dispatch(
+            &Plans::open(SCOPE, &b).unwrap(),
+            &b,
+            now(at + HANDOFF_MARGIN_MS - 1),
+            |_| (),
+        )
+        .unwrap();
+    }
+    let mut dirty = blank();
+    let id = payment_id(SCOPE, &[B], &plan).unwrap();
+    assert_eq!(
+        dirty.reserve(id, &[B], &plan, |_| false),
+        Err(Error::Reload)
+    );
+    assert!(matches!(
+        approve(&plan).stage(dirty, &[A], &plan, now(10), never),
+        Err(Refusal::Record(Error::Reload))
+    ));
+}
+
+#[test]
+fn durable_v1_bytes_for_each_kind() {
+    // Independent wire vectors. Changing a field order needs a new version.
+    for (kind, tag) in [(Kind::Transfer, "01"), (Kind::Withdrawal, "02")] {
+        let t = Terms {
+            kind,
+            asset: [7; 20],
+            ..terms()
+        };
+        let expected = format!(
+            concat!(
+                "0x707269766174652d72657669657701{}0000000000aa36a7",
+                "0606060606060606060606060606060606060606",
+                "0707070707070707070707070707070707070707",
+                "0000000000000000000000000000000000000000000000000000000000000064",
+                "0000000000000000000000000000000000000000000000000000000000000035",
+                "0000000000000000000000000000000000000000000000000000000000000001",
+                "000000000000000000000000000000000000000000000000000000000000002e",
+                "00000000000001f400000000004c4b400009726563697069656e74aabbcc"
+            ),
+            tag
+        );
+        let bytes = encode(&t, &[0xaa, 0xbb, 0xcc]);
+        assert_eq!(fc_evm::to_hex(&bytes), expected);
+        let (row, data) = review::decode(&bytes).unwrap();
+        assert_eq!(encode(&row, data), bytes);
+    }
 }

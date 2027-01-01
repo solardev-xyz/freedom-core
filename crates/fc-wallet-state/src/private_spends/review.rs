@@ -8,7 +8,8 @@
 //! Never expose these APIs to an untrusted caller or log their arguments.
 //!
 //! Follow [the writer rules](super). Stage only a sealed candidate, release
-//! plaintext before I/O, commit and confirm durability under the original
+//! plaintext before I/O, recheck [Staged::check_commit] at the writer,
+//! commit and confirm durability under the original
 //! unlock, then reopen that exact snapshot. Consume [Staged] at the final
 //! admission to transport. A restart can reconstruct [history] but cannot
 //! recover an approval. A failed or abandoned submission leaves the inputs
@@ -24,6 +25,9 @@ const FIXED: usize = HEADER.len() + 1 + 8 + 20 + 20 + 4 * 32 + 2 * 8 + 2;
 const MAX_RECIPIENT: usize = 256;
 /// Maximum lifetime of an outstanding decision on the host's monotonic clock.
 pub const MAX_AGE_MS: u64 = 120_000;
+/// Keep at least this much of both deadlines for storage and admission.
+/// A slow write can still leave an unsent reservation. Never auto-release it.
+pub const HANDOFF_MARGIN_MS: u64 = 15_000;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -156,7 +160,9 @@ pub struct Entry<'a> {
 }
 
 /// All entries in payment id order. One incompatible record refuses the
-/// whole view. Callers may sort by created_ms, then payment, for display.
+/// whole view. Use a dedicated scope. For migration or a mixed scope,
+/// enumerate [Plans::ids] and [decode] each record separately, preserving
+/// input exclusions even for unsupported records. Callers may sort by created_ms, then payment, for display.
 /// Never publish this history to the public transaction database.
 pub fn history<'a>(book: &'a Plans<'_>) -> Result<Vec<Entry<'a>>, Error> {
     book.ids()?
@@ -214,14 +220,16 @@ pub fn request(
     inputs: &[Id],
     plan: &[u8],
     start: Current,
-    review: impl FnOnce(&Terms<'_>, &[u8]) -> Decision,
+    review: impl FnOnce(&Terms<'_>, &[Id], &[u8]) -> Decision,
 ) -> Result<Approved, Refusal> {
     let payment = payment_id(scope, inputs, plan)?;
     let (terms, adapter) = decode(plan)?;
-    if !(terms.created_ms..terms.expires_ms).contains(&start.unix_ms) {
+    if start.unix_ms < terms.created_ms
+        || terms.expires_ms.saturating_sub(start.unix_ms) < HANDOFF_MARGIN_MS
+    {
         return Err(Refusal::Stale);
     }
-    if matches!(review(&terms, adapter), Decision::Decline) {
+    if matches!(review(&terms, inputs, adapter), Decision::Decline) {
         return Err(Refusal::Declined);
     }
     Ok(Approved {
@@ -240,13 +248,13 @@ pub struct Staged {
 }
 
 impl Approved {
-    fn check(&self, at: &Current) -> Result<(), Refusal> {
+    fn check(&self, at: &Current, margin: u64) -> Result<(), Refusal> {
         if self.start.session != at.session
-            || !(self.start.unix_ms..self.expires_ms).contains(&at.unix_ms)
+            || self.expires_ms.saturating_sub(at.unix_ms) < margin
             || at
                 .ticks_ms
                 .checked_sub(self.start.ticks_ms)
-                .is_none_or(|age| age >= self.lifetime_ms)
+                .is_none_or(|age| self.lifetime_ms.saturating_sub(age) < margin)
         {
             return Err(Refusal::Stale);
         }
@@ -264,7 +272,11 @@ impl Approved {
         now: Current,
         seal: impl FnOnce(Snapshot<'_>) -> Option<Vec<u8>>,
     ) -> Result<(Staged, Vec<u8>), Refusal> {
-        self.check(&now)?;
+        self.check(&now, HANDOFF_MARGIN_MS)?;
+        if now.unix_ms < self.start.unix_ms {
+            return Err(Refusal::Stale);
+        }
+        book.spends().ready()?;
         let mut candidate = None;
         let result = book.reserve(self.payment, inputs, plan, |snapshot| {
             candidate = seal(snapshot);
@@ -287,20 +299,36 @@ impl Approved {
 }
 
 impl Staged {
+    /// Recheck immediately before the writer starts the commit, even if
+    /// the sealed candidate sat in a queue. On failure discard both.
+    pub fn check_commit(&self, now: &Current) -> Result<(), Refusal> {
+        self.approval.check(now, HANDOFF_MARGIN_MS)?;
+        if now.ticks_ms < self.staged.ticks_ms || now.unix_ms < self.staged.unix_ms {
+            return Err(Refusal::Stale);
+        }
+        Ok(())
+    }
+
     /// Only after confirming the sealed candidate is current and durable,
-    /// while still serialized. Recheck the live unlock and both clocks at
-    /// admission. Pass the exact envelope read back and the book authenticated
-    /// from it. Use only the reopened adapter bytes for the one handoff.
-    /// A transport error consumes this object too.
+    /// while still serialized. Pass the exact envelope read back and the
+    /// book authenticated from it. Recheck both clocks and the live unlock.
+    /// A wall-clock correction cannot extend the original monotonic deadline.
+    ///
+    /// The callback only admits one request. It receives the **whole local
+    /// adapter record**, including private recovery data. Extract only the
+    /// reviewed wire request. Never send the record itself. Enqueue without
+    /// waiting for transport and release vault plaintext before any I/O.
+    /// Handle any reply later through [Plans::observe]. Even a failed
+    /// admission consumes this object.
     pub fn dispatch<T>(
         self,
         durable: &Plans<'_>,
         envelope: &[u8],
         now: Current,
-        send: impl FnOnce(&[u8]) -> T,
+        admit: impl FnOnce(&[u8]) -> T,
     ) -> Result<T, Refusal> {
-        self.approval.check(&now)?;
-        if now.ticks_ms < self.staged.ticks_ms || now.unix_ms < self.staged.unix_ms {
+        self.approval.check(&now, 1)?;
+        if now.ticks_ms < self.staged.ticks_ms {
             return Err(Refusal::Stale);
         }
         let payment = self.approval.payment;
@@ -310,6 +338,6 @@ impl Staged {
             return Err(Error::Mismatch.into());
         }
         let (_, adapter) = decode(durable.plan(payment)?.ok_or(Error::Mismatch)?)?;
-        Ok(send(adapter))
+        Ok(admit(adapter))
     }
 }
