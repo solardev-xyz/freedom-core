@@ -38,7 +38,7 @@ mod common;
 
 use common::*;
 use fc_json::index::{Index, Kind, Value as V};
-use fc_swarm_provider::machine::{Call, Failure, KNOWN_METHODS, Outcome, check};
+use fc_swarm_provider::machine::{Call, Failure, KNOWN_METHODS, Outcome, Request, check};
 use fc_swarm_provider::value::Value;
 
 /// The methods main asks the user about that take params: each has a
@@ -428,4 +428,182 @@ fn every_refusal_main_made_before_its_hand_off_is_the_check_s() {
             ("swarm_subscribe", 4, 2),
         ]
     );
+}
+
+/// A sign-in's description (`swarm.describe` of `swarm_signIn`, design
+/// 0015's amendment "A feed write's publisher before its prompt") on `now`:
+/// it asks nothing, so it has its outcome at once.
+fn describe_sign_in(key: &fc_json::JsString, params: Value, now: u64) -> Outcome {
+    let call = Call {
+        method: Value::str("swarm_signIn"),
+        params,
+        key: key.clone(),
+        approval: None,
+        approved_owner: None,
+    };
+    let mut world = TestWorld::new(now);
+    let mut request = Request::describe(&call, &mut world);
+    assert!(request.take_effects().is_empty(), "it asks nothing");
+    request.outcome().expect("answered at once").clone()
+}
+
+/// What a sign-in's description says of it, held to its params check,
+/// which is its request's own check: refused as the check refuses it on
+/// the same clock; else `{ expiry: null }` for a sign-in with no expiry,
+/// or `{ expiry: { ms, refusal } }` where the check passes at `ms - 1` and
+/// gives exactly `refusal` at `ms`. Returns `ms`, if there is one.
+fn sign_in_described(id: &str, key: &fc_json::JsString, params: &Value, now: u64) -> Option<u64> {
+    let call = |now| {
+        check(
+            &Call {
+                method: Value::str("swarm_signIn"),
+                params: params.clone(),
+                key: key.clone(),
+                approval: None,
+                approved_owner: None,
+            },
+            now,
+        )
+    };
+    let described = describe_sign_in(key, params.clone(), now);
+    let checked = call(now);
+    if let Outcome::Error(_) = checked {
+        assert_eq!(described, checked, "{id}: the check's refusal");
+        return None;
+    }
+    let Outcome::Result(value) = &described else {
+        panic!("{id}: {described:?}");
+    };
+    let expiry = value.get("expiry");
+    if *expiry == Value::Null {
+        assert_eq!(*value, Value::object([("expiry", Value::Null)]), "{id}");
+        // No expiry: the check passes whenever it is asked.
+        assert_eq!(call(u64::MAX >> 11), Outcome::Result(Value::Null), "{id}");
+        return None;
+    }
+    let Value::Number(ms) = expiry.get("ms") else {
+        panic!("{id}: {expiry:?}");
+    };
+    assert!(ms.fract() == 0.0 && *ms > now as f64, "{id}: {ms}");
+    let ms = *ms as u64;
+    let Outcome::Error(refusal) = call(ms) else {
+        panic!("{id}: the check passes at the expiry");
+    };
+    assert_eq!(
+        *expiry.get("refusal"),
+        refusal.value(),
+        "{id}: the refusal it brings"
+    );
+    assert_eq!(
+        call(ms - 1),
+        Outcome::Result(Value::Null),
+        "{id}: still passes"
+    );
+    assert_eq!(
+        *value,
+        Value::object([(
+            "expiry",
+            Value::object([
+                ("ms", Value::Number(ms as f64)),
+                ("refusal", refusal.value())
+            ])
+        )]),
+        "{id}"
+    );
+    Some(ms)
+}
+
+/// Every sign-in step of the vector that reached the core, described on
+/// its clock: each refused as its params check refuses it, or passing with
+/// the moment its expiry brings the check's refusal.
+#[test]
+fn every_sign_in_s_description_is_its_params_check() {
+    let text = text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let (mut refused, mut plain, mut expiring) = (0, 0, 0);
+    for case in get(index.root(), "methods").children() {
+        let id = string(get(case, "id"));
+        let mut world = TestWorld::of(case);
+        let origin = js(get(case, "origin"));
+        for (k, step) in get(case, "steps").children().enumerate() {
+            let sid = format!("{id}/{k}");
+            if let Some(clock) = step.get("clock") {
+                world.now = number(clock) as u64;
+            }
+            let Some(handoff) = handoff(step, &origin, &mut world) else {
+                continue;
+            };
+            if handoff.name.as_deref() != Some("swarm_signIn") {
+                continue;
+            }
+            let passes = matches!(
+                check(
+                    &Call {
+                        method: handoff.method.clone(),
+                        params: handoff.params.clone(),
+                        key: handoff.key.clone(),
+                        approval: None,
+                        approved_owner: None,
+                    },
+                    world.now
+                ),
+                Outcome::Result(_)
+            );
+            match sign_in_described(&sid, &handoff.key, &handoff.params, world.now) {
+                Some(_) => expiring += 1,
+                None if passes => plain += 1,
+                None => refused += 1,
+            }
+        }
+    }
+    // The 16 sign-ins refused on their params (the page's origin among
+    // them), the 21 with no expiry, and the two with one still ahead
+    // (`sign-in-expiry`, `sign-in-expiry-offset-fraction`).
+    assert_eq!((refused, plain, expiring), (16, 21, 2));
+}
+
+/// The expiries main's own copy of the core's reading got subtly wrong or
+/// had to work hard for (freedom-browser's page-swarm.js `signInExpiryMs`,
+/// which the description replaces): a fraction read to its first three
+/// digits before hour 24 is tested, a day past the month's end, an offset,
+/// a leap day. Each description's moment is exactly where the check starts
+/// refusing.
+#[test]
+fn a_sign_in_s_expiry_is_the_moment_its_check_refuses() {
+    let key = fc_json::JsString::from("https://app.example");
+    let now = 1_767_225_600_123; // 2026-01-01T00:00:00.123Z
+    let cases = [
+        ("2026-01-02T00:00:00Z", 1_767_312_000_000),
+        ("2026-01-01T24:00:00.0001Z", 1_767_312_000_000),
+        ("2026-02-30T00:00:00Z", 1_772_409_600_000),
+        ("2026-06-01T12:00:00.5+02:00", 1_780_308_000_500),
+        ("2028-02-29T00:00:00.999-00:30", 1_835_397_000_999),
+    ];
+    for (text, want) in cases {
+        let params = Value::object([
+            ("nonce", Value::str("k7Xf2Qp9rTz4")),
+            ("expirationTime", Value::str(text)),
+        ]);
+        assert_eq!(
+            sign_in_described(text, &key, &params, now),
+            Some(want),
+            "{text}"
+        );
+    }
+    // Past, or no time at all: the check's own refusal.
+    for text in [
+        "2026-01-01T00:00:00.123Z",
+        "2026-01-01T24:00:00.0001+24:00",
+        "2026-13-01T00:00:00Z",
+    ] {
+        let params = Value::object([
+            ("nonce", Value::str("k7Xf2Qp9rTz4")),
+            ("expirationTime", Value::str(text)),
+        ]);
+        assert_eq!(sign_in_described(text, &key, &params, now), None, "{text}");
+        assert!(
+            matches!(describe_sign_in(&key, params, now), Outcome::Error(_)),
+            "{text}"
+        );
+    }
 }

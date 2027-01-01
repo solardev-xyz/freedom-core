@@ -626,6 +626,37 @@ impl<'k> Thread<'k> {
         self.outcome().unwrap().clone()
     }
 
+    /// `swarm.describe` of `call`, in the world the request would start
+    /// in: it asks the vault for one owner and nothing else, writes
+    /// nothing, and leaves no ask open.
+    fn describe(&mut self, call: &Call) -> Outcome {
+        let call = Call {
+            approval: None,
+            approved_owner: None,
+            ..call.clone()
+        };
+        let before = self.world.keeper.store().text();
+        let mut request = Request::describe(&call, &mut self.world);
+        let mut queue: VecDeque<Effect> = request.take_effects().into();
+        while request.outcome().is_none() {
+            match queue.pop_front() {
+                Some(Effect::Ask(Ask {
+                    id,
+                    need: Need::Owner(key),
+                    charge: 0,
+                })) => {
+                    request.answer(&mut self.world, id, self.vault.owner(key));
+                    queue.extend(request.take_effects());
+                }
+                other => panic!("a description asks only an owner: {other:?}"),
+            }
+        }
+        assert!(queue.is_empty() && request.take_effects().is_empty());
+        assert_eq!(request.open_asks(), 0);
+        assert_eq!(self.world.keeper.store().text(), before, "nothing written");
+        request.outcome().unwrap().clone()
+    }
+
     /// Answers an ask as the thread does.
     fn answer(&mut self, ask: Ask) {
         match ask.need {
@@ -1341,6 +1372,7 @@ fn feed_and_soc_writes() {
 
     let mut played = 0usize;
     let mut main_answered = 0usize;
+    let mut descriptions: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut scenarios_used = BTreeSet::new();
     let mut left_out_seen = BTreeSet::new();
     let mut deviations = BTreeSet::new();
@@ -1424,9 +1456,18 @@ fn feed_and_soc_writes() {
                 approval,
                 approved_owner: None,
             };
+            let fixed = handoff
+                .name
+                .as_deref()
+                .is_some_and(|m| m == "swarm_updateFeed" || m == "swarm_writeFeedEntry");
+            let described = fixed.then(|| thread.describe(&call));
             thread.start(&call);
             let outcome = thread.run();
             played += 1;
+            if let Some(described) = &described {
+                let tally = described_as(&sid, described, &outcome, &thread);
+                *descriptions.entry(tally).or_insert(0) += 1;
+            }
 
             let last = k + 1 == steps.len();
             check_outcome(&sid, want, last, case, *step, &outcome);
@@ -1581,6 +1622,117 @@ fn feed_and_soc_writes() {
         "steps played and main's own"
     );
     assert_eq!(scenarios_used.len(), 102);
+    // Every update and entry that reached the core, described first.
+    let descriptions: Vec<_> = descriptions.into_iter().collect();
+    assert_eq!(
+        descriptions, DESCRIPTIONS,
+        "the descriptions, by how they held"
+    );
+}
+
+/// How the descriptions of the vector's 91 updates and entries that
+/// reached the core held against their requests ([`described_as`]): 27
+/// refused exactly as their request (the params', `feed_not_found`, #89's,
+/// a locked vault's, the empty entries' and `feed-entry-bound`'s), 55
+/// passed with the owner the request went on with, and 9 were refused first
+/// by a check the description leaves out: the feed grant revoked as the
+/// request came (`write-feed-feed-access-revoked-at-service`), and the
+/// eight readiness cases.
+const DESCRIPTIONS: [(&str, usize); 4] = [
+    ("feed grant", 1),
+    ("passed", 55),
+    ("readiness", 8),
+    ("refused", 27),
+];
+
+/// The refusals a feed write's description gives, by reason, where the
+/// request gives them: its params', the feed's record's, the owner's
+/// against the record, an empty entry's and the connection's.
+const DESCRIBED_REASONS: [&str; 7] = [
+    "invalid_params",
+    "invalid_feed_name",
+    "invalid_reference",
+    "feed_not_found",
+    "feed_owner_changed",
+    "payload_too_large",
+    "not_connected",
+];
+
+/// `swarm.describe` of an update or entry (design 0015's amendment "A feed
+/// write's publisher before its prompt") against the request that
+/// followed it in the same world, and which of the ways it held:
+/// - `refused`: the description refused, and so did the request, with
+///   exactly that (code, message, data);
+/// - `feed grant`, `readiness`: the description refused or passed where the
+///   request was refused first by a check the description leaves out (the
+///   feed grant, which the prompt gives; the node's readiness);
+/// - `passed`: the description named the publisher and its owner, and the
+///   request got past every check the description makes: a result, or a
+///   refusal none of them gives. Whatever the vault signed for it, it
+///   signed as that owner.
+fn described_as(
+    sid: &str,
+    described: &Outcome,
+    outcome: &Outcome,
+    thread: &Thread<'_>,
+) -> &'static str {
+    let reason = |outcome: &Outcome| match outcome {
+        Outcome::Error(Failure {
+            data: Some(data), ..
+        }) => match data.get("reason") {
+            Value::String(reason) => Some(reason.as_str().to_owned()),
+            _ => None,
+        },
+        _ => None,
+    };
+    // Refused first by a check the description leaves out.
+    if reason(outcome).as_deref() == Some("feed_not_granted") {
+        return "feed grant";
+    }
+    if matches!(outcome, Outcome::Error(f) if f.code == 4900)
+        && thread.ready.len() == 1
+        && thread.calls.is_empty()
+        && thread.vault.signed.is_empty()
+    {
+        return "readiness";
+    }
+    match described {
+        Outcome::Error(_) => {
+            assert_eq!(
+                described, outcome,
+                "{sid}: the description is the request's refusal"
+            );
+            "refused"
+        }
+        Outcome::Result(value) => {
+            let owner = match value.get("owner") {
+                Value::String(owner) => owner.as_str().to_owned(),
+                other => panic!("{sid}: {other:?}"),
+            };
+            assert!(
+                matches!(value.get("identityId"), Value::String(_)),
+                "{sid}: {value:?}"
+            );
+            if let Outcome::Error(failure) = outcome {
+                assert!(
+                    !reason(outcome).is_some_and(|r| DESCRIBED_REASONS.contains(&r.as_str())),
+                    "{sid}: the request refused what the description passed: {failure:?}"
+                );
+                let text = failure.message.as_str();
+                assert!(
+                    !text.starts_with("Vault ") && !text.starts_with("Ethereum wallet"),
+                    "{sid}: {text}"
+                );
+            }
+            for soc in &thread.vault.signed {
+                let signer =
+                    fc_evm::checksum_address(&fc_evm::address_of(thread.vault.key(soc.key)));
+                assert_eq!(signer, owner, "{sid}: signed as the described owner");
+            }
+            "passed"
+        }
+        other => panic!("{sid}: {other:?}"),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2300,7 +2452,9 @@ fn a_feed_write_waits_for_its_topics_turn() {
 }
 
 /// After a change of the wallet a feed's identity is another key: a write
-/// under it would go where none of the feed's readers look.
+/// under it would go where none of the feed's readers look. Its
+/// description, asked first, refuses it in the same words, or names the
+/// Bee wallet's identity and owner the write then signs as.
 #[test]
 fn a_feed_of_another_wallet_is_not_written() {
     let text = text_of("keys.json");
@@ -2341,27 +2495,72 @@ fn a_feed_of_another_wallet_is_not_written() {
                 .unwrap();
             let mut thread = Thread::new(site_world(&key, store.clone()), &keys, WriteNode::new());
             thread.node.stamps = Some(STAMPS.to_owned());
-            thread.start(&Call {
+            let call = Call {
                 method: Value::str(method),
                 params,
                 key,
                 approval: Some(Approval::User),
                 approved_owner: None,
-            });
+            };
+            let described = thread.describe(&call);
+            thread.start(&call);
             let outcome = thread.run();
             if is_ours {
                 assert!(matches!(outcome, Outcome::Result(_)), "{outcome:?}");
+                let publisher = Value::object([
+                    ("identityId", Value::str("bee-wallet")),
+                    ("owner", Value::str(ours)),
+                ]);
+                assert_eq!(described, Outcome::Result(publisher), "{method}");
+                assert_eq!(thread.vault.signed.len(), 1, "{method}");
+                assert_eq!(thread.vault.signed[0].key, SignKey::BeeWallet, "{method}");
                 continue;
             }
             let refused = Failure::invalid_params(
                 "This feed belongs to another wallet: blog",
                 "feed_owner_changed",
             );
+            assert_eq!(described, Outcome::Error(refused.clone()), "{method}");
             assert_eq!(outcome, Outcome::Error(refused), "{method}");
             assert_eq!(thread.calls.len(), 0, "{method}");
             assert_eq!(thread.history().as_array().unwrap().len(), 0, "{method}");
             assert_eq!(*thread.world.keeper.store(), store, "{method}");
         }
+    }
+}
+
+/// `swarm.describe` names a publisher only for the writes whose signer the
+/// feed decides before the prompt: a new feed's and a raw SOC's signer is
+/// the identity the user picks on it, and the other writes sign nothing a
+/// prompt names. Each of those is main's bug, -32603 `Internal error`, as
+/// before, with nothing asked.
+#[test]
+fn only_a_fixed_feed_write_is_described_by_its_publisher() {
+    let text = text_of("keys.json");
+    let index = Index::new(&text).unwrap();
+    let keys = keys(&index);
+    let (key, store) = feed_site();
+    let mut thread = Thread::new(site_world(&key, store), &keys, WriteNode::new());
+    for method in [
+        "swarm_createFeed",
+        "swarm_writeSingleOwnerChunk",
+        "swarm_getSigningIdentity",
+        "swarm_publishData",
+        "swarm_publishSingleOwnerChunk",
+        "swarm_sendGsoc",
+    ] {
+        let call = Call {
+            method: Value::str(method),
+            params: Value::object([("name", Value::str("blog"))]),
+            key: key.clone(),
+            approval: None,
+            approved_owner: None,
+        };
+        assert_eq!(
+            thread.describe(&call),
+            Outcome::Error(Failure::internal_error()),
+            "{method}"
+        );
     }
 }
 

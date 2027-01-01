@@ -476,6 +476,8 @@ struct SignInParams {
     nonce: String,
     /// The page's expiry, verbatim.
     expiry: Option<String>,
+    /// That expiry's time as the core reads it, in milliseconds.
+    expiry_ms: Option<f64>,
 }
 
 impl SignInParams {
@@ -509,6 +511,30 @@ pub(crate) fn check_sign_in(params: &Value, origin: &JsString, now: u64) -> Resu
         .map_err(Outcome::from)
 }
 
+/// `swarm.describe` of a `swarm_signIn` (design 0015's amendment "A feed
+/// write's publisher before its prompt"): the params check's refusal, on
+/// the clock as the description reads it; else when a sign-in that passes
+/// now stops passing. `{ expiry: null }` where the page gave no expiry,
+/// else `{ expiry: { ms, refusal } }`: from `ms` on (milliseconds since the
+/// epoch, the page's expiry as [`sign_in::expiry_ms`] reads it), the
+/// request is refused with `refusal`, its own `{ code, message, data }`.
+/// So main reads the moment again before each write while its prompt is
+/// open, on its own clock, with no copy of the core's reading of the
+/// expiry. Like the params check, it needs no storage grant, which main's
+/// prompt gives.
+pub(crate) fn describe_sign_in<W: World>(cx: &Cx<'_, W>, params: &Value) -> Result<Value, Outcome> {
+    let params = sign_in_params(params, cx.origin, cx.world.now())?;
+    let expiry = params.expiry_ms.map_or(Value::Null, |ms| {
+        Value::object([("ms", Value::Number(ms)), ("refusal", expired().value())])
+    });
+    Ok(Value::object([("expiry", expiry)]))
+}
+
+/// A sign-in whose expiry has come.
+fn expired() -> Failure {
+    invalid("invalid_params", "expirationTime is in the past")
+}
+
 /// `signIn`'s checks before the owner, in its order: the params' keys,
 /// the nonce, the expiry (main's pattern, then, unlike main, a time
 /// `Date.parse` reads: deviation `sign-in-expiry`; then not past), and the
@@ -538,8 +564,8 @@ fn sign_in_params(params: &Value, origin: &JsString, now: u64) -> Result<SignInP
                 "nonce must be at least 8 alphanumeric characters",
             )
         })?;
-    let expiry = match params.get("expirationTime") {
-        Value::Undefined => None,
+    let (expiry, expiry_ms) = match params.get("expirationTime") {
+        Value::Undefined => (None, None),
         value => {
             let text = value
                 .as_js_string()
@@ -557,9 +583,9 @@ fn sign_in_params(params: &Value, origin: &JsString, now: u64) -> Result<SignInP
                 reason = "the clock's milliseconds are within 2^53, as Date.now() is"
             )]
             if ms <= now as f64 {
-                return Err(invalid("invalid_params", "expirationTime is in the past"));
+                return Err(expired());
             }
-            Some(text)
+            (Some(text), Some(ms))
         }
     };
     // `new URL(origin)`, then its protocol and host.
@@ -574,6 +600,7 @@ fn sign_in_params(params: &Value, origin: &JsString, now: u64) -> Result<SignInP
         origin: web,
         nonce: nonce.as_str().to_owned(),
         expiry,
+        expiry_ms,
     })
 }
 

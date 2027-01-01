@@ -578,21 +578,8 @@ pub fn secrets_response(id: u64, secrets: &SharedSecrets) -> Zeroizing<Vec<u8>> 
 /// `{ error_typed: { code, message, data? } }`: a page's error (D5), the
 /// admission's `busy` among them.
 pub fn error_typed(failure: &Failure) -> String {
-    let mut members = vec![
-        (
-            JsString::from("code"),
-            Value::Number(f64::from(failure.code)),
-        ),
-        (
-            JsString::from("message"),
-            Value::String(failure.message.clone()),
-        ),
-    ];
-    if let Some(data) = &failure.data {
-        members.push((JsString::from("data"), data.clone()));
-    }
     let mut out = String::from(r#"{"error_typed":"#);
-    typed_into(&Value::Object(members), &mut out);
+    typed_into(&failure.value(), &mut out);
     out.push('}');
     out
 }

@@ -20,6 +20,23 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// The error as the page gets it, `{ code, message, data? }`: what an
+    /// `error_typed` answer carries, as a value a result can hold too (a
+    /// sign-in's description names the refusal its expiry brings).
+    pub fn value(&self) -> Value {
+        let mut members = vec![
+            (JsString::from("code"), Value::Number(f64::from(self.code))),
+            (
+                JsString::from("message"),
+                Value::String(self.message.clone()),
+            ),
+        ];
+        if let Some(data) = &self.data {
+            members.push((JsString::from("data"), data.clone()));
+        }
+        Value::Object(members)
+    }
+
     /// `{ code, message }`.
     pub fn bare(code: i32, message: impl Into<JsString>) -> Failure {
         Failure {

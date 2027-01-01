@@ -1515,6 +1515,7 @@ enum Running {
     StorageOwner(methods::storage::StorageOwner),
     StorageStatus(methods::storage::StorageStatus),
     Describe(methods::add_batch::Describe),
+    DescribeFeed(methods::feed_write::Describe),
     Add(Box<methods::add_batch::Add>),
     SignIn(methods::storage::StorageSignIn),
 }
@@ -1848,11 +1849,15 @@ impl Request {
         Ok(request)
     }
 
-    /// `swarm.describe` (design 0015's amendments "an add's description" and
-    /// "a share's description"): what a prompt shows of a page's request
-    /// before the user has answered it, under the call's key and params. It
-    /// is there for the methods whose prompt shows more than the page's own
-    /// words; any other is main's bug, answered -32603 `Internal error`.
+    /// `swarm.describe` (design 0015's amendments "an add's description",
+    /// "a share's description" and "a feed write's publisher before its
+    /// prompt"): what a prompt shows of a page's request before the user
+    /// has answered it, under the call's key and params, or the refusal
+    /// the request would get first. It is there for the methods whose
+    /// prompt shows more than the page's own words (an add's batch, a
+    /// share, the keys of a shared secret, a fixed feed's publisher), and
+    /// for a sign-in's expiry, which main reads again while its prompt is
+    /// open; any other is main's bug, answered -32603 `Internal error`.
     pub fn describe<W: World>(call: &Call, world: &mut W) -> Request {
         let mut request = Request {
             origin: JsString::from(normalize_origin(call.key.as_str())),
@@ -1879,8 +1884,18 @@ impl Request {
                 }
                 Err(outcome) => Err(outcome),
             },
+            "swarm_updateFeed" | "swarm_writeFeedEntry" => {
+                match methods::feed_write::Describe::start(&mut cx, method, &call.params) {
+                    Ok(machine) => {
+                        request.running = Some(Running::DescribeFeed(machine));
+                        return request;
+                    }
+                    Err(outcome) => Err(outcome),
+                }
+            }
             "swarm_openAct" => methods::open_act::describe(&cx, &call.params),
             "swarm_deriveSharedSecrets" => methods::encryption::describe(&cx, &call.params),
+            "swarm_signIn" => methods::storage::describe_sign_in(&cx, &call.params),
             _ => Err(Failure::internal_error().into()),
         };
         request.finish(described.map_or_else(|outcome| outcome, Outcome::Result));
@@ -1949,6 +1964,7 @@ impl Request {
             Running::StorageOwner(m) => m.on(&mut cx, id, event),
             Running::StorageStatus(m) => m.on(&mut cx, id, event),
             Running::Describe(m) => m.on(&mut cx, id, event),
+            Running::DescribeFeed(m) => m.on(&mut cx, id, event),
             Running::Add(m) => m.on(&mut cx, id, event),
             Running::SignIn(m) => m.on(&mut cx, id, event),
         };
