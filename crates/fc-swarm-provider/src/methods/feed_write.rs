@@ -1034,6 +1034,13 @@ impl FeedWrite {
 /// owner, checksummed as the identity reads give owners. The write signs
 /// as that owner unless the site's identities, the seed or the feed change
 /// first, which a write the user approved for it refuses `signer_changed`.
+///
+/// Parity is of these read-only checks only. The request can still be
+/// refused first by what comes after them or changes in between: its
+/// readiness, its history row (insert or trim, before `/stamps`), the
+/// node (a taken explicit index comes before an empty entry's refusal), a
+/// feed gone or now another wallet's (`feed_not_found`,
+/// `feed_owner_changed`, before any `signer_changed`).
 pub(crate) struct Describe {
     name: JsString,
     identity: Value,

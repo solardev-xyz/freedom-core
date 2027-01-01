@@ -974,14 +974,14 @@ fn a_full_feed_store_refuses_the_record() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
-/// `swarm.describe` of an update or entry, and of a sign-in, through the
-/// binary (design 0015's amendment "A feed write's publisher before its
-/// prompt"), each in its case's world as main hands the request over, and
-/// then the request itself in that same world: a description that refuses
-/// is exactly the request's refusal; one that passes names the identity
-/// the write signs with and its key's owner, and the request goes through.
-/// A description asks main nothing: the only answer main gives in between
-/// is none.
+/// `swarm.describe` of an update or entry through the binary (design
+/// 0015's amendment "A feed write's publisher before its prompt"), each in
+/// its case's world as main hands the request over, and then the request
+/// itself in that same world: a description that refuses is exactly the
+/// request's refusal; one that passes names the identity the write signs
+/// with and its key's owner, and the request goes through. A description
+/// asks main nothing. (A sign-in's description and request are
+/// `tests/swarm.rs`'s `a_sign_in_s_description_is_its_request_s_moment`.)
 #[test]
 fn a_feed_write_s_description_is_its_request_s_first_answer() {
     use fc_swarm_provider::machine::Failure;
@@ -1094,30 +1094,6 @@ fn a_feed_write_s_description_is_its_request_s_first_answer() {
             _ => unreachable!(),
         }
     }
-    // A sign-in: the moment its expiry brings its params check's refusal.
-    let case = case_of(&index, "sign-in-expiry");
-    let mut script = set_up(&mut main, &mut vault, case, &keys, false);
-    let step = get(case, "steps").children().next().unwrap();
-    let origin = logic::js(get(case, "origin"));
-    let handoff = logic::handoff(step, &origin, &mut script.world).unwrap();
-    let described = format!(
-        r#"{{"method":{{"string":"swarm_signIn"}},"params":{}}}"#,
-        wire_typed(get(step, "params"))
-    );
-    main.describe = true;
-    let description = main.play(&mut script, &page(handoff.key.as_str()), &described);
-    main.describe = false;
-    let expiry = Typed::object([
-        ("ms", Typed::Number(1_767_312_000_000.0)),
-        (
-            "refusal",
-            Failure::invalid_params("expirationTime is in the past", "invalid_params").value(),
-        ),
-    ]);
-    assert_eq!(
-        description.outcome,
-        Outcome::Result(Typed::object([("expiry", expiry)]))
-    );
 }
 
 /// A row left `uploading` when the core goes mid-upload is `failed` with
