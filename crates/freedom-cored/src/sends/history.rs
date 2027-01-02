@@ -48,12 +48,7 @@ impl Hold<'_> {
         let waits = row.as_ref().is_none_or(|row| row["status"] == "pending");
         let mut metadata = match &row {
             Some(row) => row["metadata"].clone(),
-            // Main's display members, with the row's first write alone.
-            None => {
-                let mut metadata = Value::Object(*sent.display.clone());
-                metadata["intentId"] = json!(record.intent);
-                metadata
-            }
+            None => json!({ "intentId": record.intent }),
         };
         if waits {
             metadata["outcome"] = json!(outcome);
@@ -68,7 +63,7 @@ impl Hold<'_> {
                 let patch = json!({ "txHash": hash, "metadata": metadata });
                 self.update_history(&row["id"], &patch)
             }
-            None => self.append_history(entry(record, &sent.hash, &metadata)),
+            None => self.first_row(record, &sent.hash, metadata, None),
         }?;
         let id = row["id"].as_i64()?;
         if waits {
@@ -109,6 +104,7 @@ impl Hold<'_> {
     /// Brings the history in line with the journal: iOS can end the app
     /// between the two. `broadcasting` get their rows as that ends.
     pub fn check_rows(&mut self, broadcasting: &[String]) {
+        self.forget_ended_displays();
         let Some(rows) = self.rows_of_payments(None) else {
             return;
         };
@@ -235,18 +231,49 @@ impl Hold<'_> {
         }
     }
 
-    /// A row for `record`'s payment as it was made, whose end isn't known,
-    /// with main's display members if its broadcast is out.
+    /// A row for `record`'s payment as it was made, whose end isn't known.
     fn add_row(&mut self, record: &Record, metadata: &Value) -> Option<Value> {
-        let mut metadata = metadata.clone();
+        let made = Some(record.created_at);
+        self.first_row(record, &record.hash, metadata.clone(), made)
+    }
+
+    /// The first row of `record`'s payment, naming `hash`, with `metadata`
+    /// and main's display members (design 0025, "The row"), which go with
+    /// it once it is written: whichever step writes it first, and whether or
+    /// not an earlier try failed. `created_at` is when the payment was made,
+    /// where that was before now.
+    fn first_row(
+        &mut self,
+        record: &Record,
+        hash: &str,
+        mut metadata: Value,
+        created_at: Option<u64>,
+    ) -> Option<Value> {
         for (name, value) in self.displays.get(&record.intent).into_iter().flatten() {
             if metadata.get(name).is_none() {
                 metadata[name] = value.clone();
             }
         }
-        let mut entry = entry(record, &record.hash, &metadata);
-        entry["createdAt"] = json!(record.created_at);
-        self.append_history(entry)
+        let mut entry = entry(record, hash, &metadata);
+        if let Some(created_at) = created_at {
+            entry["createdAt"] = json!(created_at);
+        }
+        let row = self.append_history(entry)?;
+        self.displays.remove(&record.intent);
+        Some(row)
+    }
+
+    /// Forgets the display members of payments that ended without a row: no
+    /// row is written for them any more.
+    fn forget_ended_displays(&mut self) {
+        let Ok((intents, _)) = self.intents.own_state(self.clocks.wall_ms) else {
+            return;
+        };
+        let held = |intent: &String| {
+            let view = intents.summary(intent);
+            view.is_some_and(|view| view.get("state").and_then(JsValue::as_str) == Some("held"))
+        };
+        self.displays.retain(|intent, _| held(intent));
     }
 
     fn append_history(&mut self, entry: Value) -> Option<Value> {

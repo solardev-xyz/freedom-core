@@ -1009,6 +1009,78 @@ fn a_row_lost_with_its_core_is_written_at_the_next_start() {
     days.ends();
 }
 
+/// Desktop's first row of a payment can fail, the history held by another
+/// connection past its wait: main's display members wait for the row the
+/// core writes next in this start, a sweep's or a settlement's (design
+/// 0025, "The row"). Desktop's alone ([`again_on_desktop`]).
+fn mains_display_outlives_a_row_that_failed() {
+    let name = "again_on_desktop::mains_display_outlives_a_row_that_failed";
+    let Some((_alone, root, mut days)) = begin(name) else {
+        return;
+    };
+    days.chain(120, 100, json!([]));
+    let display = json!({ "source": "agent", "assetSymbol": "xDAI" });
+    let start = |days: &mut Days, value: u64| {
+        let tx = coins(value);
+        let token = days.payer.confirms(0, &tx);
+        let params = json!({
+            "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+            "tx": tx, "token": token,
+            "row": { "origin": "freedom-agent", "metadata": display },
+        });
+        days.payer.call("send.start", params)
+    };
+    let held = |start: &mut dyn FnMut() -> Value| {
+        let history =
+            rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"));
+        let history = history.unwrap();
+        history.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let sent = start();
+        history.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(sent["result"]["outcome"], "sent", "{sent}");
+        assert_eq!(sent["result"]["payment_id"], Value::Null, "{sent}");
+        sent
+    };
+    let shows = |row: &Value| {
+        for name in ["source", "assetSymbol"] {
+            assert_eq!(row["metadata"][name], display[name], "{row}");
+        }
+    };
+    let row_of = |days: &mut Days, sent: &Value| {
+        let rows = days.payer.history();
+        let of = |row: &&Value| row["metadata"]["intentId"] == sent["result"]["intent_id"];
+        rows.iter().find(of).cloned()
+    };
+    // A sweep's: the next payment's row brings one in two minutes.
+    let swept = held(&mut || start(&mut days, 5));
+    assert!(days.payer.history().is_empty());
+    let next = start(&mut days, 6);
+    assert!(next["result"]["payment_id"].is_i64(), "{next}");
+    days.pass(2 * MINUTE);
+    days.until("the sweep's row", |payer| payer.history().len() == 2);
+    let row = row_of(&mut days, &swept).unwrap();
+    shows(&row);
+    assert_eq!(row["metadata"]["outcome"], "sent");
+    // A settlement's, before any sweep: the first two are mined too.
+    let settled = held(&mut || start(&mut days, 7));
+    assert!(row_of(&mut days, &settled).is_none());
+    let txs: Vec<Value> = [&swept, &next, &settled]
+        .iter()
+        .map(|sent| {
+            let (hash, nonce) = (&sent["result"]["hash"], &sent["result"]["nonce"]);
+            json!({ "hash": hash, "nonce": nonce, "block": 121 })
+        })
+        .collect();
+    days.chain(150, 130, json!(txs));
+    days.pass(MINUTE);
+    days.until("the end", |payer| payer.held_payments().is_empty());
+    let row = row_of(&mut days, &settled).unwrap();
+    shows(&row);
+    assert_eq!(row["metadata"]["finality"]["label"], "paid", "{row}");
+    assert_eq!(row["status"], "confirmed");
+    days.ends();
+}
+
 /// The rows of the app before this core have no payment in the journal. One
 /// older than a day is looked for once in each run.
 #[test]
@@ -1618,6 +1690,11 @@ mod again_on_desktop {
     #[test]
     fn a_row_lost_with_its_core_is_written_at_the_next_start() {
         on_desktop(super::a_row_lost_with_its_core_is_written_at_the_next_start);
+    }
+
+    #[test]
+    fn mains_display_outlives_a_row_that_failed() {
+        on_desktop(super::mains_display_outlives_a_row_that_failed);
     }
 
     #[test]

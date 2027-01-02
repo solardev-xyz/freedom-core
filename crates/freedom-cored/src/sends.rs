@@ -148,10 +148,11 @@ pub struct Hold<'a> {
     /// Desktop's core, under design 0025's switch: a resend and a closing
     /// take main's token, and nothing is given up.
     pub desktop: bool,
-    /// Main's display members of each payment whose broadcast is out, by its
-    /// id (design 0025, "The row"): the first write of its row takes them,
-    /// whichever step makes it. A settlement can come first.
-    pub displays: BTreeMap<String, Map<String, Value>>,
+    /// Main's display members of each held payment that has no row yet, by
+    /// its id (design 0025, "The row"): the first write of its row takes
+    /// them, whichever step makes it, and they go with it, or with the
+    /// payment's end. At most as many as the journal holds.
+    pub displays: &'a mut BTreeMap<String, Map<String, Value>>,
     pub notes: Notes,
 }
 
@@ -316,8 +317,6 @@ pub struct Sent {
     /// The hash of the bytes that went out.
     hash: String,
     asset: Option<Asset>,
-    /// Main's display members of its row ([`MainsRow`]).
-    display: Box<Map<String, Value>>,
     /// The site whose rule answered it.
     ruled: Option<String>,
 }
@@ -370,23 +369,23 @@ impl Sends {
         vault: &mut Vault,
     ) -> Vec<Out> {
         let mut outs = Vec::new();
-        let mut hold = self.hold(vault);
-        let Ok(params) = fc_evm::parse_json(raw.unwrap_or("{}")) else {
-            // A token is burnt at its first presentation, however the
-            // request ends: one whose params don't parse whole too.
-            for token in presented(raw.unwrap_or_default()) {
-                hold.approvals.burn(&token);
-            }
-            return vec![refuse(id, &invalid("Invalid parameters"))];
-        };
-        let result = match method {
-            "send.list" => held::list(&mut hold, &params, &self.broadcasting())
-                .map(|page| outs.push(reply(id, &page))),
-            "send.fees" => self.fees(id, context, &params, &mut hold, &mut outs),
-            _ => self.queue(id, method, context, &params, &mut hold, &mut outs),
+        let mut hold = vault.sends();
+        // A token is burnt at its first presentation, however the request
+        // ends: every one at the top of the params, as they came, whether or
+        // not they parse, and whichever of them a parser keeps.
+        let tokens = presented(raw.unwrap_or_default());
+        let result = match fc_evm::parse_json(raw.unwrap_or("{}")) {
+            Err(_) => Err(invalid("Invalid parameters")),
+            Ok(_) if tokens.len() > 1 => Err(invalid("token: given more than once")),
+            Ok(params) => match method {
+                "send.list" => held::list(&mut hold, &params, &self.broadcasting())
+                    .map(|page| outs.push(reply(id, &page))),
+                "send.fees" => self.fees(id, context, &params, &mut hold, &mut outs),
+                _ => self.queue(id, method, context, &params, &mut hold, &mut outs),
+            },
         };
         if let Err(error) = result {
-            if let Some(token) = params.get("token").and_then(Value::as_str) {
+            for token in &tokens {
                 hold.approvals.burn(token);
             }
             outs.push(refuse(id, &error));
@@ -547,7 +546,7 @@ impl Sends {
     /// What a page's request says of its payment.
     pub fn page(&mut self, message: FromPage, vault: &mut Vault) -> Vec<Out> {
         let mut outs = Vec::new();
-        let mut hold = self.hold(vault);
+        let mut hold = vault.sends();
         match message {
             FromPage::Pay(page) => {
                 let Page {
@@ -615,23 +614,6 @@ impl Sends {
         self.leave(account, id);
         self.acted(id, context, done.map(Some), hold.desktop, outs);
         self.run(account, hold, outs);
-    }
-
-    /// What the event loop's vault gives a send for one step, with the
-    /// display members of the payments whose broadcast is out.
-    fn hold<'a>(&self, vault: &'a mut Vault) -> Hold<'a> {
-        let mut hold = vault.sends();
-        hold.displays = self
-            .open
-            .values()
-            .filter_map(|open| match &open.step {
-                Step::Broadcast(sent) if !sent.display.is_empty() => {
-                    Some((sent.record.intent.clone(), (*sent.display).clone()))
-                }
-                _ => None,
-            })
-            .collect();
-        hold
     }
 
     fn room(&self) -> Result<(), ErrorBody> {
@@ -826,7 +808,7 @@ impl Sends {
         };
         let mut outs = Vec::new();
         let mut used = None;
-        let mut hold = self.hold(vault);
+        let mut hold = vault.sends();
         match step {
             Step::Count {
                 account,
@@ -897,7 +879,7 @@ impl Sends {
         let Some(open) = self.open.remove(&id) else {
             return Vec::new();
         };
-        let mut hold = self.hold(vault);
+        let mut hold = vault.sends();
         let mut outs = vec![answer(id, &open.context, Err(refusal), hold.desktop)];
         self.over(id, &open.step, &mut hold, &mut outs);
         self.follow(&mut hold, &mut outs);
@@ -955,7 +937,7 @@ impl Sends {
             outs.extend(self.end(id, waiting(), vault));
         }
         if self.follow_due(vault).is_some_and(|due| due <= now) {
-            let mut hold = self.hold(vault);
+            let mut hold = vault.sends();
             self.follow(&mut hold, &mut outs);
             vault.after_send(&mut outs);
         }
@@ -1355,8 +1337,14 @@ impl Hold<'_> {
             ("context", object_of(from)),
         ]);
         let intent = self.commit(args, None)?;
+        // Kept for its row's first write, whenever that comes: after this
+        // broadcast, a later one's, a sweep or its end.
+        let room = self.displays.len() < fc_wallet_state::intents::LIMITS.held;
+        if !start.row.metadata.is_empty() && room {
+            self.displays
+                .insert(intent.clone(), start.row.metadata.clone());
+        }
         let mut handed = self.hand_over(&intent, None, start.asset.clone())?;
-        handed.sent.display = Box::new(start.row.metadata.clone());
         if let (Yes::Rule, Some(site)) = (&start.yes, site) {
             handed.sent.ruled = Some(site.to_owned());
         }
@@ -1500,7 +1488,6 @@ impl Hold<'_> {
                 handoff,
                 hash,
                 asset,
-                display: Box::default(),
                 ruled: None,
             },
             raw,
@@ -1530,6 +1517,7 @@ impl Hold<'_> {
     fn discard(&mut self, intent: &str) -> Result<(), ErrorBody> {
         let args = object_of(vec![("intentId", JsValue::string(intent))]);
         self.write("intents.void", args)?;
+        self.displays.remove(intent);
         Ok(())
     }
 

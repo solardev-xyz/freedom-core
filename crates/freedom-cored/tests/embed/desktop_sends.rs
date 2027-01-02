@@ -710,3 +710,121 @@ fn an_apps_payment_has_no_row() {
     assert!(payer.journal().is_empty());
     assert_eq!(payer.shell.close(), End::Closed);
 }
+
+/// `send.start`'s params as text, with `token` at their top as `tokens`
+/// give it, each a member's text (`"token":"…"`, or an escaped name), and
+/// `more` members: a frame no `Value` holds. Its answer.
+fn starts_as_text(payer: &mut Payer, tokens: &[String], more: &str) -> Value {
+    payer.shell.id += 1;
+    let id = payer.shell.id;
+    let mut members = vec![
+        r#""account":0"#.to_owned(),
+        format!(r#""expect":{{"address":"{WALLET}","kind":"vault"}}"#),
+        format!(r#""tx":{}"#, coins(5)),
+    ];
+    members.extend(tokens.iter().cloned());
+    if !more.is_empty() {
+        members.push(more.to_owned());
+    }
+    let params = members.join(",");
+    payer.shell.send_text(&format!(
+        r#"{{"type":"request","id":{id},"method":"send.start","params":{{{params}}},"context":{{"caller":"shell"}}}}"#
+    ));
+    payer.answer(id)
+}
+
+/// A token is burnt at its first presentation, every one that comes at the
+/// top of the params, however `send.start` ends before its turn: params
+/// with `token` twice (once under an escaped name) are refused whole,
+/// whether or not they would pass otherwise or parse at all, and neither
+/// token sends anything after. A `token` deeper in them is no token.
+#[test]
+fn every_token_presented_is_burnt() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let mut payer = Payer::new(root.path());
+        let mut deep = json!("x".repeat(4096));
+        for _ in 0..130 {
+            deep = json!([deep]);
+        }
+        let big = json!({ "metadata": { "note": "x".repeat(4086) } });
+        for more in [
+            String::new(),
+            format!(r#""row":{big}"#),
+            format!(r#""row":{{"metadata":{{"note":{deep}}}}}"#),
+        ] {
+            let first = payer.confirms(0, &coins(5));
+            let last = payer.confirms(0, &coins(5));
+            let tokens = [
+                format!(r#""token":"{first}""#),
+                format!(r#""token":"{last}""#),
+            ];
+            let refused = starts_as_text(&mut payer, &tokens, &more);
+            assert_eq!(code(&refused), "invalid_argument", "{more:.40}: {refused}");
+            for token in [&first, &last] {
+                let params = json!({
+                    "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+                    "tx": coins(5), "token": token,
+                });
+                let burnt = payer.call("send.start", params);
+                assert_eq!(
+                    burnt["error"]["data"]["reason"], "unknown_token",
+                    "{more:.40}: {burnt}"
+                );
+            }
+        }
+        assert!(payer.journal().is_empty());
+        assert!(payer.sent().is_empty());
+        // One token, and another named so in the row's metadata: sent.
+        let token = payer.confirms(0, &coins(5));
+        let tokens = [format!(r#""token":"{token}""#)];
+        let row = r#""row":{"metadata":{"token":"mains-note"}}"#;
+        let sent = starts_as_text(&mut payer, &tokens, row);
+        assert_eq!(sent["result"]["outcome"], "sent", "{sent}");
+        assert_eq!(payer.history()[0]["metadata"]["token"], "mains-note");
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// Main's display members wait for the payment's first row however long
+/// that takes in this start: a payment that never left has none, and its
+/// resend's row has them (design 0025, "The row").
+#[test]
+fn a_resend_writes_mains_display_members() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let mut payer = Payer::new(root.path());
+        payer.broadcasts = VecDeque::from([unsent()]);
+        let token = payer.confirms(0, &coins(5));
+        let display = json!({ "source": "agent", "assetSymbol": "xDAI" });
+        let params = json!({
+            "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+            "tx": coins(5), "token": token,
+            "row": { "origin": "freedom-agent", "metadata": display },
+        });
+        let unsent = payer.call("send.start", params);
+        assert_eq!(reason_of(&unsent), ["not_sent", "provider"], "{unsent}");
+        assert!(payer.history().is_empty());
+        let intent = unsent["error"]["data"]["intent_id"].clone();
+        payer.broadcasts = VecDeque::from([accepts()]);
+        let again = payer.call("send.again", json!({ "intent_id": intent }));
+        assert_eq!(again["result"]["outcome"], "sent", "{again}");
+        let row = &payer.history()[0];
+        assert_eq!(row["origin"], "freedom-agent");
+        for name in ["source", "assetSymbol"] {
+            assert_eq!(row["metadata"][name], display[name], "{row}");
+        }
+        assert_eq!(row["metadata"]["intentId"], intent);
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+fn reason_of(answer: &Value) -> [&str; 2] {
+    let data = &answer["error"]["data"];
+    [
+        data["outcome"].as_str().unwrap_or(""),
+        data["reason"].as_str().unwrap_or(""),
+    ]
+}
