@@ -482,6 +482,13 @@ impl Sends {
         let (account, work) = match method {
             "send.start" => {
                 let (account, start) = start(params, hold)?;
+                // A Safe step's key is looked at as the request arrives,
+                // before any turn or read, as `sendUnderKey` looks under the
+                // key's lock before the account's: a settlement meanwhile
+                // frees no key it found held (design 0025).
+                if let Some(key) = start.key() {
+                    hold.fresh_under(key, &account)?;
+                }
                 (account, Work::Start(start))
             }
             "send.again" => {
@@ -693,6 +700,18 @@ impl Sends {
                 return;
             };
             if let Work::Start(start) = work {
+                // And again at its turn, before its count: a payment
+                // another request committed under the key meanwhile refuses
+                // it, whatever the count would say.
+                let fresh = start.key().map(|key| hold.fresh_under(key, account));
+                if let Some(Err(error)) = fresh {
+                    if let Some(token) = start.token() {
+                        hold.approvals.burn(token);
+                    }
+                    self.leave(account, id);
+                    self.acted(id, context, Err(error.into()), hold.desktop, outs);
+                    continue;
+                }
                 let params = json!([account.1, "pending"]).to_string();
                 let method = "eth_getTransactionCount";
                 outs.push(self.read(id, account.0, method, params, READ_MS));
@@ -1042,8 +1061,11 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         .flatten();
     let yes = match key {
         Some(key) => {
-            executor::admits(&row)?;
-            Yes::Executor { token, key }
+            executor::admits(&key, &row)?;
+            Yes::Executor {
+                token,
+                key: key.key,
+            }
         }
         None => Yes::Wallet(token),
     };
@@ -1366,7 +1388,8 @@ impl Hold<'_> {
     ) -> Result<Handed, Refusal> {
         let (chain_id, sender) = account;
         // Always a new payment: one held under a Safe step's key is sent
-        // again only from its own prompt or board (design 0025).
+        // again only from its own prompt or board (design 0025). Looked at
+        // once more in the step of the commit.
         if let Some(key) = start.key() {
             self.fresh_under(key, account)?;
         }

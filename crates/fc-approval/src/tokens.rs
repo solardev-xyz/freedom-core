@@ -122,9 +122,19 @@ struct Entry {
     /// The address of the account the minter showed for it, where it bound
     /// one ([`Tokens::bind_signer`]): the signer every spend expects.
     signer: Option<[u8; 20]>,
-    /// The intent key of the operation it was minted for, where the minter
-    /// named one ([`Tokens::bind_key`]): an `executor-send`'s Safe step.
-    key: Option<String>,
+    /// The operation it was minted for, where the minter named one
+    /// ([`Tokens::bind_key`]): an `executor-send`'s Safe step.
+    key: Option<Keyed>,
+}
+
+/// The operation a token was minted for (freedom-core design 0025, "A
+/// Safe's executor"), which the minter binds to it ([`Tokens::bind_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keyed {
+    /// Its intent key: a Safe step's execution or deployment.
+    pub key: String,
+    /// Whether it is a site's: a SafeTx a page proposed.
+    pub site: bool,
 }
 
 /// The outstanding tokens, oldest first.
@@ -336,13 +346,13 @@ impl Tokens {
         self.entries[self.presented(token)?].signer
     }
 
-    /// Binds `key`, the intent key of the operation the minter made the
-    /// outstanding token `token` for (freedom-core design 0025, "A Safe's
-    /// executor": a Safe step's execution or deployment), so that whatever
-    /// spends it journals its payment under that key, which no caller
-    /// names. Like the signer, it isn't part of the request's digest.
-    /// Whether `token` was outstanding.
-    pub fn bind_key(&mut self, token: &Token, key: String) -> bool {
+    /// Binds `key`, the operation the minter made the outstanding token
+    /// `token` for (freedom-core design 0025, "A Safe's executor": a Safe
+    /// step's execution or deployment), so that whatever spends it journals
+    /// its payment under that intent key, which no caller names, and knows
+    /// whether it is a site's. Like the signer, it isn't part of the
+    /// request's digest. Whether `token` was outstanding.
+    pub fn bind_key(&mut self, token: &Token, key: Keyed) -> bool {
         match self.position(&token.0) {
             Some(index) => {
                 self.entries[index].key = Some(key);
@@ -352,13 +362,13 @@ impl Tokens {
         }
     }
 
-    /// The kind of an outstanding token, and the intent key it binds
+    /// The kind of an outstanding token, and the operation it binds
     /// ([`Tokens::bind_key`]), without spending it: the spender reads the
     /// key it journals under before the spend, which compares everything
     /// else. None for a token that isn't outstanding.
-    pub fn keyed(&self, token: &str) -> Option<(Kind, Option<&str>)> {
+    pub fn keyed(&self, token: &str) -> Option<(Kind, Option<&Keyed>)> {
         let entry = &self.entries[self.presented(token)?];
-        Some((entry.kind, entry.key.as_deref()))
+        Some((entry.kind, entry.key.as_ref()))
     }
 
     fn presented(&self, token: &str) -> Option<usize> {
@@ -538,17 +548,15 @@ mod tests {
         let mut source = rng();
         let keyed = store.issue(&send, 0, &mut source).unwrap();
         let plain = store.issue(&send, 0, &mut source).unwrap();
-        assert!(store.bind_key(&keyed.token, "safe-deploy:100:0x5a".to_owned()));
+        let bound = Keyed {
+            key: "safe-exec:100:0x5a".to_owned(),
+            site: true,
+        };
+        assert!(store.bind_key(&keyed.token, bound.clone()));
         let (keyed, plain) = (keyed.token.to_text(), plain.token.to_text());
         let kind = Kind::ExecutorSend;
-        assert_eq!(
-            store.keyed(&keyed),
-            Some((kind, Some("safe-deploy:100:0x5a")))
-        );
-        assert_eq!(
-            store.keyed(&keyed),
-            Some((kind, Some("safe-deploy:100:0x5a")))
-        );
+        assert_eq!(store.keyed(&keyed), Some((kind, Some(&bound))));
+        assert_eq!(store.keyed(&keyed), Some((kind, Some(&bound))));
         assert_eq!(store.keyed(&plain), Some((kind, None)));
         assert_eq!(store.keyed("00"), None);
         assert!(store.spend(&keyed, &send, 0).is_ok());
@@ -556,7 +564,7 @@ mod tests {
         assert!(store.spend(&plain, &send, 0).is_ok());
         let gone = store.issue(&send, 0, &mut source).unwrap();
         store.discard(&gone.token.to_text());
-        assert!(!store.bind_key(&gone.token, "safe-exec:100:0x11".to_owned()));
+        assert!(!store.bind_key(&gone.token, bound));
     }
 
     /// A token is spent only by the caller kind that minted it, and burnt

@@ -6,8 +6,9 @@
 //! (`intent-ipc.js` `replacementAccountOf`): the account that signs for its
 //! sender, its recorded index preferred, and none for a Safe's deployment.
 //! `send.list` carries main's members beside 0022's: a refused try's
-//! `reason_class`, the journal key's kind (`key_kind`) and the Safe it is
-//! of (`safe`).
+//! `reason_class` (the try that says where it stands, 0022's
+//! `earlier-refusal`), the journal key's kind (`key_kind`) and the Safe it
+//! is of (`safe`).
 
 use std::collections::BTreeSet;
 

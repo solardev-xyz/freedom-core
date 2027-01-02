@@ -514,3 +514,58 @@ fn main_keeps_the_mark_only_for_the_same_safe_and_safe_tx() {
         assert_eq!(set(&entry, Some(&current)), entry);
     }
 }
+
+/// A site's SafeTx (design 0025, "A Safe's executor"): the reference's
+/// `display.site`, any value but `null`, or the core's own mark of a page's
+/// proposal, which main's set can't give and keeps only with the proposal
+/// mark, for the same Safe and SafeTx.
+#[test]
+fn a_sites_proposal_stays_the_sites() {
+    let (pending, setup, safe) = start();
+    let owners = setup.owners();
+    let site = |entry: &Value| read(&js(entry), &safe, owners).unwrap().site;
+    assert!(!site(&pending), "the wallet's own");
+    for (what, value, named) in [
+        ("a site", json!("https://app.example"), true),
+        ("withdrawn", json!(null), false),
+        ("anything else", json!(5), true),
+    ] {
+        let entry = changed_by(&pending, |entry| entry["display"]["site"] = value);
+        assert_eq!(site(&entry), named, "{what}");
+    }
+    let hash: [u8; 32] = parse_bytes(pending["safeTxHash"].as_str().unwrap(), "")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut current = js(&pending);
+    mark(&mut current, &safe, &hash);
+    mark_site(&mut current, "https://app.example");
+    let proposed: Value = serde_json::from_str(&current.stringify()).unwrap();
+    assert!(site(&proposed));
+    assert_eq!(proposed[SITE], "https://app.example");
+    let set = |entry: &Value, current: Option<&JsValue>| -> Value {
+        serde_json::from_str(&from_main(js(entry), current).stringify()).unwrap()
+    };
+    // Main can't mark one, nor move the mark to another entry.
+    let sent = changed_by(&pending, |entry| entry[SITE] = json!("https://app.example"));
+    assert_eq!(set(&sent, None), pending);
+    assert_eq!(set(&sent, Some(&js(&pending))), pending);
+    // Main's signature more keeps it, after the proposal mark.
+    let other = checksum_address(&[0x77; 20]);
+    let signed = changed_by(&pending, |entry| {
+        entry["signatures"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "signer": other, "data": "0x00" }))
+    });
+    let written = set(&signed, Some(&current));
+    assert_eq!(written[SITE], "https://app.example");
+    let keys: Vec<&String> = written.as_object().unwrap().keys().collect();
+    assert_eq!(keys[keys.len() - 2..], [PROPOSAL, SITE]);
+    assert!(site(&written));
+    // Another SafeTx is another entry: the wallet's own.
+    let elsewhere = changed_by(&pending, |entry| {
+        entry["safeTxHash"] = json!(to_hex(&[0x11; 32]))
+    });
+    assert_eq!(set(&elsewhere, Some(&current)).get(SITE), None);
+}

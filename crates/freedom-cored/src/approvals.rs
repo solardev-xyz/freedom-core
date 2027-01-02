@@ -2169,15 +2169,16 @@ impl Approvals {
     /// the token: `sign.transaction` signs it only with a key of that
     /// address, so no other key pays (design 0016, "The executor"). `key`,
     /// the Safe step's intent key (`safe-exec:<chain>:<safeTxHash>` or
-    /// `safe-deploy:<chain>:<address>`), is bound to it too: a desktop's
-    /// `send.start` journals the payment it pays under that key, which no
-    /// caller names (design 0025, "A Safe's executor").
+    /// `safe-deploy:<chain>:<address>`) and whether its SafeTx is a site's,
+    /// is bound to it too: a desktop's `send.start` journals the payment it
+    /// pays under that key, which no caller names (design 0025, "A Safe's
+    /// executor").
     pub fn executor_token(
         &mut self,
         account: u64,
         tx: &Value,
         signer: [u8; 20],
-        key: String,
+        key: fc_approval::Keyed,
         clocks: Clocks,
     ) -> Result<Zeroizing<String>, ErrorBody> {
         let account = json!(account);
@@ -2202,9 +2203,9 @@ impl Approvals {
     /// for a token of another kind, one the core minted no key for, or one
     /// that isn't outstanding. The spend that follows compares everything
     /// else.
-    pub fn executor_key(&self, token: &str) -> Option<String> {
+    pub fn executor_key(&self, token: &str) -> Option<fc_approval::Keyed> {
         match self.tokens.keyed(token)? {
-            (Kind::ExecutorSend, Some(key)) => Some(key.to_owned()),
+            (Kind::ExecutorSend, Some(key)) => Some(key.clone()),
             _ => None,
         }
     }
@@ -2214,13 +2215,13 @@ impl Approvals {
     /// 0025): one not outstanding is refused as a spend would refuse it
     /// (`no_token`, `unknown_token`), and one of another kind, or minted
     /// with no key, `mismatch`. Nothing is spent: the caller burns it.
-    pub fn executor_key_of(&self, token: &str) -> Result<String, ErrorBody> {
+    pub fn executor_key_of(&self, token: &str) -> Result<fc_approval::Keyed, ErrorBody> {
         if token.is_empty() {
             return Err(refusal(Refusal::NoToken));
         }
         match self.tokens.keyed(token) {
             None => Err(refusal(Refusal::UnknownToken)),
-            Some((Kind::ExecutorSend, Some(key))) => Ok(key.to_owned()),
+            Some((Kind::ExecutorSend, Some(key))) => Ok(key.clone()),
             Some(_) => Err(refusal(Refusal::Mismatch)),
         }
     }

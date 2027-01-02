@@ -66,4 +66,4 @@ pub use bind::{
 };
 pub use error::{Error, Refusal};
 pub use kind::{Kind, PageRule, Presented, Scope};
-pub use tokens::{Issued, MAX_OUTSTANDING, Minter, Spent, TOKEN_TTL_MS, Token, Tokens};
+pub use tokens::{Issued, Keyed, MAX_OUTSTANDING, Minter, Spent, TOKEN_TTL_MS, Token, Tokens};

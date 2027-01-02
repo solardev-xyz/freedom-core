@@ -101,12 +101,22 @@ fn gnosis_of_two() -> Value {
 /// the Safe added and marked deployed where `deployed`, its pending SafeTx
 /// the flow's where `pending`, and main's hello declaring `safe3`.
 fn safes(root: &Path, deployed: bool, pending: bool) -> Payer {
+    safes_with(root, deployed, pending.then(|| flow_entry(&flow())))
+}
+
+/// The flow's pending entry, as the reference writes it at its start.
+fn flow_entry(flow: &Value) -> Value {
+    let mut entry = flow["steps"][0]["pending"].clone();
+    entry["createdAt"] = json!(5);
+    entry
+}
+
+/// [`safes`], with `entry` the Safe's pending entry.
+fn safes_with(root: &Path, deployed: bool, entry: Option<Value>) -> Payer {
     let flow = flow();
     let grants = root.join("userData");
     std::fs::create_dir_all(&grants).unwrap();
-    if pending {
-        let mut entry = flow["steps"][0]["pending"].clone();
-        entry["createdAt"] = json!(5);
+    if let Some(entry) = entry {
         let file = json!({ SAFE.to_string(): entry });
         std::fs::write(grants.join("safe-pending.json"), file.to_string()).unwrap();
     }
@@ -826,6 +836,157 @@ fn a_held_execution_past_one_frame_is_found_by_its_summary() {
         assert_eq!(data["intent_id"], intent);
         assert_eq!(data["hash"], latest);
         assert_eq!(payer.given().len(), given);
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// A Safe step's key is looked at as `send.start` arrives, before its turn
+/// and its count, as `sendUnderKey` looks under the key's lock: a payment
+/// held under it refuses the start then, while the account's turn is
+/// another's and a count would fail, so nothing that settles meanwhile
+/// lets it through (Codex's review of #794, A1).
+#[test]
+fn a_held_key_refuses_a_start_as_it_arrives() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let mut payer = safes(root.path(), false, false);
+        let first = payer.prepared("safe.deploy");
+        let first = payer.sends_safe(&first);
+        assert_eq!(first["result"]["outcome"], "sent", "{first}");
+        let intent = first["result"]["intent_id"].clone();
+        let again = payer.prepared("safe.deploy");
+        // The executor's own send holds the account's turn, its count
+        // unanswered; the next count would fail.
+        payer.holds("eth_getTransactionCount");
+        let wallet = payer.starts(0, &coins(5));
+        payer.holding(1);
+        payer.count = json!("not a count");
+        // Answered while the turn is still the wallet's: it never had one,
+        // so it read no count.
+        let refused = payer.sends_safe(&again);
+        let data = &refused["error"]["data"];
+        assert_eq!(data["code"], "INTENT_HELD", "{refused}");
+        assert_eq!(data["intent_id"], intent);
+        assert!(!payer.done.contains_key(&wallet));
+        payer.count = json!("0x8");
+        payer.lets_go();
+        let sent = payer.answer(wallet);
+        assert_eq!(sent["result"]["outcome"], "sent", "{sent}");
+        let commits = payer
+            .kinds()
+            .iter()
+            .filter(|kind| *kind == "commit")
+            .count();
+        assert_eq!(commits, 2);
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// A site's SafeTx goes only with the site's look (DSK-5b): until then no
+/// desktop `send.start` pays one, whether the reference's board names its
+/// site (`display.site`) or the core marked a page's proposal (`coreSite`),
+/// its row saying nothing of a site. Refused, the token burnt, nothing
+/// signed (Codex's review of #794, A2).
+#[test]
+fn a_sites_safe_tx_waits_for_its_look() {
+    on_desktop(|| {
+        let _alone = alone();
+        let flow = flow();
+        let mut displayed = flow_entry(&flow);
+        displayed["display"]["site"] = json!("https://app.example");
+        let mut marked = flow_entry(&flow);
+        marked["coreProposal"] = json!({
+            "chainId": 100, "safeAddress": flow["safe"]["address"],
+            "safeTxHash": flow["steps"][0]["pending"]["safeTxHash"],
+        });
+        marked["coreSite"] = json!("https://app.example");
+        for (what, entry) in [("display.site", displayed), ("coreSite", marked)] {
+            let (root, ..) = dirs();
+            let mut payer = safes_with(root.path(), true, Some(entry));
+            let send = payer.prepared("safe.execute");
+            let refused = payer.sends_safe(&send);
+            assert_eq!(code(&refused), "invalid_argument", "{what}: {refused}");
+            let burnt = payer.sends_safe(&send);
+            assert_eq!(code(&burnt), "not_authorized", "{what}: {burnt}");
+            assert!(payer.journal().is_empty(), "{what}");
+            assert!(payer.given().is_empty(), "{what}");
+            assert_eq!(payer.shell.close(), End::Closed);
+        }
+    });
+}
+
+/// A deployment main journaled under its key but labeled another kind is
+/// no deployment of the Safe's: a new activation's start and its speed-up
+/// are both `INTENT_KEY_MISMATCH`, nothing signed (Codex's review of #794,
+/// A3).
+#[test]
+fn a_key_of_another_kind_is_no_deployment() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let flow = flow();
+        let context =
+            json!({ "kind": "wallet-send", "key": deployment_key(&flow), "walletIndex": null });
+        let mut tx = coins(0);
+        tx["to"] = json!(fc_evm::to_hex(&fc_safe::constants::PROXY_FACTORY));
+        tx["data"] = json!("0x1688f0b9");
+        tx["gas_limit"] = json!("300000");
+        let intents = mains_journal(root.path(), &[(context, vec![at(&tx, 7, 30, 2)])]);
+        let mut payer = safes(root.path(), false, false);
+        let send = payer.prepared("safe.deploy");
+        let refused = payer.sends_safe(&send);
+        assert_eq!(
+            refused["error"]["data"]["code"], "INTENT_KEY_MISMATCH",
+            "{refused}"
+        );
+        payer.gas_price = 60 * GWEI;
+        payer.tip = Some(3 * GWEI);
+        let send = payer.prepared("safe.deploy");
+        let refused = payer.call(
+            "send.replace",
+            json!({ "intent_id": intents[0], "tx": send["tx"], "token": send["token"] }),
+        );
+        assert_eq!(
+            refused["error"]["data"]["code"], "INTENT_KEY_MISMATCH",
+            "{refused}"
+        );
+        assert!(payer.given().is_empty());
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// `reason_class` is the refusal of the try that says where the payment
+/// stands (0022's `earlier-refusal`): a try that never left says nothing
+/// of the node's answer before it, so after an underpriced refusal and a
+/// resend that wasn't sent the class stays the refusal's, and the payment
+/// stays refused (Codex's review of #794, A4).
+#[test]
+fn a_refusals_class_outlives_a_try_that_never_left() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let mut payer = Payer::new(root.path());
+        payer.broadcasts = VecDeque::from([refuses(-32000, "transaction underpriced")]);
+        let refused = payer.sends(&coins(5));
+        assert_eq!(refused["error"]["data"]["outcome"], "rejected", "{refused}");
+        let intent = refused["error"]["data"]["intent_id"].clone();
+        let held = payer.the_held();
+        assert_eq!(held["reason_class"], "transaction underpriced");
+        payer.broadcasts = VecDeque::from([unsent()]);
+        let again = payer.call("send.again", json!({ "intent_id": intent }));
+        assert_eq!(again["error"]["data"]["outcome"], "not_sent", "{again}");
+        let held = payer.the_held();
+        assert_eq!(held["reason_class"], "transaction underpriced", "{held}");
+        assert_eq!(held["attention"], "refused");
+        assert_eq!(held["may"], json!(["again", "replace"]));
+        let ends: Vec<Value> = payer
+            .journal()
+            .into_iter()
+            .filter(|line| line["type"] == "outcome")
+            .map(|line| line["reason_class"].clone())
+            .collect();
+        assert_eq!(ends, [json!("transaction underpriced"), Value::Null]);
         assert_eq!(payer.shell.close(), End::Closed);
     });
 }

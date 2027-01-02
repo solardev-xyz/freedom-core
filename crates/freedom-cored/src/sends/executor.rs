@@ -5,20 +5,24 @@
 //!   `safe.execute`, `safe-deploy:<chain>:<address>` from `safe.deploy`). A
 //!   `send.start` that presents it journals its payment under that key, of
 //!   the key's kind (`safe-send`, `safe-deploy`). No key comes from main.
-//! - **Always a new payment.** One held under the key, found in the step of
-//!   the commit, under the account's turn, is refused `INTENT_HELD`, naming
-//!   it and its latest transaction, and nothing is signed: it goes again
-//!   only from its own prompt or board. One of another chain, sender or
-//!   kind is `INTENT_KEY_MISMATCH`, as the reference refuses it
-//!   (`sendUnderKey`).
+//! - **Always a new payment.** One held under the key is refused
+//!   `INTENT_HELD`, naming it and its latest transaction, and nothing is
+//!   signed: it goes again only from its own prompt or board. One of another
+//!   chain, sender or kind is `INTENT_KEY_MISMATCH`, as the reference
+//!   refuses it (`sendUnderKey`). The key is looked at as the request
+//!   arrives, where `sendUnderKey` looks under the key's lock, and again at
+//!   the account's turn and in the step of the commit: a settlement only
+//!   frees a key, so nothing that settles while it waits lets it through.
+//! - **A site's SafeTx waits for its look** (DSK-5b): the token of one a
+//!   page proposed says so, and no `send.start` pays it here.
 //! - **A deployment's speed-up** is `send.replace { intent_id, tx, token }`,
 //!   a new `safe.deploy`'s send under its token, signed at the held
-//!   deployment's nonce: the deployment still held under the token's key,
-//!   the same payment (`to`, `value`, `data`) on the same chain, and each
-//!   fee at least 10% above its latest transaction's, as the journal holds
-//!   them at the account's turn (`replaceIntentWith`). The journal's
-//!   `intent-replace` can't re-sign a deployment: no account is found to
-//!   sign one ([`Hold::signer_of`]).
+//!   deployment's nonce: the deployment still held under the token's key
+//!   and of its kind, the same payment (`to`, `value`, `data`) on the same
+//!   chain, and each fee at least 10% above its latest transaction's, as
+//!   the journal holds them at the account's turn (`replaceIntentWith`).
+//!   The journal's `intent-replace` can't re-sign a deployment: no account
+//!   is found to sign one ([`Hold::signer_of`]).
 
 use fc_evm::Transaction;
 use fc_json::JsValue;
@@ -33,6 +37,7 @@ use super::{
     Account, Handed, Hold, MainsRow, Refusal, at_nonce, invalid, not_offered, object, text,
 };
 use crate::accounts::SignerKind;
+use fc_approval::Keyed;
 
 /// A Safe's execution's key, and its deployment's.
 const EXECUTION: &str = "safe-exec:";
@@ -63,11 +68,17 @@ pub fn key_kind(key: Option<&str>) -> Option<&'static str> {
     }
 }
 
-/// What a Safe step's `send.start` may say in its `row`: main's display
-/// members alone. Its kind is its key's, and a site's SafeTx goes only
-/// with the site's look (`look`, `shell.send_look`), which this core doesn't
-/// take yet: so no origin either.
-pub fn admits(row: &MainsRow) -> Result<(), ErrorBody> {
+/// Whether a Safe step's `send.start` is taken now, and what its `row` may
+/// say: main's display members alone. Its kind is its key's. A site's
+/// SafeTx goes only with the site's look (`look`, `shell.send_look`),
+/// which this core doesn't take yet (DSK-5b): so a SafeTx a page proposed
+/// isn't paid here, and no row names an origin.
+pub fn admits(key: &Keyed, row: &MainsRow) -> Result<(), ErrorBody> {
+    if key.site {
+        return Err(invalid(
+            "look: a site's SafeTx goes only with the site's look, which this core doesn't take yet",
+        ));
+    }
     if row.kind.is_some() {
         return Err(invalid("row.kind: a Safe's payment has its key's kind"));
     }
@@ -146,7 +157,7 @@ impl SpeedUp {
     pub fn of(params: &Value, hold: &mut Hold<'_>) -> Result<SpeedUp, ErrorBody> {
         let fields = object(params, &["intent_id", "tx", "token"], &[])?;
         let token = Zeroizing::new(text(fields, "token")?.to_owned());
-        let key = hold.approvals.executor_key_of(&token)?;
+        let key = hold.approvals.executor_key_of(&token)?.key;
         let record = hold.record(text(fields, "intent_id")?)?;
         let tx = fields["tx"]
             .as_object()
@@ -199,6 +210,7 @@ impl SpeedUp {
         };
         let named = held.as_ref().and_then(|held| held.get("intentId"));
         if record.key.as_deref() != Some(self.key.as_str())
+            || record.kind != "safe-deploy"
             || named.and_then(JsValue::as_str) != Some(record.intent.as_str())
         {
             return Err(key_mismatch().into());
