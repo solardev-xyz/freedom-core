@@ -389,7 +389,7 @@ impl Store {
     /// the record written, as the store reads it.
     pub fn append_own(&mut self, entry: &JsValue, now_ms: u64) -> Result<JsValue, ErrorBody> {
         let (payments, now) = self.own(now_ms)?;
-        Ok(payments.append(entry, now)?)
+        Ok(payments.append_own(entry, now)?)
     }
 
     /// The core's own write of the row `id` ([`Payments::rewrite`]):
@@ -975,6 +975,11 @@ impl From<Error> for ErrorBody {
                 ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
                     .with_data(serde_json::json!({ "reason": "reply_too_large" }))
             }
+            Error::UnsafeId => ErrorBody::new(
+                ErrorCode::Storage,
+                "The payment history's next row id is past what its readers count exactly",
+            )
+            .with_data(serde_json::json!({ "store": "payments", "reason": "row_id" })),
         }
     }
 }

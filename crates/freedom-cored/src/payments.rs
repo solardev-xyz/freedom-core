@@ -39,6 +39,10 @@ pub enum Error {
     /// The record a write answers wouldn't fit its reply: the write is
     /// rolled back (#697).
     TooLarge,
+    /// One of the core's own rows would have an id past
+    /// `Number.MAX_SAFE_INTEGER`, which no reader of the history can name
+    /// exactly: the insert is rolled back (Codex's B4 on #802).
+    UnsafeId,
 }
 
 impl fmt::Display for Error {
@@ -47,6 +51,7 @@ impl fmt::Display for Error {
             Error::Thrown(thrown) => write!(f, "{thrown}"),
             Error::Sqlite(e) => write!(f, "{e}"),
             Error::TooLarge => f.write_str("the record is too large to answer"),
+            Error::UnsafeId => f.write_str("the row's id is past what JavaScript counts exactly"),
         }
     }
 }
@@ -228,6 +233,25 @@ impl Payments {
                 reason = "better-sqlite3's lastInsertRowid, a JS number"
             )]
             let rowid = JsValue::Number(tx.last_insert_rowid() as f64);
+            by_id(tx, &rowid)
+        })
+    }
+
+    /// One of the core's own rows (design 0025, "The phone's and x402's
+    /// rows"): `append`, but an id past `Number.MAX_SAFE_INTEGER` rolls the
+    /// insert back before it commits, so no row is written that its caller
+    /// couldn't name.
+    pub fn append_own(&mut self, entry: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
+        const MAX_SAFE: i64 = (1 << 53) - 1;
+        let statement = codec::append(entry, now_ms)?;
+        self.write_row(|tx| {
+            run(tx, &statement)?;
+            let rowid = tx.last_insert_rowid();
+            if !(1..=MAX_SAFE).contains(&rowid) {
+                return Err(Error::UnsafeId);
+            }
+            #[expect(clippy::cast_precision_loss, reason = "a safe integer, checked above")]
+            let rowid = JsValue::Number(rowid as f64);
             by_id(tx, &rowid)
         })
     }

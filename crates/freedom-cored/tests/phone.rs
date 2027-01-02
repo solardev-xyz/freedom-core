@@ -2931,9 +2931,14 @@ mod rows {
         let mut another = seen_tx();
         another["to"] = OTHER.into();
         world.txs.insert(hash(2), another);
-        world.reads_of(&hash(1), 3);
-        world.reads_of(&hash(2), 3);
+        world.reads_of(&hash(1), 2);
+        world.reads_of(&hash(2), 2);
+        // Decided, and kept: the records stay, and nothing is read again.
+        world.wait(|world| decided(world).len() == 2);
         assert_eq!(world.recorded(), vec![same.clone(), other.clone()]);
+        let reads = world.reads.len();
+        world.idle(Duration::from_millis(300));
+        assert_eq!(world.reads.len(), reads);
         held.execute_batch("ROLLBACK").unwrap();
         waits_for(&mut world, 0, "pending");
         waits_for(&mut world, 1, "wrong-transaction");
@@ -2943,17 +2948,171 @@ mod rows {
         world.result(&third, TARGET, hash(3).into());
         held.execute_batch("BEGIN IMMEDIATE").unwrap();
         world.txs.insert(hash(3), seen_tx());
-        world.reads_of(&hash(3), 2);
-        let World {
-            core, hooks, txs, ..
-        } = world;
+        world.wait(|world| decided(world).len() == 1);
+        let World { core, hooks, .. } = world;
         drop(core);
         held.execute_batch("ROLLBACK").unwrap();
+        // The chain shows nothing now: only the decision ends the row.
         let mut world = World::spawn_as(root.path(), hooks, &[], true);
-        world.txs = txs;
         let verified = waits_for(&mut world, 2, "pending");
         assert_eq!(verified["metadata"]["phoneCheck"]["state"], "verified");
+        world.wait(|world| decided(world).is_empty() && world.recorded().is_empty());
         no_phone_events(&world);
+    }
+
+    /// The checks decided and not yet in the history, as `phone-checks.json`
+    /// holds them: each job and its end.
+    fn decided(world: &World) -> Vec<(String, String)> {
+        let file = world.core.grant_root.join("phone-checks.json");
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return Vec::new();
+        };
+        let Ok(checks) = serde_json::from_str::<Value>(&text) else {
+            return Vec::new();
+        };
+        let checks = checks["checks"].as_array().cloned().unwrap_or_default();
+        checks
+            .iter()
+            .map(|check| {
+                let text = |name: &str| check[name].as_str().unwrap().to_owned();
+                (text("job"), text("state"))
+            })
+            .collect()
+    }
+
+    /// Codex's B1 on #802: a record whose day is over (the clock set back
+    /// before its answer) is decided `unknown`, its waiting rule gone, while
+    /// the history is held. The clock put right and the payment then visible
+    /// change nothing: nothing reads it again, no "Always allow" is written,
+    /// and the row ends `unknown` as decided, when it was decided.
+    #[test]
+    fn a_day_over_is_decided_once_and_grants_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut f = Flagged {
+            world: World::spawn_as(root.path(), Hooks::new(root.path()), &["dapp"], true),
+            selectors: 0,
+        };
+        f.connect();
+        let (job, data) = f.job();
+        f.unverified(&job, &hash(1));
+        let held = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        f.world.hooks.set_wall(WALL - 100);
+        f.world
+            .wait(|world| decided(world) == [(job.clone(), "unknown".to_owned())]);
+        f.world.hooks.set_wall(WALL + 1_000);
+        f.world.txs.insert(hash(1), seen("0x5", &data));
+        let reads = f.world.read_count(&hash(1));
+        f.world.idle(Duration::from_millis(300));
+        assert_eq!(f.world.read_count(&hash(1)), reads);
+        held.execute_batch("ROLLBACK").unwrap();
+        let ended = waits_for(&mut f.world, 0, "unknown");
+        assert_eq!(
+            ended["metadata"]["phoneCheck"],
+            json!({ "state": "unknown", "job": job, "answeredAt": WALL, "checkedAt": WALL - 100 })
+        );
+        f.world
+            .wait(|world| decided(world).is_empty() && world.recorded().is_empty());
+        assert!(!f.has_rule(&data));
+        no_phone_events(&f.world);
+    }
+
+    /// Codex's B2 on #802: a mismatch seen 50 ms before the record's day is
+    /// over stays a mismatch, though the history is held until after it:
+    /// only the row's end is written again, with what was seen.
+    #[test]
+    fn a_mismatch_decided_before_the_day_is_over_stays_one() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let job = world.page_payment(tx());
+        world.result(&job, TARGET, hash(1).into());
+        let held = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        world.hooks.set_wall(WALL + DAY - 50);
+        let mut other = seen_tx();
+        other["to"] = OTHER.into();
+        world.txs.insert(hash(1), other);
+        world.wait(|world| decided(world) == [(job.clone(), "mismatch".to_owned())]);
+        world.hooks.set_wall(WALL + DAY + 1_000);
+        world.idle(Duration::from_millis(300));
+        held.execute_batch("ROLLBACK").unwrap();
+        let ended = waits_for(&mut world, 0, "wrong-transaction");
+        let check = &ended["metadata"]["phoneCheck"];
+        assert_eq!(check["state"], "mismatch");
+        assert_eq!(check["code"], "wrong_transaction");
+        assert_eq!(check["observed"]["to"], OTHER);
+        assert_eq!(check["checkedAt"], WALL + DAY - 50);
+        no_phone_events(&world);
+    }
+
+    /// Codex's B3 on #802: a damaged records file's loss, found while the
+    /// history is held, is kept beside the records: after a restart, once
+    /// the history is free, its rows end `unknown` with `lost: true`, as
+    /// found when it was found.
+    #[test]
+    fn a_loss_the_history_couldnt_take_is_kept_across_a_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let job = world.page_payment(tx());
+        world.result(&job, TARGET, hash(1).into());
+        let World { core, hooks, .. } = world;
+        drop(core);
+        std::fs::write(root.path().join("userData").join(FILE), "not json").unwrap();
+        let history_file = root.path().join("userData/payment-history.sqlite");
+        let held = rusqlite::Connection::open(&history_file).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        hooks.set_wall(WALL + 2_000);
+        let world = World::spawn_as(root.path(), hooks, &[], true);
+        let checks = world.core.grant_root.join("phone-checks.json");
+        let until = Instant::now() + Duration::from_secs(30);
+        let kept = |text: String| text.contains(r#""lost":1700000002000"#);
+        while !std::fs::read_to_string(&checks).is_ok_and(kept) {
+            assert!(Instant::now() < until, "the loss is never kept");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let World { core, hooks, .. } = world;
+        drop(core);
+        held.execute_batch("ROLLBACK").unwrap();
+        hooks.set_wall(WALL + 5_000);
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        let lost = waits_for(&mut world, 0, "unknown");
+        let check = &lost["metadata"]["phoneCheck"];
+        assert_eq!(
+            (&check["lost"], &check["checkedAt"]),
+            (&json!(true), &json!(WALL + 2_000))
+        );
+        no_phone_events(&world);
+    }
+
+    /// Codex's B4 on #802: where the history's next id would pass
+    /// `Number.MAX_SAFE_INTEGER`, the row isn't written, and the answer
+    /// names none.
+    #[test]
+    fn a_row_past_the_safe_ids_is_not_written() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let first = world.page_payment(tx());
+        world.txs.insert(hash(1), seen_tx());
+        let answer = world.result(&first, TARGET, hash(1).into());
+        assert_eq!(answer["result"]["payment_id"], 1);
+        let file = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        file.execute(
+            "UPDATE sqlite_sequence SET seq = 9007199254740991 WHERE name = 'payments'",
+            [],
+        )
+        .unwrap();
+        drop(file);
+        let next = world.page_payment(tx());
+        world.txs.insert(hash(2), seen_tx());
+        let answer = world.result(&next, TARGET, hash(2).into());
+        assert_eq!(
+            answer["result"],
+            json!({ "outcome": "verified", "hash": hash(2), "payment_id": null })
+        );
+        assert_eq!(history(&mut world).len(), 1);
     }
 
     /// Codex's A2 on #802: a damaged records file whose rows the history

@@ -2297,6 +2297,38 @@ mod rows {
         }
     }
 
+    /// Codex's B4 on #802: where the history's next id would pass
+    /// `Number.MAX_SAFE_INTEGER`, `sent` commits no row: it is refused
+    /// (`storage`), the charge given back, and the history as it was.
+    #[test]
+    fn sent_commits_no_row_past_the_safe_ids() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let (mut core, mut id) = start(root.path(), &[]);
+        let reqs = requirements(vec![entry(USDC, "10000")]);
+        assert_eq!(
+            result(&sent_by_cap(&mut core, &mut id, 1, &reqs))["payment_id"],
+            1
+        );
+        let file =
+            rusqlite::Connection::open(core.grant_root.join("payment-history.sqlite")).unwrap();
+        file.execute(
+            "UPDATE sqlite_sequence SET seq = 9007199254740991 WHERE name = 'payments'",
+            [],
+        )
+        .unwrap();
+        drop(file);
+        core.events.clear();
+        let refused_sent = sent_by_cap(&mut core, &mut id, 2, &reqs);
+        refused(&refused_sent, "storage", None);
+        assert_eq!(
+            refused_sent["error"]["data"]["refunded"], true,
+            "{refused_sent}"
+        );
+        assert_eq!(spent(&core), "10000");
+        assert_eq!(history(&mut core, &mut id).len(), 1);
+    }
+
     /// A row the history can't take refuses `sent` (`storage`): nothing is
     /// paid, the reservation is spent, and its charge goes back to its cap.
     /// Where the caps' file can't be written either, the charge stays, and
