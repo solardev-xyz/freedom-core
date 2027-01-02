@@ -67,7 +67,7 @@ FILES.push('swarm.json', 'swarm-grammar.json', 'dweb-verify.json',
   ...fs.readdirSync(path.join(SOURCE, 'generator/swarm-patches')).map((name) => `generator/swarm-patches/${name}`));
 
 FILES.push('ledger.json', 'ledger-grammar.json', 'generator/ledger.js', 'generator/ledger-device.js', 'generator/ledger-cases.js',
-  'generator/ledger-grammar.js', 'generator/ledger-grammar-file.js');
+  'generator/ledger-grammar.js', 'generator/ledger-grammar-file.js', 'generator/ledger-sends.js');
 
 function checkArgs(generator, overrides = {}) {
   const refs = { freedom: REFERENCE, radicle: RADICLE_REFERENCE, approvals: APPROVALS_REFERENCE, stores: STORES_REFERENCE,
@@ -1393,6 +1393,21 @@ const LEDGER_DAMAGES = [
   ['ledger-grammar.json', 'a changed Ledger x402 rebuild case', (contents) => {
     contents.x402_changes.find((item) => item.change === 'domain.chainId').typed_data.domain.chainId = 8453;
   }],
+  // Design 0025's Ledger sends (DSK-4): a recorded stream and signature, an
+  // exchange's rule, an APDU before the exchange.
+  ['ledger-grammar.json', 'a changed Ledger send stream', (contents) => {
+    contents.sends.honest.find((item) => item.case === 'send-start-pieces').apdus.pop();
+  }],
+  ['ledger-grammar.json', 'a changed Ledger send\'s recorded signature', (contents) => {
+    const { result } = contents.sends.honest.find((item) => item.case === 'send-replace-type2').reference;
+    result.raw = result.raw.slice(0, -2) + (result.raw.endsWith('00') ? '01' : '00');
+  }],
+  ['ledger-grammar.json', 'a changed Ledger send exchange\'s rule', (contents) => {
+    contents.sends.refused.find((item) => item.rule === 'count').rule = 'payload';
+  }],
+  ['ledger-grammar.json', 'a Ledger send APDU admitted before its exchange', (contents) => {
+    contents.sends.forbidden.find((item) => item.state === 'unprepared').rule = 'order';
+  }],
 ];
 for (const [file, what, corrupt] of LEDGER_DAMAGES) {
   test(`check rejects ${what}`, () => {
@@ -1412,6 +1427,19 @@ test('check refuses a recorded Ledger APDU outside its grammar row', () => {
     fs.writeFileSync(file, narrowed);
   });
   assert.match(stderr, /AssertionError.*msg-live-125: APDU 1 isn't the grammar's \(sign\.message\)/);
+});
+
+test('check refuses a Ledger send exchange whose rule the design\'s text doesn\'t give', () => {
+  // The exchange's rules changed in the copy: a second exchange no longer
+  // count, so the listed refusal disagrees with the written rules.
+  const stderr = damagedCheck((copy) => {
+    const file = path.join(copy, 'generator/ledger-sends.js');
+    const source = fs.readFileSync(file, 'utf8');
+    const changed = source.replace("if (state.exchanged) return 'count';", "if (state.exchanged) return 'payload';");
+    assert.notEqual(changed, source, 'the count rule moved');
+    fs.writeFileSync(file, changed);
+  });
+  assert.match(stderr, /AssertionError.*send-start-type2: a second exchange, after the first was admitted/);
 });
 
 test('check refuses a Ledger record check past the grammar\'s bound', () => {

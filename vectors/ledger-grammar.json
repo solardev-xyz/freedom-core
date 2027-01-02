@@ -27,7 +27,8 @@
     "name_ascii": "for each name-ascii case, the reference's definition APDUs (a name's length byte in UTF-16 units), which the core never sends: refused payload.",
     "safe_changes": "the SafeTx and SafeMessage of 0002's cases with one thing changed (each of the ten fields, the Safe's address, the chain, the digest): the typed data and the first APDU where its stream leaves the honest one, refused payload.",
     "x402_changes": "for each x402 form, the authorization with one thing changed (each domain member, the primary type, each type's fields renamed, retyped, reordered, added and dropped, each message value, each time field one second later, the Permit2 address and proxy, the other form's schema) and its stream as the core would send it: consistent with the changed typed data, so only main's rebuild, before the first APDU, refuses it.",
-    "byte_families": "families too large to list, as rules over `honest`: the APDUs they change, how, and how many APDUs they make."
+    "byte_families": "families too large to list, as rules over `honest`: the APDUs they change, how, and how many APDUs they make.",
+    "sends": "design 0025's Ledger sends (DSK-4): `parents`, the three requests main opens an exchange for and what it pins for each; `prepare`, the exchange `shell.ledger_prepare`; `rules`, its refusals. `honest`: each case's parent (`request`, as main sent it, the token left out, and a replacement's `intent_id`, which names `held`; `held`, the payment a replacement replaces; `approved`, what a page's prompt showed at the approve main accepted), the record, what main pinned (`pinned.tx`, `pinned.nonce`: `prepared` when the core's exchange brings it, `pinned` when main pinned it), the exchange the core sends (`prepare.tx`) and its `nonce`, then the stream main admits after it (`apdus`, sign.transaction's row). The stream is recorded: `reference` is the ledger reference's own signer.js run over the transaction at that nonce (ledger.json's reference, device and form: its exchanges, transport and signed transaction), which sends no B0 01 (app-check) and otherwise these APDUs. The parents, the exchange, `refused` and `forbidden` are specified, not recorded: no freedom-browser commit has them yet (at 0025's reference main's `operationOf` opens no operation for the three); each entry names its design text in `specified`. `refused`: exchanges main refuses with `rule`, for the case's parent: `for.kind` `parent` the case's, open and not yet prepared; `unsent` an ID main never sent; `ended` the parent after the core answered it; `other` another request main sent (`method`, `params`); `literal` a `for` that is no request ID (`value`); `first`, an exchange for the same parent before it, and main's answer to it. `forbidden`: single APDUs main refuses with `rule`, at position `at` of the case's stream (the APDUs before it as honest), in `state`: `unprepared` (no exchange yet), `preparing` (main holds it unanswered), `refused` (main refused it with `refused`), `prepared` (admitted); `parent`, where given, the request the APDU names instead of the case's."
   },
   "rows": [
     {
@@ -19466,5 +19467,2039 @@
       "change": "each byte of its data past the path (the first piece's P) in turn XOR 0x01; a byte of P so changed is rule path",
       "count": 6507
     }
-  ]
+  ],
+  "sends": {
+    "design": "0025, DSK-4 (A Ledger's send; Methods and protocol; Vectors)",
+    "parents": [
+      {
+        "parent": "send.start",
+        "opens": "a Ledger account's payment: `expect.kind` \"ledger\", the record's index and address",
+        "pinned": "its own params' `tx`, before the request goes; its nonce is the core's",
+        "compared": "without its nonce",
+        "specified": "0025, A Ledger's send, 1 and 3; its amendment of 0016, `shell.ledger_apdu`"
+      },
+      {
+        "parent": "send.replace",
+        "opens": "a held payment whose account is a Ledger's (`send.list`'s `may` offers `replace`, the account found as `replacementAccountOf` finds it)",
+        "pinned": "the transaction its `intent-replace` token binds, nonce included",
+        "compared": "with its nonce",
+        "specified": "0025, A Ledger's send, 1 and 3; its amendment of 0016, `shell.ledger_apdu`"
+      },
+      {
+        "parent": "eip1193.request",
+        "method": "eth_sendTransaction",
+        "opens": "a Ledger account's send with an approve main accepted while the request was open (`entry.approved`); none without one",
+        "pinned": "at that decision: the page's own `to`, `value` and `data`, its chain, and the approved prompt's gas limit and fees (`preparedTx`)",
+        "compared": "without its nonce",
+        "specified": "0025, A Ledger's send, 1 and 3; its amendment of 0016, `shell.ledger_apdu`"
+      }
+    ],
+    "prepare": {
+      "method": "shell.ledger_prepare",
+      "params": "{ for, tx }: `for` the parent's envelope ID; `tx` the transaction in sign.transaction's form with its `nonce`, a decimal string (for send.start main's own `tx` with the nonce added; for send.replace the payment as the journal holds it, with the new fees)",
+      "reply": {},
+      "refused": "invalid_argument with data: { rule }, nothing signed: the core ends the send LEDGER_UNKNOWN, the token burnt, the nonce free",
+      "compares": "each field's value as sign.transaction reads it (quantities as numbers, addresses and data as bytes), not its text: the pinned transaction without the nonce for send.start and a page's, with it for send.replace",
+      "nonce": "a decimal string (0 or no leading zero) of at most 2^53 − 1, as unsignedTransaction takes it; the one byte main takes from the core",
+      "once": "one exchange per request, before its first APDU; from then main admits the request's APDUs by the stream it built from the pinned transaction, that nonce and the pinned path",
+      "reply_bound": 584,
+      "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+    },
+    "rules": {
+      "parent": "`for` names no parent open in this start of the core that prepares (an ID main never sent, a request that ended, a vault account's send, a Ledger key's sign.*, a page's send with no approve main accepted, no request ID); for an APDU, a parent whose exchange main hasn't admitted",
+      "payload": "the transaction isn't the one main pinned, as sign.transaction reads it, or its nonce isn't one main takes",
+      "count": "a second exchange for one request, whatever the first's answer"
+    },
+    "honest": [
+      {
+        "case": "send-start-type2",
+        "parent": "send.start",
+        "what": "the send screen's payment: type 2, chain 100",
+        "record": {
+          "index": 1000000,
+          "path": "44'/60'/0'/0/0",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        "request": {
+          "account": 1000000,
+          "expect": {
+            "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "kind": "ledger"
+          },
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "7"
+          }
+        },
+        "nonce": "7",
+        "apdus": [
+          "e002000015058000002c8000003c800000000000000000000000",
+          "b001000000",
+          "e004000046058000002c8000003c80000000000000000000000002ef640784773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0"
+        ],
+        "reference": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "7"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000015058000002c8000003c800000000000000000000000",
+              "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+            },
+            {
+              "apdu": "e004000046058000002c8000003c80000000000000000000000002ef640784773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0",
+              "answer": "01506b1bcbc5d6158cc6b35bd8801aba0d21543bc9b9f8e613115ca445510d63c07b2b751102cad598ed6e8f0b5b71cfc5e17d30d9a25ee1cc405df27713e5fd8e9000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0x02f872640784773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c001a0506b1bcbc5d6158cc6b35bd8801aba0d21543bc9b9f8e613115ca445510d63c0a07b2b751102cad598ed6e8f0b5b71cfc5e17d30d9a25ee1cc405df27713e5fd8e"
+          }
+        }
+      },
+      {
+        "case": "send-start-type0",
+        "parent": "send.start",
+        "what": "a legacy payment, chain 1, nonce 0",
+        "record": {
+          "index": 1000000,
+          "path": "44'/60'/0'/0/0",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        "request": {
+          "account": 1000000,
+          "expect": {
+            "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "kind": "ledger"
+          },
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0x",
+            "gas_price": "20000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0x",
+            "gas_price": "20000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0x",
+            "gas_price": "20000000000",
+            "nonce": "0"
+          }
+        },
+        "nonce": "0",
+        "apdus": [
+          "e002000015058000002c8000003c800000000000000000000000",
+          "b001000000",
+          "e004000041058000002c8000003c800000000000000000000000eb808504a817c800825208948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c6800080018080"
+        ],
+        "reference": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0x",
+            "gas_price": "20000000000",
+            "nonce": "0"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000015058000002c8000003c800000000000000000000000",
+              "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+            },
+            {
+              "apdu": "e004000041058000002c8000003c800000000000000000000000eb808504a817c800825208948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c6800080018080",
+              "answer": "26fdf1f1ef9090c2464d1115a88a873eb7efc074f99eec5135e13c6f79b29a7d765d8844f6fcb3e477cca061fa33895d3640220202d3ef66fac1786aa9c31e1d319000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0xf86b808504a817c800825208948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c680008026a0fdf1f1ef9090c2464d1115a88a873eb7efc074f99eec5135e13c6f79b29a7d76a05d8844f6fcb3e477cca061fa33895d3640220202d3ef66fac1786aa9c31e1d31"
+          }
+        }
+      },
+      {
+        "case": "send-start-legacy-path",
+        "parent": "send.start",
+        "what": "from a record at the legacy scheme's path",
+        "record": {
+          "index": 1000001,
+          "path": "44'/60'/0'/3",
+          "address": "0xf77a7adF5D0e780bf5Fd1Bb843114Ba8a00078D2"
+        },
+        "request": {
+          "account": 1000001,
+          "expect": {
+            "address": "0xf77a7adF5D0e780bf5Fd1Bb843114Ba8a00078D2",
+            "kind": "ledger"
+          },
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "12"
+          }
+        },
+        "nonce": "12",
+        "apdus": [
+          "e002000011048000002c8000003c8000000000000003",
+          "b001000000",
+          "e004000042048000002c8000003c800000000000000302ef640c84773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0"
+        ],
+        "reference": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "12"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000011048000002c8000003c8000000000000003",
+              "answer": "4104e12f16d7db06c17dc6adcd9d8219e3de5b8c35d5f3597061bd4efd2f595a4ac486e9a1ee157182acf4a77591aaf12b80bf5b31d898bad2f75910809d2fd1281a28663737613761644635443065373830626635466431426238343331313442613861303030373844329000"
+            },
+            {
+              "apdu": "e004000042048000002c8000003c800000000000000302ef640c84773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0",
+              "answer": "0171898c442c3afc2269f2077e227986bdd99b1f914b2c169237d13b06a08ccb37738127c503525ab2c32a9b85e3bed15f7dabc4da47a4bd33bd08639ff3ee21b09000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0x02f872640c84773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c001a071898c442c3afc2269f2077e227986bdd99b1f914b2c169237d13b06a08ccb37a0738127c503525ab2c32a9b85e3bed15f7dabc4da47a4bd33bd08639ff3ee21b0"
+          }
+        }
+      },
+      {
+        "case": "send-start-token",
+        "parent": "send.start",
+        "what": "an ERC-20 transfer on chain 137",
+        "record": {
+          "index": 1000000,
+          "path": "44'/60'/0'/0/0",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        "request": {
+          "account": 1000000,
+          "expect": {
+            "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "kind": "ledger"
+          },
+          "tx": {
+            "type": 2,
+            "chain_id": "137",
+            "gas_limit": "65000",
+            "to": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+            "value": "0",
+            "data": "0xa9059cbb0000000000000000000000008ba1f109551bd432803012645ac136ddd64dba7200000000000000000000000000000000000000000000000000000000000f4240",
+            "max_fee_per_gas": "50000000000",
+            "max_priority_fee_per_gas": "30000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 2,
+            "chain_id": "137",
+            "gas_limit": "65000",
+            "to": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+            "value": "0",
+            "data": "0xa9059cbb0000000000000000000000008ba1f109551bd432803012645ac136ddd64dba7200000000000000000000000000000000000000000000000000000000000f4240",
+            "max_fee_per_gas": "50000000000",
+            "max_priority_fee_per_gas": "30000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 2,
+            "chain_id": "137",
+            "gas_limit": "65000",
+            "to": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+            "value": "0",
+            "data": "0xa9059cbb0000000000000000000000008ba1f109551bd432803012645ac136ddd64dba7200000000000000000000000000000000000000000000000000000000000f4240",
+            "max_fee_per_gas": "50000000000",
+            "max_priority_fee_per_gas": "30000000000",
+            "nonce": "255"
+          }
+        },
+        "nonce": "255",
+        "apdus": [
+          "e002000015058000002c8000003c800000000000000000000000",
+          "b001000000",
+          "e004000088058000002c8000003c80000000000000000000000002f870818981ff8506fc23ac00850ba43b740082fde8943c499c542cef5e3811e1192ce70d8cc03d5c335980b844a9059cbb0000000000000000000000008ba1f109551bd432803012645ac136ddd64dba7200000000000000000000000000000000000000000000000000000000000f4240c0"
+        ],
+        "reference": {
+          "tx": {
+            "type": 2,
+            "chain_id": "137",
+            "gas_limit": "65000",
+            "to": "0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359",
+            "value": "0",
+            "data": "0xa9059cbb0000000000000000000000008ba1f109551bd432803012645ac136ddd64dba7200000000000000000000000000000000000000000000000000000000000f4240",
+            "max_fee_per_gas": "50000000000",
+            "max_priority_fee_per_gas": "30000000000",
+            "nonce": "255"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000015058000002c8000003c800000000000000000000000",
+              "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+            },
+            {
+              "apdu": "e004000088058000002c8000003c80000000000000000000000002f870818981ff8506fc23ac00850ba43b740082fde8943c499c542cef5e3811e1192ce70d8cc03d5c335980b844a9059cbb0000000000000000000000008ba1f109551bd432803012645ac136ddd64dba7200000000000000000000000000000000000000000000000000000000000f4240c0",
+              "answer": "01f5ebacc87f9936912a3b3907a0be45e0343ea4026823a7fad752aa5f3ba8239535673fcd32858b507fb2d4c8cb4536d780adf0d7bc4020f10cb26c7049703fca9000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0x02f8b3818981ff8506fc23ac00850ba43b740082fde8943c499c542cef5e3811e1192ce70d8cc03d5c335980b844a9059cbb0000000000000000000000008ba1f109551bd432803012645ac136ddd64dba7200000000000000000000000000000000000000000000000000000000000f4240c001a0f5ebacc87f9936912a3b3907a0be45e0343ea4026823a7fad752aa5f3ba82395a035673fcd32858b507fb2d4c8cb4536d780adf0d7bc4020f10cb26c7049703fca"
+          }
+        }
+      },
+      {
+        "case": "send-start-pieces",
+        "parent": "send.start",
+        "what": "a call whose P ‖ T takes three pieces",
+        "record": {
+          "index": 1000000,
+          "path": "44'/60'/0'/0/0",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        "request": {
+          "account": 1000000,
+          "expect": {
+            "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "kind": "ledger"
+          },
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "100000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "0",
+            "data": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "100000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "0",
+            "data": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "100000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "0",
+            "data": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "256"
+          }
+        },
+        "nonce": "256",
+        "apdus": [
+          "e002000015058000002c8000003c800000000000000000000000",
+          "b001000000",
+          "e0040000ff058000002c8000003c80000000000000000000000002f902856482010084773594008506fc23ac00830186a0948ba1f109551bd432803012645ac136ddd64dba7280b90258cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "e0048000ffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+          "e0048000a0cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc0"
+        ],
+        "reference": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "100000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "0",
+            "data": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "256"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000015058000002c8000003c800000000000000000000000",
+              "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+            },
+            {
+              "apdu": "e0040000ff058000002c8000003c80000000000000000000000002f902856482010084773594008506fc23ac00830186a0948ba1f109551bd432803012645ac136ddd64dba7280b90258cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+              "answer": "9000"
+            },
+            {
+              "apdu": "e0048000ffcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+              "answer": "9000"
+            },
+            {
+              "apdu": "e0048000a0cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc0",
+              "answer": "002c66ab457c2b94fea4be914927c8291a4db20c71781d2d3f584271d618d266af02f92185ff8d120b369d0d2127629326d42bfc26f2948906ffcfd140b5df67ce9000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0x02f902c86482010084773594008506fc23ac00830186a0948ba1f109551bd432803012645ac136ddd64dba7280b90258cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdc080a02c66ab457c2b94fea4be914927c8291a4db20c71781d2d3f584271d618d266afa002f92185ff8d120b369d0d2127629326d42bfc26f2948906ffcfd140b5df67ce"
+          }
+        }
+      },
+      {
+        "case": "send-start-legacy-pieces",
+        "parent": "send.start",
+        "what": "a legacy call in the smaller pieces hw-app-eth's safeChunkTransaction picks",
+        "record": {
+          "index": 1000000,
+          "path": "44'/60'/0'/0/0",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        "request": {
+          "account": 1000000,
+          "expect": {
+            "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "kind": "ledger"
+          },
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "100000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+            "gas_price": "20000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "100000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+            "gas_price": "20000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "100000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+            "gas_price": "20000000000",
+            "nonce": "1024"
+          }
+        },
+        "nonce": "1024",
+        "apdus": [
+          "e002000015058000002c8000003c800000000000000000000000",
+          "b001000000",
+          "e0040000fd058000002c8000003c800000000000000000000000f901e78204008504a817c800830186a0948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c68000b901b7abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+          "e0048000fdababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+          "e004800005abab018080"
+        ],
+        "reference": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "100000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0xababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+            "gas_price": "20000000000",
+            "nonce": "1024"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000015058000002c8000003c800000000000000000000000",
+              "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+            },
+            {
+              "apdu": "e0040000fd058000002c8000003c800000000000000000000000f901e78204008504a817c800830186a0948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c68000b901b7abababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+              "answer": "9000"
+            },
+            {
+              "apdu": "e0048000fdababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab",
+              "answer": "9000"
+            },
+            {
+              "apdu": "e004800005abab018080",
+              "answer": "26a9afe306430756a62d828eef87cf8770175a4096e94e98b0b971630ce481de70674a5ccb024e0ae940f7ff657f8b75c8bbe96a91cfe7ef3a0f1879f5b6dddc149000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0xf902278204008504a817c800830186a0948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c68000b901b7ababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababababab26a0a9afe306430756a62d828eef87cf8770175a4096e94e98b0b971630ce481de70a0674a5ccb024e0ae940f7ff657f8b75c8bbe96a91cfe7ef3a0f1879f5b6dddc14"
+          }
+        }
+      },
+      {
+        "case": "send-start-nonce-max",
+        "parent": "send.start",
+        "what": "at the largest nonce main takes, 2^53 − 1",
+        "record": {
+          "index": 1000000,
+          "path": "44'/60'/0'/0/0",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        "request": {
+          "account": 1000000,
+          "expect": {
+            "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+            "kind": "ledger"
+          },
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "9007199254740991"
+          }
+        },
+        "nonce": "9007199254740991",
+        "apdus": [
+          "e002000015058000002c8000003c800000000000000000000000",
+          "b001000000",
+          "e00400004d058000002c8000003c80000000000000000000000002f664871fffffffffffff84773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0"
+        ],
+        "reference": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "9007199254740991"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000015058000002c8000003c800000000000000000000000",
+              "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+            },
+            {
+              "apdu": "e00400004d058000002c8000003c80000000000000000000000002f664871fffffffffffff84773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0",
+              "answer": "01d92780e1441f2d2234d1b0e93bcd2747208ea687740d86764ee8b372fd11f8947ff41bf48e3973ca97fd76247393d8abf6a673700faa57a643b1d9420b76a7b79000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0x02f87964871fffffffffffff84773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c001a0d92780e1441f2d2234d1b0e93bcd2747208ea687740d86764ee8b372fd11f894a07ff41bf48e3973ca97fd76247393d8abf6a673700faa57a643b1d9420b76a7b7"
+          }
+        }
+      },
+      {
+        "case": "send-replace-type2",
+        "parent": "send.replace",
+        "what": "the held type 2 payment again, at 40 and 3 gwei",
+        "record": {
+          "index": 1000000,
+          "path": "44'/60'/0'/0/0",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        "held": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "7"
+          }
+        },
+        "request": {
+          "fees": {
+            "max_fee_per_gas": "40000000000",
+            "max_priority_fee_per_gas": "3000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "40000000000",
+            "max_priority_fee_per_gas": "3000000000",
+            "nonce": "7"
+          },
+          "nonce": "pinned"
+        },
+        "prepare": {
+          "tx": {
+            "max_fee_per_gas": "40000000000",
+            "max_priority_fee_per_gas": "3000000000",
+            "type": 2,
+            "chain_id": "100",
+            "nonce": "7",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+            "value": "5000000000000000",
+            "data": "0x"
+          }
+        },
+        "nonce": "7",
+        "apdus": [
+          "e002000015058000002c8000003c800000000000000000000000",
+          "b001000000",
+          "e004000046058000002c8000003c80000000000000000000000002ef640784b2d05e008509502f9000825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0"
+        ],
+        "reference": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "40000000000",
+            "max_priority_fee_per_gas": "3000000000",
+            "nonce": "7"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000015058000002c8000003c800000000000000000000000",
+              "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+            },
+            {
+              "apdu": "e004000046058000002c8000003c80000000000000000000000002ef640784b2d05e008509502f9000825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0",
+              "answer": "0003476657d07e5dda95b02e5bf0ab0085f549a3ca61e7d80f521770a6d7b743b90f3733b922fd206d214404c8a7e1e258fbccaf7d23ed84188f702a1e5d02faad9000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0x02f872640784b2d05e008509502f9000825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c080a003476657d07e5dda95b02e5bf0ab0085f549a3ca61e7d80f521770a6d7b743b9a00f3733b922fd206d214404c8a7e1e258fbccaf7d23ed84188f702a1e5d02faad"
+          }
+        }
+      },
+      {
+        "case": "send-replace-type0",
+        "parent": "send.replace",
+        "what": "the held legacy payment again, at 25 gwei",
+        "record": {
+          "index": 1000000,
+          "path": "44'/60'/0'/0/0",
+          "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94"
+        },
+        "held": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0x",
+            "gas_price": "20000000000",
+            "nonce": "3"
+          }
+        },
+        "request": {
+          "fees": {
+            "gas_price": "25000000000"
+          }
+        },
+        "pinned": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0x",
+            "gas_price": "25000000000",
+            "nonce": "3"
+          },
+          "nonce": "pinned"
+        },
+        "prepare": {
+          "tx": {
+            "gas_price": "25000000000",
+            "type": 0,
+            "chain_id": "1",
+            "nonce": "3",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+            "value": "1000000000000000",
+            "data": "0x"
+          }
+        },
+        "nonce": "3",
+        "apdus": [
+          "e002000015058000002c8000003c800000000000000000000000",
+          "b001000000",
+          "e004000041058000002c8000003c800000000000000000000000eb038505d21dba00825208948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c6800080018080"
+        ],
+        "reference": {
+          "tx": {
+            "type": 0,
+            "chain_id": "1",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "1000000000000000",
+            "data": "0x",
+            "gas_price": "25000000000",
+            "nonce": "3"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000015058000002c8000003c800000000000000000000000",
+              "answer": "410437b0bb7a8288d38ed49a524b5dc98cff3eb5ca824c9f9dc0dfdb3d9cd600f299a6179912b7451c09896c4098eca7ce6b2e58330672795e847c4d6af44e02423028393835384566464432333242343033334534376439303030334434314543333445636145646139349000"
+            },
+            {
+              "apdu": "e004000041058000002c8000003c800000000000000000000000eb038505d21dba00825208948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c6800080018080",
+              "answer": "2579f7ad7ceb821704a7d92ae3ac4d25144e522db8532e6ff6d4c987a1da7b354a23120321b8a85bde21f4be16cbf4c59a3c02017c314a2764e16cfadc5b94cc8e9000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0xf86b038505d21dba00825208948ba1f109551bd432803012645ac136ddd64dba7287038d7ea4c680008025a079f7ad7ceb821704a7d92ae3ac4d25144e522db8532e6ff6d4c987a1da7b354aa023120321b8a85bde21f4be16cbf4c59a3c02017c314a2764e16cfadc5b94cc8e"
+          }
+        }
+      },
+      {
+        "case": "page-send-approve",
+        "parent": "eip1193.request",
+        "what": "a page's approve call, approved at 60000 gas and 78 and 2 gwei",
+        "record": {
+          "index": 1000001,
+          "path": "44'/60'/0'/3",
+          "address": "0xf77a7adF5D0e780bf5Fd1Bb843114Ba8a00078D2"
+        },
+        "request": {
+          "method": "eth_sendTransaction",
+          "params": [
+            {
+              "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+              "value": "0x1",
+              "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8"
+            }
+          ]
+        },
+        "approved": {
+          "chain_id": "100",
+          "gas_limit": "60000",
+          "max_fee_per_gas": "78000000000",
+          "max_priority_fee_per_gas": "2000000000"
+        },
+        "pinned": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "60000",
+            "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+            "value": "1",
+            "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+            "max_fee_per_gas": "78000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "60000",
+            "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+            "value": "1",
+            "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+            "max_fee_per_gas": "78000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "7"
+          }
+        },
+        "nonce": "7",
+        "apdus": [
+          "e002000011048000002c8000003c8000000000000003",
+          "b001000000",
+          "e004000081048000002c8000003c800000000000000302f86d64078477359400851229298c0082ea6094abababababababababababababababababababab01b844095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8c0"
+        ],
+        "reference": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "60000",
+            "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+            "value": "1",
+            "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+            "max_fee_per_gas": "78000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "7"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000011048000002c8000003c8000000000000003",
+              "answer": "4104e12f16d7db06c17dc6adcd9d8219e3de5b8c35d5f3597061bd4efd2f595a4ac486e9a1ee157182acf4a77591aaf12b80bf5b31d898bad2f75910809d2fd1281a28663737613761644635443065373830626635466431426238343331313442613861303030373844329000"
+            },
+            {
+              "apdu": "e004000081048000002c8000003c800000000000000302f86d64078477359400851229298c0082ea6094abababababababababababababababababababab01b844095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8c0",
+              "answer": "017e353a4dbec477bdbb47ba7fb5d4b388c1e72661a26b054bcf67b4112588891f46ce26de0e4131c881261f3572357ceced7a0cb5933480a3120f34121ba1ce229000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0x02f8b064078477359400851229298c0082ea6094abababababababababababababababababababab01b844095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8c001a07e353a4dbec477bdbb47ba7fb5d4b388c1e72661a26b054bcf67b4112588891fa046ce26de0e4131c881261f3572357ceced7a0cb5933480a3120f34121ba1ce22"
+          }
+        }
+      },
+      {
+        "case": "page-send-transfer",
+        "parent": "eip1193.request",
+        "what": "a page's transfer with no data",
+        "record": {
+          "index": 1000001,
+          "path": "44'/60'/0'/3",
+          "address": "0xf77a7adF5D0e780bf5Fd1Bb843114Ba8a00078D2"
+        },
+        "request": {
+          "method": "eth_sendTransaction",
+          "params": [
+            {
+              "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+              "value": "0x2386f26fc10000"
+            }
+          ]
+        },
+        "approved": {
+          "chain_id": "100",
+          "gas_limit": "60000",
+          "max_fee_per_gas": "78000000000",
+          "max_priority_fee_per_gas": "2000000000"
+        },
+        "pinned": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "60000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "10000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "78000000000",
+            "max_priority_fee_per_gas": "2000000000"
+          },
+          "nonce": "prepared"
+        },
+        "prepare": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "60000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "10000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "78000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "9"
+          }
+        },
+        "nonce": "9",
+        "apdus": [
+          "e002000011048000002c8000003c8000000000000003",
+          "b001000000",
+          "e004000042048000002c8000003c800000000000000302ef64098477359400851229298c0082ea60948ba1f109551bd432803012645ac136ddd64dba72872386f26fc1000080c0"
+        ],
+        "reference": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "60000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "10000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "78000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "9"
+          },
+          "exchanges": [
+            {
+              "apdu": "e002000011048000002c8000003c8000000000000003",
+              "answer": "4104e12f16d7db06c17dc6adcd9d8219e3de5b8c35d5f3597061bd4efd2f595a4ac486e9a1ee157182acf4a77591aaf12b80bf5b31d898bad2f75910809d2fd1281a28663737613761644635443065373830626635466431426238343331313442613861303030373844329000"
+            },
+            {
+              "apdu": "e004000042048000002c8000003c800000000000000302ef64098477359400851229298c0082ea60948ba1f109551bd432803012645ac136ddd64dba72872386f26fc1000080c0",
+              "answer": "0109d978ff607de9c527bc7b6a797b04d3d6fce58d33afe1c97d518a51a3b2400f4883d3c9dccf3566f1363baf8a4ee06f624e1cdc2b468fec07ddacc5adf4a3f29000"
+            }
+          ],
+          "transport": {
+            "opened": 1,
+            "closed": 1
+          },
+          "result": {
+            "status": "success",
+            "raw": "0x02f87264098477359400851229298c0082ea60948ba1f109551bd432803012645ac136ddd64dba72872386f26fc1000080c001a009d978ff607de9c527bc7b6a797b04d3d6fce58d33afe1c97d518a51a3b2400fa04883d3c9dccf3566f1363baf8a4ee06f624e1cdc2b468fec07ddacc5adf4a3f2"
+          }
+        }
+      }
+    ],
+    "refused": [
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "unsent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "parent",
+        "what": "for names no request main sent in this start of the core",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "ended"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "parent",
+        "what": "for names the parent after the core answered it",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "other",
+          "method": "send.start",
+          "params": {
+            "account": 0,
+            "expect": {
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "kind": "vault"
+            },
+            "tx": {
+              "type": 2,
+              "chain_id": "100",
+              "gas_limit": "21000",
+              "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+              "value": "5000000000000000",
+              "data": "0x",
+              "max_fee_per_gas": "30000000000",
+              "max_priority_fee_per_gas": "2000000000"
+            }
+          }
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "parent",
+        "what": "for names a vault account's send.start, which prepares nothing",
+        "specified": "0025, A Ledger's send, 1 and 3; its amendment of 0016, `shell.ledger_apdu`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "other",
+          "method": "sign.transaction",
+          "params": {
+            "key": {
+              "kind": "ledger",
+              "index": 1000000
+            },
+            "tx": {
+              "type": 2,
+              "chain_id": "100",
+              "gas_limit": "21000",
+              "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+              "value": "5000000000000000",
+              "data": "0x",
+              "max_fee_per_gas": "30000000000",
+              "max_priority_fee_per_gas": "2000000000",
+              "nonce": "7"
+            }
+          }
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "parent",
+        "what": "for names a Ledger key's sign.transaction, whose stream is its own params', with no exchange",
+        "specified": "0025, A Ledger's send, 1 and 3; its amendment of 0016, `shell.ledger_apdu`"
+      },
+      {
+        "case": "page-send-approve",
+        "for": {
+          "kind": "other",
+          "method": "eip1193.request",
+          "params": {
+            "method": "eth_sendTransaction",
+            "params": [
+              {
+                "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+                "value": "0x1",
+                "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8"
+              }
+            ]
+          },
+          "approved": null
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "60000",
+          "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+          "value": "1",
+          "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+          "max_fee_per_gas": "78000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "parent",
+        "what": "for names the page's eth_sendTransaction with no approve main accepted (a rule's answer)",
+        "specified": "0025, A Ledger's send, 3: a page's send with no approve opens no parent"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "literal",
+          "value": 0
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "parent",
+        "what": "for 0, no request's id",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "literal",
+          "value": "1"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "parent",
+        "what": "for a string",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "101",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "chain_id changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21001",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "gas_limit changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA70",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "to changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": null,
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "to null, a creation",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000001",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "value changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x00",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "data changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000001",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "max_fee_per_gas changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000001",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "max_priority_fee_per_gas changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 0,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "nonce": "7",
+          "gas_price": "30000000000"
+        },
+        "rule": "payload",
+        "what": "type 0, at the pinned max fee",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type0",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 0,
+          "chain_id": "1",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "1000000000000000",
+          "data": "0x",
+          "gas_price": "20000000001",
+          "nonce": "0"
+        },
+        "rule": "payload",
+        "what": "gas_price changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000"
+        },
+        "rule": "payload",
+        "what": "no nonce",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": 7
+        },
+        "rule": "payload",
+        "what": "the nonce a number",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "0x7"
+        },
+        "rule": "payload",
+        "what": "the nonce in hex",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "07"
+        },
+        "rule": "payload",
+        "what": "the nonce with a leading zero",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "-1"
+        },
+        "rule": "payload",
+        "what": "a negative nonce",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": ""
+        },
+        "rule": "payload",
+        "what": "an empty nonce",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7.0"
+        },
+        "rule": "payload",
+        "what": "the nonce with a fraction",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "9007199254740992"
+        },
+        "rule": "payload",
+        "what": "the nonce 2^53, past what main takes",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-start-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "18446744073709551616"
+        },
+        "rule": "payload",
+        "what": "the nonce 2^64",
+        "specified": "0025, A Ledger's send, 3 (the nonce, a decimal of at most 2^53 − 1); Vectors: a nonce main doesn't take is payload"
+      },
+      {
+        "case": "send-replace-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "max_fee_per_gas": "40000000000",
+          "max_priority_fee_per_gas": "3000000000",
+          "type": 2,
+          "chain_id": "100",
+          "nonce": "8",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+          "value": "5000000000000000",
+          "data": "0x"
+        },
+        "rule": "payload",
+        "what": "the nonce after the held payment's",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-replace-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "max_fee_per_gas": "40000000000",
+          "max_priority_fee_per_gas": "3000000000",
+          "type": 2,
+          "chain_id": "100",
+          "nonce": "6",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+          "value": "5000000000000000",
+          "data": "0x"
+        },
+        "rule": "payload",
+        "what": "the nonce before the held payment's",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-replace-type2",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "type": 2,
+          "chain_id": "100",
+          "nonce": "7",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bd432803012645ac136ddd64dba72",
+          "value": "5000000000000000",
+          "data": "0x"
+        },
+        "rule": "payload",
+        "what": "the held payment's own fees, not the new ones",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "page-send-approve",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "60000",
+          "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+          "value": "2",
+          "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+          "max_fee_per_gas": "78000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "value changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "page-send-approve",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "60001",
+          "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+          "value": "1",
+          "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+          "max_fee_per_gas": "78000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "gas_limit not the approved prompt's",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "page-send-approve",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "60000",
+          "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+          "value": "1",
+          "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+          "max_fee_per_gas": "78000000001",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "max_fee_per_gas not the approved prompt's",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "page-send-approve",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "60000",
+          "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABa0",
+          "value": "1",
+          "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+          "max_fee_per_gas": "78000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "to changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "page-send-approve",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "60000",
+          "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+          "value": "1",
+          "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e9",
+          "max_fee_per_gas": "78000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "data changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "page-send-approve",
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "101",
+          "gas_limit": "60000",
+          "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+          "value": "1",
+          "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8",
+          "max_fee_per_gas": "78000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "payload",
+        "what": "chain_id changed",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "first": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000000",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "7"
+          },
+          "answer": "admitted"
+        },
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "count",
+        "what": "a second exchange, after the first was admitted",
+        "specified": "0025, A Ledger's send, 3; Methods and protocol, `shell.ledger_prepare`"
+      },
+      {
+        "case": "send-start-type2",
+        "first": {
+          "tx": {
+            "type": 2,
+            "chain_id": "100",
+            "gas_limit": "21000",
+            "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+            "value": "5000000000000001",
+            "data": "0x",
+            "max_fee_per_gas": "30000000000",
+            "max_priority_fee_per_gas": "2000000000",
+            "nonce": "7"
+          },
+          "answer": "payload"
+        },
+        "for": {
+          "kind": "parent"
+        },
+        "tx": {
+          "type": 2,
+          "chain_id": "100",
+          "gas_limit": "21000",
+          "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+          "value": "5000000000000000",
+          "data": "0x",
+          "max_fee_per_gas": "30000000000",
+          "max_priority_fee_per_gas": "2000000000",
+          "nonce": "7"
+        },
+        "rule": "count",
+        "what": "a second exchange, after the first was refused",
+        "specified": "0025, A Ledger's send, 3 (one exchange per request); Vectors: count whatever the first's answer"
+      }
+    ],
+    "forbidden": [
+      {
+        "case": "send-start-type2",
+        "state": "unprepared",
+        "rule": "parent",
+        "at": 0,
+        "apdu": "e002000015058000002c8000003c800000000000000000000000",
+        "what": "the address check before the exchange",
+        "specified": "0025's amendment of 0016, `shell.ledger_apdu`: parents of sign.transaction's row, each once main has admitted its `shell.ledger_prepare`, and none before"
+      },
+      {
+        "case": "send-start-type2",
+        "state": "unprepared",
+        "rule": "parent",
+        "at": 0,
+        "apdu": "b001000000",
+        "what": "B0 01 before the exchange",
+        "specified": "0025's amendment of 0016, `shell.ledger_apdu`: parents of sign.transaction's row, each once main has admitted its `shell.ledger_prepare`, and none before"
+      },
+      {
+        "case": "send-start-type2",
+        "state": "preparing",
+        "rule": "parent",
+        "at": 0,
+        "apdu": "e002000015058000002c8000003c800000000000000000000000",
+        "what": "the address check while main holds the exchange unanswered",
+        "specified": "0025's amendment of 0016, `shell.ledger_apdu` (none before); Vectors: parent while main holds the exchange or after it refused it"
+      },
+      {
+        "case": "send-start-type2",
+        "state": "refused",
+        "refused": "payload",
+        "rule": "parent",
+        "at": 0,
+        "apdu": "e002000015058000002c8000003c800000000000000000000000",
+        "what": "the address check after main refused the exchange",
+        "specified": "0025's amendment of 0016, `shell.ledger_apdu` (none before); Vectors: parent while main holds the exchange or after it refused it"
+      },
+      {
+        "case": "send-replace-type2",
+        "state": "unprepared",
+        "rule": "parent",
+        "at": 0,
+        "apdu": "e002000015058000002c8000003c800000000000000000000000",
+        "what": "a replacement's address check before its exchange",
+        "specified": "0025's amendment of 0016, `shell.ledger_apdu`: parents of sign.transaction's row, each once main has admitted its `shell.ledger_prepare`, and none before"
+      },
+      {
+        "case": "page-send-approve",
+        "state": "unprepared",
+        "rule": "parent",
+        "at": 0,
+        "apdu": "e002000011048000002c8000003c8000000000000003",
+        "what": "a page's address check before its exchange",
+        "specified": "0025's amendment of 0016, `shell.ledger_apdu`: parents of sign.transaction's row, each once main has admitted its `shell.ledger_prepare`, and none before"
+      },
+      {
+        "case": "page-send-approve",
+        "state": "unprepared",
+        "parent": {
+          "method": "eip1193.request",
+          "params": {
+            "method": "eth_sendTransaction",
+            "params": [
+              {
+                "to": "0xABaBaBaBABabABabAbAbABAbABabababaBaBABaB",
+                "value": "0x1",
+                "data": "0x095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8"
+              }
+            ]
+          },
+          "approved": null
+        },
+        "rule": "parent",
+        "at": 0,
+        "apdu": "e002000011048000002c8000003c8000000000000003",
+        "what": "the page's send with no approve main accepted, which opens no parent",
+        "specified": "0025, A Ledger's send, 3: a page's send with no approve opens no parent"
+      },
+      {
+        "case": "send-start-type2",
+        "state": "unprepared",
+        "parent": {
+          "method": "send.start",
+          "params": {
+            "account": 0,
+            "expect": {
+              "address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "kind": "vault"
+            },
+            "tx": {
+              "type": 2,
+              "chain_id": "100",
+              "gas_limit": "21000",
+              "to": "0x8ba1f109551bD432803012645Ac136ddd64DBA72",
+              "value": "5000000000000000",
+              "data": "0x",
+              "max_fee_per_gas": "30000000000",
+              "max_priority_fee_per_gas": "2000000000"
+            }
+          }
+        },
+        "rule": "parent",
+        "at": 0,
+        "apdu": "e002000015058000002c8000003c800000000000000000000000",
+        "what": "a vault account's send.start, which opens no parent",
+        "specified": "0025, A Ledger's send, 1 and 3; its amendment of 0016, `shell.ledger_apdu`"
+      },
+      {
+        "case": "send-start-type2",
+        "state": "prepared",
+        "rule": "payload",
+        "at": 2,
+        "apdu": "e004000046058000002c8000003c80000000000000000000000002ef640884773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0",
+        "what": "the first piece of the pinned transaction at the next nonce, not the one prepared",
+        "specified": "0016, The APDU grammar (What main checks), over the stream main builds from the pinned transaction, that nonce and the pinned path (0025, A Ledger's send, 3)"
+      },
+      {
+        "case": "send-replace-type2",
+        "state": "prepared",
+        "rule": "payload",
+        "at": 2,
+        "apdu": "e004000046058000002c8000003c80000000000000000000000002ef640784773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0",
+        "what": "the first piece of the held payment at its earlier fees",
+        "specified": "0016, The APDU grammar (What main checks), over the stream main builds from the pinned transaction, that nonce and the pinned path (0025, A Ledger's send, 3)"
+      },
+      {
+        "case": "page-send-approve",
+        "state": "prepared",
+        "rule": "payload",
+        "at": 2,
+        "apdu": "e004000081048000002c8000003c800000000000000302f86d64078477359400851229298c0082ea6194abababababababababababababababababababab01b844095ea7b3000000000000000000000000555555555555555555555555555555555555555500000000000000000000000000000000000000000000000000000000000003e8c0",
+        "what": "the first piece with a gas limit not the approved prompt's",
+        "specified": "0016, The APDU grammar (What main checks), over the stream main builds from the pinned transaction, that nonce and the pinned path (0025, A Ledger's send, 3)"
+      },
+      {
+        "case": "send-start-type2",
+        "state": "prepared",
+        "rule": "ended",
+        "at": 3,
+        "apdu": "e004000046058000002c8000003c80000000000000000000000002ef640784773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0",
+        "what": "the last piece again, after the operation's end",
+        "specified": "0016, The APDU grammar (What main checks), over the stream main builds from the pinned transaction, that nonce and the pinned path (0025, A Ledger's send, 3)"
+      },
+      {
+        "case": "send-start-legacy-path",
+        "state": "prepared",
+        "rule": "path",
+        "at": 0,
+        "apdu": "e002000015058000002c8000003c800000000000000000000000",
+        "what": "another record's path",
+        "specified": "0016, The APDU grammar (What main checks), over the stream main builds from the pinned transaction, that nonce and the pinned path (0025, A Ledger's send, 3)"
+      },
+      {
+        "case": "send-start-type2",
+        "state": "prepared",
+        "rule": "order",
+        "at": 1,
+        "apdu": "e004000046058000002c8000003c80000000000000000000000002ef640784773594008506fc23ac00825208948ba1f109551bd432803012645ac136ddd64dba728711c37937e0800080c0",
+        "what": "the first piece in B0 01's place",
+        "specified": "0016, The APDU grammar (What main checks), over the stream main builds from the pinned transaction, that nonce and the pinned path (0025, A Ledger's send, 3)"
+      },
+      {
+        "case": "send-start-type2",
+        "state": "prepared",
+        "rule": "count",
+        "at": 2,
+        "apdu": "e002000015058000002c8000003c800000000000000000000000",
+        "what": "the address check again",
+        "specified": "0016, The APDU grammar (What main checks), over the stream main builds from the pinned transaction, that nonce and the pinned path (0025, A Ledger's send, 3)"
+      }
+    ]
+  }
 }

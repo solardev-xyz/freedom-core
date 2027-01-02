@@ -12,6 +12,13 @@
 //!   through `send.start` at the case's nonce: the relay admits exactly the
 //!   grammar's stream, the APDU the user confirms the only one with five
 //!   minutes, and the bytes broadcast are the case's.
+//! - **The grammar's send cases** (`vectors/ledger-grammar.json`'s
+//!   `sends`): each `send.start`, `send.replace` and page's
+//!   `eth_sendTransaction` case through the core at its nonce, main having
+//!   pinned the case's transaction: the preparation is the case's exchange,
+//!   text for text, main admits the case's stream and nothing else, and the
+//!   bytes broadcast are the ones the ledger reference signed. The test's
+//!   relay answers every preparation the file refuses with its rule.
 //! - **LDG-3's device recordings** (`vectors/ledger-devices/`, or until the
 //!   session fc-ledger's synthetic ones): each transaction the recorder
 //!   played, replayed exchange by exchange through `send.start`, each APDU
@@ -139,8 +146,13 @@ fn with_nonce(tx: &Value, nonce: u64) -> Value {
 
 /// What `sign.transaction` reads of a transaction: its unsigned bytes.
 fn unsigned(tx: &Value) -> Vec<u8> {
-    let tx = fc_evm::Transaction::from_json(tx).unwrap();
-    tx.prepare().unwrap().unsigned().to_vec()
+    read(tx).unwrap()
+}
+
+/// [`unsigned`], or `None` for a transaction `sign.transaction` can't read.
+fn read(tx: &Value) -> Option<Vec<u8>> {
+    let tx = fc_evm::Transaction::from_json(tx).ok()?;
+    Some(tx.prepare().ok()?.unsigned().to_vec())
 }
 
 /// What main pinned for a send before its request went (design 0025, "A
@@ -166,6 +178,8 @@ struct Relay {
     pinned: BTreeMap<u64, Pinned>,
     /// The nonce each preparation main admitted took, by its request.
     prepared: BTreeMap<u64, u64>,
+    /// The requests main answered a preparation of, admitted or refused.
+    exchanged: BTreeSet<u64>,
     /// Every preparation's params, in order.
     preparations: Vec<Value>,
     /// Every `shell.ledger_apdu`: its request, the APDU and its deadline.
@@ -253,11 +267,12 @@ impl Relay {
             };
             self.pinned.insert(parent, pinned);
         }
-        let checked = self.check(parent, &params["tx"]);
         if self.hold_prepare.remove(&parent) {
             self.held.push(message);
             return false;
         }
+        let checked = self.check(params);
+        self.exchanged.insert(parent);
         let rule = self.refuse.remove(&parent).map(Err).unwrap_or(checked);
         match rule {
             Ok(nonce) => {
@@ -275,11 +290,20 @@ impl Relay {
         true
     }
 
-    fn check(&self, parent: u64, tx: &Value) -> Result<u64, &'static str> {
+    /// Main's answer to a preparation's params (design 0025, "A Ledger's
+    /// send", 3; `vectors/ledger-grammar.json`'s `sends.rules`): the nonce
+    /// it takes, or the rule it refuses with. `for` must name a request
+    /// main pinned and hasn't exchanged with yet; `tx`, read as
+    /// `sign.transaction` reads it, is the one pinned, nonce included for a
+    /// replacement; the nonce a decimal of at most 2^53 − 1.
+    fn check(&self, params: &Value) -> Result<u64, &'static str> {
+        let parent = params["for"].as_u64().filter(|id| *id >= 1);
+        let parent = parent.ok_or("parent")?;
         let pinned = self.pinned.get(&parent).ok_or("parent")?;
-        if self.prepared.contains_key(&parent) {
+        if self.exchanged.contains(&parent) {
             return Err("count");
         }
+        let tx = &params["tx"];
         let nonce = tx["nonce"]
             .as_str()
             .and_then(|text| text.parse::<u64>().ok())
@@ -289,10 +313,10 @@ impl Relay {
             true => pinned.tx.clone(),
             false => with_nonce(&pinned.tx, nonce),
         };
-        if unsigned(&pinned) != unsigned(tx) {
-            return Err("payload");
+        match read(tx) {
+            Some(got) if got == unsigned(&pinned) => Ok(nonce),
+            _ => Err("payload"),
         }
-        Ok(nonce)
     }
 
     /// `shell.ledger_apdu { for, apdu, deadline_ms }`, of a request whose
@@ -364,7 +388,8 @@ impl Relay {
         self.hold_apdu.remove(&parent);
         match message["method"].as_str().unwrap() {
             "shell.ledger_prepare" => {
-                let nonce = self.check(parent, &message["params"]["tx"]).unwrap();
+                let nonce = self.check(&message["params"]).unwrap();
+                self.exchanged.insert(parent);
                 self.prepared.insert(parent, nonce);
                 respond(payer, &message, json!({}));
             }
@@ -500,14 +525,265 @@ fn index_at(path: &str) -> u32 {
 fn honest(id: &str) -> Option<Vec<(String, u64)>> {
     let listed = device::grammar()["honest"].as_array().unwrap();
     let case = listed.iter().find(|honest| honest["case"] == id)?;
-    let apdus = case["apdus"].as_array().unwrap();
+    Some(with_deadlines(&case["apdus"]))
+}
+
+/// A transaction's stream, each APDU with its deadline: five minutes for
+/// the last piece only, the one the user confirms.
+fn with_deadlines(apdus: &Value) -> Vec<(String, u64)> {
+    let apdus = apdus.as_array().unwrap();
     let last = apdus.len() - 1;
     let deadline = |at: usize| if at == last { CONFIRM_MS } else { APDU_MS };
     let each = apdus.iter().enumerate();
-    Some(
-        each.map(|(at, apdu)| (apdu.as_str().unwrap().to_owned(), deadline(at)))
-            .collect(),
-    )
+    each.map(|(at, apdu)| (apdu.as_str().unwrap().to_owned(), deadline(at)))
+        .collect()
+}
+
+/// `vectors/ledger-grammar.json`'s Ledger sends (design 0025, DSK-4): the
+/// three parents, main's `shell.ledger_prepare` and its refusals.
+fn sends() -> &'static Value {
+    &device::grammar()["sends"]
+}
+
+/// The file's honest send cases whose parent is `parent`.
+fn send_cases(parent: &str) -> Vec<&'static Value> {
+    let honest = sends()["honest"].as_array().unwrap().iter();
+    honest.filter(|case| case["parent"] == parent).collect()
+}
+
+/// The file's honest send case `id`.
+fn send_case(id: &Value) -> &'static Value {
+    let honest = sends()["honest"].as_array().unwrap();
+    honest.iter().find(|case| &case["case"] == id).unwrap()
+}
+
+/// The record a send case signs with, one of [`meta`]'s: its index.
+fn record_of(case: &Value) -> u32 {
+    let record = &case["record"];
+    let index = index_at(record["path"].as_str().unwrap());
+    assert_eq!(record["index"], index, "{case}");
+    assert_eq!(record["address"], address_of(index), "{case}");
+    index
+}
+
+/// A send case's stream, the APDUs main admits once it has admitted the
+/// exchange.
+fn apdus_of(case: &Value) -> Vec<String> {
+    let stream = with_deadlines(&case["apdus"]).into_iter();
+    stream.map(|(apdu, _)| apdu).collect()
+}
+
+/// What main pinned for a send case's request.
+fn pinned_of(case: &Value) -> Pinned {
+    let with_nonce = match case["pinned"]["nonce"].as_str().unwrap() {
+        "pinned" => true,
+        "prepared" => false,
+        other => panic!("{other}"),
+    };
+    Pinned {
+        tx: case["pinned"]["tx"].clone(),
+        with_nonce,
+    }
+}
+
+/// The core's one preparation of request `id`, as it sent it: the case's
+/// exchange, member for member and in its order.
+fn prepared_as(relay: &Relay, id: u64, case: &Value) {
+    let asked: Vec<&Value> = relay
+        .preparations
+        .iter()
+        .filter(|params| params["for"] == id)
+        .collect();
+    let want = json!({ "for": id, "tx": case["prepare"]["tx"] });
+    assert_eq!(asked.len(), 1, "{case}");
+    assert_eq!(asked[0].to_string(), want.to_string(), "{}", case["case"]);
+}
+
+/// The grammar's `send.start` cases through the core, each at its nonce
+/// (the node's count), main having pinned the case's transaction before the
+/// request went: the core's preparation is the case's exchange, main admits
+/// the case's stream and nothing else, and the bytes that go out are the
+/// ones the ledger reference signed (the case's `reference`).
+#[test]
+fn the_grammars_send_starts_through_the_core() {
+    on_desktop(|| {
+        let _alone = alone();
+        let cases = send_cases("send.start");
+        assert!(cases.len() >= 7, "{}", cases.len());
+        for case in cases {
+            let id = case["case"].as_str().unwrap();
+            let nonce: u64 = case["nonce"].as_str().unwrap().parse().unwrap();
+            let (root, ..) = dirs();
+            let mut payer = ledger_payer(root.path());
+            payer.count = json!(format!("{nonce:#x}"));
+            let mut relay = Relay::new();
+            relay.admits = Some(with_deadlines(&case["apdus"]));
+            let index = record_of(case);
+            let request = &case["request"];
+            let expect = json!({ "address": address_of(index), "kind": "ledger" });
+            assert_eq!(
+                (&request["account"], &request["expect"]),
+                (&json!(index), &expect)
+            );
+            let pinned = pinned_of(case);
+            assert_eq!(
+                (&pinned.tx, pinned.with_nonce),
+                (&request["tx"], false),
+                "{id}"
+            );
+            let send = starts(&mut payer, &mut relay, index, &request["tx"]);
+            let answer = answered(&mut payer, &mut relay, send);
+            let raw = sent_at(&payer, &answer, nonce);
+            assert_eq!(json!(raw), case["reference"]["result"]["raw"], "{id}");
+            prepared_as(&relay, send, case);
+            assert_eq!(relay.stream_of(send), apdus_of(case), "{id}");
+            assert_eq!(kinds(root.path()), ["commit", "handoff", "outcome"], "{id}");
+            assert_eq!(payer.shell.close(), End::Closed);
+        }
+    });
+}
+
+/// The grammar's `send.replace` cases through the core: the held payment
+/// sent and refused by the node, then its replacement with the case's fees
+/// under an `intent-replace` token, main having pinned the case's
+/// transaction, nonce included. The core's preparation is the case's
+/// exchange (the payment as its journal holds it, with the new fees), main
+/// admits the case's stream, and the bytes that go out are the ledger
+/// reference's.
+#[test]
+fn the_grammars_replacements_through_the_core() {
+    on_desktop(|| {
+        let _alone = alone();
+        let cases = send_cases("send.replace");
+        assert!(cases.len() >= 2, "{}", cases.len());
+        for case in cases {
+            let id = case["case"].as_str().unwrap();
+            let held = &case["held"]["tx"];
+            assert_eq!(case["nonce"], held["nonce"], "{id}");
+            let nonce: u64 = held["nonce"].as_str().unwrap().parse().unwrap();
+            let (root, ..) = dirs();
+            let mut payer = ledger_payer(root.path());
+            payer.count = json!(format!("{nonce:#x}"));
+            let mut relay = Relay::new();
+            let index = record_of(case);
+            payer.broadcasts = VecDeque::from([refuses(-32603, "busy")]);
+            let send = starts(&mut payer, &mut relay, index, &without_nonce(held));
+            let first = answered(&mut payer, &mut relay, send);
+            let intent = first["result"]["intent_id"].clone();
+            assert!(intent.is_string(), "{id}: {first}");
+            let fees = &case["request"]["fees"];
+            let token = payer.issues(json!({
+                "kind": "intent-replace", "fee_ack": true,
+                "payload": { "intent_id": intent, "fees": fees },
+            }));
+            payer.broadcasts = VecDeque::from([accepts()]);
+            relay.admits = Some(with_deadlines(&case["apdus"]));
+            let params = json!({ "intent_id": intent, "fees": fees, "token": token });
+            let replace = payer.shell.begin("shell", "send.replace", params);
+            let pinned = pinned_of(case);
+            assert!(pinned.with_nonce, "{id}");
+            relay.pinned.insert(replace, pinned);
+            let answer = answered(&mut payer, &mut relay, replace);
+            let raw = sent_at(&payer, &answer, nonce);
+            assert_eq!(json!(raw), case["reference"]["result"]["raw"], "{id}");
+            assert_eq!(answer["result"]["intent_id"], intent, "{id}");
+            prepared_as(&relay, replace, case);
+            assert_eq!(relay.stream_of(replace), apdus_of(case), "{id}");
+            assert_eq!(payer.shell.close(), End::Closed);
+        }
+    });
+}
+
+/// The grammar's page cases through the core: the site asks from the
+/// Ledger account at [`LEGACY_PATH`], the user says yes to the prompt the
+/// world quotes (the node's estimate of 50,000 gas, and 40 gwei and a 2 gwei
+/// tip: the case's approved 60,000 gas and 78 and 2 gwei), and main pins the
+/// case's transaction at that approve. The core's preparation is the case's
+/// exchange, main admits the case's stream, and the page's hash names the
+/// bytes the ledger reference signed.
+#[test]
+fn the_grammars_page_sends_through_the_core() {
+    on_desktop(|| {
+        let _alone = alone();
+        let cases = send_cases("eip1193.request");
+        assert!(cases.len() >= 2, "{}", cases.len());
+        for case in cases {
+            let id = case["case"].as_str().unwrap();
+            assert_eq!(case["record"]["path"], LEGACY_PATH, "{id}");
+            let nonce: u64 = case["nonce"].as_str().unwrap().parse().unwrap();
+            let (root, ..) = dirs();
+            let (mut web, _) = ledger_web(root.path());
+            web.payer.count = json!(format!("{nonce:#x}"));
+            let mut relay = Relay::new();
+            relay.admits = Some(with_deadlines(&case["apdus"]));
+            let request = &case["request"];
+            assert_eq!(request["method"], "eth_sendTransaction", "{id}");
+            let asked = web.asks(SITE, &request["params"][0]);
+            relay.pinned.insert(asked, pinned_of(case));
+            let prompt = web.prompted();
+            web.yes(&prompt, &json!({}));
+            web.looks();
+            looks_again(&mut web, &mut relay, asked, true);
+            let hash = web.paid(asked);
+            let raw = web.payer.sent().last().cloned().unwrap();
+            assert_eq!(json!(raw), case["reference"]["result"]["raw"], "{id}");
+            assert_eq!(json!(hash_of(&raw)), json!(hash), "{id}");
+            prepared_as(&relay, asked, case);
+            assert_eq!(relay.stream_of(asked), apdus_of(case), "{id}");
+            web.ends();
+        }
+    });
+}
+
+/// The test's relay, which plays main in every test here, admits each
+/// honest exchange of the grammar's send cases and answers each one
+/// `sends.refused` lists with its rule (design 0025, DSK-4: a relay that
+/// admits by `vectors/ledger-grammar.json`, answering `shell.ledger_prepare`).
+#[test]
+fn the_test_relay_answers_preparations_as_the_grammar() {
+    const PARENT: u64 = 5;
+    for case in sends()["honest"].as_array().unwrap() {
+        let mut relay = Relay::new();
+        relay.pinned.insert(PARENT, pinned_of(case));
+        let params = json!({ "for": PARENT, "tx": case["prepare"]["tx"] });
+        let nonce = relay.check(&params).map(|nonce| nonce.to_string());
+        assert_eq!(
+            nonce.as_deref(),
+            Ok(case["nonce"].as_str().unwrap()),
+            "{case}"
+        );
+    }
+    let refused = sends()["refused"].as_array().unwrap();
+    assert!(refused.len() >= 30, "{}", refused.len());
+    for entry in refused {
+        let mut relay = Relay::new();
+        let what = &entry["what"];
+        // Only the case's own parent is open and pinned: an ID main never
+        // sent, one whose parent ended, and another request it sent (which
+        // prepares nothing) name none.
+        let target = match entry["for"]["kind"].as_str().unwrap() {
+            "parent" => {
+                relay
+                    .pinned
+                    .insert(PARENT, pinned_of(send_case(&entry["case"])));
+                json!(PARENT)
+            }
+            "unsent" | "ended" | "other" => json!(PARENT),
+            "literal" => entry["for"]["value"].clone(),
+            other => panic!("{other}"),
+        };
+        if let Some(first) = entry.get("first") {
+            let answer = relay.check(&json!({ "for": target, "tx": first["tx"] }));
+            assert_eq!(
+                json!(answer.err().unwrap_or("admitted")),
+                first["answer"],
+                "{what}"
+            );
+            relay.exchanged.insert(PARENT);
+        }
+        let rule = relay.check(&json!({ "for": target, "tx": entry["tx"] }));
+        assert_eq!(json!(rule.err()), entry["rule"], "{what}");
+    }
 }
 
 /// Every transaction case `vectors/ledger.json` records, whose stream the
