@@ -56,6 +56,9 @@ const LIVE_PATH: &str = "44'/60'/0'/0/0";
 const LEGACY: u32 = 1_000_001;
 const LEGACY_PATH: &str = "44'/60'/0'/3";
 
+/// A Ledger record the page cases' wallet adds before [`LEGACY_PATH`]'s.
+const SEED_PATH: &str = "44'/60'/2'/0/0";
+
 const CONFIRM_MS: u64 = 300_000;
 const APDU_MS: u64 = 15_000;
 /// JavaScript's safe integers: the most nonce main takes.
@@ -695,12 +698,14 @@ fn the_grammars_replacements_through_the_core() {
 }
 
 /// The grammar's page cases through the core: the site asks from the
-/// Ledger account at [`LEGACY_PATH`], the user says yes to the prompt the
-/// world quotes (the node's estimate of 50,000 gas, and 40 gwei and a 2 gwei
-/// tip: the case's approved 60,000 gas and 78 and 2 gwei), and main pins the
-/// case's transaction at that approve. The core's preparation is the case's
-/// exchange, main admits the case's stream, and the page's hash names the
-/// bytes the ledger reference signed.
+/// Ledger account at [`LEGACY_PATH`], the wallet's second Ledger record (so
+/// its index is the case's), and the user says yes to the prompt the world
+/// quotes (the node's estimate of 50,000 gas, and 40 gwei and a 2 gwei tip:
+/// the case's approved 60,000 gas and 78 and 2 gwei). The prompt shows the
+/// case's record, chain, fees and the page's own transaction, and main pins
+/// the case's transaction at that approve. The core's preparation is the
+/// case's exchange, main admits the case's stream, and the page's hash names
+/// the bytes the ledger reference signed.
 #[test]
 fn the_grammars_page_sends_through_the_core() {
     on_desktop(|| {
@@ -712,15 +717,38 @@ fn the_grammars_page_sends_through_the_core() {
             assert_eq!(case["record"]["path"], LEGACY_PATH, "{id}");
             let nonce: u64 = case["nonce"].as_str().unwrap().parse().unwrap();
             let (root, ..) = dirs();
-            let (mut web, _) = ledger_web(root.path());
+            // Another Ledger record first: the account's index is its own.
+            let paths = [SEED_PATH, LEGACY_PATH];
+            let (mut web, index) = ledger_web_at(root.path(), &paths);
+            assert_eq!(case["record"]["index"], index, "{id}");
+            assert_eq!(case["record"]["address"], address_at(LEGACY_PATH), "{id}");
             web.payer.count = json!(format!("{nonce:#x}"));
             let mut relay = Relay::new();
             relay.admits = Some(with_deadlines(&case["apdus"]));
             let request = &case["request"];
             assert_eq!(request["method"], "eth_sendTransaction", "{id}");
             let asked = web.asks(SITE, &request["params"][0]);
-            relay.pinned.insert(asked, pinned_of(case));
             let prompt = web.prompted();
+            // What the prompt shows is what main pins at the approve.
+            let (view, approved) = (&prompt["params"]["view"], &case["approved"]);
+            let pinned = pinned_of(case);
+            let shown = json!({
+                "index": view["account"]["index"], "address": view["account"]["address"],
+                "chain_id": view["chain"]["id"].to_string(),
+                "gas_limit": view["fee"]["gasLimit"],
+                "max_fee_per_gas": view["fee"]["maxFeePerGas"],
+                "max_priority_fee_per_gas": view["fee"]["maxPriorityFeePerGas"],
+                "to": view["tx"]["to"], "value": view["tx"]["value"], "data": view["tx"]["data"],
+            });
+            let want = json!({
+                "index": case["record"]["index"], "address": case["record"]["address"],
+                "chain_id": approved["chain_id"], "gas_limit": approved["gas_limit"],
+                "max_fee_per_gas": approved["max_fee_per_gas"],
+                "max_priority_fee_per_gas": approved["max_priority_fee_per_gas"],
+                "to": pinned.tx["to"], "value": pinned.tx["value"], "data": pinned.tx["data"],
+            });
+            assert_eq!(shown, want, "{id}: {prompt}");
+            relay.pinned.insert(asked, pinned);
             web.yes(&prompt, &json!({}));
             web.looks();
             looks_again(&mut web, &mut relay, asked, true);
@@ -1482,11 +1510,23 @@ use super::page_sends::{NO_ADDRESS, SITE, Web, call, grant};
 /// A wallet with a website connected to a Ledger record at [`LEGACY_PATH`]
 /// the core adds itself, on desktop under the switch: its index.
 fn ledger_web(root: &Path) -> (Web, u32) {
+    ledger_web_at(root, &[LEGACY_PATH])
+}
+
+/// [`ledger_web`], with Ledger records at `paths` the core adds in turn,
+/// the site connected to the last: its index.
+fn ledger_web_at(root: &Path, paths: &[&str]) -> (Web, u32) {
     let mut web = Web::new(root, &json!({}));
-    let params = json!({ "address": address_at(LEGACY_PATH), "path": LEGACY_PATH });
-    let added = web.payer.shell.call("shell", "accounts.add_ledger", params);
-    let index = added["result"]["wallet"]["index"].as_u64();
-    let index = u32::try_from(index.unwrap_or_else(|| panic!("{added}"))).unwrap();
+    let mut index = None;
+    for path in paths {
+        let params = json!({ "address": address_at(path), "path": path });
+        let added = web.payer.shell.call("shell", "accounts.add_ledger", params);
+        let added = added["result"]["wallet"]["index"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("{added}"));
+        index = Some(u32::try_from(added).unwrap());
+    }
+    let index = index.unwrap();
     assert_eq!(web.payer.shell.close(), End::Closed);
     let mut web = Web::again(root, &json!({ SITE: grant(SITE, index, 100) }), 2);
     web.payer.opens();
