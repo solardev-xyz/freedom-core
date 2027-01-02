@@ -1,6 +1,9 @@
 //! A website's payment in an app (design 0022, SND-4): the engine asks, waits
 //! for the payment's turns, looks at the page one last time, sends it and
 //! answers with its hash.
+//!
+//! The same on desktop (design 0025, DSK-2), under a desktop hello that takes
+//! `sends`, with the test as main ([`again_on_desktop`], [`desktop_alone`]).
 
 use super::sends::{
     GWEI, Payer, SECOND, SHOP, TOKEN, decoded, hash_of, refuses, sender_of, unsent,
@@ -198,18 +201,29 @@ impl Web {
             .reply(&look, &json!({ "live": true, "agent": false }));
     }
 
-    /// The page's answer to its request `id`, as text.
+    /// The page's answer to its request `id`, as text: on desktop, what main
+    /// relays of the core's ([`relayed`]).
     pub fn hears(&mut self, id: u64) -> String {
         let answer = self.payer.answer(id);
         assert!(answer["error"].is_null(), "{answer}");
-        answer["result"].to_string()
+        relayed(&answer["result"]).to_string()
     }
 
     /// The hash the page gets for request `id`.
     pub fn paid(&mut self, id: u64) -> String {
+        self.paid_with_row(id).0
+    }
+
+    /// The hash the page gets for request `id`, and on desktop the row's id
+    /// that main hears beside it (design 0025, "The page's"): `Some(None)`
+    /// where the row couldn't be written. An app's engine gives no row's id.
+    pub fn paid_with_row(&mut self, id: u64) -> (String, Option<Option<u64>>) {
         let answer = self.payer.answer(id);
         let hash = answer["result"]["result"].as_str();
-        hash.unwrap_or_else(|| panic!("{answer}")).to_owned()
+        let hash = hash.unwrap_or_else(|| panic!("{answer}")).to_owned();
+        relayed(&answer["result"]);
+        let row = desktop().then(|| answer["result"]["payment_id"].as_u64());
+        (hash, row)
     }
 
     /// `site` asks for `tx`, the user says yes, and it goes out. Its hash.
@@ -264,6 +278,27 @@ impl Web {
         self.asks_nothing();
         assert_eq!(self.payer.shell.close(), End::Closed);
     }
+}
+
+/// What main relays to the page of the core's answer `answer` to a page's
+/// request (design 0025, "The page's"). On desktop a sent payment's answer
+/// carries the history row's id, an integer or `null`, beside its hash, and
+/// main keeps it from the page; nothing else carries one. An app's engine
+/// answers the page itself, with no row's id.
+fn relayed(answer: &Value) -> Value {
+    let mut answer = answer.clone();
+    let row = answer
+        .as_object_mut()
+        .and_then(|answer| answer.remove("payment_id"));
+    let sent = answer["result"].is_string() && answer["error"].is_null();
+    match row {
+        Some(row) => {
+            assert!(desktop() && sent, "{answer} {row}");
+            assert!(row.is_u64() || row.is_null(), "{row}");
+        }
+        None => assert!(!desktop() || !sent, "{answer}"),
+    }
+    answer
 }
 
 fn handle(prompt: &Value) -> String {
@@ -1471,7 +1506,7 @@ mod names {
     /// A page under a name served over IPNS: the name is looked up again once the
     /// payment's turn has come, and the page looked at once more after that.
     #[test]
-    fn a_name_must_still_serve_the_page() {
+    pub(super) fn a_name_must_still_serve_the_page() {
         let _alone = alone();
         let env = [(
             "FREEDOM_CORED_TEST_EIP1193_NAMES_UNCACHED",
@@ -1556,4 +1591,655 @@ mod names {
         web.paid(id);
         web.ends();
     }
+}
+
+/// Design 0022's tests of a page's payment again on desktop (design 0025,
+/// DSK-2): `freedom-cored serve` under a desktop hello that takes `sends`,
+/// with the test as main, which hears the history row's id beside the hash
+/// and relays the hash alone ([`relayed`]). Left out, an app's alone:
+/// [`a_wallet_that_is_gone_pays_for_no_page`], whose wallet goes by
+/// `quick_unlock.delete`, and
+/// [`an_app_that_keeps_its_own_records_pays_for_no_page`], since a desktop
+/// core without both records doesn't take the switch, and a page's payment
+/// stays main's ([`without_the_switch_a_page_pays_through_main`]).
+#[cfg(feature = "testhooks")]
+mod again_on_desktop {
+    use super::super::on_desktop;
+
+    #[test]
+    fn the_references_sends_go_the_same_way() {
+        on_desktop(super::the_references_sends_go_the_same_way);
+    }
+
+    #[test]
+    fn a_websites_payment_is_kept_with_its_site() {
+        on_desktop(super::a_websites_payment_is_kept_with_its_site);
+    }
+
+    #[test]
+    fn payments_take_turns_by_site_and_by_account() {
+        on_desktop(super::payments_take_turns_by_site_and_by_account);
+    }
+
+    #[test]
+    fn a_page_waits_for_the_wallets_own_payment() {
+        on_desktop(super::a_page_waits_for_the_wallets_own_payment);
+    }
+
+    #[test]
+    fn a_page_is_looked_at_one_last_time() {
+        on_desktop(super::a_page_is_looked_at_one_last_time);
+    }
+
+    #[test]
+    fn a_page_that_cancels_pays_only_what_is_signed() {
+        on_desktop(super::a_page_that_cancels_pays_only_what_is_signed);
+    }
+
+    #[test]
+    fn there_is_an_end_to_the_pages_that_wait() {
+        on_desktop(super::there_is_an_end_to_the_pages_that_wait);
+    }
+
+    #[test]
+    fn a_page_hears_how_its_payment_ended() {
+        on_desktop(super::a_page_hears_how_its_payment_ended);
+    }
+
+    #[test]
+    fn a_rule_pays_for_its_site() {
+        on_desktop(super::a_rule_pays_for_its_site);
+    }
+
+    #[test]
+    fn a_rule_waits_for_no_other_payment() {
+        on_desktop(super::a_rule_waits_for_no_other_payment);
+    }
+
+    #[test]
+    fn a_mined_payment_holds_no_rule_up() {
+        on_desktop(super::a_mined_payment_holds_no_rule_up);
+    }
+
+    #[test]
+    fn a_rule_is_read_again_at_the_last_look() {
+        on_desktop(super::a_rule_is_read_again_at_the_last_look);
+    }
+
+    #[test]
+    fn a_page_waits_two_minutes_from_the_yes() {
+        on_desktop(super::a_page_waits_two_minutes_from_the_yes);
+    }
+
+    #[test]
+    fn a_yes_ages_while_the_fee_is_read_again() {
+        on_desktop(super::a_yes_ages_while_the_fee_is_read_again);
+    }
+
+    #[test]
+    fn a_page_that_waits_loses_no_time() {
+        on_desktop(super::a_page_that_waits_loses_no_time);
+    }
+
+    #[test]
+    fn the_last_look_has_an_end() {
+        on_desktop(super::the_last_look_has_an_end);
+    }
+
+    #[test]
+    fn a_pages_payment_that_cant_be_written_down_isnt_sent() {
+        on_desktop(super::a_pages_payment_that_cant_be_written_down_isnt_sent);
+    }
+
+    #[test]
+    pub(super) fn a_name_must_still_serve_the_page() {
+        on_desktop(super::names::a_name_must_still_serve_the_page);
+    }
+}
+
+/// Design 0025's page's payment on desktop (DSK-2), beyond design 0022's
+/// tests run again there ([`again_on_desktop`]): what main hears, a lost
+/// answer, D12's pause, the accounts whose send is still main's, and a main
+/// that doesn't declare `sends`.
+#[cfg(feature = "testhooks")]
+mod desktop_alone {
+    use super::super::on_desktop;
+    use super::super::sends::{journal, params_of};
+    use super::*;
+
+    /// A phone of ABANDON_MNEMONIC's, and a Ledger.
+    const PHONE: &str = "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A";
+    const LEDGER: &str = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
+
+    /// The row main hears beside each page's hash is that payment's own, for
+    /// the user's yes, the Agent's sheet's in a tab the Agent holds (for the
+    /// Agent's receipt), and the site's rule. Main relays the hash alone. No
+    /// rule answers in a tab the Agent holds: its sheet is asked.
+    #[test]
+    fn main_hears_each_payments_row() {
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let grants = json!({
+                SITE: grant(SITE, 0, 100), OTHER: ruled(grant(OTHER, 1, 100)),
+            });
+            let mut web = Web::new(root.path(), &grants);
+            let mut paid = Vec::new();
+            // The user's yes.
+            let id = web.asks(SITE, &call(1));
+            web.approves();
+            web.looks();
+            paid.push(web.paid_with_row(id));
+            // The Agent's sheet's, in a tab it holds, and still holds.
+            let mut agents = page_of(SITE);
+            agents["agent"] = json!(true);
+            let id = web.asks_as(&agents, &call(2));
+            web.approves();
+            let look = web.asked("approval.recheck");
+            assert_eq!(look["params"]["page"], agents, "{look}");
+            web.payer
+                .reply(&look, &json!({ "live": true, "agent": true }));
+            paid.push(web.paid_with_row(id));
+            // The site's rule.
+            let id = web.asks(OTHER, &call(0));
+            web.looks();
+            paid.push(web.paid_with_row(id));
+            // Not in a tab the Agent holds.
+            let mut held = page_of(OTHER);
+            held["agent"] = json!(true);
+            let id = web.asks_as(&held, &call(0));
+            web.approves();
+            let look = web.asked("approval.recheck");
+            web.payer
+                .reply(&look, &json!({ "live": true, "agent": true }));
+            paid.push(web.paid_with_row(id));
+            let rows = web.payer.history();
+            assert_eq!(rows.len(), 4, "{rows:?}");
+            let mut ids = Vec::new();
+            for (hash, row) in paid {
+                let id = row.flatten().unwrap_or_else(|| panic!("{hash}"));
+                let row = rows.iter().find(|row| row["id"] == id).unwrap();
+                assert_eq!(row["txHash"], hash, "{row}");
+                ids.push(id);
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            assert_eq!(ids.len(), 4);
+            assert_eq!(web.sent().len(), 4);
+            web.ends();
+        });
+    }
+
+    /// A page's payment whose row in the history can't be written goes out
+    /// all the same: main hears `null` for its row, and the page its hash.
+    #[test]
+    fn a_page_is_paid_though_its_row_isnt_written() {
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let grants = json!({ SITE: grant(SITE, 0, 100) });
+            let mut web = Web::new(root.path(), &grants);
+            assert!(web.payer.history().is_empty());
+            let history = root.path().join("userData/payment-history.sqlite");
+            let history = rusqlite::Connection::open(history).unwrap();
+            history.execute("DROP TABLE payments", []).unwrap();
+            let id = web.asks(SITE, &call(1));
+            web.approves();
+            web.looks();
+            let (hash, row) = web.paid_with_row(id);
+            assert_eq!(row, Some(None));
+            let sent = web.sent();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(hash, hash_of(&sent[0]));
+            let held = web.payer.held_payments();
+            assert_eq!(
+                (&held[0]["hash"], &held[0]["origin"]),
+                (&json!(hash), &json!(SITE)),
+                "{held:?}"
+            );
+            web.ends();
+        });
+    }
+
+    /// Main loses a page's answer when the core is killed. Before main's last
+    /// look is answered, though it relayed the user's yes, nothing is signed
+    /// or written, and the next payment has the same nonce. Once the look is
+    /// answered and a rule's payment handed over, the next start lists it as
+    /// possibly sent, the site's rule answers nothing while it is held, and
+    /// nothing goes out but as main asks, with the bytes signed then.
+    #[test]
+    fn a_rules_payment_whose_answer_is_lost() {
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let grants = json!({ SITE: ruled(grant(SITE, 0, 100)) });
+            // The user's yes, then the site's rule, each killed at its look.
+            let mut web = Web::new(root.path(), &grants);
+            for value in [1, 0] {
+                let id = web.asks(SITE, &call(value));
+                if value > 0 {
+                    web.approves();
+                }
+                let look = web.asked("approval.recheck");
+                assert_eq!(look["params"]["request"], id, "{look}");
+                let Web { payer } = web;
+                payer.shell.killed();
+                assert!(journal(root.path()).is_empty(), "{value}");
+                web = Web::again(root.path(), &grants, 2);
+                web.payer.opens();
+                assert!(web.payer.held_payments().is_empty());
+            }
+            // Killed while its broadcast is out.
+            web.payer.holds("eth_sendRawTransaction");
+            web.asks(SITE, &call(0));
+            web.looks();
+            web.payer.holding(1);
+            let raw = params_of(&web.payer.held[0])[0]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            assert_eq!(decoded(&raw).nonce(), 7);
+            let Web { payer } = web;
+            payer.shell.killed();
+            let kinds: Vec<Value> = journal(root.path())
+                .iter()
+                .map(|line| line["type"].clone())
+                .collect();
+            assert_eq!(kinds, ["commit", "handoff"]);
+            let mut web = Web::again(root.path(), &grants, 2);
+            web.payer.opens();
+            let held = web.payer.held_payments();
+            assert_eq!(held.len(), 1, "{held:?}");
+            let shown = ["attention", "origin", "kind", "hash", "may"].map(|name| &held[0][name]);
+            assert_eq!(
+                json!(shown),
+                json!([
+                    "pending",
+                    SITE,
+                    "dapp-send",
+                    hash_of(&raw),
+                    ["again", "replace"]
+                ])
+            );
+            // Held, and no receipt shows it mined: the user is asked.
+            let id = web.asks(SITE, &call(0));
+            let prompt = web.prompted();
+            web.no(&prompt);
+            assert!(web.hears(id).contains("4001"));
+            assert!(web.payer.sent().is_empty());
+            let intent = json!({ "intent_id": held[0]["intent_id"] });
+            let again = web.payer.call("send.again", intent);
+            assert_eq!(again["result"]["outcome"], "sent", "{again}");
+            assert_eq!(web.payer.sent(), [raw]);
+            web.ends();
+        });
+    }
+
+    /// D12's pause is the core's (design 0025, "The switch"): main's
+    /// `world.paused` isn't read. A site's rule answers though main says
+    /// paused, and while that payment is held the user is asked though main
+    /// says not.
+    #[test]
+    fn main_says_nothing_of_the_pause() {
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let grants = json!({ SITE: ruled(grant(SITE, 0, 100)) });
+            let mut web = Web::new(root.path(), &grants);
+            let id = asks_paused(&mut web, SITE, &call(0), true);
+            web.looks();
+            web.paid(id);
+            let id = asks_paused(&mut web, SITE, &call(0), false);
+            let prompt = web.prompted();
+            web.no(&prompt);
+            assert!(web.hears(id).contains("4001"));
+            assert_eq!(web.sent().len(), 1);
+            web.ends();
+        });
+    }
+
+    /// A phone's send is the phone's, and a Ledger's stays main's until
+    /// DSK-4: each still answers `{ device }` under the switch, and the core
+    /// signs and writes nothing of it.
+    #[test]
+    fn a_devices_send_is_still_answered_device() {
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let mut web = Web::new(root.path(), &json!({}));
+            let mut index = |method: &str, params: Value| {
+                let added = web.payer.shell.call("shell", method, params);
+                let index = added["result"]["wallet"]["index"].as_u64();
+                index.unwrap_or_else(|| panic!("{added}"))
+            };
+            let phone = index("accounts.add_remote", json!({ "address": PHONE }));
+            let ledger = index(
+                "accounts.add_ledger",
+                json!({ "address": LEDGER, "path": "44'/60'/0'/0/0" }),
+            );
+            assert_eq!(web.payer.shell.close(), End::Closed);
+            for (account, kind) in [(phone, "remote"), (ledger, "ledger")] {
+                let account = u32::try_from(account).unwrap();
+                let grants = json!({ SITE: grant(SITE, account, 100) });
+                let mut web = Web::again(root.path(), &grants, 2);
+                web.payer.opens();
+                let id = web.asks(SITE, &call(1));
+                web.approves();
+                let answer = web.payer.answer(id);
+                let device = &answer["result"]["device"];
+                assert_eq!(
+                    (&device["type"], &device["kind"], &device["account"]),
+                    (&json!(kind), &json!("dapp-send"), &json!(account)),
+                    "{answer}"
+                );
+                web.sent_nothing();
+                web.ends();
+            }
+        });
+    }
+
+    /// A journal the OS won't read stops only the payments the core sends
+    /// itself, a vault account's, before their rule or their prompt, as in an
+    /// app: `storage` (`INTENT_STORE_UNAVAILABLE`), with nothing asked or
+    /// signed. A phone's and a Safe's send never wait on it, and reach their
+    /// `{ device }`. Once the journal reads, the vault's pays.
+    #[test]
+    fn an_unreadable_journal_stops_only_the_cores_own_sends() {
+        const SAFE: &str = "0x1111111111111111111111111111111111111111";
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let mut web = Web::new(root.path(), &json!({}));
+            let mut index = |method: &str, params: Value| {
+                let added = web.payer.shell.call("shell", method, params);
+                let index = added["result"]["wallet"]["index"].as_u64();
+                u32::try_from(index.unwrap_or_else(|| panic!("{added}"))).unwrap()
+            };
+            let phone = index("accounts.add_remote", json!({ "address": PHONE }));
+            let safe = index(
+                "accounts.add_safe",
+                json!({ "address": SAFE, "owners": [0, 1], "threshold": 1, "salt_nonce": "0" }),
+            );
+            assert_eq!(web.payer.shell.close(), End::Closed);
+            let (vault, ruled_vault) = ("https://vault.example", "https://rule.example");
+            let grants = json!({
+                SITE: grant(SITE, phone, 100), OTHER: grant(OTHER, safe, 100),
+                vault: grant(vault, 0, 100), ruled_vault: ruled(grant(ruled_vault, 0, 100)),
+            });
+            let file = root.path().join("userData/wallet-intents.jsonl");
+            std::fs::write(&file, b"").unwrap();
+            let Some(unreadable) = common::Unreadable::make(&file) else {
+                return;
+            };
+            let mut web = Web::again(root.path(), &grants, 2);
+            web.payer.opens();
+            for (site, kind, token) in [(SITE, "remote", "dapp-send"), (OTHER, "safe", "safe-send")]
+            {
+                let id = web.asks(site, &call(1));
+                web.approves();
+                let answer = web.payer.answer(id);
+                let device = &answer["result"]["device"];
+                assert_eq!(
+                    (&device["type"], &device["kind"]),
+                    (&json!(kind), &json!(token)),
+                    "{answer}"
+                );
+            }
+            for (site, value) in [(vault, 1), (ruled_vault, 0)] {
+                let id = web.asks(site, &call(value));
+                let refused = web.payer.answer(id);
+                assert_eq!(code(&refused), "storage", "{refused}");
+                assert_eq!(
+                    refused["error"]["data"]["code"], "INTENT_STORE_UNAVAILABLE",
+                    "{refused}"
+                );
+            }
+            let asks = web.payer.asks.as_ref().unwrap();
+            assert!(asks.is_empty(), "{asks:?}");
+            assert!(web.payer.sent().is_empty());
+            drop(unreadable);
+            let hash = web.pays(vault, &call(1));
+            assert_eq!(web.payer.held_payments()[0]["hash"], hash);
+            web.ends();
+        });
+    }
+
+    /// A phone's or a Safe's send never opens the journal (design 0025, "The
+    /// page's"): a damaged one stays as it is, byte for byte, neither set
+    /// aside nor compacted, through each device's prompt and its `{ device }`,
+    /// before the first sweep. The first payment the core sends itself reads
+    /// it, and sets it aside as any load does.
+    #[test]
+    fn a_devices_send_leaves_the_journal_alone() {
+        const SAFE: &str = "0x1111111111111111111111111111111111111111";
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let mut web = Web::new(root.path(), &json!({}));
+            let mut index = |method: &str, params: Value| {
+                let added = web.payer.shell.call("shell", method, params);
+                let index = added["result"]["wallet"]["index"].as_u64();
+                u32::try_from(index.unwrap_or_else(|| panic!("{added}"))).unwrap()
+            };
+            let phone = index("accounts.add_remote", json!({ "address": PHONE }));
+            let safe = index(
+                "accounts.add_safe",
+                json!({ "address": SAFE, "owners": [0, 1], "threshold": 1, "salt_nonce": "0" }),
+            );
+            assert_eq!(web.payer.shell.close(), End::Closed);
+            let vault = "https://vault.example";
+            let grants = json!({
+                SITE: grant(SITE, phone, 100), OTHER: grant(OTHER, safe, 100),
+                vault: grant(vault, 0, 100),
+            });
+            let dir = root.path().join("userData");
+            let file = dir.join("wallet-intents.jsonl");
+            let damaged = b"this line is no record\n".to_vec();
+            std::fs::write(&file, &damaged).unwrap();
+            let journals = || -> Vec<String> {
+                let mut names: Vec<String> = std::fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with("wallet-intents"))
+                    .collect();
+                names.sort();
+                names
+            };
+            let before = journals();
+            let untouched = |what: &str| {
+                assert_eq!(std::fs::read(&file).unwrap(), damaged, "{what}");
+                assert_eq!(journals(), before, "{what}");
+            };
+            let mut web = Web::again(root.path(), &grants, 2);
+            web.payer.opens();
+            for (site, kind) in [(SITE, "remote"), (OTHER, "safe")] {
+                let id = web.asks(site, &call(1));
+                let prompt = web.prompted();
+                untouched(kind);
+                web.yes(&prompt, &json!({}));
+                let answer = web.payer.answer(id);
+                assert_eq!(answer["result"]["device"]["type"], kind, "{answer}");
+                untouched(kind);
+            }
+            let hash = web.pays(vault, &call(1));
+            assert_ne!(journals(), before);
+            assert_eq!(web.payer.held_payments()[0]["hash"], hash);
+            web.ends();
+        });
+    }
+
+    /// The chain becomes far cheaper while the user reads: the fee is then
+    /// above the check's threshold at the approve.
+    fn cheaper(web: &mut Web) {
+        (web.payer.gas_price, web.payer.tip) = (2 * GWEI, Some(GWEI));
+        let reference = json!({ "chain_id": 100, "deadline_ms": 30_000 });
+        let read = web.payer.call("chain.fee_reference", reference);
+        assert!(read["result"].is_object(), "{read}");
+    }
+
+    /// What renews main's watchdog on a page's send (design 0025, "Methods
+    /// and protocol"), as the core gives it. A new prompt follows only an
+    /// approve that needs one again, here the fee left unconfirmed, as often
+    /// as the user leaves it so; or the one prompt a rule's send falls back
+    /// to. Main's `busy`, `closed` and reject, on the first prompt or the
+    /// fallback, end the request with nothing more asked.
+    #[test]
+    fn a_prompt_comes_again_only_after_an_approve() {
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let grants = json!({ SITE: grant(SITE, 0, 100), OTHER: ruled(grant(OTHER, 0, 100)) });
+            let mut web = Web::new(root.path(), &grants);
+            web.payer.gas_price = 16 * GWEI;
+            let id = web.asks(SITE, &call(1));
+            let mut prompt = web.prompted();
+            cheaper(&mut web);
+            let unconfirmed = json!({ "alwaysAllow": false, "feeAcknowledged": false });
+            for _ in 0..3 {
+                web.yes(&prompt, &unconfirmed);
+                prompt = web.prompted();
+                let view = &prompt["params"]["view"];
+                assert_eq!(view["feeAskAgain"], true, "{prompt}");
+            }
+            web.yes(
+                &prompt,
+                &json!({ "alwaysAllow": false, "feeAcknowledged": true }),
+            );
+            web.looks();
+            web.paid(id);
+            let answered = |prompt: &Value, how: &str| match how {
+                "busy" => json!({ "prompt": prompt["params"]["prompt"], "busy": true }),
+                "no" => json!({
+                    "prompt": prompt["params"]["prompt"], "handle": handle(prompt),
+                    "approve": false, "choices": {},
+                }),
+                reason => json!({ "prompt": prompt["params"]["prompt"], "closed": reason }),
+            };
+            let busy = json!({ "error": { "code": -32002, "message": "Another wallet request is already pending" } });
+            let rejected =
+                json!({ "error": { "code": 4001, "message": "User rejected the request" } });
+            for how in ["busy", "no", "closed", "navigated", "cancelled", "expired"] {
+                let heard = if how == "busy" { &busy } else { &rejected };
+                // The first prompt.
+                let id = web.asks(SITE, &call(2));
+                let prompt = web.prompted();
+                web.payer.reply(&prompt, &answered(&prompt, how));
+                assert_eq!(web.hears(id), heard.to_string(), "{how}");
+                web.asks_nothing();
+                // The prompt a rule's send falls back to at its last look, the
+                // chain dearer again.
+                (web.payer.gas_price, web.payer.tip) = (16 * GWEI, Some(2 * GWEI));
+                let reference = json!({ "chain_id": 100, "deadline_ms": 30_000 });
+                web.payer.call("chain.fee_reference", reference);
+                let id = web.asks(OTHER, &call(0));
+                let look = web.asked("approval.recheck");
+                cheaper(&mut web);
+                web.payer
+                    .reply(&look, &json!({ "live": true, "agent": false }));
+                let prompt = web.prompted();
+                web.payer.reply(&prompt, &answered(&prompt, how));
+                assert_eq!(web.hears(id), heard.to_string(), "{how}");
+                web.asks_nothing();
+            }
+            assert_eq!(web.sent().len(), 1);
+            web.ends();
+        });
+    }
+
+    /// Main's deadline ends a prompt the core opened once the send was
+    /// protected, one the user never saw (design 0025, "Who ends a send"):
+    /// main writes the cancel of the page's request first, then the prompt's
+    /// `closed: expired`. The core answers `cancelled`, which main tells the
+    /// page as "Request timed out", and the late close ends nothing more. In
+    /// the other order the core reads the close as the user's no, answers
+    /// 4001, and the cancel finds nothing: one answer either way, and nothing
+    /// signed.
+    #[test]
+    fn a_hidden_prompt_is_cancelled_before_it_is_closed() {
+        on_desktop(|| {
+            let _alone = alone();
+            for cancel_first in [true, false] {
+                let (root, ..) = dirs();
+                let grants = json!({ SITE: ruled(grant(SITE, 0, 100)) });
+                let mut web = Web::new(root.path(), &grants);
+                web.payer.gas_price = 16 * GWEI;
+                let id = web.asks(SITE, &call(0));
+                let look = web.asked("approval.recheck");
+                cheaper(&mut web);
+                web.payer
+                    .reply(&look, &json!({ "live": true, "agent": false }));
+                let prompt = web.prompted();
+                let expired = json!({ "prompt": prompt["params"]["prompt"], "closed": "expired" });
+                if cancel_first {
+                    web.cancels(id);
+                    web.payer.reply(&prompt, &expired);
+                    let answer = web.payer.answer(id);
+                    assert_eq!(code(&answer), "cancelled", "{answer}");
+                } else {
+                    web.payer.reply(&prompt, &expired);
+                    let heard = web.hears(id);
+                    assert!(heard.contains("4001"), "{heard}");
+                    web.cancels(id);
+                }
+                web.asks_nothing();
+                assert!(!web.payer.done.contains_key(&id), "{cancel_first}");
+                web.sent_nothing();
+                web.ends();
+            }
+        });
+    }
+}
+
+/// Without `sends` in main's hello, a desktop core answers a page's payment
+/// as before design 0025, its records moved all the same: `{ send }` for main
+/// to sign and send, and D12's pause is main's `world.paused`.
+#[cfg(feature = "testhooks")]
+#[test]
+fn without_the_switch_a_page_pays_through_main() {
+    super::on_desktop_unswitched(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let grants = json!({ SITE: grant(SITE, 0, 100), OTHER: ruled(grant(OTHER, 1, 100)) });
+        let mut web = Web::new(root.path(), &grants);
+        let id = web.asks(SITE, &call(1));
+        web.approves();
+        let answer = web.payer.answer(id);
+        let send = &answer["result"]["send"];
+        assert_eq!(
+            (&send["kind"], &send["account"]),
+            (&json!("dapp-send"), &json!(0)),
+            "{answer}"
+        );
+        // Paused by main's word, or without it: the user is asked.
+        for paused in [Some(true), None] {
+            let id = match paused {
+                Some(paused) => asks_paused(&mut web, OTHER, &call(0), paused),
+                None => web.asks(OTHER, &call(0)),
+            };
+            let prompt = web.prompted();
+            web.no(&prompt);
+            assert!(web.hears(id).contains("4001"), "{paused:?}");
+        }
+        // Not paused: main's recheck, then `{ send }` under the rule.
+        let id = asks_paused(&mut web, OTHER, &call(0), false);
+        web.looks();
+        let answer = web.payer.answer(id);
+        assert_eq!(answer["result"]["send"]["standing"], true, "{answer}");
+        web.sent_nothing();
+        let list = web.payer.call("send.list", json!({}));
+        assert_eq!(code(&list), "unknown_method", "{list}");
+        let asks = web.payer.asks.as_ref().unwrap();
+        assert!(asks.is_empty(), "{asks:?}");
+        assert_eq!(web.payer.shell.close(), End::Closed);
+    });
+}
+
+/// `site` asks for `tx` under a world whose `paused` is main's word
+/// `paused` (design 0012's D12, which main read before design 0025).
+#[cfg(feature = "testhooks")]
+fn asks_paused(web: &mut Web, site: &str, tx: &Value, paused: bool) -> u64 {
+    let mut world = world();
+    world["paused"] = json!(paused);
+    let body = json!({ "method": "eth_sendTransaction", "params": [tx], "world": world });
+    web.requests(&page_of(site), &body)
 }

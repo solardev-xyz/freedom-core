@@ -57,11 +57,12 @@
 //!   `sign.transaction` with no other field changed, record it and
 //!   broadcast it. "Always allow" rides in the token: `sign.transaction`
 //!   writes Q9's limited rule once it has signed (`token-remember`).
-//! - **In an app** (design 0022, "Pages") the core sends the payment itself,
-//!   and the answer is its hash. The site's pause is the core's own
-//!   ([`Send::replace_paused`]), and once the payment's turn has come, the
-//!   page is looked at one last time ([`Prepared::looked`]; for a rule's,
-//!   [`Rule::rechecked`]).
+//! - **In an app** (design 0022, "Pages"), and on desktop under design
+//!   0025's switch, the core sends the payment itself, and the answer is its
+//!   hash. The site's pause is the core's own, set once the signer is known
+//!   ([`Prepare::replace_paused`]), and once the payment's turn has come,
+//!   the page is looked at one last time ([`Prepared::looked`]; for a
+//!   rule's, [`Rule::rechecked`]).
 //! - **No "Always allow" in Agent custody** (APR-7): while
 //!   `PageContext.agent` isn't `false` (a missing one counting as custody),
 //!   the view shows `alwaysAllow: false` and the choices offer it unticked
@@ -364,12 +365,6 @@ impl Send {
         self.world.replace_wallets(wallets, active);
     }
 
-    /// Puts D12's pause as the core knows it in place of main's
-    /// ([`World::replace_paused`]).
-    pub fn replace_paused(&mut self, paused: bool) {
-        self.world.replace_paused(paused);
-    }
-
     /// The transaction's form alone (`txOf`): the reference checks it
     /// before anything else, before its first name check (APR-5f-2).
     pub fn form(&self) -> Result<(), Answer> {
@@ -445,6 +440,21 @@ impl Prepare {
     /// whose `walletIndex` isn't an index.
     pub fn index(&self) -> Option<u32> {
         account_index(&self.wallet_index)
+    }
+
+    /// The device that signs it, where it isn't a vault account: a Ledger, a
+    /// phone or a Safe, as the core's list gave the account's kind.
+    pub fn device(&self) -> Option<Device> {
+        self.device
+    }
+
+    /// D12's pause, the core's own in place of main's `world.paused`, set once
+    /// the signer is known, before the rule is chosen
+    /// ([`Prepare::rule_query`]): where the core sends the payment itself, it
+    /// knows the site's turn and its held payments (design 0022; on desktop
+    /// design 0025).
+    pub fn replace_paused(&mut self, paused: bool) {
+        self.paused = Some(paused);
     }
 
     /// The account read again from `wallets`, the core's list now, where
@@ -1908,14 +1918,14 @@ mod tests {
                 r#"{{"method":"eth_sendTransaction","params":[{{"to":"0x5555555555555555555555555555555555555555","data":"0xa9059cbb00"}}],"world":{{"enabled":true,"window_chain":100,{word}"wallets":[{{"index":1,"address":"0x4444444444444444444444444444444444444444","type":"mnemonic"}}],"networks":{{}}}}}}"#
             );
             let request = Request::parse(&text).unwrap();
-            let crate::Step::Send(mut send) = crate::start(&request, Some("k"), |_| None) else {
+            let crate::Step::Send(send) = crate::start(&request, Some("k"), |_| None) else {
                 panic!("{word}")
             };
-            send.replace_paused(own);
             let grant = fc_json::parse(r#"{"walletIndex":1}"#).unwrap();
-            let prepare = send
+            let mut prepare = send
                 .prepare(Some(false), |_| Some(grant.clone()), |_| true)
                 .unwrap();
+            prepare.replace_paused(own);
             assert_eq!(prepare.rule_query(Some(false)).unwrap().paused, Some(own));
         }
     }

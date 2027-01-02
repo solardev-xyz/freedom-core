@@ -48,6 +48,22 @@ impl Answer {
         Answer::result(&JsValue::string(hash))
     }
 
+    /// `{ result, payment_id }`, a payment's hash and the id of its row in
+    /// the history, or `null` where the row couldn't be written: desktop's
+    /// answer to main, which keeps the id for the Agent's receipt and relays
+    /// `{ result }` alone to the page (design 0025, "The page's").
+    pub fn sent_to_main(hash: &str, payment_id: Option<i64>) -> Answer {
+        let mut out = String::from(r#"{"result":"#);
+        out.push_str(&JsValue::string(hash).stringify());
+        out.push_str(r#","payment_id":"#);
+        match payment_id {
+            Some(id) => out.push_str(&id.to_string()),
+            None => out.push_str("null"),
+        }
+        out.push('}');
+        Answer(out)
+    }
+
     /// `-32603` with `text`: why a payment wasn't sent (design 0022,
     /// "Answers"), in the reference's words.
     pub fn unsent(text: &str) -> Answer {
@@ -204,5 +220,29 @@ impl Read {
         }
         out.push_str("}}");
         Answer(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Desktop's main gets the history row's id beside the hash, or `null`
+    /// where there is no row; an app's page the hash alone.
+    #[test]
+    fn main_hears_the_row_beside_the_hash() {
+        let hash = format!("0x{}", "ab".repeat(32));
+        assert_eq!(
+            Answer::sent_to_main(&hash, Some(7)).as_str(),
+            format!(r#"{{"result":"{hash}","payment_id":7}}"#)
+        );
+        assert_eq!(
+            Answer::sent_to_main(&hash, None).as_str(),
+            format!(r#"{{"result":"{hash}","payment_id":null}}"#)
+        );
+        assert_eq!(
+            Answer::sent(&hash).as_str(),
+            format!(r#"{{"result":"{hash}"}}"#)
+        );
     }
 }

@@ -182,8 +182,8 @@ pub enum Out {
     /// the pending SafeTx or the session's SafeMessage, for the device lane:
     /// [`Vault::safe_ledger_ended`] answers it however it ends.
     SafeLedger(u64, Box<fc_ledger::Operation>),
-    /// A page's payment in an app (design 0022, "Pages"): from its request to
-    /// the payments, and back.
+    /// A page's payment the core sends (design 0022, "Pages"; on desktop
+    /// design 0025, DSK-2): from its request to the payments, and back.
     Payment(crate::sends::FromPage),
     Page(crate::sends::ToPage),
 }
@@ -1700,11 +1700,13 @@ impl Vault {
         }
     }
 
-    /// Whether the core sends the payments itself (design 0022): in an app.
-    /// A page's payment is still main's to send on desktop, under design
-    /// 0025's switch too, until its step (DSK-2).
+    /// Whether the core sends the payments itself (design 0022): in an app,
+    /// and on desktop once main's hello took design 0025's switch (DSK-2). A
+    /// page's payment from a vault account is then answered with its hash,
+    /// and the site's turn and its held payments are the core's to know, so
+    /// `world.paused` isn't read.
     pub fn sends_itself(&self) -> bool {
-        self.host == Host::App
+        self.host == Host::App || self.sends
     }
 
     /// Design 0025's switch (DSK-1): main's desktop hello declared `sends`,

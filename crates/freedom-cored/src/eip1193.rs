@@ -119,6 +119,18 @@
 //!   and from then on nothing here ends it. A payment that a rule answers has
 //!   the site's turn from the moment the rule is chosen, and no rule answers
 //!   while another has it.
+//! - **A vault account's payment on desktop** (design 0025, DSK-2), once
+//!   main's hello took `sends`: the same, with main in the app's place.
+//!   `world.paused` isn't read, since the site's turn and its held payments
+//!   are the core's to know. Main hears `{ result, payment_id }`, the row's
+//!   id for the Agent's receipt or `null`, and relays the hash alone. The
+//!   payment is signed only in the step of main's last recheck answered
+//!   `live`, so main's protection, which begins at the first approve it
+//!   relays or the first recheck it answers so, always comes first. A
+//!   device's send still answers `{ device }`: a Ledger's until DSK-4. Only
+//!   a payment the core sends reads the journal, once its signer is known:
+//!   a journal the OS won't read refuses a vault account's send then, and no
+//!   device's.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -245,8 +257,9 @@ pub struct Connects {
     next_tag: u64,
     /// A Safe send's reads' tags under SAFE-3's field (design 0016, C1).
     safe_tags: Tags,
-    /// Whose turn it is to pay for each site, in an app (D12): the first of
-    /// its requests has it, and the others wait.
+    /// Whose turn it is to pay for each site, in an app or on desktop under
+    /// design 0025's switch (D12): the first of its requests has it, and the
+    /// others wait.
     sites: BTreeMap<String, VecDeque<u64>>,
     /// The page requests whose payment [`crate::sends`] has.
     paying: BTreeSet<u64>,
@@ -310,7 +323,8 @@ struct SafeReads {
     evidence: Evidence,
 }
 
-/// A page's payment in an app, with nothing left to ask (design 0022).
+/// A page's payment the core sends, with nothing left to ask (design 0022;
+/// on desktop design 0025).
 struct Paying {
     payment: Payment,
     /// What [`crate::sends`] gets once the site's turn has come; `None` from
@@ -891,10 +905,6 @@ impl Connects {
                 if let Some((wallets, active)) = vault.own_wallets() {
                     send.replace_wallets(wallets, active);
                 }
-                if vault.sends_itself() {
-                    let busy = self.sites.contains_key(&held.key);
-                    send.replace_paused(busy || vault.sends().waits_for(&held.key));
-                }
                 let prepared = send.prepare(
                     held.context.agent,
                     |key| vault.dapp_entry(key),
@@ -902,7 +912,28 @@ impl Connects {
                 );
                 match prepared {
                     Err(answer) => vec![reply(id, &answer)],
-                    Ok(prepare) => {
+                    // On desktop under design 0025's switch, a payment the
+                    // core sends itself, a vault account's, needs its journal,
+                    // read once the signer is known and before its rule or
+                    // its prompt, as an app's is read first. A device's send
+                    // never waits on it.
+                    Ok(prepare)
+                        if vault.desktop_sends()
+                            && prepare.device().is_none()
+                            && let Err(refused) = vault.sends().moved() =>
+                    {
+                        vec![error(id, refused)]
+                    }
+                    Ok(mut prepare) => {
+                        // D12's pause is the core's where it sends the payment
+                        // itself: the site's turn and its held payments, read
+                        // once the signer is known, so that a device's send,
+                        // which no rule answers, never opens the journal. A
+                        // journal that can't be read counts as a held payment.
+                        if vault.sends_itself() && prepare.device().is_none() {
+                            let busy = self.sites.contains_key(&held.key);
+                            prepare.replace_paused(busy || vault.sends().waits_for(&held.key));
+                        }
                         let agent = held.context.agent;
                         let chosen = prepare.rule_query(agent).is_some_and(|query| {
                             vault.eip1193_send_rule(agent, &query) == send::RuleNow::Covered
@@ -945,9 +976,9 @@ impl Connects {
         }
     }
 
-    /// Page request `id`'s payment, with nothing left to ask, in an app
-    /// (design 0022): behind the site's others, and then the account's
-    /// ([`crate::sends`]).
+    /// Page request `id`'s payment, with nothing left to ask, where the core
+    /// sends it ([`Vault::sends_itself`]; design 0022): behind the site's
+    /// others, and then the account's ([`crate::sends`]).
     fn pay(&mut self, id: u64, mut held: Held, payment: Payment, vault: &mut Vault) -> Vec<Out> {
         let page = match sends::Page::of(id, &held.context, &payment, held.approved_at, vault) {
             Ok(page) => page,
