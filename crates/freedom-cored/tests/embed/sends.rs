@@ -1361,8 +1361,8 @@ fn a_yes_covers_what_was_shown() {
         assert_eq!(code(&refused), "forbidden", "{method}");
     }
     // And nothing else signs one, or writes what the core writes. Desktop's
-    // main still reads the journal, and writes the rows that aren't of
-    // payments the core sends (design 0025, Q35): `desktop_sends` has those.
+    // main still reads the journal and the history (design 0025, Q35):
+    // `desktop_sends` has the rest.
     let unserved: &[&str] = match desktop() {
         false => &[
             "sign.transaction",
@@ -1371,7 +1371,7 @@ fn a_yes_covers_what_was_shown() {
             "payments.append",
             "payments.pending",
         ],
-        true => &["sign.transaction", "intents.commit"],
+        true => &["sign.transaction", "intents.commit", "payments.append"],
     };
     for method in unserved {
         let refused = payer.shell.call("shell", method, json!({}));

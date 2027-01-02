@@ -1053,6 +1053,9 @@ pub struct Vault {
     /// yet (design 0025, "The row"), by their id, for their row's first
     /// write. Only this start's: the journal keeps none.
     displays: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// What the core's own writes of a phone's and x402's rows left for the
+    /// payments to follow (design 0025, Q35): their next step takes it.
+    history_noted: crate::payments_store::Noted,
     /// The session with a paired desktop (design 0023).
     remote: fc_eip1193::remote::Sessions,
     /// The app is in front: `host.lifecycle`'s last word.
@@ -1594,6 +1597,7 @@ impl Vault {
             payments: crate::payments_store::Store::new(),
             tracker: fc_sends::tracker::Tracker::default(),
             displays: std::collections::BTreeMap::new(),
+            history_noted: crate::payments_store::Noted::default(),
             remote: fc_eip1193::remote::Sessions::default(),
             front: true,
             sends: false,
@@ -1715,6 +1719,7 @@ impl Vault {
             front,
             desktop: self.host == Host::Process,
             displays: &mut self.displays,
+            noted: &mut self.history_noted,
             safe_pending: &self.safe_pending,
             resolved: std::collections::BTreeMap::new(),
             notes: crate::sends::Notes::default(),
@@ -1736,6 +1741,15 @@ impl Vault {
         self.sends = sends && self.host == Host::Process;
         // Its `send.discard` spends an `intent-discard` (DSK-6b).
         self.approvals.set_discards(self.sends);
+        // The core writes a phone's and x402's rows then (DSK-6c).
+        self.phone.set_rows(self.sends);
+        self.approvals.set_x402_rows(self.sends);
+    }
+
+    /// Whether the core's own writes of a phone's or x402's rows left
+    /// anything for the payments to follow (design 0025, Q35).
+    pub fn history_noted(&self) -> bool {
+        self.history_noted.any()
     }
 
     /// Whether a desktop core took main's `sends` (design 0025): 0022's
@@ -2799,9 +2813,14 @@ impl Vault {
             self.run_safe_marks(&mut out);
             return out;
         }
+        let own = self.sends.then_some(crate::payments_store::Own {
+            store: &mut self.payments,
+            noted: &mut self.history_noted,
+            wall_ms: clocks.wall_ms,
+        });
         let mut out = self
             .phone
-            .chain_read(tag, payload, &mut self.approvals, clocks);
+            .chain_read(tag, payload, &mut self.approvals, clocks, own);
         out.extend(self.approvals.take_events().into_iter().map(Out::Send));
         out.extend(self.phone.take_events().into_iter().map(Out::Send));
         out
@@ -2985,13 +3004,15 @@ impl Vault {
             }
             // Design 0013, "Payment history" (PRF-5g-2): answered at once
             // from the database, opened at the first after the name.
-            // Design 0025 (Q35): main's writes of the rows of intents are
-            // refused once the core sends the payments.
+            // Design 0025 (Q35): once the core sends the payments, main's
+            // writes are withdrawn from the method table, and only its reads
+            // and the user's clearing come here. A write fails at once while
+            // the history is busy, as the core's own do (Codex's E1 on #802).
             _ if crate::payments_store::METHODS.contains(&method) => {
                 let wall_ms = self.clocks().wall_ms;
                 let room = reply_room(id);
                 self.payments
-                    .mains_request(method, raw, wall_ms, room, self.sends)
+                    .gated_request(method, raw, wall_ms, room)
                     .map(|result| json_result(id, &result))
             }
             // x402's payments (X402-1): the caps, the token and the
@@ -2999,11 +3020,16 @@ impl Vault {
             // on to the device lane (design 0016, L5).
             _ if crate::approvals::x402::METHODS.contains(&method) => {
                 let clocks = self.clocks();
+                let own = self.sends.then_some(crate::payments_store::Own {
+                    store: &mut self.payments,
+                    noted: &mut self.history_noted,
+                    wall_ms: clocks.wall_ms,
+                });
                 let reply = fc_evm::parse_json(raw.unwrap_or("{}"))
                     .map_err(|_| ErrorBody::new(ErrorCode::InvalidArgument, "Invalid parameters"))
                     .and_then(|params| {
                         self.approvals
-                            .x402_request(&self.state, id, method, &params, clocks)
+                            .x402_request(&self.state, id, method, &params, clocks, own)
                     });
                 match reply {
                     Ok(crate::approvals::x402::X402Reply::Now(payload)) => Ok(Some(payload)),
@@ -3245,8 +3271,25 @@ impl Vault {
         out.extend(self.safes.tick(instant));
         // Phone payments' rechecks, and the events a start left.
         let clocks = self.clocks();
-        out.extend(self.phone.tick(instant, clocks));
+        let own = self.sends.then_some(crate::payments_store::Own {
+            store: &mut self.payments,
+            noted: &mut self.history_noted,
+            wall_ms: clocks.wall_ms,
+        });
+        out.extend(self.phone.tick(instant, clocks, own));
         out.extend(self.phone.take_events().into_iter().map(Out::Send));
+        // Main's x402 reports kept for a busy history (Codex's E1 on #802).
+        if self.sends
+            && self.approvals.x402_reports_waiting()
+            && self.payments.busy_until().is_none()
+        {
+            let own = crate::payments_store::Own {
+                store: &mut self.payments,
+                noted: &mut self.history_noted,
+                wall_ms: clocks.wall_ms,
+            };
+            self.approvals.x402_write_reports(own);
+        }
         out
     }
 
@@ -3266,6 +3309,13 @@ impl Vault {
         // The queue is in admission order, so its front expires first.
         let queued = self.queue.front().map(|p| p.deadline);
         let phone = self.phone.next_wakeup();
+        // Main's x402 reports, once the history is free again.
+        let reports = self.approvals.x402_reports_waiting().then(|| {
+            self.payments
+                .busy_until()
+                .unwrap_or_else(|| Instant::now() + Duration::from_secs(1))
+        });
+        let phone = [phone, reports].into_iter().flatten().min();
         let safes = self.safes.next_wakeup();
         let bee = self
             .bee_jobs

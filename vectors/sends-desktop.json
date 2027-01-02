@@ -2269,5 +2269,1109 @@
         }
       ]
     }
+  ],
+  "phone": [
+    {
+      "id": "agent-verified",
+      "about": "an agent transfer the chain shows at the answer: pending",
+      "caller": "agent",
+      "job": {
+        "context": "shell",
+        "row": {
+          "origin": "freedom-agent",
+          "metadata": {
+            "source": "agent",
+            "assetSymbol": "USDC"
+          }
+        }
+      },
+      "tx": {
+        "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "value": "0",
+        "data": "0xa9059cbb0000000000000000000000003333333333333333333333333333333333333333000000000000000000000000000000000000000000000000000000000003d090"
+      },
+      "answer": {
+        "phoneCheck": "verified"
+      },
+      "answeredAt": 1700000000000,
+      "recorded": {
+        "paymentId": 1,
+        "phoneCheck": "verified"
+      },
+      "history": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chainId": 100,
+          "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+          "toAddress": "0x3333333333333333333333333333333333333333",
+          "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+          "amount": "250000",
+          "origin": "freedom-agent",
+          "url": null,
+          "status": "pending",
+          "createdAt": 1700000000000,
+          "confirmedAt": null,
+          "gasUsed": null,
+          "gasPrice": null,
+          "metadata": {
+            "source": "agent",
+            "assetSymbol": "USDC"
+          }
+        }
+      ],
+      "steps": []
+    },
+    {
+      "id": "page-verified-later",
+      "about": "a page's token transfer unverified, then verified by the core's check",
+      "caller": "page",
+      "job": {
+        "context": "page",
+        "row": null
+      },
+      "tx": {
+        "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "value": "0",
+        "data": "0xa9059cbb00000000000000000000000033333333333333333333333333333333333333330000000000000000000000000000000000000000000000000000000000000007"
+      },
+      "answer": {
+        "phoneCheck": "unverified",
+        "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "answeredAt": 1700000000000,
+      "recorded": {
+        "paymentId": 1,
+        "phoneCheck": "unverified"
+      },
+      "history": [
+        {
+          "id": 1,
+          "kind": "dapp-send",
+          "chainId": 100,
+          "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+          "toAddress": "0x3333333333333333333333333333333333333333",
+          "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+          "amount": "7",
+          "origin": "https://app.example",
+          "url": null,
+          "status": "unverified",
+          "createdAt": 1700000000000,
+          "confirmedAt": null,
+          "gasUsed": null,
+          "gasPrice": null,
+          "metadata": {
+            "erc20Method": "transfer",
+            "phoneCheck": {
+              "state": "unverified",
+              "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "answeredAt": 1700000000000
+            }
+          }
+        }
+      ],
+      "steps": [
+        {
+          "does": "checked",
+          "at": 1000,
+          "outcome": "verified",
+          "data": {
+            "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "outcome": "verified"
+          },
+          "history": [
+            {
+              "id": 1,
+              "kind": "dapp-send",
+              "chainId": 100,
+              "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+              "toAddress": "0x3333333333333333333333333333333333333333",
+              "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+              "amount": "7",
+              "origin": "https://app.example",
+              "url": null,
+              "status": "pending",
+              "createdAt": 1700000000000,
+              "confirmedAt": null,
+              "gasUsed": null,
+              "gasPrice": null,
+              "metadata": {
+                "erc20Method": "transfer",
+                "phoneCheck": {
+                  "state": "verified",
+                  "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "answeredAt": 1700000000000,
+                  "checkedAt": 1700000001000
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wallet-mismatch",
+      "about": "the wallet's coins unverified, then another transaction at the check",
+      "caller": "wallet",
+      "job": {
+        "context": "shell",
+        "row": {
+          "kind": "wallet-send"
+        }
+      },
+      "tx": {
+        "to": "0x3333333333333333333333333333333333333333",
+        "value": "5",
+        "data": "0x"
+      },
+      "answer": {
+        "phoneCheck": "unverified",
+        "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "answeredAt": 1700000000000,
+      "recorded": {
+        "paymentId": 1,
+        "phoneCheck": "unverified"
+      },
+      "history": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chainId": 100,
+          "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+          "toAddress": "0x3333333333333333333333333333333333333333",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "unverified",
+          "createdAt": 1700000000000,
+          "confirmedAt": null,
+          "gasUsed": null,
+          "gasPrice": null,
+          "metadata": {
+            "phoneCheck": {
+              "state": "unverified",
+              "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "answeredAt": 1700000000000
+            }
+          }
+        }
+      ],
+      "steps": [
+        {
+          "does": "checked",
+          "at": 1000,
+          "outcome": "mismatch",
+          "seen": {
+            "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+          },
+          "data": {
+            "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "outcome": "mismatch",
+            "reason": "wrong_transaction",
+            "transaction": {
+              "from": "0x8bae832c68d7c90c11bca5eb8bd0f14d49bd9e8f",
+              "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+              "value": "5",
+              "data_length": 0,
+              "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              "chain_id": "100"
+            }
+          },
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chainId": 100,
+              "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+              "toAddress": "0x3333333333333333333333333333333333333333",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "wrong-transaction",
+              "createdAt": 1700000000000,
+              "confirmedAt": 1700000001000,
+              "gasUsed": null,
+              "gasPrice": null,
+              "metadata": {
+                "phoneCheck": {
+                  "state": "mismatch",
+                  "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "answeredAt": 1700000000000,
+                  "checkedAt": 1700000001000,
+                  "code": "wrong_transaction",
+                  "observed": {
+                    "from": "0x8bae832c68d7c90c11bca5eb8bd0f14d49bd9e8f",
+                    "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+                    "value": "5",
+                    "data_length": 0,
+                    "data_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                    "chain_id": "100"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "domain-unknown",
+      "about": "a domain step unverified, then unknown when its record's day ends",
+      "caller": "domain",
+      "job": {
+        "context": "shell",
+        "row": {
+          "kind": "dapp-send",
+          "metadata": {
+            "domainOperationId": "operation-1",
+            "domain": "example.eth",
+            "domainStep": "register"
+          }
+        }
+      },
+      "tx": {
+        "to": "0x3333333333333333333333333333333333333333",
+        "value": "3000000000000000",
+        "data": "0x74694a2b1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "answer": {
+        "phoneCheck": "unverified",
+        "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "answeredAt": 1700000000000,
+      "recorded": {
+        "paymentId": 1,
+        "phoneCheck": "unverified"
+      },
+      "history": [
+        {
+          "id": 1,
+          "kind": "dapp-send",
+          "chainId": 100,
+          "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+          "toAddress": "0x3333333333333333333333333333333333333333",
+          "asset": null,
+          "amount": "3000000000000000",
+          "origin": null,
+          "url": null,
+          "status": "unverified",
+          "createdAt": 1700000000000,
+          "confirmedAt": null,
+          "gasUsed": null,
+          "gasPrice": null,
+          "metadata": {
+            "domainOperationId": "operation-1",
+            "domain": "example.eth",
+            "domainStep": "register",
+            "phoneCheck": {
+              "state": "unverified",
+              "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "answeredAt": 1700000000000
+            }
+          }
+        }
+      ],
+      "steps": [
+        {
+          "does": "checked",
+          "at": 86400000,
+          "outcome": "unknown",
+          "data": {
+            "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "outcome": "unknown"
+          },
+          "history": [
+            {
+              "id": 1,
+              "kind": "dapp-send",
+              "chainId": 100,
+              "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+              "toAddress": "0x3333333333333333333333333333333333333333",
+              "asset": null,
+              "amount": "3000000000000000",
+              "origin": null,
+              "url": null,
+              "status": "unknown",
+              "createdAt": 1700000000000,
+              "confirmedAt": 1700086400000,
+              "gasUsed": null,
+              "gasPrice": null,
+              "metadata": {
+                "domainOperationId": "operation-1",
+                "domain": "example.eth",
+                "domainStep": "register",
+                "phoneCheck": {
+                  "state": "unknown",
+                  "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "answeredAt": 1700000000000,
+                  "checkedAt": 1700086400000
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "page-unsaved",
+      "about": "a page's coins whose record the core couldn't save, verified at its check all the same",
+      "caller": "page",
+      "job": {
+        "context": "page",
+        "row": null
+      },
+      "tx": {
+        "to": "0x3333333333333333333333333333333333333333",
+        "value": "9",
+        "data": "0x"
+      },
+      "answer": {
+        "phoneCheck": "unknown",
+        "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+        "durable": false
+      },
+      "answeredAt": 1700000000000,
+      "recorded": {
+        "paymentId": 1,
+        "phoneCheck": "unknown"
+      },
+      "history": [
+        {
+          "id": 1,
+          "kind": "dapp-send",
+          "chainId": 100,
+          "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+          "toAddress": "0x3333333333333333333333333333333333333333",
+          "asset": null,
+          "amount": "9",
+          "origin": "https://app.example",
+          "url": null,
+          "status": "unknown",
+          "createdAt": 1700000000000,
+          "confirmedAt": 1700000000000,
+          "gasUsed": null,
+          "gasPrice": null,
+          "metadata": {
+            "phoneCheck": {
+              "state": "unknown",
+              "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "answeredAt": 1700000000000,
+              "durable": false
+            }
+          }
+        }
+      ],
+      "steps": [
+        {
+          "does": "checked",
+          "at": 1000,
+          "outcome": "verified",
+          "data": {
+            "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+            "outcome": "verified"
+          },
+          "history": [
+            {
+              "id": 1,
+              "kind": "dapp-send",
+              "chainId": 100,
+              "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+              "toAddress": "0x3333333333333333333333333333333333333333",
+              "asset": null,
+              "amount": "9",
+              "origin": "https://app.example",
+              "url": null,
+              "status": "pending",
+              "createdAt": 1700000000000,
+              "confirmedAt": 1700000000000,
+              "gasUsed": null,
+              "gasPrice": null,
+              "metadata": {
+                "phoneCheck": {
+                  "state": "verified",
+                  "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "answeredAt": 1700000000000,
+                  "durable": false,
+                  "checkedAt": 1700000001000
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wallet-lost",
+      "about": "the wallet's token transfer unverified, then the core's records lost",
+      "caller": "wallet",
+      "job": {
+        "context": "shell",
+        "row": {
+          "kind": "wallet-send"
+        }
+      },
+      "tx": {
+        "to": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "value": "0",
+        "data": "0xa9059cbb0000000000000000000000003333333333333333333333333333333333333333000000000000000000000000000000000000000000000000000000000016e360"
+      },
+      "answer": {
+        "phoneCheck": "unverified",
+        "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "answeredAt": 1700000000000,
+      "recorded": {
+        "paymentId": 1,
+        "phoneCheck": "unverified"
+      },
+      "history": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chainId": 100,
+          "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+          "toAddress": "0x3333333333333333333333333333333333333333",
+          "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+          "amount": "1500000",
+          "origin": null,
+          "url": null,
+          "status": "unverified",
+          "createdAt": 1700000000000,
+          "confirmedAt": null,
+          "gasUsed": null,
+          "gasPrice": null,
+          "metadata": {
+            "phoneCheck": {
+              "state": "unverified",
+              "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "answeredAt": 1700000000000
+            }
+          }
+        }
+      ],
+      "steps": [
+        {
+          "does": "lost",
+          "at": 2000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chainId": 100,
+              "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+              "toAddress": "0x3333333333333333333333333333333333333333",
+              "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+              "amount": "1500000",
+              "origin": null,
+              "url": null,
+              "status": "unknown",
+              "createdAt": 1700000000000,
+              "confirmedAt": 1700000002000,
+              "gasUsed": null,
+              "gasPrice": null,
+              "metadata": {
+                "phoneCheck": {
+                  "state": "unknown",
+                  "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "answeredAt": 1700000000000,
+                  "checkedAt": 1700000002000,
+                  "lost": true
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "wallet-deadline",
+      "about": "the wallet's coins unverified, past a day and 10 minutes with no check",
+      "caller": "wallet",
+      "job": {
+        "context": "shell",
+        "row": null
+      },
+      "tx": {
+        "to": "0x3333333333333333333333333333333333333333",
+        "value": "5",
+        "data": "0x"
+      },
+      "answer": {
+        "phoneCheck": "unverified",
+        "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "answeredAt": 1700000000000,
+      "recorded": {
+        "paymentId": 1,
+        "phoneCheck": "unverified"
+      },
+      "history": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chainId": 100,
+          "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+          "toAddress": "0x3333333333333333333333333333333333333333",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "unverified",
+          "createdAt": 1700000000000,
+          "confirmedAt": null,
+          "gasUsed": null,
+          "gasPrice": null,
+          "metadata": {
+            "phoneCheck": {
+              "state": "unverified",
+              "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "answeredAt": 1700000000000
+            }
+          }
+        }
+      ],
+      "steps": [
+        {
+          "does": "deadline",
+          "at": 87000000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chainId": 100,
+              "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+              "toAddress": "0x3333333333333333333333333333333333333333",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "unknown",
+              "createdAt": 1700000000000,
+              "confirmedAt": 1700087000000,
+              "gasUsed": null,
+              "gasPrice": null,
+              "metadata": {
+                "phoneCheck": {
+                  "state": "unknown",
+                  "job": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                  "answeredAt": 1700000000000,
+                  "checkedAt": 1700087000000
+                }
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "earlier-build",
+      "about": "an earlier build's unverified row, with no job, at a start",
+      "caller": "wallet",
+      "job": {
+        "context": "shell",
+        "row": null
+      },
+      "tx": {
+        "to": "0x3333333333333333333333333333333333333333",
+        "value": "5",
+        "data": "0x"
+      },
+      "answer": {
+        "phoneCheck": "unverified"
+      },
+      "answeredAt": 1700000000000,
+      "recorded": {
+        "paymentId": 1,
+        "phoneCheck": "unverified"
+      },
+      "history": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chainId": 100,
+          "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+          "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+          "toAddress": "0x3333333333333333333333333333333333333333",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "unverified",
+          "createdAt": 1700000000000,
+          "confirmedAt": null,
+          "gasUsed": null,
+          "gasPrice": null,
+          "metadata": null
+        }
+      ],
+      "steps": [
+        {
+          "does": "resume",
+          "at": 3000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chainId": 100,
+              "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+              "fromAddress": "0x8BAE832C68d7c90C11bCA5EB8Bd0f14d49bd9e8F",
+              "toAddress": "0x3333333333333333333333333333333333333333",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "unknown",
+              "createdAt": 1700000000000,
+              "confirmedAt": 1700000003000,
+              "gasUsed": null,
+              "gasPrice": null,
+              "metadata": {
+                "phoneCheck": {
+                  "state": "unknown",
+                  "checkedAt": 1700000003000
+                }
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "x402": [
+    {
+      "id": "settled",
+      "about": "a 2xx answer naming its settlement's transaction",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "response": {
+          "statusLine": "HTTP/1.1 200 OK",
+          "responseHeaders": {
+            "PAYMENT-RESPONSE": [
+              "eyJzdWNjZXNzIjp0cnVlLCJ0cmFuc2FjdGlvbiI6IjB4NWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZiJ9"
+            ]
+          }
+        }
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": "0x5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
+        "status": "settled",
+        "metadata": {
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "settled-mixed-case",
+      "about": "a 2xx answer naming its transaction in mixed case",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "response": {
+          "statusLine": "HTTP/1.1 200 OK",
+          "responseHeaders": {
+            "PAYMENT-RESPONSE": [
+              "eyJzdWNjZXNzIjp0cnVlLCJ0cmFuc2FjdGlvbiI6IjB4YUJhQmFCYUJhQmFCYUJhQmFCYUJhQmFCYUJhQmFCYUJhQmFCYUJhQmFCYUJhQmFCYUJhQmFCYUJhQmFCYUJhQiJ9"
+            ]
+          }
+        }
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": "0xaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaBaB",
+        "status": "settled",
+        "metadata": {
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "failed-with-hash",
+      "about": "a settlement that says it failed, naming a transaction, on a 2xx",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "response": {
+          "statusLine": "HTTP/1.1 200 OK",
+          "responseHeaders": {
+            "PAYMENT-RESPONSE": [
+              "eyJzdWNjZXNzIjpmYWxzZSwidHJhbnNhY3Rpb24iOiIweDVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWY1ZjVmNWYifQ=="
+            ]
+          }
+        }
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": "0x5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f5f",
+        "status": "failed",
+        "metadata": {
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "failed",
+      "about": "a 402 answer, with no settlement",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "response": {
+          "statusLine": "HTTP/1.1 402 Payment Required",
+          "responseHeaders": {}
+        }
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": null,
+        "status": "failed",
+        "metadata": {
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "no-hash",
+      "about": "a 2xx answer with no usable hash: no-receipt, no reason",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "response": {
+          "statusLine": "HTTP/1.1 200 OK",
+          "responseHeaders": {
+            "PAYMENT-RESPONSE": [
+              "eyJzdWNjZXNzIjp0cnVlLCJ0cmFuc2FjdGlvbiI6IjB4MTIifQ=="
+            ]
+          }
+        }
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": null,
+        "status": "no-receipt",
+        "metadata": {
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "reissued",
+      "about": "another payment attached to the same request",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "reissued": true
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": null,
+        "status": "no-receipt",
+        "metadata": {
+          "cleanupReason": "request reissued",
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "tab-destroyed",
+      "about": "the tab destroyed before the answer",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "tabDestroyed": true
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": null,
+        "status": "no-receipt",
+        "metadata": {
+          "cleanupReason": "tab destroyed",
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "request-failed",
+      "about": "the request failed",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "error": "net::ERR_CONNECTION_RESET"
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": null,
+        "status": "no-receipt",
+        "metadata": {
+          "cleanupReason": "request failed",
+          "requestError": "net::ERR_CONNECTION_RESET",
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "no-headers",
+      "about": "the request completed with no response headers",
+      "accept": {
+        "scheme": "exact",
+        "network": "eip155:8453",
+        "amount": "10000",
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/article",
+      "end": {
+        "completed": true
+      },
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/article",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "10000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": null,
+        "status": "no-receipt",
+        "metadata": {
+          "cleanupReason": "completed without response headers",
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    }
+  ],
+  "x402V1": [
+    {
+      "id": "v1-base",
+      "accept": {
+        "scheme": "exact",
+        "network": "base",
+        "maxAmountRequired": "5000",
+        "resource": "https://paid.example/v1",
+        "description": "",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "asset": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/v1",
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/v1",
+        "origin": "https://paid.example",
+        "chainId": 8453,
+        "asset": "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "amount": "5000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": null,
+        "status": "no-receipt",
+        "metadata": {
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    },
+    {
+      "id": "v1-ethereum",
+      "accept": {
+        "scheme": "exact",
+        "network": "ethereum",
+        "maxAmountRequired": "5000",
+        "resource": "https://paid.example/v1",
+        "description": "",
+        "payTo": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "maxTimeoutSeconds": 60,
+        "asset": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+        "extra": {
+          "name": "USD Coin",
+          "version": "2"
+        }
+      },
+      "url": "https://paid.example/v1",
+      "row": {
+        "kind": "x402",
+        "url": "https://paid.example/v1",
+        "origin": "https://paid.example",
+        "chainId": 1,
+        "asset": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "amount": "5000",
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x209693bc6afc0c5328ba36faf03c514ef312287c",
+        "txHash": null,
+        "status": "no-receipt",
+        "metadata": {
+          "authorizationNonce": "0x4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f"
+        }
+      }
+    }
   ]
 }

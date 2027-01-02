@@ -18,6 +18,7 @@ use super::{
 };
 use crate::payments::{Payments, SCHEMA};
 use crate::sqlite;
+use fc_wallet_state::payments as codec;
 
 fn vectors() -> JsValue {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../vectors/sqlite.json");
@@ -1343,116 +1344,110 @@ fn an_unproven_file_in_the_freedom_root_is_never_imported() {
     .unwrap();
 }
 
-/// Main's request, while the core sends the payments when `sends` (design
-/// 0025, Q35).
-fn mains(store: &mut Store, method: &str, params: &str, sends: bool) -> Result<JsValue, ErrorBody> {
-    store
-        .mains_request(method, Some(params), T, usize::MAX, sends)
-        .map(|raw| fc_json::parse(raw.get()).unwrap())
+/// JSON text as the store takes it.
+fn js(value: serde_json::Value) -> JsValue {
+    fc_json::parse(&value.to_string()).unwrap()
 }
 
-const OF_AN_INTENT: &str = r#"{"entry":{"kind":"wallet-send","chainId":100,"amount":"5","metadata":{"intentId":"intent-0001"}}}"#;
+/// A record's member, as JSON.
+fn member(record: &JsValue, name: &str) -> serde_json::Value {
+    serde_json::from_str(&record.get(name).unwrap().stringify()).unwrap()
+}
 
-/// Design 0025 (Q35): while the core sends the payments, main writes no row
-/// of an intent, nor makes one, and nothing is written. Its x402 row stays
-/// its own; without the switch main writes as before, and the core's own
-/// writes are never refused.
+/// A phone's row waiting on `job`, `status` and its check's `state`.
+fn phone_row(job: &str, status: &str, state: &str, created_at: u64) -> JsValue {
+    js(serde_json::json!({
+        "kind": "wallet-send", "chainId": 100, "amount": "5", "status": status,
+        "createdAt": created_at,
+        "metadata": { "phoneCheck": { "state": state, "job": job, "answeredAt": 1 } },
+    }))
+}
+
+/// The core's own writes (design 0025, "The phone's and x402's rows"): a
+/// row appended, and one rewritten only as its record, read in the write's
+/// own transaction, says; a row that isn't there, or that `change` leaves,
+/// is answered as nothing written.
 #[test]
-fn mains_writes_of_the_rows_of_intents_are_refused() {
+fn the_cores_own_writes_read_the_row_in_their_transaction() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut store = named(root);
-    call(&mut store, "payments.append", OF_AN_INTENT).unwrap();
-    let x402 =
-        r#"{"entry":{"kind":"x402","chainId":8453,"amount":"1","metadata":{"scheme":"exact"}}}"#;
-    mains(&mut store, "payments.append", x402, true).unwrap();
+    let entry = js(serde_json::json!({
+        "kind": "x402", "chainId": 8453, "amount": "1", "status": "no-receipt",
+        "metadata": { "awaitingReceipt": true },
+    }));
+    let row = store.append_own(&entry, T).unwrap();
+    assert_eq!(member(&row, "id"), 1);
+    assert_eq!(member(&row, "confirmedAt"), T);
+    let awaiting = |row: &JsValue| {
+        row.get("metadata").and_then(|m| m.get("awaitingReceipt")) == Some(&JsValue::Bool(true))
+    };
+    let patch = js(serde_json::json!({ "status": "settled", "metadata": {} }));
+    let settled = store
+        .rewrite_own(1, |row| awaiting(row).then(|| patch.clone()), T + 5)
+        .unwrap()
+        .unwrap();
+    assert_eq!(member(&settled, "status"), "settled");
+    assert_eq!(member(&settled, "confirmedAt"), T + 5);
     let table = table_at(root);
-    for (method, params) in [
-        ("payments.append", OF_AN_INTENT),
-        ("payments.update", r#"{"id":1,"patch":{"status":"failed"}}"#),
-        (
-            "payments.update",
-            r#"{"id":2,"patch":{"metadata":{"intentId":"intent-0001"}}}"#,
-        ),
-        (
-            "payments.mark_confirmed",
-            r#"{"id":1,"receipt":{"gasUsed":"1"}}"#,
-        ),
-        ("payments.mark_failed", r#"{"id":1,"info":{"reason":"no"}}"#),
-        ("payments.mark_dropped", r#"{"id":1}"#),
-        ("payments.set_dropped_seen", r#"{"id":1,"seen_at":5}"#),
-    ] {
-        let refused = mains(&mut store, method, params, true).unwrap_err();
-        assert_eq!(refused.code, ErrorCode::Forbidden, "{method} {params}");
-    }
+    let again = store.rewrite_own(1, |row| awaiting(row).then(|| patch.clone()), T + 9);
+    assert!(again.unwrap().is_none());
+    assert!(
+        store
+            .rewrite_own(7, |_| Some(patch.clone()), T + 9)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(table_at(root), table);
-    let patch = r#"{"id":2,"patch":{"status":"settled"}}"#;
-    mains(&mut store, "payments.update", patch, true).unwrap();
-    let patch = r#"{"id":1,"patch":{"txHash":"0x1"}}"#;
-    mains(&mut store, "payments.update", patch, false).unwrap();
-    call(&mut store, "payments.mark_dropped", r#"{"id":1}"#).unwrap();
-    let row = call(&mut store, "payments.get_by_id", r#"{"id":1}"#).unwrap();
-    let status = row.get("payment").and_then(|row| row.get("status"));
-    assert_eq!(status, Some(&JsValue::string("dropped")));
 }
 
-/// Main's first request under the switch, refused by the reference's own
-/// checks or because it would name an intent, opens nothing: no database,
-/// and `x402-receipts.json` left where it is, unimported.
+/// The rows that may wait on a phone's job, as `rowOfJob` reads them: an
+/// `unverified` one before an `unknown` one, the newest first, and none of
+/// another job or status. Rewritten in one transaction, the first the caller
+/// takes alone, or each. A row an older writer left with text no JSON
+/// reader but JavaScript's takes (a lone surrogate) is read and rewritten
+/// as it is (Codex's A4 on #802).
 #[test]
-fn mains_refused_first_write_opens_nothing() {
-    for (method, params, code) in [
-        (
-            "payments.update",
-            r#"{"id":1,"patch":null}"#,
-            ErrorCode::InvalidArgument,
-        ),
-        ("payments.append", OF_AN_INTENT, ErrorCode::Forbidden),
-        (
-            "payments.update",
-            r#"{"id":1,"patch":{"metadata":{"intentId":"intent-0001"}}}"#,
-            ErrorCode::Forbidden,
-        ),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path();
-        std::fs::write(root.join(LEGACY_FILE), RECEIPTS).unwrap();
-        let mut store = named(root);
-        let refused = mains(&mut store, method, params, true).unwrap_err();
-        assert_eq!(refused.code, code, "{method} {params}");
-        assert!(store.open.is_none(), "{method} {params}");
-        assert_eq!(all_files(root), [LEGACY_FILE], "{method} {params}");
-    }
-}
-
-/// Whether a row names an intent is read inside the write's own
-/// transaction: an open that fails, or a transaction that can't begin, fails
-/// main's write with nothing written, and the next request reads the row
-/// again, which still refuses.
-#[test]
-fn a_failed_open_or_read_fails_mains_write() {
+fn a_phones_job_finds_its_row() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
-    {
-        let conn = rusqlite::Connection::open(root.join(DB_FILE)).unwrap();
-        conn.execute_batch("PRAGMA user_version = 7").unwrap();
-    }
-    let bytes = std::fs::read(root.join(DB_FILE)).unwrap();
     let mut store = named(root);
-    let patch = r#"{"id":1,"patch":{"status":"failed"}}"#;
-    let failed = mains(&mut store, "payments.update", patch, true).unwrap_err();
-    assert_eq!(storage_kind(&failed), "unreadable");
-    assert_eq!(std::fs::read(root.join(DB_FILE)).unwrap(), bytes);
-    std::fs::remove_file(root.join(DB_FILE)).unwrap();
-    call(&mut store, "payments.append", OF_AN_INTENT).unwrap();
-    let table = table_at(root);
-    let other = rusqlite::Connection::open(root.join(DB_FILE)).unwrap();
-    other.execute_batch("BEGIN IMMEDIATE").unwrap();
-    let busy = mains(&mut store, "payments.update", patch, true).unwrap_err();
-    assert_eq!(storage_kind(&busy), "busy");
-    other.execute_batch("ROLLBACK").unwrap();
-    assert_eq!(table_at(root), table);
-    let refused = mains(&mut store, "payments.update", patch, true).unwrap_err();
-    assert_eq!(refused.code, ErrorCode::Forbidden);
-    assert_eq!(table_at(root), table);
+    for entry in [
+        phone_row("a1", "unknown", "unknown", T),
+        phone_row("a1", "unverified", "unverified", T - 10),
+        phone_row("a1", "unverified", "unverified", T - 5),
+        phone_row("b2", "unverified", "unverified", T),
+        phone_row("a1", "pending", "verified", T),
+    ] {
+        store.append_own(&entry, T).unwrap();
+    }
+    // An earlier writer's row, its note's text with a lone surrogate.
+    let odd = fc_json::parse(
+        r#"{"kind":"wallet-send","chainId":100,"amount":"5","status":"unverified","createdAt":1,"metadata":{"note":"\ud800"}}"#,
+    )
+    .unwrap();
+    store.append_own(&odd, T).unwrap();
+    let ids = |rows: Vec<JsValue>| -> Vec<serde_json::Value> {
+        rows.iter().map(|row| member(row, "id")).collect()
+    };
+    let found = store.found_own(&codec::of_phone_job("a1"), T).unwrap();
+    assert_eq!(ids(found), [3, 2, 1]);
+    let found = store.found_own(&codec::unverified(), T).unwrap();
+    assert_eq!(ids(found), [6, 2, 3, 4]);
+    let ended = js(serde_json::json!({ "status": "unknown" }));
+    let first = store
+        .rewrite_found_own(&codec::of_phone_job("a1"), |_| Some(ended.clone()), true, T)
+        .unwrap();
+    assert_eq!(ids(first), [3]);
+    let all = store
+        .rewrite_found_own(&codec::unverified(), |_| Some(ended.clone()), false, T)
+        .unwrap();
+    assert_eq!(ids(all), [6, 2, 4]);
+    assert!(store.found_own(&codec::unverified(), T).unwrap().is_empty());
+    let kept = call(&mut store, "payments.get_by_id", r#"{"id":6}"#).unwrap();
+    assert!(
+        kept.stringify().contains(r#""note":"\ud800""#),
+        "{}",
+        kept.stringify()
+    );
 }

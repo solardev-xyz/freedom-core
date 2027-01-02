@@ -162,10 +162,13 @@ const MAX_ORIGIN: usize = 2048;
 /// The most that main's display members take in a history row, as JSON.
 const MAX_METADATA: usize = 4096;
 
-/// The members of a row's metadata that are the core's to write, or the
-/// phone's path's: main's display members may not set them. `symbol` and
-/// `decimals` come from `asset`.
-const OWN_MEMBERS: [&str; 9] = [
+/// The members of a row's metadata that are the core's to write: main's
+/// display members may not set them. `symbol` and `decimals` come from
+/// `asset`; `txFrom`, `txNonce` and `txDroppedSeenAt` are what the `dropped`
+/// sweep reads of a send from before the journal (`history::unjournaled_of`),
+/// so a row that carried them could be marked `dropped` (design 0025,
+/// "Methods and protocol").
+const OWN_MEMBERS: [&str; 12] = [
     "intentId",
     "outcome",
     "finality",
@@ -175,6 +178,9 @@ const OWN_MEMBERS: [&str; 9] = [
     "executor",
     "symbol",
     "decimals",
+    "txFrom",
+    "txNonce",
+    "txDroppedSeenAt",
 ];
 
 /// The core's request to main for a Ledger's stream (design 0025, "A
@@ -216,6 +222,10 @@ pub struct Hold<'a> {
     /// one, and each look derives every vault account's address.
     pub resolved: BTreeMap<(String, Option<u32>), Option<Signer>>,
     pub notes: Notes,
+    /// What the core's own writes of a phone's and x402's rows left for the
+    /// payments to follow (design 0025, Q35): the next step that follows
+    /// takes it.
+    pub noted: &'a mut crate::payments_store::Noted,
 }
 
 /// The account that signs a held payment again: its index and kind.
@@ -516,10 +526,10 @@ pub struct Start {
 /// write alone. The journal keeps no more, so a row written at a later start
 /// has none of them.
 #[derive(Default)]
-struct MainsRow {
-    kind: Option<&'static str>,
-    origin: Option<String>,
-    metadata: Map<String, Value>,
+pub(crate) struct MainsRow {
+    pub kind: Option<&'static str>,
+    pub origin: Option<String>,
+    pub metadata: Map<String, Value>,
 }
 
 /// What lets a new payment be signed.
@@ -2282,8 +2292,9 @@ fn asset(value: &Value) -> Result<Asset, ErrorBody> {
 /// one of [`ROW_KINDS`], an origin that is empty or past [`MAX_ORIGIN`], and
 /// metadata that is no object, sets one of [`OWN_MEMBERS`] or is past
 /// [`MAX_METADATA`] are refused. The core can't tell a site's key from any
-/// other text, as with every key main attests (fc-approval's stores).
-fn mains_row(value: &Value) -> Result<MainsRow, ErrorBody> {
+/// other text, as with every key main attests (fc-approval's stores). A
+/// phone's job takes the same (design 0025, "A phone's row").
+pub(crate) fn mains_row(value: &Value) -> Result<MainsRow, ErrorBody> {
     let fields = object(value, &[], &["kind", "origin", "metadata"])?;
     let kind = match fields.get("kind") {
         None => None,

@@ -39,9 +39,10 @@ pub enum Error {
     /// The record a write answers wouldn't fit its reply: the write is
     /// rolled back (#697).
     TooLarge,
-    /// Main's write names an intent, or touches a row that names one, while
-    /// the core sends the payments (design 0025, Q35): nothing is written.
-    OfAnIntent,
+    /// One of the core's own rows would have an id past
+    /// `Number.MAX_SAFE_INTEGER`, which no reader of the history can name
+    /// exactly: the insert is rolled back (Codex's B4 on #802).
+    UnsafeId,
 }
 
 impl fmt::Display for Error {
@@ -50,7 +51,7 @@ impl fmt::Display for Error {
             Error::Thrown(thrown) => write!(f, "{thrown}"),
             Error::Sqlite(e) => write!(f, "{e}"),
             Error::TooLarge => f.write_str("the record is too large to answer"),
-            Error::OfAnIntent => f.write_str("the core writes the rows of the payments it sends"),
+            Error::UnsafeId => f.write_str("the row's id is past what JavaScript counts exactly"),
         }
     }
 }
@@ -164,23 +165,12 @@ fn update_in(
     by_id(tx, id)
 }
 
-/// Whether a row's `metadata`, or the one a write gives, names an intent
-/// (design 0025, Q35): an `intentId` that is neither absent nor `null`. A
-/// metadata text that isn't JSON names none, as the core's own lookups read
-/// it (`json_valid`).
+/// Whether a row's `metadata` names an intent: an `intentId` that is
+/// neither absent nor `null`. A metadata text that isn't JSON names none, as
+/// the core's own lookups read it (`json_valid`).
 pub fn names_intent(metadata: Option<&JsValue>) -> bool {
     let intent = metadata.and_then(|metadata| metadata.get("intentId"));
     intent.is_some_and(|intent| !matches!(intent, JsValue::Null | JsValue::Undefined))
-}
-
-/// Refuses a write of main's to `existing`, the row as the write's own
-/// transaction reads it, when it names an intent.
-fn of_an_intent(existing: Option<&Row>) -> Result<(), Error> {
-    let record = existing.map(codec::record);
-    match names_intent(record.as_ref().and_then(|record| record.get("metadata"))) {
-        true => Err(Error::OfAnIntent),
-        false => Ok(()),
-    }
 }
 
 /// One `payment-history.sqlite`, through its one connection.
@@ -189,9 +179,6 @@ pub struct Payments {
     /// The most a record a write answers may take once serialized: the
     /// room its request's reply has ([`Payments::set_row_room`]).
     row_room: usize,
-    /// Whether the next write is main's while the core sends the payments
-    /// (design 0025, Q35; [`Payments::set_intents_guarded`]).
-    intents_guarded: bool,
 }
 
 impl Payments {
@@ -199,22 +186,12 @@ impl Payments {
         Payments {
             conn,
             row_room: usize::MAX,
-            intents_guarded: false,
         }
     }
 
     /// The room the next write's answered record has.
     pub fn set_row_room(&mut self, room: usize) {
         self.row_room = room;
-    }
-
-    /// Whether the next write is main's while the core sends the payments
-    /// (design 0025, Q35). Then a write that would name an intent is refused
-    /// before any statement runs, and one to a row that names an intent
-    /// inside its own transaction, by the row it reads there: a read that
-    /// fails fails the write, and nothing is written. Set for every request.
-    pub fn set_intents_guarded(&mut self, guarded: bool) {
-        self.intents_guarded = guarded;
     }
 
     /// [`Payments::write`] for a write that answers the record it wrote:
@@ -249,9 +226,6 @@ impl Payments {
     /// `append(entry)`: the record inserted.
     pub fn append(&mut self, entry: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         let statement = codec::append(entry, now_ms)?;
-        if self.intents_guarded && names_intent(entry.get("metadata")) {
-            return Err(Error::OfAnIntent);
-        }
         self.write_row(|tx| {
             run(tx, &statement)?;
             #[expect(
@@ -263,19 +237,29 @@ impl Payments {
         })
     }
 
+    /// One of the core's own rows (design 0025, "The phone's and x402's
+    /// rows"): `append`, but an id past `Number.MAX_SAFE_INTEGER` rolls the
+    /// insert back before it commits, so no row is written that its caller
+    /// couldn't name.
+    pub fn append_own(&mut self, entry: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
+        const MAX_SAFE: i64 = (1 << 53) - 1;
+        let statement = codec::append(entry, now_ms)?;
+        self.write_row(|tx| {
+            run(tx, &statement)?;
+            let rowid = tx.last_insert_rowid();
+            if !(1..=MAX_SAFE).contains(&rowid) {
+                return Err(Error::UnsafeId);
+            }
+            #[expect(clippy::cast_precision_loss, reason = "a safe integer, checked above")]
+            let rowid = JsValue::Number(rowid as f64);
+            by_id(tx, &rowid)
+        })
+    }
+
     /// `update(id, patch)`.
     pub fn update(&mut self, id: &JsValue, patch: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         codec::update(id, patch, now_ms)?;
-        let guarded = self.intents_guarded;
-        if guarded && names_intent(patch.get("metadata")) {
-            return Err(Error::OfAnIntent);
-        }
-        self.write_row(|tx| {
-            if guarded {
-                of_an_intent(row_by_id(tx, id)?.as_ref())?;
-            }
-            update_in(tx, id, patch, now_ms)
-        })
+        self.write_row(|tx| update_in(tx, id, patch, now_ms))
     }
 
     /// `markConfirmed(id, receipt)`.
@@ -304,12 +288,8 @@ impl Payments {
     /// transaction.
     pub fn mark_dropped(&mut self, id: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         codec::by_id(id)?;
-        let guarded = self.intents_guarded;
         self.write_row(|tx| {
             let existing = row_by_id(tx, id)?;
-            if guarded {
-                of_an_intent(existing.as_ref())?;
-            }
             match codec::dropped_patch(existing.as_ref()) {
                 Some(patch) => update_in(tx, id, &patch, now_ms),
                 None => Ok(JsValue::Null),
@@ -328,12 +308,8 @@ impl Payments {
         now_ms: f64,
     ) -> Result<JsValue, Error> {
         codec::by_id(id)?;
-        let guarded = self.intents_guarded;
         self.write(|tx| {
             let current = row_by_id(tx, id)?;
-            if guarded {
-                of_an_intent(current.as_ref())?;
-            }
             match codec::dropped_seen_patch(current.as_ref(), seen_at) {
                 Some(patch) => update_in(tx, id, &patch, now_ms),
                 None => Ok(JsValue::Null),
@@ -378,6 +354,67 @@ impl Payments {
             None => self.write_row(write),
             Some(_) => self.write(write),
         }
+    }
+
+    /// The core's own write of the row `id` (design 0025, "The phone's and
+    /// x402's rows"): `change` is given the record as the write's own
+    /// transaction reads it, and answers the patch to write, or none to
+    /// leave it. The record written, or `null` when nothing was: no row by
+    /// that id, or `change` left it.
+    pub fn rewrite(
+        &mut self,
+        id: &JsValue,
+        change: impl FnOnce(&JsValue) -> Option<JsValue>,
+        now_ms: f64,
+    ) -> Result<JsValue, Error> {
+        codec::by_id(id)?;
+        self.write_row(|tx| {
+            let Some(row) = row_by_id(tx, id)? else {
+                return Ok(JsValue::Null);
+            };
+            match change(&codec::record(&row)) {
+                Some(patch) => update_in(tx, id, &patch, now_ms),
+                None => Ok(JsValue::Null),
+            }
+        })
+    }
+
+    /// The core's own writes of the rows `found` answers, in its order, in
+    /// one transaction: `change` is given each record as that transaction
+    /// reads it, and answers the patch to write, or none to leave it. With
+    /// `first`, only the first row it changes. The records written.
+    pub fn rewrite_found(
+        &mut self,
+        found: &Statement,
+        mut change: impl FnMut(&JsValue) -> Option<JsValue>,
+        first: bool,
+        now_ms: f64,
+    ) -> Result<Vec<JsValue>, Error> {
+        let room = self.row_room;
+        self.write(|tx| {
+            let mut written = Vec::new();
+            for row in rows(tx, found)? {
+                let record = codec::record(&row);
+                let Some(patch) = change(&record) else {
+                    continue;
+                };
+                let id = record.get("id").cloned().unwrap_or(JsValue::Null);
+                let row = update_in(tx, &id, &patch, now_ms)?;
+                if row.stringify().len() > room {
+                    return Err(Error::TooLarge);
+                }
+                written.push(row);
+                if first {
+                    break;
+                }
+            }
+            Ok(written)
+        })
+    }
+
+    /// The records `found` answers, in its order.
+    pub fn found(&mut self, found: &Statement) -> Result<Vec<JsValue>, Error> {
+        Ok(rows(&self.conn, found)?.iter().map(record).collect())
     }
 
     /// The repoll's read: every pending row, oldest first.

@@ -31,6 +31,11 @@
 //!   payment's bound fields, `data` by its length and SHA-256, the hash the
 //!   phone reported and `answeredAt` on the wall clock. [`file_text`] writes
 //!   them and [`read_file`] reads exactly that form back, within the bounds.
+//!   Where the core writes the payments' history rows (design 0025), a
+//!   record also keeps its check once decided ([`Decided`]), until its row
+//!   takes it, and the file a damaged one's loss, with when it was found
+//!   ([`RecordsFile::lost`]); neither is written while there is none, so
+//!   the file is otherwise as before.
 //! - **A waiting rule** ([`WaitingRule`]): a flagged `dapp-send`'s "Always
 //!   allow", held from its job until its payment is verified, in memory
 //!   only, as a device send's receipts are (#375). It goes when its job
@@ -269,6 +274,55 @@ pub struct Record {
     pub site: Option<String>,
     /// The wall clock at the answer, in milliseconds.
     pub answered_at: u64,
+    /// Its check, once decided, until its history row takes it (design
+    /// 0025).
+    pub decided: Option<Decided>,
+}
+
+/// A record's check, decided once (design 0025, "A phone's row"), and when,
+/// on the wall clock: its payment verified, another transaction seen (why,
+/// and what was seen), or unknown (its day over).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Decided {
+    Verified {
+        at: u64,
+    },
+    Mismatch {
+        at: u64,
+        difference: Difference,
+        seen: Observed,
+    },
+    Unknown {
+        at: u64,
+    },
+}
+
+impl Decided {
+    /// When it was decided.
+    pub fn at(&self) -> u64 {
+        match self {
+            Decided::Verified { at } | Decided::Mismatch { at, .. } | Decided::Unknown { at } => {
+                *at
+            }
+        }
+    }
+
+    /// Its state as the history row names it.
+    pub fn state(&self) -> &'static str {
+        match self {
+            Decided::Verified { .. } => "verified",
+            Decided::Mismatch { .. } => "mismatch",
+            Decided::Unknown { .. } => "unknown",
+        }
+    }
+}
+
+/// `phone-payments.json` whole: the records, and a damaged file's loss not
+/// yet in the history, with when it was found (design 0025).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecordsFile {
+    pub records: Vec<Record>,
+    pub lost: Option<u64>,
 }
 
 /// A flagged `dapp-send`'s "Always allow", waiting for its payment to be
@@ -432,6 +486,15 @@ impl Difference {
         match self {
             Difference::Sender => "wrong_account",
             Difference::Transaction => "wrong_transaction",
+        }
+    }
+
+    /// The difference [`Difference::reason`] names.
+    pub fn of_reason(reason: &str) -> Option<Self> {
+        match reason {
+            "wrong_account" => Some(Difference::Sender),
+            "wrong_transaction" => Some(Difference::Transaction),
+            _ => None,
         }
     }
 }
@@ -870,6 +933,18 @@ impl<T> PhoneJobs<T> {
         self.records.push(record);
     }
 
+    /// Record `id`'s check decided, or undecided with `None`: whether it
+    /// holds a record.
+    pub fn set_decided(&mut self, id: &JobId, decided: Option<Decided>) -> bool {
+        match self.records.iter_mut().find(|record| record.job == *id) {
+            Some(record) => {
+                record.decided = decided;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Drops a record: its slot comes back.
     pub fn drop_record(&mut self, id: &JobId) -> Option<Record> {
         self.take_rule(id);
@@ -981,6 +1056,106 @@ pub fn record_kind(kind: &str) -> Option<&'static str> {
 struct FileOut<'a> {
     version: u64,
     payments: Vec<RecordOut<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lost: Option<u64>,
+}
+
+/// A decision as the file writes it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecidedText {
+    state: String,
+    at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    /// What a mismatch saw: [`Observed::to_json`]'s six members, each
+    /// present, `null` where the chain's field couldn't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen: Option<Value>,
+}
+
+impl DecidedText {
+    fn of(decided: &Decided) -> Self {
+        let (reason, seen) = match decided {
+            Decided::Mismatch {
+                difference, seen, ..
+            } => (Some(difference.reason().to_owned()), Some(seen.to_json())),
+            _ => (None, None),
+        };
+        DecidedText {
+            state: decided.state().to_owned(),
+            at: decided.at(),
+            reason,
+            seen,
+        }
+    }
+
+    /// The decision, where each member is in its writer's form and its
+    /// state's alone: a verified or unknown check carries no evidence, and a
+    /// mismatch carries both its reason and what it saw.
+    fn decided(self) -> Option<Decided> {
+        let address = |text: &Option<String>| {
+            text.as_deref().is_none_or(|text| {
+                text.strip_prefix("0x")
+                    .and_then(|digits| lower_hex(digits, 20))
+                    .is_some()
+            })
+        };
+        let decimal = |text: &Option<String>| {
+            text.as_deref()
+                .is_none_or(|t| canonical_decimal(t).is_some())
+        };
+        match (self.state.as_str(), self.reason, self.seen) {
+            ("verified", None, None) => Some(Decided::Verified { at: self.at }),
+            ("unknown", None, None) => Some(Decided::Unknown { at: self.at }),
+            ("mismatch", Some(reason), Some(Value::Object(seen))) => {
+                const MEMBERS: [&str; 6] = [
+                    "from",
+                    "to",
+                    "value",
+                    "data_length",
+                    "data_sha256",
+                    "chain_id",
+                ];
+                if seen.len() != MEMBERS.len() || MEMBERS.iter().any(|m| !seen.contains_key(*m)) {
+                    return None;
+                }
+                let text = |name: &str| match &seen[name] {
+                    Value::Null => Some(None),
+                    Value::String(text) => Some(Some(text.clone())),
+                    _ => None,
+                };
+                let data_length = match &seen["data_length"] {
+                    Value::Null => None,
+                    length => Some(length.as_u64()?),
+                };
+                let seen = Observed {
+                    from: text("from")?,
+                    to: text("to")?,
+                    value: text("value")?,
+                    data_length,
+                    data_sha256: text("data_sha256")?,
+                    chain_id: text("chain_id")?,
+                };
+                let sha = seen
+                    .data_sha256
+                    .as_deref()
+                    .is_none_or(|sha| lower_hex(sha, 32).is_some());
+                let formed = address(&seen.from)
+                    && address(&seen.to)
+                    && decimal(&seen.value)
+                    && decimal(&seen.chain_id)
+                    && sha;
+                formed.then_some(())?;
+                Some(Decided::Mismatch {
+                    at: self.at,
+                    difference: Difference::of_reason(&reason)?,
+                    seen,
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -997,6 +1172,8 @@ struct RecordOut<'a> {
     kind: &'a str,
     site: Option<&'a str>,
     answered_at: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    decided: Option<DecidedText>,
 }
 
 impl<'a> RecordOut<'a> {
@@ -1014,6 +1191,7 @@ impl<'a> RecordOut<'a> {
             kind: &record.kind,
             site: record.site.as_deref(),
             answered_at: record.answered_at,
+            decided: record.decided.as_ref().map(DecidedText::of),
         }
     }
 }
@@ -1023,12 +1201,46 @@ pub fn record_len(record: &Record) -> usize {
     serde_json::to_vec(&RecordOut::of(record)).map_or(usize::MAX, |bytes| bytes.len())
 }
 
+/// The largest decision a record can come to take (design 0025): a mismatch
+/// whose every field seen is its largest.
+pub fn largest_decision() -> Decided {
+    Decided::Mismatch {
+        at: u64::MAX,
+        difference: Difference::Transaction,
+        seen: Observed {
+            from: Some(to_hex(&[0xff; 20])),
+            to: Some(to_hex(&[0xff; 20])),
+            value: Some(U256::MAX.to_decimal()),
+            data_length: Some(u64::MAX),
+            data_sha256: Some("f".repeat(64)),
+            chain_id: Some(U256::MAX.to_decimal()),
+        },
+    }
+}
+
+/// Whether `record`, with the largest decision in place of its own, keeps
+/// within [`MAX_RECORD_BYTES`]: so a record kept can always take its
+/// check's decision, its day's end included (Codex's D7 on #802).
+pub fn has_room_to_decide(record: &Record) -> bool {
+    let decided = Record {
+        decided: Some(largest_decision()),
+        ..record.clone()
+    };
+    record_len(&decided) <= MAX_RECORD_BYTES
+}
+
 /// `phone-payments.json`'s text: compact JSON, `{"version":1,"payments":
 /// [...]}`, each record's members in a fixed order.
 pub fn file_text(records: &[Record]) -> Vec<u8> {
+    file_text_with(records, None)
+}
+
+/// [`file_text`], with a damaged file's loss, `lost`, where there is one.
+pub fn file_text_with(records: &[Record], lost: Option<u64>) -> Vec<u8> {
     let file = FileOut {
         version: VERSION,
         payments: records.iter().map(RecordOut::of).collect(),
+        lost,
     };
     serde_json::to_vec(&file).unwrap_or_default()
 }
@@ -1039,6 +1251,8 @@ struct FileIn<'a> {
     version: u64,
     #[serde(borrow)]
     payments: Vec<&'a RawValue>,
+    #[serde(default)]
+    lost: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -1056,6 +1270,8 @@ struct RecordIn {
     kind: String,
     site: Value,
     answered_at: u64,
+    #[serde(default)]
+    decided: Option<DecidedText>,
 }
 
 /// Why a file is unreadable.
@@ -1074,6 +1290,12 @@ pub enum Unreadable {
 /// it (lowercase hex, decimal text without leading zeros, a known kind).
 /// Two records of one job make it unreadable.
 pub fn read_file(bytes: &[u8]) -> Result<Vec<Record>, Unreadable> {
+    read_file_with(bytes).map(|file| file.records)
+}
+
+/// [`read_file`], with the file's loss: a decision out of its writer's form
+/// (a verified check with a mismatch's evidence, say) makes it unreadable.
+pub fn read_file_with(bytes: &[u8]) -> Result<RecordsFile, Unreadable> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(Unreadable::TooLarge);
     }
@@ -1090,12 +1312,20 @@ pub fn read_file(bytes: &[u8]) -> Result<Vec<Record>, Unreadable> {
             return Err(Unreadable::RecordTooLarge);
         }
         let record = read_record(raw.get()).ok_or(Unreadable::Malformed)?;
+        // An undecided record keeps room for its decision, whatever it
+        // comes to be (Codex's D7 on #802).
+        if record.decided.is_none() && !has_room_to_decide(&record) {
+            return Err(Unreadable::RecordTooLarge);
+        }
         if records.iter().any(|kept| kept.job == record.job) {
             return Err(Unreadable::Malformed);
         }
         records.push(record);
     }
-    Ok(records)
+    Ok(RecordsFile {
+        records,
+        lost: file.lost,
+    })
 }
 
 fn read_record(text: &str) -> Option<Record> {
@@ -1130,21 +1360,43 @@ fn read_record(text: &str) -> Option<Record> {
         Value::String(site) => Some(site),
         _ => return None,
     };
+    let decided = match record.decided {
+        None => None,
+        Some(decided) => Some(decided.decided()?),
+    };
+    let fields = Fields {
+        from: record.from,
+        to: record.to,
+        value: record.value,
+        data_length: record.data_length,
+        data_sha256: record.data_sha256,
+        chain_id: record.chain_id,
+    };
+    // A decision the record's own check couldn't have come to is damage
+    // (Codex's D8 on #802): a verification or a mismatch past the record's
+    // day, whose end is `unknown`; a mismatch whose evidence is the payment
+    // confirmed, or another difference than it shows.
+    let possible = match &decided {
+        None | Some(Decided::Unknown { .. }) => true,
+        Some(Decided::Verified { at }) => within_window(record.answered_at, *at),
+        Some(Decided::Mismatch {
+            at,
+            difference: found,
+            seen,
+        }) => within_window(record.answered_at, *at) && difference(seen, &fields) == Some(*found),
+    };
+    if !possible {
+        return None;
+    }
     Some(Record {
         job: JobId::parse(&record.job)?,
         hash,
         account: record.account,
-        fields: Fields {
-            from: record.from,
-            to: record.to,
-            value: record.value,
-            data_length: record.data_length,
-            data_sha256: record.data_sha256,
-            chain_id: record.chain_id,
-        },
+        fields,
         kind: kind.to_owned(),
         site,
         answered_at: record.answered_at,
+        decided,
     })
 }
 
@@ -1242,6 +1494,7 @@ mod tests {
             kind: "dapp-send".into(),
             site: site.map(str::to_owned),
             answered_at: 1_700_000_000_000,
+            decided: None,
         }
     }
 
@@ -1349,8 +1602,14 @@ mod tests {
     }
 
     /// Whitespace pads a record of the bound's length.
+    /// A record of exactly `len` bytes as written, decided `unknown` (a
+    /// record left no room to decide is undecided no longer).
     fn padded_record(job: u8, len: usize) -> String {
-        let text = String::from_utf8(file_text(&[record(job, Some(""))])).unwrap();
+        let decided = Record {
+            decided: Some(Decided::Unknown { at: 1 }),
+            ..record(job, Some(""))
+        };
+        let text = String::from_utf8(file_text(&[decided])).unwrap();
         let start = text.find("[{").unwrap() + 1;
         let one = &text[start..text.len() - 2];
         let pad = len - one.len();
@@ -1363,11 +1622,20 @@ mod tests {
     }
 
     /// A record of exactly 4,000 bytes and a file of exactly 1 MiB read; a
-    /// byte more of either, or a 257th record, doesn't.
+    /// byte more of either, or a 257th record, doesn't. An undecided record
+    /// of 4,000 bytes leaves no room for its decision, and doesn't read
+    /// either (Codex's D7 on #802).
     #[test]
     fn the_file_s_bounds() {
         let at = padded_record(1, MAX_RECORD_BYTES);
         assert_eq!(at.len(), MAX_RECORD_BYTES);
+        let decision = r#","decided":{"state":"unknown","at":1}"#;
+        let undecided = at.replace(decision, "").replacen(
+            r#""site":""#,
+            &format!(r#""site":"{}"#, "x".repeat(decision.len())),
+            1,
+        );
+        assert_eq!(undecided.len(), MAX_RECORD_BYTES);
         let file = |records: &[String], pad: usize| {
             format!(
                 r#"{{"version":1,"payments":[{}]{}}}"#,
@@ -1380,6 +1648,10 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+        assert_eq!(
+            read_file(file(&[undecided], 0).as_bytes()),
+            Err(Unreadable::RecordTooLarge)
         );
         let over = padded_record(1, MAX_RECORD_BYTES + 1);
         assert_eq!(
@@ -1409,7 +1681,9 @@ mod tests {
     }
 
     /// Every field but the site has a largest size, so a site of 2,048
-    /// bytes as written keeps the largest record within 4,000.
+    /// bytes as written keeps the largest record within 4,000, its largest
+    /// decision included (design 0025): a mismatch whose every field seen is
+    /// its largest.
     #[test]
     fn the_largest_record_fits() {
         let largest = Record {
@@ -1427,19 +1701,156 @@ mod tests {
             kind: "executor-send".into(),
             site: Some("\u{1}".repeat(MAX_SITE_BYTES / 6) + &"x".repeat(MAX_SITE_BYTES % 6)),
             answered_at: u64::MAX,
+            decided: None,
         };
         assert_eq!(
             written_len(largest.site.as_deref().unwrap()),
             MAX_SITE_BYTES
         );
+        let decided = Record {
+            decided: Some(largest_decision()),
+            ..largest.clone()
+        };
         assert!(
-            record_len(&largest) <= MAX_RECORD_BYTES,
+            record_len(&decided) <= MAX_RECORD_BYTES,
             "{}",
-            record_len(&largest)
+            record_len(&decided)
         );
+        assert!(has_room_to_decide(&largest));
         assert_eq!(
             read_file(&file_text(std::slice::from_ref(&largest))).unwrap(),
             vec![largest]
+        );
+    }
+
+    /// A record's decision and the file's loss (design 0025): written only
+    /// where there is one, read back as written, and a decision out of its
+    /// form is damage: a state that isn't one of the three, a verified or
+    /// unknown check with a mismatch's evidence, a mismatch without it or
+    /// with another reason, evidence out of the writer's form, another
+    /// member.
+    #[test]
+    fn a_decision_and_a_loss_are_read_as_written() {
+        let plain = file_text(&[record(1, None)]);
+        assert!(
+            !String::from_utf8(plain.clone())
+                .unwrap()
+                .contains("decided")
+        );
+        assert!(!String::from_utf8(plain).unwrap().contains("lost"));
+        let seen = Observed::of(&tx("0xab", Some("0x64")));
+        let answered = record(1, None).answered_at;
+        let decided = [
+            Decided::Verified { at: answered + 5 },
+            Decided::Unknown { at: 6 },
+            Decided::Mismatch {
+                at: answered + 7,
+                difference: Difference::Transaction,
+                seen: seen.clone(),
+            },
+        ];
+        let records: Vec<Record> = decided
+            .iter()
+            .enumerate()
+            .map(|(n, decided)| Record {
+                decided: Some(decided.clone()),
+                ..record(n as u8 + 1, None)
+            })
+            .collect();
+        let text = file_text_with(&records, Some(1_700_000_000_002));
+        let read = read_file_with(&text).unwrap();
+        assert_eq!(read.records, records);
+        assert_eq!(read.lost, Some(1_700_000_000_002));
+        assert_eq!(read_file(&text).unwrap(), records);
+        let one = |decided: Value| {
+            let mut file: Value = serde_json::from_slice(&file_text(&[record(1, None)])).unwrap();
+            file["payments"][0]["decided"] = decided;
+            read_file(&serde_json::to_vec(&file).unwrap())
+        };
+        let evidence = serde_json::json!({
+            "from": seen.from, "to": seen.to, "value": seen.value,
+            "data_length": seen.data_length, "data_sha256": seen.data_sha256, "chain_id": seen.chain_id,
+        });
+        let at = answered + 1;
+        assert!(
+            one(serde_json::json!({ "state": "mismatch", "at": at, "reason": "wrong_transaction", "seen": evidence }))
+                .is_ok()
+        );
+        // Codex's D8 on #802: a decision the record's check couldn't have
+        // come to. A verification or a mismatch past its day (or before
+        // its answer), a mismatch whose evidence is the payment confirmed,
+        // or of another difference than it shows.
+        let day_over = answered + CHECK_WINDOW_MS;
+        let confirmed = Observed::of(&serde_json::json!({
+            "from": to_hex(&ADDRESS), "to": to_hex(&TO), "value": "0x5", "input": "0x010203",
+            "chainId": "0x64",
+        }));
+        assert_eq!(difference(&confirmed, &record(1, None).fields), None);
+        let confirmed = confirmed.to_json();
+        for decided in [
+            serde_json::json!({ "state": "verified", "at": day_over }),
+            serde_json::json!({ "state": "verified", "at": answered - 1 }),
+            serde_json::json!({ "state": "mismatch", "at": day_over, "reason": "wrong_transaction", "seen": evidence }),
+            serde_json::json!({ "state": "mismatch", "at": at, "reason": "wrong_transaction", "seen": confirmed }),
+            serde_json::json!({ "state": "mismatch", "at": at, "reason": "wrong_account", "seen": evidence }),
+        ] {
+            assert_eq!(
+                one(decided.clone()),
+                Err(Unreadable::Malformed),
+                "{decided}"
+            );
+        }
+        assert!(one(serde_json::json!({ "state": "unknown", "at": day_over })).is_ok());
+        let mut upper = evidence.clone();
+        upper["to"] = serde_json::json!("0x2222222222222222222222222222222222222AAA");
+        let mut leading = evidence.clone();
+        leading["value"] = serde_json::json!("05");
+        let mut short = evidence.clone();
+        short.as_object_mut().unwrap().remove("chain_id");
+        for decided in [
+            serde_json::json!({ "state": "pending", "at": 1 }),
+            serde_json::json!({ "state": "verified", "at": 1, "reason": "wrong_transaction", "seen": evidence }),
+            serde_json::json!({ "state": "verified", "at": 1, "reason": "wrong_transaction" }),
+            serde_json::json!({ "state": "unknown", "at": 1, "seen": evidence }),
+            serde_json::json!({ "state": "mismatch", "at": 1, "reason": "wrong_transaction" }),
+            serde_json::json!({ "state": "mismatch", "at": 1, "seen": evidence }),
+            serde_json::json!({ "state": "mismatch", "at": 1, "reason": "other", "seen": evidence }),
+            serde_json::json!({ "state": "mismatch", "at": 1, "reason": "wrong_account", "seen": upper }),
+            serde_json::json!({ "state": "mismatch", "at": 1, "reason": "wrong_account", "seen": leading }),
+            serde_json::json!({ "state": "mismatch", "at": 1, "reason": "wrong_account", "seen": short }),
+            serde_json::json!({ "state": "verified", "at": -1 }),
+            serde_json::json!({ "state": "verified", "at": 1, "more": 1 }),
+            serde_json::json!("verified"),
+        ] {
+            assert_eq!(
+                one(decided.clone()),
+                Err(Unreadable::Malformed),
+                "{decided}"
+            );
+        }
+    }
+
+    /// Codex's D7 on #802: a record read keeps room for its largest
+    /// decision, so its check can always be decided: one too large to take
+    /// it is too large to read.
+    #[test]
+    fn a_record_read_keeps_room_to_decide() {
+        let near = |length: usize| Record {
+            site: Some("s".repeat(length)),
+            ..record(1, None)
+        };
+        let mut length = 0;
+        while has_room_to_decide(&near(length + 1)) {
+            length += 1;
+        }
+        assert!(record_len(&near(length + 1)) <= MAX_RECORD_BYTES);
+        assert_eq!(
+            read_file(&file_text(&[near(length + 1)])),
+            Err(Unreadable::RecordTooLarge)
+        );
+        assert_eq!(
+            read_file(&file_text(&[near(length)])).unwrap(),
+            vec![near(length)]
         );
     }
 

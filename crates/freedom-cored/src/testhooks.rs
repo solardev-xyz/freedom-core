@@ -254,7 +254,9 @@
 //! - `FREEDOM_CORED_TEST_GRANT_WRITE_HOLD` names a file holding a grant
 //!   store's name: a write of that store waits under its lock, writing
 //!   `<file>.held`, until `<file>.release` exists or the core begins to
-//!   exit (at most 120 s).
+//!   exit (at most 120 s). `x402_row` holds `sent` once it has committed
+//!   an x402 payment's row and before its answer (design 0025, "x402's
+//!   row"), so a test can end the core between the two.
 //! - `FREEDOM_CORED_TEST_STEP_HOLD` names a file: at a step of
 //!   `FREEDOM_CORED_TEST_SECRETS_CRASH`'s list whose name the file holds,
 //!   the job writes `<file>.held` and waits until `<file>.release` exists

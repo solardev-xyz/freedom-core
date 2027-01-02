@@ -1286,3 +1286,91 @@ fn a_failed_reservation_draw_holds_nothing() {
     }
     assert_eq!(cap_file(&core).unwrap(), before);
 }
+
+/// Design 0025, "x402's row" (DSK-6c): under a desktop main that declares
+/// `sends`, a Ledger's reservation out on the device lane is open, and its
+/// room is kept for it. With it out and 63 others open, a 65th payment is
+/// refused (`busy`) before anything is held or charged; it comes back with
+/// its signature evicting none, and a 65th is refused again until one is
+/// sent, whose row `sent` writes.
+#[cfg(feature = "testhooks")]
+#[test]
+fn a_ledger_reservation_out_on_the_lane_keeps_its_room() {
+    let root = tempfile::tempdir().unwrap();
+    let identity = root.path().join("identity");
+    std::fs::create_dir_all(&identity).unwrap();
+    std::fs::write(
+        identity.join("vault-meta.json"),
+        serde_json::to_string_pretty(&meta()).unwrap(),
+    )
+    .unwrap();
+    let clock = root.path().join("wall-clock");
+    std::fs::write(&clock, (vector_now() * 1000).to_string()).unwrap();
+    let nonce = vector_nonce();
+    let env = [
+        ("FREEDOM_CORED_TEST_WALL_CLOCK", clock.to_str().unwrap()),
+        ("FREEDOM_CORED_TEST_X402_NONCE", nonce.as_str()),
+    ];
+    let mut core = spawn_env("serve", &identity, &root.path().join("locks"), &[], &env);
+    std::fs::create_dir_all(&core.grant_root).unwrap();
+    std::fs::write(
+        core.grant_root.join("x402-permissions.json"),
+        serde_json::to_string_pretty(&cap_of("66000000", "0")).unwrap(),
+    )
+    .unwrap();
+    let hello = core.call_shell(
+        1,
+        "core.hello",
+        json!({
+            "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+            "frames": ["stream"], "grant_root": core.grant_root, "grant_moved": ["x402"],
+            "store_moved": ["vault_meta", "intents", "payments"], "sends": true,
+        }),
+    );
+    assert_eq!(hello["result"]["sends"], true, "{hello}");
+    let mut id = 10;
+    let now = vector_now();
+    let case = device::case(FORMS[0]);
+    let hash = case["request"]["expected_hash"].as_str().unwrap();
+    let (out, typed) = handed(&pay_cap(&mut core, &mut id, case, now));
+    let parent = settle_typed(&mut core, &mut id, &out, &typed);
+    let (held, mut main) = held_at_confirm(&mut core, parent, hash);
+    let others: Vec<String> = (0..63)
+        .map(|_| handed(&pay_cap(&mut core, &mut id, case, now)).0)
+        .collect();
+    refused(&pay_cap(&mut core, &mut id, case, now), "busy", None);
+    // Back with its signature: kept again, evicting none.
+    respond_apdu(&mut core, &held, &mut main);
+    let (_, response) = drive(&mut core, parent, |asked| main.answer(asked));
+    let response = response.unwrap();
+    assert!(result(&response)["payload"].is_object(), "{response}");
+    assert_eq!(spent(&core), "10000");
+    refused(&pay_cap(&mut core, &mut id, case, now), "busy", None);
+    assert_eq!(spent(&core), "10000");
+    for reservation in &others {
+        assert_eq!(
+            result(&settle(&mut core, &mut id, reservation, "withheld"))["refunded"],
+            true
+        );
+    }
+    let sent = settle(&mut core, &mut id, &out, "sent");
+    assert_eq!(
+        result(&sent),
+        &json!({ "refunded": false, "payment_id": 1 })
+    );
+    // 64 open again, one on the lane: its signature failing spends it, and
+    // frees its place for the next.
+    let (out, typed) = handed(&pay_cap(&mut core, &mut id, case, now));
+    let others: Vec<String> = (0..63)
+        .map(|_| handed(&pay_cap(&mut core, &mut id, case, now)).0)
+        .collect();
+    refused(&pay_cap(&mut core, &mut id, case, now), "busy", None);
+    let parent = settle_typed(&mut core, &mut id, &out, &typed);
+    let stream = honest(FORMS[0]);
+    let mut main = Main::faulty(hash, stream.len() - 1, Fault::Status(0x6985));
+    let (_, response) = drive(&mut core, parent, |asked| main.answer(asked));
+    assert_eq!(ledger_code(&response.unwrap()), "LEDGER_USER_REJECTED");
+    assert!(result(&pay_cap(&mut core, &mut id, case, now))["reservation"].is_string());
+    refused(&pay_cap(&mut core, &mut id, case, now), "busy", None);
+    assert_eq!(others.len(), 63);
+}

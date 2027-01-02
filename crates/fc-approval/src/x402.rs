@@ -569,6 +569,31 @@ impl<'a> Payment<'a> {
         Ok(())
     }
 
+    /// What the payment pays, as its history row says it (design 0025,
+    /// "x402's row"): the chain this entry is paid on, a V1 entry's its
+    /// network's; the asset in lowercase, as `tupleFromAccept` writes it;
+    /// the amount as the entry writes it (a V2 entry's `amount`, a V1
+    /// entry's `maxAmountRequired`), its atomic units checked; and its
+    /// `payTo`.
+    pub fn paid(&self) -> Paid {
+        let field = if self.requirements.version == 1 {
+            "maxAmountRequired"
+        } else {
+            "amount"
+        };
+        Paid {
+            chain_id: self.chain_id,
+            asset: fc_evm::to_hex(&self.asset),
+            amount: self
+                .accept
+                .get(field)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+            pay_to: self.pay_to,
+        }
+    }
+
     /// The entry's cap tuple, if it has one.
     pub fn tuple(&self) -> Option<Tuple> {
         tuple(&Value::Object(self.accept.clone()))
@@ -754,6 +779,15 @@ enum Wrapper {
     },
 }
 
+/// What a payment pays ([`Payment::paid`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paid {
+    pub chain_id: u64,
+    pub asset: String,
+    pub amount: String,
+    pub pay_to: [u8; 20],
+}
+
 /// A built authorization: the digest to sign, the typed data a device
 /// signs, and its payload once signed.
 #[derive(Debug, Clone)]
@@ -771,6 +805,15 @@ impl Built {
     /// [`Built::digest`]. A device account signs this (core #392).
     pub fn typed_data(&self) -> &str {
         &self.typed_data
+    }
+
+    /// The authorization's nonce as its payload carries it, EIP-3009's in
+    /// hex and Permit2's in decimal: what `intercept.js`
+    /// `authorizationNonceOf` reads from the header, and a history row keeps
+    /// as `authorizationNonce` (design 0025, "x402's row").
+    pub fn nonce(&self) -> Option<&str> {
+        let (Inner::Eip3009(authorization) | Inner::Permit2(authorization)) = &self.inner;
+        authorization.get("nonce").and_then(JsValue::as_str)
     }
 
     /// The payment payload with `signature`, as `JSON.stringify` writes the
@@ -845,6 +888,55 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// What a history row says of a payment (design 0025, "x402's row"):
+    /// the chain, the asset in lowercase and the amount as the entry writes
+    /// it, a V1 entry's resolved from its network; its `payTo`; and the
+    /// authorization's nonce as the payload carries it, EIP-3009's in hex
+    /// and Permit2's in decimal.
+    #[test]
+    fn a_payment_says_what_it_pays_for_its_row() {
+        let usdc = V1_ASSETS[0].1;
+        let pay_to = [0x20; 20];
+        let v2 = json!({ "x402Version": 2, "resource": { "url": "https://paid.example/a" }, "accepts": [{
+            "scheme": "exact", "network": "eip155:08453", "amount": "007", "asset": usdc,
+            "payTo": fc_evm::to_hex(&pay_to), "maxTimeoutSeconds": 60,
+            "extra": { "name": "USD Coin", "version": "2" },
+        }] });
+        let v1 = json!({ "x402Version": 1, "accepts": [{
+            "scheme": "exact", "network": "ethereum", "maxAmountRequired": "5000",
+            "resource": "r", "description": "", "payTo": fc_evm::to_hex(&pay_to),
+            "maxTimeoutSeconds": 60, "asset": V1_ASSETS[1].1,
+            "extra": { "name": "USD Coin", "version": "2" },
+        }] });
+        let mut permit2 = v2.clone();
+        permit2["accepts"][0]["extra"] = json!({ "assetTransferMethod": "permit2" });
+        let nonce = [0x01; 32];
+        for (requirements, chain_id, asset, amount, nonce_text) in [
+            (&v2, 8453, usdc, "007", fc_evm::to_hex(&nonce)),
+            (&v1, 1, V1_ASSETS[1].1, "5000", fc_evm::to_hex(&nonce)),
+            (
+                &permit2,
+                8453,
+                usdc,
+                "007",
+                U256::from_be_slice(&nonce).unwrap().to_decimal(),
+            ),
+        ] {
+            let payment = Payment::new(Requirements::parse(requirements).unwrap(), 0).unwrap();
+            assert_eq!(
+                payment.paid(),
+                Paid {
+                    chain_id,
+                    asset: asset.to_lowercase(),
+                    amount: amount.to_owned(),
+                    pay_to,
+                }
+            );
+            let built = payment.build(&[0x11; 20], 1_700_000_000, &nonce).unwrap();
+            assert_eq!(built.nonce(), Some(nonce_text.as_str()));
+        }
+    }
 
     #[test]
     fn keys_are_http_origins() {

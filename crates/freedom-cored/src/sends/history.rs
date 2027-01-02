@@ -330,7 +330,7 @@ impl Hold<'_> {
         let params = params.to_string();
         match self
             .payments
-            .request(method, Some(&params), self.clocks.wall_ms, room)
+            .gated_request(method, Some(&params), self.clocks.wall_ms, room)
         {
             Ok(answer) => serde_json::from_str(answer.get()).ok(),
             Err(error) => {
