@@ -1443,7 +1443,17 @@ fn the_file_s_bounds_and_its_unreadable_forms() {
         String::from_utf8(fc_approval::phone::file_text(&long)).unwrap()
     };
     let hash = fc_evm::to_hex(&record[0].hash);
-    let readable = [padded(1_048_576), sized(4_000)];
+    // The longest record that keeps room for its check's largest decision
+    // (Codex's D7 on #802): a byte more doesn't read.
+    let room = |len: usize| {
+        let mut long = record.clone();
+        long[0].site = Some(String::new());
+        let base = fc_approval::phone::record_len(&long[0]);
+        long[0].site = Some("s".repeat(len - base));
+        fc_approval::phone::has_room_to_decide(&long[0])
+    };
+    let roomy = (1_000..4_000).take_while(|len| room(*len)).last().unwrap();
+    let readable = [padded(1_048_576), sized(roomy)];
     for text in readable {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("userData");
@@ -1458,6 +1468,7 @@ fn the_file_s_bounds_and_its_unreadable_forms() {
     let unreadable: Vec<(&str, Option<String>)> = vec![
         ("long file", Some(padded(1_048_577))),
         ("long record", Some(sized(4_001))),
+        ("no room to decide", Some(sized(roomy + 1))),
         ("257 records", Some(many)),
         ("torn", Some(one[..one.len() - 3].to_owned())),
         ("symlink", None),
@@ -1901,6 +1912,32 @@ fn a_flagged_send_s_rule_waits_for_its_transaction() {
     f.world.txs.insert(hash(7), seen("0x5", &aged_data));
     assert_eq!(f.world.checked(&aged)["outcome"], "unknown");
     assert!(!f.has_rule(&aged_data));
+}
+
+/// Codex's D1 on #802, where main writes the rows: a recheck's read of
+/// nothing that comes back once the record's day is over (the clock set
+/// back before the answer) ends the check `unknown`, and the payment shown
+/// after the clock is put right is read no more, and grants no rule.
+#[test]
+fn a_read_of_nothing_after_the_day_ends_the_check() {
+    let root = tempfile::tempdir().unwrap();
+    let mut f = Flagged::start(root.path());
+    let (job, data) = f.job();
+    f.unverified(&job, &hash(1));
+    // Read five times: the next recheck waits seconds.
+    f.world.reads_of(&hash(1), 5);
+    f.world.hold = true;
+    f.world.wait(|world| !world.held.is_empty());
+    let read = f.world.held.remove(0);
+    f.world.hold = false;
+    f.world.hooks.set_wall(WALL - 100);
+    f.world.answer_read(&read, None);
+    // Put right before the next recheck, the payment shown then.
+    f.world.idle(Duration::from_millis(200));
+    f.world.hooks.set_wall(WALL);
+    f.world.txs.insert(hash(1), seen("0x5", &data));
+    assert_eq!(f.world.checked(&job)["outcome"], "unknown");
+    assert!(!f.has_rule(&data));
 }
 
 /// Every dApp revoke for the key forgets its waiting rules, whatever it
@@ -3290,10 +3327,52 @@ mod rows {
         no_phone_events(&world);
     }
 
+    /// Codex's D1 on #802: a recheck's read that comes back once the
+    /// record's day is over decides `unknown` whatever it found, nothing or
+    /// an error included: a payment shown after the clock is put right
+    /// grants no "Always allow".
+    #[test]
+    fn a_read_of_nothing_after_the_day_decides_unknown() {
+        let root = tempfile::tempdir().unwrap();
+        let mut f = Flagged {
+            world: World::spawn_as(root.path(), Hooks::new(root.path()), &["dapp"], true),
+            selectors: 0,
+        };
+        f.connect();
+        for n in [1u8, 2] {
+            let (job, data) = f.job();
+            f.unverified(&job, &hash(n));
+            // Read five times: the next recheck waits seconds.
+            f.world.reads_of(&hash(n), 5);
+            let read = held_read(&mut f.world, &hash(n));
+            f.world.hooks.set_wall(WALL - 100);
+            match n {
+                1 => f.world.answer_read(&read, None),
+                _ => f.world.core.send(&json!({
+                    "type": "response", "id": read["id"],
+                    "error": { "code": "network", "message": "the node failed" },
+                })),
+            }
+            // Put right before the next recheck, the payment shown then.
+            f.world.idle(Duration::from_millis(200));
+            f.world.hooks.set_wall(WALL);
+            f.world.txs.insert(hash(n), seen("0x5", &data));
+            let ended = waits_for(&mut f.world, usize::from(n) - 1, "unknown");
+            assert_eq!(
+                ended["metadata"]["phoneCheck"]["checkedAt"],
+                WALL - 100,
+                "{n}"
+            );
+            assert!(!f.has_rule(&data), "{n}");
+        }
+        no_phone_events(&f.world);
+    }
+
     /// Codex's C3 and C5 on #802: a records file the OS won't read is left
     /// as it is, never renamed, and no loss's rows are ended meanwhile;
     /// once it reads, its loss ends its rows, but the row of a job it holds
     /// (a later payment's).
+    #[cfg(unix)]
     #[test]
     fn a_loss_waits_for_its_records_to_read() {
         let root = tempfile::tempdir().unwrap();
@@ -3348,6 +3427,7 @@ mod rows {
 
     /// `file` unreadable to the OS for this user until the guard drops;
     /// none where the test can't make it so (run as root, say).
+    #[cfg(unix)]
     fn unreadable(file: &Path) -> Option<impl Drop> {
         use std::os::unix::fs::PermissionsExt as _;
         struct Held(PathBuf);

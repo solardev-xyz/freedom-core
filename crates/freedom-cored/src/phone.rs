@@ -1574,65 +1574,80 @@ impl Phone {
             self.waiting.remove(index);
             return;
         };
+        // The record's day first, by the clock as the read comes back: one
+        // over is `unknown`, and no rule is granted for it, whatever the read
+        // found, a payment, nothing or an error (Codex's C1 and D1 on #802).
+        let at = clocks.wall_ms;
+        if !phone::within_window(record.answered_at, at) {
+            let _ = self.jobs.take_rule(&job);
+            let decided = Decided::Unknown { at };
+            self.conclude(&job, record.answered_at, decided, approvals, clocks, own);
+            return;
+        }
         match lookup {
             Lookup::Visible(tx) => {
-                // The record's day, by the clock as the read comes back: one
-                // over is `unknown`, and no rule is granted for it,
-                // whatever the read says (Codex's C1 on #802).
-                let at = clocks.wall_ms;
-                let decided = if phone::within_window(record.answered_at, at) {
-                    let seen = Observed::of(&tx);
-                    match phone::difference(&seen, &record.fields) {
-                        None => Decided::Verified { at },
-                        Some(difference) => Decided::Mismatch {
-                            at,
-                            difference,
-                            seen,
-                        },
-                    }
-                } else {
-                    let _ = self.jobs.take_rule(&job);
-                    Decided::Unknown { at }
+                let seen = Observed::of(&tx);
+                let decided = match phone::difference(&seen, &record.fields) {
+                    None => Decided::Verified { at },
+                    Some(difference) => Decided::Mismatch {
+                        at,
+                        difference,
+                        seen,
+                    },
                 };
-                if !self.rows() {
-                    let checked = match &decided {
-                        // Taken once: a restart holds no rule.
-                        Decided::Verified { .. } => Checked::Verified {
-                            rule: self
-                                .jobs
-                                .take_rule(&job)
-                                .map(|waiting| write_rule(approvals, waiting, clocks)),
-                        },
-                        Decided::Mismatch {
-                            difference, seen, ..
-                        } => Checked::Mismatch {
-                            reason: difference.reason(),
-                            seen: seen.to_json(),
-                        },
-                        Decided::Unknown { .. } => Checked::Unknown,
-                    };
-                    self.waiting.retain(|w| w.job != job);
-                    self.jobs.drop_record(&job);
-                    self.save();
-                    self.checked(&job, checked);
-                    return;
-                }
-                // Decided once, where the core writes the rows: saved on
-                // the record first, then the rule, then the history (Codex's
-                // A1, B1, B2 and C2 on #802). A save that fails decided
-                // nothing: the check comes again.
-                if !self.record_decision(&job, &decided) {
-                    self.again(&job, record.answered_at, clocks.wall_ms);
-                    return;
-                }
-                let waiting = self.jobs.take_rule(&job);
-                if let (Decided::Verified { .. }, Some(waiting)) = (&decided, waiting) {
-                    log_rule(&write_rule(approvals, waiting, clocks));
-                }
-                self.finish_decision(&job, &decided, own);
+                self.conclude(&job, record.answered_at, decided, approvals, clocks, own);
             }
             Lookup::NotVisible => self.again(&job, record.answered_at, clocks.wall_ms),
         }
+    }
+
+    /// Record `job`'s check ended as `decided`. Where main writes the rows:
+    /// the record goes and main hears `phone.checked`, a verified payment's
+    /// rule written then. Where the core writes them: decided once, saved on
+    /// the record first, then the rule, then the history (Codex's A1, B1,
+    /// B2 and C2 on #802); a save that fails decided nothing, and the check
+    /// comes again.
+    fn conclude(
+        &mut self,
+        job: &JobId,
+        answered_at: u64,
+        decided: Decided,
+        approvals: &mut Approvals,
+        clocks: Clocks,
+        own: Option<&mut Own<'_>>,
+    ) {
+        if !self.rows() {
+            let checked = match &decided {
+                // Taken once: a restart holds no rule.
+                Decided::Verified { .. } => Checked::Verified {
+                    rule: self
+                        .jobs
+                        .take_rule(job)
+                        .map(|waiting| write_rule(approvals, waiting, clocks)),
+                },
+                Decided::Mismatch {
+                    difference, seen, ..
+                } => Checked::Mismatch {
+                    reason: difference.reason(),
+                    seen: seen.to_json(),
+                },
+                Decided::Unknown { .. } => Checked::Unknown,
+            };
+            self.waiting.retain(|w| w.job != *job);
+            self.jobs.drop_record(job);
+            self.save();
+            self.checked(job, checked);
+            return;
+        }
+        if !self.record_decision(job, &decided) {
+            self.again(job, answered_at, clocks.wall_ms);
+            return;
+        }
+        let waiting = self.jobs.take_rule(job);
+        if let (Decided::Verified { .. }, Some(waiting)) = (&decided, waiting) {
+            log_rule(&write_rule(approvals, waiting, clocks));
+        }
+        self.finish_decision(job, &decided, own);
     }
 
     /// Record `job`'s next recheck, after a read that found nothing: the

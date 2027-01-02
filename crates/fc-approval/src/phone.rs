@@ -1201,6 +1201,34 @@ pub fn record_len(record: &Record) -> usize {
     serde_json::to_vec(&RecordOut::of(record)).map_or(usize::MAX, |bytes| bytes.len())
 }
 
+/// The largest decision a record can come to take (design 0025): a mismatch
+/// whose every field seen is its largest.
+pub fn largest_decision() -> Decided {
+    Decided::Mismatch {
+        at: u64::MAX,
+        difference: Difference::Transaction,
+        seen: Observed {
+            from: Some(to_hex(&[0xff; 20])),
+            to: Some(to_hex(&[0xff; 20])),
+            value: Some(U256::MAX.to_decimal()),
+            data_length: Some(u64::MAX),
+            data_sha256: Some("f".repeat(64)),
+            chain_id: Some(U256::MAX.to_decimal()),
+        },
+    }
+}
+
+/// Whether `record`, with the largest decision in place of its own, keeps
+/// within [`MAX_RECORD_BYTES`]: so a record kept can always take its
+/// check's decision, its day's end included (Codex's D7 on #802).
+pub fn has_room_to_decide(record: &Record) -> bool {
+    let decided = Record {
+        decided: Some(largest_decision()),
+        ..record.clone()
+    };
+    record_len(&decided) <= MAX_RECORD_BYTES
+}
+
 /// `phone-payments.json`'s text: compact JSON, `{"version":1,"payments":
 /// [...]}`, each record's members in a fixed order.
 pub fn file_text(records: &[Record]) -> Vec<u8> {
@@ -1284,6 +1312,11 @@ pub fn read_file_with(bytes: &[u8]) -> Result<RecordsFile, Unreadable> {
             return Err(Unreadable::RecordTooLarge);
         }
         let record = read_record(raw.get()).ok_or(Unreadable::Malformed)?;
+        // An undecided record keeps room for its decision, whatever it
+        // comes to be (Codex's D7 on #802).
+        if record.decided.is_none() && !has_room_to_decide(&record) {
+            return Err(Unreadable::RecordTooLarge);
+        }
         if records.iter().any(|kept| kept.job == record.job) {
             return Err(Unreadable::Malformed);
         }
@@ -1331,18 +1364,35 @@ fn read_record(text: &str) -> Option<Record> {
         None => None,
         Some(decided) => Some(decided.decided()?),
     };
+    let fields = Fields {
+        from: record.from,
+        to: record.to,
+        value: record.value,
+        data_length: record.data_length,
+        data_sha256: record.data_sha256,
+        chain_id: record.chain_id,
+    };
+    // A decision the record's own check couldn't have come to is damage
+    // (Codex's D8 on #802): a verification or a mismatch past the record's
+    // day, whose end is `unknown`; a mismatch whose evidence is the payment
+    // confirmed, or another difference than it shows.
+    let possible = match &decided {
+        None | Some(Decided::Unknown { .. }) => true,
+        Some(Decided::Verified { at }) => within_window(record.answered_at, *at),
+        Some(Decided::Mismatch {
+            at,
+            difference: found,
+            seen,
+        }) => within_window(record.answered_at, *at) && difference(seen, &fields) == Some(*found),
+    };
+    if !possible {
+        return None;
+    }
     Some(Record {
         job: JobId::parse(&record.job)?,
         hash,
         account: record.account,
-        fields: Fields {
-            from: record.from,
-            to: record.to,
-            value: record.value,
-            data_length: record.data_length,
-            data_sha256: record.data_sha256,
-            chain_id: record.chain_id,
-        },
+        fields,
         kind: kind.to_owned(),
         site,
         answered_at: record.answered_at,
@@ -1552,8 +1602,14 @@ mod tests {
     }
 
     /// Whitespace pads a record of the bound's length.
+    /// A record of exactly `len` bytes as written, decided `unknown` (a
+    /// record left no room to decide is undecided no longer).
     fn padded_record(job: u8, len: usize) -> String {
-        let text = String::from_utf8(file_text(&[record(job, Some(""))])).unwrap();
+        let decided = Record {
+            decided: Some(Decided::Unknown { at: 1 }),
+            ..record(job, Some(""))
+        };
+        let text = String::from_utf8(file_text(&[decided])).unwrap();
         let start = text.find("[{").unwrap() + 1;
         let one = &text[start..text.len() - 2];
         let pad = len - one.len();
@@ -1566,11 +1622,20 @@ mod tests {
     }
 
     /// A record of exactly 4,000 bytes and a file of exactly 1 MiB read; a
-    /// byte more of either, or a 257th record, doesn't.
+    /// byte more of either, or a 257th record, doesn't. An undecided record
+    /// of 4,000 bytes leaves no room for its decision, and doesn't read
+    /// either (Codex's D7 on #802).
     #[test]
     fn the_file_s_bounds() {
         let at = padded_record(1, MAX_RECORD_BYTES);
         assert_eq!(at.len(), MAX_RECORD_BYTES);
+        let decision = r#","decided":{"state":"unknown","at":1}"#;
+        let undecided = at.replace(decision, "").replacen(
+            r#""site":""#,
+            &format!(r#""site":"{}"#, "x".repeat(decision.len())),
+            1,
+        );
+        assert_eq!(undecided.len(), MAX_RECORD_BYTES);
         let file = |records: &[String], pad: usize| {
             format!(
                 r#"{{"version":1,"payments":[{}]{}}}"#,
@@ -1583,6 +1648,10 @@ mod tests {
                 .unwrap()
                 .len(),
             1
+        );
+        assert_eq!(
+            read_file(file(&[undecided], 0).as_bytes()),
+            Err(Unreadable::RecordTooLarge)
         );
         let over = padded_record(1, MAX_RECORD_BYTES + 1);
         assert_eq!(
@@ -1632,28 +1701,22 @@ mod tests {
             kind: "executor-send".into(),
             site: Some("\u{1}".repeat(MAX_SITE_BYTES / 6) + &"x".repeat(MAX_SITE_BYTES % 6)),
             answered_at: u64::MAX,
-            decided: Some(Decided::Mismatch {
-                at: u64::MAX,
-                difference: Difference::Transaction,
-                seen: Observed {
-                    from: Some(to_hex(&[0xff; 20])),
-                    to: Some(to_hex(&[0xff; 20])),
-                    value: Some(U256::MAX.to_decimal()),
-                    data_length: Some(u64::MAX),
-                    data_sha256: Some("f".repeat(64)),
-                    chain_id: Some(U256::MAX.to_decimal()),
-                },
-            }),
+            decided: None,
         };
         assert_eq!(
             written_len(largest.site.as_deref().unwrap()),
             MAX_SITE_BYTES
         );
+        let decided = Record {
+            decided: Some(largest_decision()),
+            ..largest.clone()
+        };
         assert!(
-            record_len(&largest) <= MAX_RECORD_BYTES,
+            record_len(&decided) <= MAX_RECORD_BYTES,
             "{}",
-            record_len(&largest)
+            record_len(&decided)
         );
+        assert!(has_room_to_decide(&largest));
         assert_eq!(
             read_file(&file_text(std::slice::from_ref(&largest))).unwrap(),
             vec![largest]
@@ -1676,12 +1739,13 @@ mod tests {
         );
         assert!(!String::from_utf8(plain).unwrap().contains("lost"));
         let seen = Observed::of(&tx("0xab", Some("0x64")));
+        let answered = record(1, None).answered_at;
         let decided = [
-            Decided::Verified { at: 5 },
+            Decided::Verified { at: answered + 5 },
             Decided::Unknown { at: 6 },
             Decided::Mismatch {
-                at: 7,
-                difference: Difference::Sender,
+                at: answered + 7,
+                difference: Difference::Transaction,
                 seen: seen.clone(),
             },
         ];
@@ -1707,10 +1771,36 @@ mod tests {
             "from": seen.from, "to": seen.to, "value": seen.value,
             "data_length": seen.data_length, "data_sha256": seen.data_sha256, "chain_id": seen.chain_id,
         });
+        let at = answered + 1;
         assert!(
-            one(serde_json::json!({ "state": "mismatch", "at": 1, "reason": "wrong_transaction", "seen": evidence }))
+            one(serde_json::json!({ "state": "mismatch", "at": at, "reason": "wrong_transaction", "seen": evidence }))
                 .is_ok()
         );
+        // Codex's D8 on #802: a decision the record's check couldn't have
+        // come to. A verification or a mismatch past its day (or before
+        // its answer), a mismatch whose evidence is the payment confirmed,
+        // or of another difference than it shows.
+        let day_over = answered + CHECK_WINDOW_MS;
+        let confirmed = Observed::of(&serde_json::json!({
+            "from": to_hex(&ADDRESS), "to": to_hex(&TO), "value": "0x5", "input": "0x010203",
+            "chainId": "0x64",
+        }));
+        assert_eq!(difference(&confirmed, &record(1, None).fields), None);
+        let confirmed = confirmed.to_json();
+        for decided in [
+            serde_json::json!({ "state": "verified", "at": day_over }),
+            serde_json::json!({ "state": "verified", "at": answered - 1 }),
+            serde_json::json!({ "state": "mismatch", "at": day_over, "reason": "wrong_transaction", "seen": evidence }),
+            serde_json::json!({ "state": "mismatch", "at": at, "reason": "wrong_transaction", "seen": confirmed }),
+            serde_json::json!({ "state": "mismatch", "at": at, "reason": "wrong_account", "seen": evidence }),
+        ] {
+            assert_eq!(
+                one(decided.clone()),
+                Err(Unreadable::Malformed),
+                "{decided}"
+            );
+        }
+        assert!(one(serde_json::json!({ "state": "unknown", "at": day_over })).is_ok());
         let mut upper = evidence.clone();
         upper["to"] = serde_json::json!("0x2222222222222222222222222222222222222AAA");
         let mut leading = evidence.clone();
@@ -1738,6 +1828,30 @@ mod tests {
                 "{decided}"
             );
         }
+    }
+
+    /// Codex's D7 on #802: a record read keeps room for its largest
+    /// decision, so its check can always be decided: one too large to take
+    /// it is too large to read.
+    #[test]
+    fn a_record_read_keeps_room_to_decide() {
+        let near = |length: usize| Record {
+            site: Some("s".repeat(length)),
+            ..record(1, None)
+        };
+        let mut length = 0;
+        while has_room_to_decide(&near(length + 1)) {
+            length += 1;
+        }
+        assert!(record_len(&near(length + 1)) <= MAX_RECORD_BYTES);
+        assert_eq!(
+            read_file(&file_text(&[near(length + 1)])),
+            Err(Unreadable::RecordTooLarge)
+        );
+        assert_eq!(
+            read_file(&file_text(&[near(length)])).unwrap(),
+            vec![near(length)]
+        );
     }
 
     /// A payment of 1 MiB of data is recorded by its length and SHA-256.
