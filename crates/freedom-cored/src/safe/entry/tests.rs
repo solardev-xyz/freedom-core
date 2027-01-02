@@ -639,3 +639,96 @@ fn main_keeps_a_displayed_site_for_the_same_safe_tx() {
     });
     assert_eq!(set(&elsewhere)["display"].get("site"), None);
 }
+
+/// The site an entry names (design 0025, DSK-5b): the core's mark of a
+/// page's proposal first, then the reference's `display.site` where it is
+/// text; none for the wallet's own, nor for a site in another form.
+#[test]
+fn an_entry_names_its_site() {
+    let (pending, setup, safe) = start();
+    let owners = setup.owners();
+    let site = |entry: &Value| read(&js(entry), &safe, owners).unwrap().site;
+    assert_eq!(site(&pending), None, "the reference's, no site");
+    let displayed = changed_by(&pending, |entry| {
+        entry["display"]["site"] = json!("https://a.example")
+    });
+    assert_eq!(site(&displayed).as_deref(), Some("https://a.example"));
+    for other in [json!(5), json!(""), json!({ "site": "x" })] {
+        let entry = changed_by(&pending, |entry| entry["display"]["site"] = other.clone());
+        assert_eq!(site(&entry), None, "{other}");
+    }
+    let marked = changed_by(&displayed, |entry| {
+        entry[SOURCE] = json!({ "site": "https://b.example" })
+    });
+    assert_eq!(site(&marked).as_deref(), Some("https://b.example"));
+    let wallet = changed_by(&pending, |entry| entry[SOURCE] = json!("wallet"));
+    assert_eq!(site(&wallet), None);
+}
+
+/// A SafeTx taken from its site (design 0025, DSK-5b; `withdrawSite`): its
+/// entry without `display.site` and marked `{ withdrawn }` with the site it
+/// named, the rest as it was. It is the wallet's where the core proposed
+/// it, and still unrecorded where it didn't, as any older entry. Main's set
+/// of the same SafeTx keeps the mark with the proposal mark, and can't
+/// write one; an entry that names no site has nothing to take.
+#[test]
+fn a_safe_tx_taken_from_its_site_is_the_wallets() {
+    use fc_approval::Source;
+    let (pending, setup, safe) = start();
+    let owners = setup.owners();
+    let hash: [u8; 32] = parse_bytes(pending["safeTxHash"].as_str().unwrap(), "")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let as_json = |entry: &JsValue| -> Value { serde_json::from_str(&entry.stringify()).unwrap() };
+    let taken = |entry: &Value| withdrawn(&js(entry)).map(|entry| as_json(&entry));
+    let source = |entry: &Value| read(&js(entry), &safe, owners).unwrap().source;
+    // The core's page proposal: the wallet's once taken.
+    let mut proposed = js(&pending);
+    mark(&mut proposed, &safe, &hash);
+    mark_source(&mut proposed, Some("https://app.example"));
+    let proposed = changed_by(&as_json(&proposed), |entry| {
+        entry["display"]["site"] = json!("https://app.example")
+    });
+    assert_eq!(source(&proposed), Source::Site);
+    let written = taken(&proposed).unwrap();
+    assert_eq!(
+        written[SOURCE],
+        json!({ "withdrawn": "https://app.example" })
+    );
+    assert_eq!(written["display"].get("site"), None);
+    assert_eq!(written["display"]["amount"], pending["display"]["amount"]);
+    assert_eq!(written[PROPOSAL], proposed[PROPOSAL]);
+    assert_eq!(source(&written), Source::Wallet);
+    let read = read(&js(&written), &safe, owners).unwrap();
+    assert_eq!(read.site, None);
+    assert!(read.proposed);
+    // Taken once, nothing more to take.
+    assert_eq!(taken(&written), None);
+    // Main's signature more keeps the mark; main can't write one.
+    let signed = changed_by(&written, |entry| {
+        entry.as_object_mut().unwrap().shift_remove(PROPOSAL);
+        entry.as_object_mut().unwrap().shift_remove(SOURCE);
+    });
+    let set = |entry: &Value, current: &Value| -> Value {
+        as_json(&from_main(js(entry), Some(&js(current))))
+    };
+    assert_eq!(set(&signed, &written)[SOURCE], written[SOURCE]);
+    assert_eq!(source(&set(&signed, &written)), Source::Wallet);
+    let forged = changed_by(&pending, |entry| {
+        entry[SOURCE] = json!({ "withdrawn": "https://app.example" })
+    });
+    assert_eq!(set(&forged, &pending).get(SOURCE), None);
+    // A site the reference named, with no proposal mark: taken from its
+    // site, and still proposed again from the wallet.
+    let displayed = changed_by(&pending, |entry| entry["display"]["site"] = json!(5));
+    let written = taken(&displayed).unwrap();
+    assert_eq!(written[SOURCE], json!({ "withdrawn": 5 }));
+    assert_eq!(source(&written), Source::Unrecorded);
+    // No site: nothing to take.
+    assert_eq!(taken(&pending), None);
+    let mut wallet = js(&pending);
+    mark(&mut wallet, &safe, &hash);
+    mark_source(&mut wallet, None);
+    assert!(withdrawn(&wallet).is_none());
+}

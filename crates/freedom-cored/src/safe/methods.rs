@@ -494,6 +494,16 @@ struct Payer {
     address: [u8; 20],
 }
 
+/// Who proposed the SafeTx a Safe step's send pays, as its entry records
+/// it, and the site's key where a site did (design 0025, "A Safe's
+/// executor"): what its `executor-send` token binds.
+type Proposer = (fc_approval::Source, Option<String>);
+
+/// A deployment's, and the wallet's own proposal's.
+fn the_wallet() -> Proposer {
+    (fc_approval::Source::Wallet, None)
+}
+
 impl Executor {
     fn payer(&self) -> Payer {
         Payer {
@@ -1146,17 +1156,18 @@ impl Safes {
     /// no other key pays (design 0016, "The executor"). It binds the step's
     /// intent key too ([`intent_key`]): the execution of the SafeTx `hash`,
     /// or with none the Safe's deployment, which a desktop's `send.start`
-    /// journals its payment under, and who proposed its SafeTx (`source`,
-    /// [`entry::Entry::source`]; the wallet for a deployment): until a
-    /// desktop `send.start` takes a site's look, it pays only the wallet's
-    /// (design 0025, "A Safe's executor").
+    /// journals its payment under, and who proposed its SafeTx (`proposer`,
+    /// [`entry::Entry::source`] and [`entry::Entry::site`]; the wallet for
+    /// a deployment): a desktop `send.start` pays a site's only with the
+    /// site's look, journaled under that site (design 0025, "A Safe's
+    /// executor").
     #[allow(clippy::too_many_arguments)]
     fn send_reply(
         &mut self,
         id: u64,
         safe: &Safe,
         hash: Option<[u8; 32]>,
-        source: fc_approval::Source,
+        (source, site): Proposer,
         payer: Payer,
         tx: &Value,
         ctx: &mut Ctx,
@@ -1171,6 +1182,7 @@ impl Safes {
         let key = fc_approval::Keyed {
             key: intent_key(&safe.address, hash.as_ref()),
             source,
+            site: site.filter(|_| source == fc_approval::Source::Site),
         };
         let token = match ctx
             .approvals
@@ -2153,8 +2165,8 @@ impl Safes {
         if op.kind == (Kind::Execute { fee_ack: true })
             && let Some(tx) = self.offered(&op.safe, Some(entry.hash), executor.payer(), &data)
         {
-            let (hash, source) = (Some(entry.hash), entry.source);
-            return vec![self.send_reply(id, &op.safe, hash, source, executor.payer(), &tx, ctx)];
+            let (hash, proposer) = (Some(entry.hash), (entry.source, entry.site.clone()));
+            return vec![self.send_reply(id, &op.safe, hash, proposer, executor.payer(), &tx, ctx)];
         }
         let call = Priced::call(&executor.address, &op.safe.address, &data);
         op.work = Work::Exec {
@@ -2367,7 +2379,7 @@ impl Safes {
                 self.judge(
                     id,
                     &op.safe,
-                    (None, fc_approval::Source::Wallet),
+                    (None, the_wallet()),
                     payer,
                     data,
                     tx,
@@ -2407,8 +2419,8 @@ impl Safes {
         priced: &Priced,
         ctx: &mut Ctx,
     ) -> Out {
-        let (safe, source) = match still(&op.safe, hash, ctx) {
-            Ok((safe, entry)) => (safe, entry.source),
+        let (safe, proposer) = match still(&op.safe, hash, ctx) {
+            Ok((safe, entry)) => (safe, (entry.source, entry.site)),
             Err(error) => return failed(id, &error),
         };
         let Some(executor) = safe.executor.clone() else {
@@ -2421,7 +2433,7 @@ impl Safes {
         self.judge(
             id,
             &safe,
-            (Some(*hash), source),
+            (Some(*hash), proposer),
             payer,
             data,
             tx,
@@ -2443,7 +2455,7 @@ impl Safes {
         &mut self,
         id: u64,
         safe: &Safe,
-        (hash, source): (Option<[u8; 32]>, fc_approval::Source),
+        (hash, proposer): (Option<[u8; 32]>, Proposer),
         payer: Payer,
         data: &[u8],
         tx: Value,
@@ -2455,7 +2467,7 @@ impl Safes {
             .page_fee_check(&tx.to_string(), Some(false), ctx.clocks);
         let verdict: Value = serde_json::from_str(&verdict).unwrap_or(Value::Null);
         if verdict.get("autoApprove") == Some(&Value::Bool(true)) {
-            return self.send_reply(id, safe, hash, source, payer, &tx, ctx);
+            return self.send_reply(id, safe, hash, proposer, payer, &tx, ctx);
         }
         crate::log::info(
             "a Safe executor's fee needs the user's confirmation",
@@ -2522,15 +2534,7 @@ impl Safes {
             "a Safe executor's fee confirmed: its offer prepared",
             json!({}),
         );
-        vec![self.send_reply(
-            id,
-            &op.safe,
-            None,
-            fc_approval::Source::Wallet,
-            executor.payer(),
-            &tx,
-            ctx,
-        )]
+        vec![self.send_reply(id, &op.safe, None, the_wallet(), executor.payer(), &tx, ctx)]
     }
 
     /// The offer `fee_ack` confirms: the one the Safe `safe`'s executor
@@ -2896,6 +2900,105 @@ fn still(checked: &Safe, hash: &[u8; 32], ctx: &Ctx) -> Result<(Safe, entry::Ent
     Ok((safe, entry))
 }
 
+/// What a held execution's retry from its board is checked against (design
+/// 0025, "A Safe's executor"; DSK-5b): the Safe's chain and address, and
+/// the executor the core picks for it now, the first vault owner, as
+/// `safe.execute` picks it.
+pub struct Board {
+    pub chain_id: u64,
+    pub safe: [u8; 20],
+    pub executor: [u8; 20],
+    /// The pending entry names a site (its source is a site's), as a
+    /// site's SafeTx not taken from its site does.
+    pub site: bool,
+}
+
+/// The reference's board stops at a superseded SafeTx (`safe.execute`'s `{
+/// superseded }`): nothing of it goes again.
+const SUPERSEDED_TEXT: &str =
+    "The Safe has moved past this transaction, so it can't be executed. Nothing was sent.";
+
+/// The Safe at wallet index `index` as its record stands now, its pending
+/// SafeTx still `hash` as the codec reads it from the core's own
+/// `safe-pending.json` (`SAFE_DISCARDED` for one discarded or replaced)
+/// and not superseded (`SAFE_SUPERSEDED`: a verified nonce past it, which
+/// `safe.execute` marks), and the executor it has now: a held execution's
+/// retry from its board (design 0025, DSK-5b) goes only while these hold.
+pub fn board(
+    records: &Records,
+    pending: &SafePending,
+    index: u64,
+    hash: &[u8; 32],
+) -> Result<Board, ErrorBody> {
+    pending.check_moved()?;
+    let safe = resolve(records, index)?;
+    let entry = pending_entry(pending, &safe)?
+        .filter(|entry| entry.hash == *hash)
+        .ok_or_else(|| refused("SAFE_DISCARDED", DISCARDED_TEXT))?;
+    if entry.superseded {
+        return Err(refused("SAFE_SUPERSEDED", SUPERSEDED_TEXT));
+    }
+    let executor = safe
+        .executor
+        .ok_or_else(|| plain(NO_EXECUTOR_TO_EXECUTE_TEXT))?;
+    Ok(Board {
+        chain_id: CHAIN_ID,
+        safe: safe.address,
+        executor: executor.address,
+        site: entry.source == fc_approval::Source::Site,
+    })
+}
+
+/// The address of the Safe at wallet index `index`, as its record stands
+/// now, or the reason there is none: checked before `send.withdraw_origin`
+/// writes anything (design 0025, DSK-5b).
+pub fn safe_address(records: &Records, index: u64) -> Result<[u8; 20], ErrorBody> {
+    Ok(resolve(records, index)?.address)
+}
+
+/// A withdrawal begun and not finished (design 0025, DSK-5b): the journal
+/// and the pending entry disagree on whether the SafeTx is a site's. A held
+/// execution isn't handed over until `send.withdraw_origin` has taken the
+/// rest, as main's next attempt does after `SAFE_SITE_WITHDRAWING`.
+pub fn withdrawing() -> ErrorBody {
+    ErrorBody::new(
+        ErrorCode::InvalidArgument,
+        "The site that asked for this transaction no longer holds it, and the wallet hasn't \
+         finished recording it as your own. Nothing was sent.",
+    )
+    .with_data(json!({ "code": "SAFE_SITE_WITHDRAWING" }))
+}
+
+/// The Safe at wallet index `index`'s pending SafeTx `hash` taken from its
+/// site (design 0025, DSK-5b: `send.withdraw_origin`; `core-sends.js`
+/// `withdrawSite`): its entry rewritten without the site, as
+/// [`entry::withdrawn`] writes it, read and written under one lock of the
+/// store. Whether a site was taken: none where the Safe's pending SafeTx is
+/// another, or none, or names no site. A write that fails changes nothing.
+pub fn withdraw_site(
+    records: &Records,
+    pending: &SafePending,
+    index: u64,
+    hash: &[u8; 32],
+) -> Result<bool, ErrorBody> {
+    let safe = resolve(records, index)?;
+    let Some(current) = pending.entry(index).map_err(Failure::error)? else {
+        return Ok(false);
+    };
+    let same = entry::read(&current, &safe.address, safe.setup.owners())
+        .is_ok_and(|read| read.hash == *hash);
+    let Some(taken) = same.then(|| entry::withdrawn(&current)).flatten() else {
+        return Ok(false);
+    };
+    let written = pending
+        .set_where(index, taken, |now| now == Some(&current))
+        .map_err(Failure::error)?;
+    if written.is_some() {
+        crate::log::info("a pending Safe transaction taken from its site", json!({}));
+    }
+    Ok(written.is_some())
+}
+
 /// `safe.executed { safe, safe_tx_hash, hash }`: main's word, after its
 /// broadcast, that the SafeTx `named` executed (`finishExecuted`). The
 /// Safe's `safe-send` approvals end first, then its entry is cleared while
@@ -2992,9 +3095,8 @@ fn proposed(
     // `safe.sign_owner` to sign it later (design 0016, "Owner signatures").
     entry::mark(&mut written, &safe.address, &prepared.hash);
     // Who proposed it: the page's site, whatever `display` main gave, or
-    // the wallet. Until desktop sends a site's SafeTx with its look, a
-    // `send.start` pays only the wallet's (design 0025, "A Safe's
-    // executor").
+    // the wallet. A desktop `send.start` pays a site's only with the
+    // site's look, under that site (design 0025, "A Safe's executor").
     entry::mark_source(&mut written, site);
     let durable = ctx
         .pending

@@ -50,8 +50,16 @@
 //!   [`Entry::source`] is the wallet only for an entry the core proposed
 //!   as the wallet's, with no site named; a site where either mark names
 //!   one; and unrecorded for any other, an entry proposed before the mark.
-//!   Until desktop sends a site's SafeTx with the site's look (DSK-5b), a
-//!   desktop `send.start` pays only the wallet's.
+//!   A site's SafeTx goes only with the site's look (DSK-5b), and
+//!   [`Entry::site`] names the site's key, the core's mark first.
+//! - **Taken from its site** (design 0025, DSK-5b: `send.withdraw_origin`,
+//!   after a site's guard refused its execution): the core rewrites the
+//!   entry of the same SafeTx without `display.site`, and marks it
+//!   `coreSource: { withdrawn }` with the site it had ([`withdrawn`]). The
+//!   entry is then the wallet's own where the core proposed it (its
+//!   proposal mark exact), and still unrecorded where it didn't: an older
+//!   entry is proposed again from the wallet either way. Main can't set
+//!   the mark, as it can't set any [`SOURCE`].
 
 use fc_evm::{checksum_address, parse_address, parse_bytes, to_hex};
 use fc_json::JsValue;
@@ -68,6 +76,10 @@ pub const SOURCE: &str = "coreSource";
 
 /// What [`SOURCE`] holds for the wallet's own proposal.
 const WALLET: &str = "wallet";
+
+/// The member of a [`SOURCE`] object that holds the site a SafeTx was
+/// taken from ([`withdrawn`]).
+const WITHDRAWN: &str = "withdrawn";
 
 /// Why an entry is set aside: nothing signs or executes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,6 +126,9 @@ pub struct Entry {
     pub proposed: bool,
     /// Who proposed it, as the entry records it ([`SOURCE`]).
     pub source: fc_approval::Source,
+    /// A site's: the site's key, where the entry names it as text, the
+    /// core's [`SOURCE`] first, then the reference's `display.site`.
+    pub site: Option<String>,
 }
 
 /// An entry as `safe-pending.json` holds it, read for the Safe at `safe`
@@ -160,6 +175,7 @@ pub fn read(entry: &JsValue, safe: &[u8; 20], owners: &[[u8; 20]]) -> Result<Ent
         superseded: entry.get("superseded").is_some_and(JsValue::truthy),
         proposed: entry.get(PROPOSAL) == Some(&proposal(safe, &hash)),
         source: source_of(entry, safe, &hash),
+        site: site_of(entry),
     })
 }
 
@@ -167,17 +183,61 @@ pub fn read(entry: &JsValue, safe: &[u8; 20], owners: &[[u8; 20]]) -> Result<Ent
 /// the core's [`SOURCE`] or the reference's `display.site` names one; the
 /// wallet where the core marked its own proposal of it; unrecorded
 /// otherwise.
+///
+/// A SafeTx the core took from its site ([`withdrawn`]) names none: it is
+/// the wallet's where the core proposed it.
 fn source_of(entry: &JsValue, safe: &[u8; 20], hash: &[u8; 32]) -> fc_approval::Source {
     let marked = entry.get(SOURCE);
-    let site = marked.is_some_and(|source| matches!(source, JsValue::Object(_)));
+    let taken = marked.is_some_and(is_withdrawn);
+    let site = marked.is_some_and(|source| matches!(source, JsValue::Object(_))) && !taken;
     if site || displayed_site(entry).is_some() {
         return fc_approval::Source::Site;
     }
     let proposed = entry.get(PROPOSAL) == Some(&proposal(safe, hash));
-    match marked.and_then(JsValue::as_str) {
-        Some(WALLET) if proposed => fc_approval::Source::Wallet,
-        _ => fc_approval::Source::Unrecorded,
+    let wallet = taken || marked.and_then(JsValue::as_str) == Some(WALLET);
+    match wallet && proposed {
+        true => fc_approval::Source::Wallet,
+        false => fc_approval::Source::Unrecorded,
     }
+}
+
+/// A [`SOURCE`] that records a site it was taken from, and no other member.
+fn is_withdrawn(source: &JsValue) -> bool {
+    matches!(source, JsValue::Object(props) if props.len() == 1 && props[0].0 == WITHDRAWN)
+}
+
+/// The site's key `entry` names as text: the core's [`SOURCE`]'s `site`,
+/// else the reference's `display.site` where it is a non-empty string.
+/// None for an entry taken from its site ([`withdrawn`]) that names none
+/// since, and for a site named in another form.
+fn site_of(entry: &JsValue) -> Option<String> {
+    let text = |value: Option<&JsValue>| {
+        value
+            .and_then(JsValue::as_str)
+            .filter(|site| !site.is_empty())
+            .map(str::to_owned)
+    };
+    let marked = entry.get(SOURCE).filter(|source| !is_withdrawn(source));
+    text(marked.and_then(|source| source.get("site"))).or_else(|| text(displayed_site(entry)))
+}
+
+/// The entry of the same SafeTx taken from its site (design 0025, DSK-5b;
+/// `core-sends.js` `withdrawSite`): `entry` without `display.site`, and
+/// [`SOURCE`] set to `{ withdrawn }`, the site it named (the core's mark
+/// first, then `display.site`, as it was). None where `entry` names no
+/// site: nothing to take.
+pub fn withdrawn(entry: &JsValue) -> Option<JsValue> {
+    let marked = entry.get(SOURCE).filter(|source| !is_withdrawn(source));
+    let marked_site = marked
+        .filter(|source| matches!(source, JsValue::Object(_)))
+        .map(|source| source.get("site").cloned().unwrap_or(JsValue::Null));
+    let site = marked_site.or_else(|| displayed_site(entry).cloned())?;
+    let mut entry = entry.clone();
+    if let Some(JsValue::Object(display)) = entry.get_mut("display") {
+        display.retain(|(key, _)| *key != "site");
+    }
+    entry.set(SOURCE, JsValue::Object(vec![(WITHDRAWN.into(), site)]));
+    Some(entry)
 }
 
 /// The site the reference's `display.site` names: any value but `null`

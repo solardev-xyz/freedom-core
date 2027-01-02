@@ -213,8 +213,8 @@ pub enum Event {
     /// A `shell.ledger_apdu`, or a cancel of one, that waited for room may
     /// go (design 0016, the device lane).
     LedgerRoom,
-    /// A Ledger payment's `shell.ledger_prepare` that waited for room may go
-    /// (design 0025, "A Ledger's send").
+    /// A payment's `shell.ledger_prepare` or `shell.send_look` that waited
+    /// for room may go (design 0025, "A Ledger's send", "A Safe's executor").
     SendsRoom,
     /// The chain thread answered one of the core's own reads (design
     /// 0012, "Phone jobs"): its tag, the reply's payload, and whether it
@@ -356,6 +356,8 @@ const CAPABILITIES: &[&str] = &[
     "send.close",
     "send.fees",
     "send.list",
+    // Design 0025, DSK-5b: desktop's, under `sends` alone.
+    "send.withdraw_origin",
     "sign.message",
     "sign.typed_data",
     // Design 0016: a Ledger's discovery and adding, on the device lane
@@ -746,7 +748,8 @@ pub fn run(options: &Options, host: Host) -> Exit {
         })
     };
     // The payments (designs 0022 and 0025): a Ledger send's
-    // `shell.ledger_prepare` goes to main from this loop, through the gate.
+    // `shell.ledger_prepare` and a site's SafeTx's `shell.send_look` go to
+    // main from this loop, through the gate.
     let sends = {
         let room = events_tx.clone();
         Sends::new(Arc::clone(&requests), writer.queue.clone(), move || {
@@ -1021,7 +1024,8 @@ pub fn run(options: &Options, host: Host) -> Exit {
                     }
                 }
                 // No other owner registers a route: a Ledger's replies
-                // never stream (design 0016), nor a preparation's (0025).
+                // never stream (design 0016), nor a preparation's or a
+                // look's (0025).
                 Route::Owner(
                     Owner::Naming
                     | Owner::Chain
@@ -2250,8 +2254,10 @@ impl Core {
                 }
             };
         }
-        // A Ledger payment's preparation is read as strictly (design 0025):
-        // a reply that isn't one of its forms ends the connection.
+        // The payments' requests (design 0025): a Ledger payment's
+        // preparation is read as strictly, a reply that isn't one of its
+        // forms ending the connection; a site's look is read by its send,
+        // and one it can't read ends the send unsent.
         if owner == Owner::Sends {
             let span = match &outcome {
                 Ok(span) | Err(span) => span.clone(),
@@ -2266,7 +2272,7 @@ impl Core {
                 Ok(_) => Ok(text),
                 Err(_) => Err(text),
             };
-            return match self.sends.prepared(id, outcome, &mut self.vault) {
+            return match self.sends.answered(id, outcome, &mut self.vault) {
                 Ok(outs) => self.dispatch(outs),
                 Err(fault) => {
                     log::error(
@@ -3327,6 +3333,25 @@ impl Core {
                 }
                 Out::Page(message) => {
                     let outs = self.connects.payment(message);
+                    self.dispatch(outs)
+                }
+                // A site's turn for a `send.*` request (design 0025,
+                // DSK-5b): the page requests keep each site's, and the
+                // payments hear theirs, in the same step of the loop.
+                Out::SiteTurn(sends::SiteTurn::Take { id, site }) => {
+                    let outs = self.connects.visit(id, &site);
+                    self.dispatch(outs)
+                }
+                Out::SiteTurn(sends::SiteTurn::Leave(id)) => {
+                    let outs = self.connects.leave_site(id);
+                    self.dispatch(outs)
+                }
+                Out::SiteTurn(sends::SiteTurn::Given(id)) => {
+                    let outs = self.sends.site_given(id, true, &mut self.vault);
+                    self.dispatch(outs)
+                }
+                Out::SiteTurn(sends::SiteTurn::Busy(id)) => {
+                    let outs = self.sends.site_given(id, false, &mut self.vault);
                     self.dispatch(outs)
                 }
                 // A user's Swarm permission change refused while a Swarm

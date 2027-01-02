@@ -81,10 +81,13 @@ pub enum Owner {
     /// its response's envelope), and its reply read strictly
     /// ([`crate::ledger::reply::read`]). Nothing streams.
     Ledger,
-    /// The payments' `shell.ledger_prepare`s (design 0025, "A Ledger's
-    /// send"), from the event loop: one for each Ledger send, sent with
-    /// the same bound as a `shell.ledger_apdu`, and its reply read as
-    /// strictly ([`crate::ledger::reply::read_prepared`]). Nothing streams.
+    /// The payments' requests to main, from the event loop (design 0025),
+    /// none of whose replies streams: a Ledger send's
+    /// `shell.ledger_prepare` ("A Ledger's send"), sent with the same bound
+    /// as a `shell.ledger_apdu` and its reply read as strictly
+    /// ([`crate::ledger::reply::read_prepared`]); and a site's SafeTx's
+    /// `shell.send_look` ("A Safe's executor"; DSK-5b), whose reply the
+    /// send reads for itself ([`crate::sends::Sends::answered`]).
     Sends,
 }
 

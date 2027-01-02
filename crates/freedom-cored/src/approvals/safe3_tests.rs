@@ -25,6 +25,7 @@ fn keyed() -> fc_approval::Keyed {
     fc_approval::Keyed {
         key: KEY.to_owned(),
         source: fc_approval::Source::Wallet,
+        site: None,
     }
 }
 

@@ -81,6 +81,9 @@ pub enum Host {
 pub enum Served {
     Everywhere,
     Only(Host),
+    /// On no host but as [`UnderSends`] says: a desktop core's under design
+    /// 0025's switch alone.
+    Nowhere,
 }
 
 impl Served {
@@ -88,6 +91,7 @@ impl Served {
         match self {
             Served::Everywhere => true,
             Served::Only(only) => only == host,
+            Served::Nowhere => false,
         }
     }
 }
@@ -310,6 +314,16 @@ impl Method {
         }
     }
 
+    /// Served only on desktop once `sends` is taken, to `callers`: neither
+    /// in an app nor on desktop without it.
+    const fn only_under_sends(self, callers: Callers) -> Method {
+        Method {
+            served: Served::Nowhere,
+            sends: UnderSends::Served(callers),
+            ..self
+        }
+    }
+
     /// Not served on desktop once `sends` is taken.
     const fn withdrawn_by_sends(self) -> Method {
         Method {
@@ -496,6 +510,9 @@ pub const METHODS: &[Method] = &[
         .only(APP)
         .under_sends(CS),
     row("send.list", CS, false, NOW).only(APP).under_sends(CS),
+    // Design 0025, "A Safe's executor" (DSK-5b): a site's SafeTx taken back
+    // from its site, main's alone, answered at once, and desktop's only.
+    row("send.withdraw_origin", SHELL, false, NOW).only_under_sends(SHELL),
     row("sign.message", PCS, false, DEVICE),
     row("sign.typed_data", PCS, false, DEVICE),
     // Design 0016, "Accounts" (LDG-2's L3): a Ledger's discovery, with its
@@ -890,6 +907,7 @@ pub const REPLIES: &[(&str, Reply)] = {
         ("send.close", named(&["intent_id"])),
         ("send.fees", READ),
         ("send.list", READ),
+        ("send.withdraw_origin", named(&["intent_id"])),
         ("sign.message", CHANGE),
         ("sign.typed_data", CHANGE),
         ("ledger.accounts", CHANGE),
@@ -1326,6 +1344,8 @@ mod tests {
             let host = match m.served {
                 Served::Everywhere => Host::Process,
                 Served::Only(host) => host,
+                // Main's alone, and under design 0025's switch alone.
+                Served::Nowhere => continue,
             };
             let page = super::admit(m.name, CallerKind::Page, V2, host);
             if page_callers.contains(&m.callers) {
@@ -1962,6 +1982,9 @@ mod tests {
             // withdrawn.
             match m.sends {
                 UnderSends::Same => {}
+                UnderSends::Served(_) if m.name == "send.withdraw_origin" => {
+                    assert_eq!(m.served, Served::Nowhere, "{}", m.name);
+                }
                 UnderSends::Served(_) => {
                     assert_eq!(m.served, Served::Only(Host::App), "{}", m.name);
                 }
@@ -1978,6 +2001,7 @@ mod tests {
             ("send.close", false, true),
             ("send.fees", true, true),
             ("send.list", true, true),
+            ("send.withdraw_origin", false, true),
         ] {
             for (caller, is) in [
                 (CallerKind::Page, false),

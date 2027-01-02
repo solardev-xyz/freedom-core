@@ -135,6 +135,10 @@ pub struct Keyed {
     pub key: String,
     /// Who asked for it, as the minter's records say.
     pub source: Source,
+    /// The site that asked for it, where [`Source::Site`] and its records
+    /// name the site's key as text (freedom-core design 0025, DSK-5b): the
+    /// site whose turn and look its payment takes.
+    pub site: Option<String>,
 }
 
 /// Who asked for an operation a token pays, as the minter's records say.
@@ -571,6 +575,7 @@ mod tests {
         let bound = Keyed {
             key: "safe-exec:100:0x5a".to_owned(),
             source: Source::Site,
+            site: Some("https://app.example".to_owned()),
         };
         assert!(store.bind_key(&keyed.token, bound.clone()));
         let (keyed, plain) = (keyed.token.to_text(), plain.token.to_text());

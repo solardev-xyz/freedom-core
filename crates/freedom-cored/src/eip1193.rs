@@ -152,7 +152,7 @@ use zeroize::Zeroizing;
 use crate::requests::{self, Dispatch, Owner, Requests, Start};
 use crate::safe::evidence::{Evidence, Progress, SAFE_TAG, Tags};
 use crate::safe::methods::page::PageSafe;
-use crate::sends::{self, FromPage, Payment, ToPage};
+use crate::sends::{self, FromPage, Payment, SiteTurn, ToPage};
 use crate::transport::{self, Allowance};
 use crate::vault::{Out, SUSPEND_CHECK, Vault};
 
@@ -259,8 +259,13 @@ pub struct Connects {
     safe_tags: Tags,
     /// Whose turn it is to pay for each site, in an app or on desktop under
     /// design 0025's switch (D12): the first of its requests has it, and the
-    /// others wait.
+    /// others wait. A request of main's that executes a site's SafeTx
+    /// ([`Connects::visit`]) waits among them.
     sites: BTreeMap<String, VecDeque<u64>>,
+    /// Main's `send.*` requests that wait for a site's turn or have it
+    /// (design 0025, "A Safe's executor"; DSK-5b), by their 0001 id, and
+    /// whether the payments were told that it came.
+    visitors: BTreeMap<u64, bool>,
     /// The page requests whose payment [`crate::sends`] has.
     paying: BTreeSet<u64>,
 }
@@ -577,8 +582,33 @@ impl Connects {
             next_tag: 1,
             safe_tags: Tags::default(),
             sites: BTreeMap::new(),
+            visitors: BTreeMap::new(),
             paying: BTreeSet::new(),
         }
+    }
+
+    /// Main's `send.*` request `id`, the execution of a site's SafeTx
+    /// (design 0025, "A Safe's executor"; DSK-5b), waits for `site`'s turn
+    /// behind the site's others, as its page's payments do (D12; the
+    /// reference's `takeSiteTurn`): the payments hear when it comes
+    /// ([`SiteTurn::Given`]), or that too many wait ([`SiteTurn::Busy`]).
+    pub fn visit(&mut self, id: u64, site: &str) -> Vec<Out> {
+        let turn = self.sites.entry(site.to_owned()).or_default();
+        if turn.len() > sends::MAX_WAITING {
+            return vec![Out::SiteTurn(SiteTurn::Busy(id))];
+        }
+        turn.push_back(id);
+        self.visitors.insert(id, false);
+        self.pump()
+    }
+
+    /// Main's `send.*` request `id` leaves its site's turn: its payment is
+    /// handed over, or it has ended. The site's next has it.
+    pub fn leave_site(&mut self, id: u64) -> Vec<Out> {
+        if self.visitors.remove(&id).is_none() {
+            return Vec::new();
+        }
+        self.pump()
     }
 
     fn now_ms(&self) -> u64 {
@@ -1088,12 +1118,21 @@ impl Connects {
             there
         });
         let mut first = Vec::new();
+        let visitors = &self.visitors;
         self.sites.retain(|_, turn| {
-            turn.retain(|id| open.contains_key(id));
+            turn.retain(|id| open.contains_key(id) || visitors.contains_key(id));
             first.extend(turn.front());
             !turn.is_empty()
         });
         for id in first {
+            // Main's request, whose payments hear it once.
+            if let Some(told) = self.visitors.get_mut(&id) {
+                if !*told {
+                    *told = true;
+                    outs.push(Out::SiteTurn(SiteTurn::Given(id)));
+                }
+                continue;
+            }
             if let Some(Open {
                 step: Pending::Pay(paying),
                 ..
