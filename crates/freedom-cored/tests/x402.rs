@@ -2069,7 +2069,8 @@ mod rows {
     }
 
     /// A row's members the reference names, read under design 0025's
-    /// differences: addresses checksummed.
+    /// differences: addresses checksummed, and the seller's hash in
+    /// lowercase, as the core writes every hash.
     fn under_differences(row: &Value) -> Value {
         let mut row = row.clone();
         for member in ["fromAddress", "toAddress"] {
@@ -2078,6 +2079,9 @@ mod rows {
                     &fc_evm::parse_address(address).unwrap()
                 ));
             }
+        }
+        if let Some(hash) = row["txHash"].as_str() {
+            row["txHash"] = json!(hash.to_lowercase());
         }
         row
     }
@@ -2109,7 +2113,7 @@ mod rows {
         let root = tempfile::tempdir().unwrap();
         let (mut core, mut id) = start(root.path(), &[]);
         let cases = vectors("x402");
-        assert_eq!(cases.len(), 8);
+        assert_eq!(cases.len(), 9);
         for (n, case) in cases.iter().enumerate() {
             let name = case["id"].as_str().unwrap();
             let accept = &case["accept"];
@@ -2252,6 +2256,45 @@ mod rows {
         assert_eq!(rows[0]["status"], "no-receipt");
         assert_eq!(rows[0]["metadata"]["awaitingReceipt"], true);
         assert_eq!(spent(&core), "10000");
+    }
+
+    /// Codex's A3 on #802: a payment whose row the largest report could
+    /// leave past what the history answers of a row is refused at
+    /// `x402.authorize`, before its cap is charged. One with room takes the
+    /// largest reports: a request's error of 256 characters, each written as
+    /// `\u0001`, and a settlement's hash.
+    #[test]
+    fn a_payment_whose_report_could_find_no_room_is_refused() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let (mut core, mut id) = start(root.path(), &[]);
+        let reqs = requirements(vec![entry(USDC, "10000")]);
+        let max = fc_protocol::frame::MAX_PAYLOAD;
+        let url = |left: usize| format!("{SELLER}/{}", "a".repeat(max - left));
+        let tab = detection(1, &url(1_500));
+        refused(
+            &pay_with_cap(&mut core, &mut id, &tab, &reqs),
+            "invalid_argument",
+            None,
+        );
+        assert_eq!(spent(&core), "0");
+        assert!(history(&mut core, &mut id).is_empty());
+        let control = "\u{1}".repeat(256);
+        for (n, receipt) in [
+            json!({ "status": "no-receipt", "reason": "request failed", "request_error": control }),
+            json!({ "status": "settled", "tx_hash": HASH }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tab = detection(n as u64 + 2, &url(5_000));
+            let paid = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+            let reservation = result(&paid)["reservation"].as_str().unwrap().to_owned();
+            let sent = settle(&mut core, &mut id, &reservation, "sent");
+            let row = result(&sent)["payment_id"].clone();
+            let reported = report(&mut core, &mut id, &row, receipt);
+            assert_eq!(result(&reported), &json!({}), "{n}");
+        }
     }
 
     /// A row the history can't take refuses `sent` (`storage`): nothing is

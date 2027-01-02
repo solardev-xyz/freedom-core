@@ -98,16 +98,34 @@ pub struct PendingRow {
 
 impl PendingRow {
     /// `row`'s, as the store answered it, if it names a transaction.
-    pub fn of(row: &serde_json::Value) -> Option<PendingRow> {
+    pub fn of(row: &JsValue) -> Option<PendingRow> {
+        let hash = row.get("txHash").and_then(JsValue::as_js_string)?;
+        if hash.is_empty() || !hash.is_well_formed() {
+            return None;
+        }
         Some(PendingRow {
-            id: row["id"].as_i64()?,
-            chain_id: row["chainId"].as_u64()?,
-            hash: row["txHash"]
-                .as_str()
-                .filter(|hash| !hash.is_empty())?
-                .to_owned(),
-            created_at: row["createdAt"].as_u64().unwrap_or_default(),
+            id: whole(row.get("id")?)?,
+            chain_id: whole(row.get("chainId")?).and_then(|id| u64::try_from(id).ok())?,
+            hash: hash.as_str().to_owned(),
+            created_at: row
+                .get("createdAt")
+                .and_then(whole)
+                .and_then(|at| u64::try_from(at).ok())
+                .unwrap_or_default(),
         })
+    }
+}
+
+/// A record's whole number: a JS number that is a safe integer.
+pub fn whole(value: &JsValue) -> Option<i64> {
+    const MAX_SAFE: f64 = 9_007_199_254_740_991.0;
+    match value {
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "a safe integer, checked before the cast"
+        )]
+        JsValue::Number(n) if n.fract() == 0.0 && n.abs() <= MAX_SAFE => Some(*n as i64),
+        _ => None,
     }
 }
 
@@ -368,37 +386,29 @@ impl Store {
 
     /// One of the core's own rows (design 0025, "The phone's and x402's
     /// rows"), `entry` as `payments.append` takes it, written at `now_ms`:
-    /// the record written.
-    pub fn append_own(
-        &mut self,
-        entry: &serde_json::Value,
-        now_ms: u64,
-    ) -> Result<serde_json::Value, ErrorBody> {
-        let entry = js_of(entry)?;
+    /// the record written, as the store reads it.
+    pub fn append_own(&mut self, entry: &JsValue, now_ms: u64) -> Result<JsValue, ErrorBody> {
         let (payments, now) = self.own(now_ms)?;
-        serde_of(&payments.append(&entry, now)?)
+        Ok(payments.append(entry, now)?)
     }
 
     /// The core's own write of the row `id` ([`Payments::rewrite`]):
     /// `change` is given the record as the write's transaction reads it,
     /// and answers the patch, or none. The record written, if one was.
+    /// Records stay `fc_json`'s throughout, so whatever an older writer left
+    /// in a row (a lone surrogate, say) is kept as it is.
     pub fn rewrite_own(
         &mut self,
         id: i64,
-        change: impl FnOnce(&serde_json::Value) -> Option<serde_json::Value>,
+        change: impl FnOnce(&JsValue) -> Option<JsValue>,
         now_ms: u64,
-    ) -> Result<Option<serde_json::Value>, ErrorBody> {
+    ) -> Result<Option<JsValue>, ErrorBody> {
         #[expect(clippy::cast_precision_loss, reason = "a row's id, a JS number")]
         let id = JsValue::Number(id as f64);
         let (payments, now) = self.own(now_ms)?;
-        let mut bad = false;
-        let written = payments.rewrite(&id, |record| patch_of(change, record, &mut bad), now)?;
-        if bad {
-            return Err(crate::vault::internal());
-        }
-        match written {
+        match payments.rewrite(&id, change, now)? {
             JsValue::Null => Ok(None),
-            written => serde_of(&written).map(Some),
+            written => Ok(Some(written)),
         }
     }
 
@@ -407,22 +417,12 @@ impl Store {
     pub fn rewrite_found_own(
         &mut self,
         found: &codec::Statement,
-        mut change: impl FnMut(&serde_json::Value) -> Option<serde_json::Value>,
+        change: impl FnMut(&JsValue) -> Option<JsValue>,
         first: bool,
         now_ms: u64,
-    ) -> Result<Vec<serde_json::Value>, ErrorBody> {
+    ) -> Result<Vec<JsValue>, ErrorBody> {
         let (payments, now) = self.own(now_ms)?;
-        let mut bad = false;
-        let written = payments.rewrite_found(
-            found,
-            |record| patch_of(&mut change, record, &mut bad),
-            first,
-            now,
-        )?;
-        if bad {
-            return Err(crate::vault::internal());
-        }
-        written.iter().map(serde_of).collect()
+        Ok(payments.rewrite_found(found, change, first, now)?)
     }
 
     /// The records `found` answers, for the core's own reads.
@@ -430,9 +430,9 @@ impl Store {
         &mut self,
         found: &codec::Statement,
         now_ms: u64,
-    ) -> Result<Vec<serde_json::Value>, ErrorBody> {
+    ) -> Result<Vec<JsValue>, ErrorBody> {
         let (payments, _) = self.own(now_ms)?;
-        payments.found(found)?.iter().map(serde_of).collect()
+        Ok(payments.found(found)?)
     }
 
     /// The checks `method`'s reference function makes before its first
@@ -533,37 +533,6 @@ impl Store {
             );
         }
         Legacy::Imported(imported, renamed)
-    }
-}
-
-/// A JSON value as the store takes it, read as `JSON.parse` reads its text.
-fn js_of(value: &serde_json::Value) -> Result<JsValue, ErrorBody> {
-    fc_json::parse(&value.to_string()).map_err(|_| crate::vault::internal())
-}
-
-/// A record the store answered, as JSON.
-fn serde_of(record: &JsValue) -> Result<serde_json::Value, ErrorBody> {
-    serde_json::from_str(&record.stringify()).map_err(|_| crate::vault::internal())
-}
-
-/// `change`'s patch for `record`, as the store takes it; `bad` is set, and
-/// nothing patched, where either can't be read.
-fn patch_of(
-    change: impl FnOnce(&serde_json::Value) -> Option<serde_json::Value>,
-    record: &JsValue,
-    bad: &mut bool,
-) -> Option<JsValue> {
-    let Ok(record) = serde_of(record) else {
-        *bad = true;
-        return None;
-    };
-    let patch = change(&record)?;
-    match js_of(&patch) {
-        Ok(patch) => Some(patch),
-        Err(_) => {
-            *bad = true;
-            None
-        }
     }
 }
 

@@ -829,12 +829,16 @@ const X402_ENTRY = {
   maxTimeoutSeconds: 60, extra: { name: 'USD Coin', version: '2' },
 };
 const X402_TX = `0x${'5f'.repeat(32)}`;
+// A seller's hash in mixed case, which the reference keeps as it came.
+const X402_TX_MIXED = `0x${'aB'.repeat(32)}`;
 const settleResponse = (body) => ({ 'PAYMENT-RESPONSE': [Buffer.from(JSON.stringify(body)).toString('base64')] });
 
 // Each: how the request's answer reached main, or didn't.
 const X402_CASES = [
   { id: 'settled', about: 'a 2xx answer naming its settlement\'s transaction',
     end: { response: { statusLine: 'HTTP/1.1 200 OK', responseHeaders: settleResponse({ success: true, transaction: X402_TX }) } } },
+  { id: 'settled-mixed-case', about: 'a 2xx answer naming its transaction in mixed case',
+    end: { response: { statusLine: 'HTTP/1.1 200 OK', responseHeaders: settleResponse({ success: true, transaction: X402_TX_MIXED }) } } },
   { id: 'failed-with-hash', about: 'a settlement that says it failed, naming a transaction, on a 2xx',
     end: { response: { statusLine: 'HTTP/1.1 200 OK', responseHeaders: settleResponse({ success: false, transaction: X402_TX }) } } },
   { id: 'failed', about: 'a 402 answer, with no settlement',

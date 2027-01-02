@@ -114,16 +114,25 @@ impl Hooks {
     }
 
     fn set_wall(&self, ms: u64) {
-        std::fs::write(&self.wall, ms.to_string()).unwrap();
+        replace(&self.wall, &ms.to_string());
     }
 
     fn set_vault(&self, ms: u64) {
-        std::fs::write(&self.vault, ms.to_string()).unwrap();
+        replace(&self.vault, &ms.to_string());
     }
 
     fn fail(&self, spec: &str) {
         std::fs::write(&self.fail, spec).unwrap();
     }
+}
+
+/// Writes `text` to `file` whole, through a rename: a core reading the
+/// clock's file never finds it half written.
+fn replace(file: &Path, text: &str) {
+    let mut staged = file.as_os_str().to_owned();
+    staged.push(".staged");
+    std::fs::write(&staged, text).unwrap();
+    std::fs::rename(&staged, file).unwrap();
 }
 
 /// One core, with main played: reads answered from `txs` (a hash missing
@@ -2887,5 +2896,144 @@ mod rows {
             }
             no_phone_events(&world);
         }
+    }
+
+    /// The statuses of the history's rows, by id, read from the file (the
+    /// protocol's reader takes no lone surrogate).
+    fn statuses(root: &Path) -> Vec<(i64, String)> {
+        let file =
+            rusqlite::Connection::open(root.join("userData/payment-history.sqlite")).unwrap();
+        let mut read = file
+            .prepare("SELECT id, status FROM payments ORDER BY id")
+            .unwrap();
+        read.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
+    /// Codex's A1 on #802: a check whose row the history can't end (another
+    /// program holds the file) keeps its record, and comes again: once the
+    /// file is free, the row ends as the check found, a verification and a
+    /// mismatch alike, and after a restart too.
+    #[test]
+    fn a_check_the_history_cant_take_comes_again() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let same = world.page_payment(tx());
+        world.result(&same, TARGET, hash(1).into());
+        let other = world.page_payment(tx());
+        world.result(&other, TARGET, hash(2).into());
+        let history_file = root.path().join("userData/payment-history.sqlite");
+        let held = rusqlite::Connection::open(&history_file).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        world.txs.insert(hash(1), seen_tx());
+        let mut another = seen_tx();
+        another["to"] = OTHER.into();
+        world.txs.insert(hash(2), another);
+        world.reads_of(&hash(1), 3);
+        world.reads_of(&hash(2), 3);
+        assert_eq!(world.recorded(), vec![same.clone(), other.clone()]);
+        held.execute_batch("ROLLBACK").unwrap();
+        waits_for(&mut world, 0, "pending");
+        waits_for(&mut world, 1, "wrong-transaction");
+        world.wait(|world| world.recorded().is_empty());
+        // And across a restart while the file is held.
+        let third = world.page_payment(tx());
+        world.result(&third, TARGET, hash(3).into());
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        world.txs.insert(hash(3), seen_tx());
+        world.reads_of(&hash(3), 2);
+        let World {
+            core, hooks, txs, ..
+        } = world;
+        drop(core);
+        held.execute_batch("ROLLBACK").unwrap();
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        world.txs = txs;
+        let verified = waits_for(&mut world, 2, "pending");
+        assert_eq!(verified["metadata"]["phoneCheck"]["state"], "verified");
+        no_phone_events(&world);
+    }
+
+    /// Codex's A2 on #802: a damaged records file whose rows the history
+    /// can't end at once (another program holds it) ends them once it can,
+    /// with `lost: true`, and no row of a payment answered after the loss,
+    /// whose record the core holds.
+    #[test]
+    fn lost_records_end_their_rows_once_the_history_is_free() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let first = world.page_payment(tx());
+        world.result(&first, TARGET, hash(1).into());
+        let World { core, hooks, .. } = world;
+        drop(core);
+        std::fs::write(root.path().join("userData").join(FILE), "not json").unwrap();
+        let history_file = root.path().join("userData/payment-history.sqlite");
+        let held = rusqlite::Connection::open(&history_file).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        // A payment after the loss, its record the core's; its row, as the
+        // core would have written it, put in by the holder.
+        let later = world.page_payment(tx());
+        let answer = world.result(&later, TARGET, hash(2).into());
+        assert_eq!(answer["result"]["payment_id"], Value::Null, "{answer}");
+        let metadata =
+            json!({ "phoneCheck": { "state": "unverified", "job": later, "answeredAt": WALL } });
+        held.execute(
+            "INSERT INTO payments (kind, chain_id, tx_hash, amount, status, created_at, metadata)
+             VALUES ('dapp-send', 100, ?1, '5', 'unverified', ?2, ?3)",
+            rusqlite::params![hash(2), WALL as i64, metadata.to_string()],
+        )
+        .unwrap();
+        world.idle(Duration::from_millis(300));
+        held.execute_batch("COMMIT").unwrap();
+        let lost = waits_for(&mut world, 0, "unknown");
+        assert_eq!(lost["metadata"]["phoneCheck"]["lost"], true);
+        world.idle(Duration::from_millis(300));
+        let rows = history(&mut world);
+        assert_eq!(rows[1]["status"], "unverified");
+        assert_eq!(rows[1]["metadata"]["phoneCheck"].get("lost"), None);
+        no_phone_events(&world);
+    }
+
+    /// Codex's A4 on #802: a row an earlier writer left with text only
+    /// JavaScript's JSON reader takes (a lone surrogate in its metadata)
+    /// holds up no deadline: it ends at the start as a row with no job, and
+    /// the other row's deadline comes.
+    #[test]
+    fn an_odd_row_holds_up_no_deadline() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let job = world.page_payment(tx());
+        world.result(&job, TARGET, hash(1).into());
+        let World { core, hooks, .. } = world;
+        drop(core);
+        std::fs::remove_file(root.path().join("userData").join(FILE)).unwrap();
+        let file = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        file.execute(
+            r#"INSERT INTO payments (kind, chain_id, amount, status, created_at, metadata)
+               VALUES ('wallet-send', 100, '1', 'unverified', 1, '{"note":"\ud800"}')"#,
+            [],
+        )
+        .unwrap();
+        drop(file);
+        hooks.set_wall(WALL + DAY + 10 * 60_000);
+        let world = World::spawn_as(root.path(), hooks, &[], true);
+        let until = Instant::now() + Duration::from_secs(30);
+        while statuses(root.path()) != [(1, "unknown".to_owned()), (2, "unknown".to_owned())] {
+            assert!(Instant::now() < until, "{:?}", statuses(root.path()));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let file = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        let metadata: String = file
+            .query_row("SELECT metadata FROM payments WHERE id = 2", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(metadata.contains(r#""note":"\ud800""#), "{metadata}");
+        drop(world);
     }
 }

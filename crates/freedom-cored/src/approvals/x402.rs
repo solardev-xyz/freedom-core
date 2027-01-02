@@ -136,6 +136,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use fc_approval::stores::{Applied, CapStore, Charge, Effect, NarrowRefusal, StoreKind};
 use fc_approval::x402::{self, Built, Payment, Requirements};
 use fc_evm::U256;
+use fc_json::JsValue;
 use fc_keys::Secp256k1Key;
 use fc_ledger::Operation;
 use fc_protocol::error::ErrorCode;
@@ -229,6 +230,26 @@ struct Facts {
 }
 
 impl Facts {
+    /// Whether the row fits what the history answers of a row (#697) as the
+    /// largest report can leave it (Codex's A3 on #802): a hash, the longest
+    /// cleanup reason and a request's error of 256 UTF-16 units each written
+    /// as `\uXXXX`, beside the marker, with the largest id and times. Past
+    /// it, a report could find no room and leave the marker.
+    fn fits(&self) -> bool {
+        const MAX_SAFE: u64 = (1 << 53) - 1;
+        let mut row = self.entry();
+        row["id"] = json!(MAX_SAFE);
+        row["createdAt"] = json!(MAX_SAFE);
+        row["confirmedAt"] = json!(MAX_SAFE);
+        row["gasUsed"] = Value::Null;
+        row["gasPrice"] = Value::Null;
+        row["txHash"] = json!(format!("0x{}", "0".repeat(64)));
+        row["metadata"]["cleanupReason"] = json!(NO_RECEIPT_REASONS[3]);
+        row["metadata"]["requestError"] = json!("0".repeat(MAX_REQUEST_ERROR * 6));
+        let room = fc_protocol::frame::MAX_PAYLOAD.saturating_sub(r#"{"payment":}"#.len());
+        row.to_string().len() <= room
+    }
+
     /// The row `sent` writes: `no-receipt`, what the reference writes for a
     /// header that went out and heard nothing, until main's report.
     fn entry(&self) -> Value {
@@ -743,25 +764,33 @@ fn x402_report(
         "unattached" => ("failed", Some("not attached")),
         status => (status, reason),
     };
+    // The row as the store holds it (`fc_json`): whatever else its
+    // metadata has is kept as it is.
     let finished = own.store.rewrite_own(
         row,
         |record| {
-            let waits = record["kind"] == "x402" && record["metadata"]["awaitingReceipt"] == true;
+            let metadata = record.get("metadata")?;
+            let waits = record.get("kind").and_then(JsValue::as_str) == Some("x402")
+                && metadata.get("awaitingReceipt") == Some(&JsValue::Bool(true));
             if !waits {
                 return None;
             }
-            let mut metadata = record["metadata"].as_object().cloned().unwrap_or_default();
-            metadata.remove("awaitingReceipt");
+            let mut metadata = metadata.clone();
+            if let JsValue::Object(members) = &mut metadata {
+                members.retain(|(name, _)| name != "awaitingReceipt");
+            }
             if let Some(cleanup) = cleanup {
-                metadata.insert("cleanupReason".into(), json!(cleanup));
+                metadata.set("cleanupReason", JsValue::string(cleanup));
             }
             if let Some(text) = request_error {
-                metadata.insert("requestError".into(), json!(text));
+                metadata.set("requestError", JsValue::string(text));
             }
-            let mut patch = json!({ "status": status, "metadata": metadata });
+            let mut patch = JsValue::Object(Vec::new());
+            patch.set("status", JsValue::string(status));
             if let Some(hash) = &tx_hash {
-                patch["txHash"] = json!(hash);
+                patch.set("txHash", JsValue::string(hash.as_str()));
             }
+            patch.set("metadata", metadata);
             Some(patch)
         },
         own.wall_ms,
@@ -1102,6 +1131,11 @@ impl Approvals {
             from,
             nonce: built.nonce().map(str::to_owned),
         });
+        // Where the core writes the rows, one whose report could find no
+        // room is refused before anything is charged, held or reserved.
+        if self.x402.rows && !facts.fits() {
+            return Err(invalid("detection.url: too long a payment to record"));
+        }
         // A device's payment is held until its signature: one past a
         // frame's size isn't, before anything is charged.
         if key.is_none()
@@ -1572,8 +1606,14 @@ impl Approvals {
         // can't be written withholds the header, and the charge goes back
         // as `withheld` gives it, where its write can.
         if let (false, Some(own)) = (withheld, own) {
-            let written = own.store.append_own(&taken.facts.entry(), own.wall_ms);
-            let row = written.and_then(|row| row["id"].as_i64().ok_or_else(crate::vault::internal));
+            let written = fc_json::parse(&taken.facts.entry().to_string())
+                .map_err(|_| crate::vault::internal())
+                .and_then(|entry| own.store.append_own(&entry, own.wall_ms));
+            let row = written.and_then(|row| {
+                row.get("id")
+                    .and_then(crate::payments_store::whole)
+                    .ok_or_else(crate::vault::internal)
+            });
             return match row {
                 Ok(row) => {
                     crate::testhooks::grant_write_hold("x402_row");

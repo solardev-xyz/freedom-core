@@ -89,6 +89,7 @@ use fc_approval::phone::{
 use fc_approval::standing::AccountKind;
 use fc_chain::machine::ReadOptions;
 use fc_evm::{Transaction, to_hex};
+use fc_json::JsValue;
 use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::{Context, PageContext};
 use fc_store::file::{self, Read as FileRead};
@@ -265,8 +266,9 @@ pub struct Phone {
     reread: Option<(Instant, u64)>,
     mode: Mode,
     /// The file was found damaged, and the rows it leaves unchecked aren't
-    /// ended yet (design 0025): where `phone.lost` would have gone.
-    lost: bool,
+    /// ended yet (design 0025): where `phone.lost` would have gone. When
+    /// they are ended next: a write that fails is tried again.
+    lost: Option<Instant>,
     /// When the history's `unverified` rows are read next, for the earliest
     /// one's deadline ([`ROW_DEADLINE_MS`]); none while none waits.
     deadline: Option<Instant>,
@@ -447,7 +449,7 @@ impl Phone {
             unread: false,
             reread: None,
             mode: Mode::Unsaid,
-            lost: false,
+            lost: None,
             deadline: None,
             resumed: false,
         }
@@ -464,7 +466,7 @@ impl Phone {
         };
         if rows {
             self.deadline = Some(Instant::now());
-        } else if std::mem::take(&mut self.lost) {
+        } else if self.lost.take().is_some() {
             self.events.push(event_payload("phone.lost", &json!({})));
         }
     }
@@ -492,7 +494,7 @@ impl Phone {
     fn records_lost(&mut self) {
         match self.mode {
             Mode::Events => self.events.push(event_payload("phone.lost", &json!({}))),
-            Mode::Unsaid | Mode::Rows => self.lost = true,
+            Mode::Unsaid | Mode::Rows => self.lost = Some(Instant::now()),
         }
     }
 
@@ -581,13 +583,11 @@ impl Phone {
 
     /// Record `job`'s check ended as `checked`: main hears `phone.checked`,
     /// or the core ends the row waiting on the job (design 0025, "A phone's
-    /// row").
-    fn checked(&mut self, job: &JobId, checked: Checked, own: Option<&mut Own<'_>>) {
+    /// row"). Whether that is done: a row the history couldn't write keeps
+    /// its record, whose check comes again.
+    fn checked(&mut self, job: &JobId, checked: Checked, own: Option<&mut Own<'_>>) -> bool {
         if self.rows() {
-            if let Some(own) = own {
-                end_row(own, job, checked);
-            }
-            return;
+            return own.is_some_and(|own| end_row(own, job, checked));
         }
         let mut more = Map::new();
         let outcome = match checked {
@@ -610,6 +610,7 @@ impl Phone {
         data.extend(more);
         self.events
             .push(event_payload("phone.checked", &Value::Object(data)));
+        true
     }
 
     /// The hello's `grant_root`: the file's leftover temp files removed and
@@ -1265,7 +1266,7 @@ impl Phone {
                 let id = own.and_then(|own| {
                     let written = written(None, None, own)?;
                     own.noted.pending.extend(PendingRow::of(&written));
-                    written["id"].as_i64()
+                    written.get("id").and_then(crate::payments_store::whole)
                 });
                 result["payment_id"] = json!(id);
             }
@@ -1317,7 +1318,10 @@ impl Phone {
                 ),
             };
             let written = own.and_then(|own| written(Some(status), Some(check), own));
-            let id = written.as_ref().and_then(|written| written["id"].as_i64());
+            let id = written
+                .as_ref()
+                .and_then(|written| written.get("id"))
+                .and_then(crate::payments_store::whole);
             match id {
                 Some(_) if saved == Saved::Durable => {
                     let due = answered_at.saturating_add(ROW_DEADLINE_MS);
@@ -1361,12 +1365,10 @@ impl Phone {
         };
         match lookup {
             Lookup::Visible(tx) => {
-                self.waiting.remove(index);
                 // Taken once: a restart, which verifies an unsaved drop
-                // again, holds no rule.
+                // again, holds no rule, and neither does a check that comes
+                // again.
                 let waiting = self.jobs.take_rule(&job);
-                self.jobs.drop_record(&job);
-                self.save();
                 let seen = Observed::of(&tx);
                 let checked = match phone::difference(&seen, &record.fields) {
                     None => Checked::Verified {
@@ -1377,21 +1379,32 @@ impl Phone {
                         seen: seen.to_json(),
                     },
                 };
-                self.checked(&job, checked, own);
+                // The record goes only once what its check found is where
+                // it belongs: a row the history couldn't end keeps it, and
+                // its check comes again (Codex's A1 on #802).
+                if self.checked(&job, checked, own) {
+                    self.waiting.retain(|w| w.job != job);
+                    self.jobs.drop_record(&job);
+                    self.save();
+                } else {
+                    self.again(&job, record.answered_at, clocks.wall_ms);
+                }
             }
-            Lookup::NotVisible => {
-                let waiting = &mut self.waiting[index];
-                let wait = phone::next_recheck_in(
-                    record.answered_at,
-                    waiting.previous,
-                    clocks.wall_ms,
-                    self.first_recheck_ms,
-                );
-                waiting.previous = Some(wait);
-                waiting.due = Instant::now() + Duration::from_millis(wait);
-                waiting.reading = false;
-            }
+            Lookup::NotVisible => self.again(&job, record.answered_at, clocks.wall_ms),
         }
+    }
+
+    /// Record `job`'s next recheck, after a read that found nothing, or a
+    /// check whose row couldn't be ended: the rechecks' wait, doubled.
+    fn again(&mut self, job: &JobId, answered_at: u64, wall_ms: u64) {
+        let first = self.first_recheck_ms;
+        let Some(waiting) = self.waiting.iter_mut().find(|w| w.job == *job) else {
+            return;
+        };
+        let wait = phone::next_recheck_in(answered_at, waiting.previous, wall_ms, first);
+        waiting.previous = Some(wait);
+        waiting.due = Instant::now() + Duration::from_millis(wait);
+        waiting.reading = false;
     }
 
     /// The rechecks due at `now`: each record's age first, on the wall
@@ -1405,8 +1418,15 @@ impl Phone {
             self.records_read(now);
         }
         if let (true, Some(own)) = (self.rows(), own.as_mut()) {
-            if std::mem::take(&mut self.lost) {
-                end_lost_rows(own);
+            // A damaged file's rows, until they are ended (Codex's A2 on
+            // #802): the rows of later payments, whose records the core
+            // holds, aren't among them.
+            if self.lost.is_some_and(|at| at <= now) {
+                let held: Vec<String> = self.jobs.records().iter().map(|r| r.job.text()).collect();
+                self.lost = match end_lost_rows(own, &held) {
+                    true => None,
+                    false => Some(now + Duration::from_millis(self.first_recheck_ms)),
+                };
             }
             if self.deadline.is_some_and(|at| at <= now) {
                 self.deadline = self.read_deadlines(own);
@@ -1444,11 +1464,19 @@ impl Phone {
             out.push(read(tag, chain_id, &hash));
         }
         if !ended.is_empty() {
+            let retry = now + Duration::from_millis(self.first_recheck_ms);
             for (job, report) in &ended {
-                self.waiting.retain(|w| w.job != *job);
-                if self.jobs.drop_record(job).is_some() && *report {
-                    self.checked(job, Checked::Unknown, own.as_mut());
+                let recorded = self.jobs.records().iter().any(|r| r.job == *job);
+                // A row the history couldn't end keeps its record, whose
+                // end comes again.
+                if recorded && *report && !self.checked(job, Checked::Unknown, own.as_mut()) {
+                    if let Some(waiting) = self.waiting.iter_mut().find(|w| w.job == *job) {
+                        waiting.due = retry;
+                    }
+                    continue;
                 }
+                self.waiting.retain(|w| w.job != *job);
+                self.jobs.drop_record(job);
             }
             self.save();
         }
@@ -1459,8 +1487,10 @@ impl Phone {
     /// past its deadline ends `unknown`, and at the first read of this start
     /// one with no job, an earlier build's, too (`resumePhoneChecks`). When
     /// to read them again: at the earliest deadline left, or the cap sooner,
-    /// or none while none waits. A read that fails is tried again after the
-    /// cap.
+    /// or none while none waits. A read or a write that fails is tried again
+    /// after the cap. The rows are read as the store holds them (`fc_json`),
+    /// so one with text no other reader takes (a lone surrogate) holds up
+    /// none of the rest (Codex's A4 on #802).
     fn read_deadlines(&mut self, own: &mut Own<'_>) -> Option<Instant> {
         let retry = Instant::now() + Duration::from_millis(self.deadline_wait_cap());
         let rows = match own
@@ -1501,7 +1531,7 @@ impl Phone {
                     next = Some(next.map_or(due, |next| next.min(due)));
                 }
                 _ => {
-                    let Some(id) = row["id"].as_i64() else {
+                    let Some(id) = row.get("id").and_then(crate::payments_store::whole) else {
                         continue;
                     };
                     // Only while it is still `unverified`; one with no job
@@ -1510,9 +1540,9 @@ impl Phone {
                     let ended = own.store.rewrite_own(
                         id,
                         |row| {
-                            let waits = row["status"] == "unverified"
+                            let waits = status_of(row) == Some("unverified")
                                 && (!jobless || waiting_job(row).is_none());
-                            waits.then(|| check_ended(row, "unknown", Map::new(), wall))
+                            waits.then(|| check_ended(row, "unknown", Vec::new(), wall))
                         },
                         wall,
                     );
@@ -1540,7 +1570,11 @@ impl Phone {
             return Some(Instant::now());
         }
         let reread = self.reread.map(|(due, _)| due);
-        let deadline = self.deadline.filter(|_| self.rows());
+        let deadline = [self.deadline, self.lost]
+            .into_iter()
+            .flatten()
+            .min()
+            .filter(|_| self.rows());
         let reading = self.waiting.iter().filter(|w| w.reading).count();
         if reading >= MAX_RECHECK_READS {
             return reread.into_iter().chain(deadline).min();
@@ -1620,8 +1654,11 @@ fn row_entry(
 
 /// Writes `entry`, one of the core's own rows: the record written, or none,
 /// logged, where it can't be.
-fn write_row(own: &mut Own<'_>, entry: &Value) -> Option<Value> {
-    match own.store.append_own(entry, own.wall_ms) {
+fn write_row(own: &mut Own<'_>, entry: &Value) -> Option<JsValue> {
+    let written = fc_json::parse(&entry.to_string())
+        .map_err(|_| crate::vault::internal())
+        .and_then(|entry| own.store.append_own(&entry, own.wall_ms));
+    match written {
         Ok(written) => {
             own.noted.changed = true;
             Some(written)
@@ -1637,56 +1674,77 @@ fn history_error(message: &str, error: &ErrorBody) {
     crate::log::error(message, json!({ "code": error.code }));
 }
 
+fn status_of(row: &JsValue) -> Option<&str> {
+    row.get("status").and_then(JsValue::as_str)
+}
+
+fn phone_check(row: &JsValue) -> Option<&JsValue> {
+    row.get("metadata")
+        .and_then(|metadata| metadata.get("phoneCheck"))
+}
+
 /// The job a row waits on (`tx-recorder.js` `waitingJob`): an `unverified`
 /// row's, or an `unknown` one's whose record the core couldn't save and
 /// still checks in memory.
-fn waiting_job(row: &Value) -> Option<&str> {
-    let check = &row["metadata"]["phoneCheck"];
-    let job = check["job"].as_str()?;
-    let waits = match row["status"].as_str() {
+fn waiting_job(row: &JsValue) -> Option<&str> {
+    let check = phone_check(row)?;
+    let job = check.get("job").and_then(JsValue::as_js_string)?;
+    let waits = match status_of(row) {
         Some("unverified") => true,
-        Some("unknown") => check["state"] == "unknown" && check["durable"] == false,
+        Some("unknown") => {
+            check.get("state").and_then(JsValue::as_str) == Some("unknown")
+                && check.get("durable") == Some(&JsValue::Bool(false))
+        }
         _ => false,
     };
-    waits.then_some(job)
+    // A job is 32 hex digits: text with a lone surrogate names none.
+    (waits && job.is_well_formed()).then(|| job.as_str())
 }
 
 /// A row's `phoneCheck.answeredAt`, where it is a finite number.
-fn answered_at(row: &Value) -> Option<f64> {
-    row["metadata"]["phoneCheck"]["answeredAt"]
-        .as_f64()
-        .filter(|at| at.is_finite())
+fn answered_at(row: &JsValue) -> Option<f64> {
+    match phone_check(row)?.get("answeredAt")? {
+        JsValue::Number(at) if at.is_finite() => Some(*at),
+        _ => None,
+    }
 }
 
 /// The patch that ends `row`'s check as `state`, at `wall_ms`, with `extra`
 /// (`tx-recorder.js` `endPhoneCheck`): its status from then on, and its
-/// record's `state` and `checkedAt`.
-fn check_ended(row: &Value, state: &str, extra: Map<String, Value>, wall_ms: u64) -> Value {
+/// record's `state` and `checkedAt`. Everything else of the row's metadata
+/// is kept as the store holds it.
+fn check_ended(row: &JsValue, state: &str, extra: Vec<(&str, JsValue)>, wall_ms: u64) -> JsValue {
     let status = match state {
         "verified" => "pending",
         "mismatch" => "wrong-transaction",
         _ => "unknown",
     };
-    let mut metadata = match &row["metadata"] {
-        Value::Object(metadata) => metadata.clone(),
-        _ => Map::new(),
+    let object = |value: Option<&JsValue>| match value {
+        Some(value @ JsValue::Object(_)) => value.clone(),
+        _ => JsValue::Object(Vec::new()),
     };
-    let mut check = match metadata.get("phoneCheck") {
-        Some(Value::Object(check)) => check.clone(),
-        _ => Map::new(),
-    };
-    check.insert("state".into(), json!(state));
-    check.insert("checkedAt".into(), json!(wall_ms));
-    check.extend(extra);
-    metadata.insert("phoneCheck".into(), Value::Object(check));
-    json!({ "status": status, "metadata": metadata })
+    let mut metadata = object(row.get("metadata"));
+    let mut check = object(metadata.get("phoneCheck"));
+    check.set("state", JsValue::string(state));
+    #[expect(clippy::cast_precision_loss, reason = "Date.now(), a JS number")]
+    check.set("checkedAt", JsValue::Number(wall_ms as f64));
+    for (name, value) in extra {
+        check.set(name, value);
+    }
+    metadata.set("phoneCheck", check);
+    let mut patch = JsValue::Object(Vec::new());
+    patch.set("status", JsValue::string(status));
+    patch.set("metadata", metadata);
+    patch
 }
 
 /// Ends the row waiting on `job` as its check did, in one transaction and
 /// only while it still waits on it (`tx-recorder.js` `endJobCheck`). One
 /// found `pending` is followed for its receipt from then on; a flagged
-/// send's "Always allow", written at `verified`, is logged.
-fn end_row(own: &mut Own<'_>, job: &JobId, checked: Checked) {
+/// send's "Always allow", written at `verified`, is logged. Whether that is
+/// done: the row ended, or none waits on the job; a write that fails is
+/// not.
+fn end_row(own: &mut Own<'_>, job: &JobId, checked: Checked) -> bool {
     let (state, extra) = match checked {
         Checked::Verified { rule } => {
             if let Some(rule) = rule {
@@ -1701,15 +1759,18 @@ fn end_row(own: &mut Own<'_>, job: &JobId, checked: Checked) {
                     ),
                 }
             }
-            ("verified", Map::new())
+            ("verified", Vec::new())
         }
         Checked::Mismatch { reason, seen } => {
-            let mut extra = Map::new();
-            extra.insert("code".into(), json!(reason));
-            extra.insert("observed".into(), seen);
-            ("mismatch", extra)
+            let Ok(observed) = fc_json::parse(&seen.to_string()) else {
+                return false;
+            };
+            (
+                "mismatch",
+                vec![("code", JsValue::string(reason)), ("observed", observed)],
+            )
         }
-        Checked::Unknown => ("unknown", Map::new()),
+        Checked::Unknown => ("unknown", Vec::new()),
     };
     let text = job.text();
     let wall = own.wall_ms;
@@ -1731,35 +1792,53 @@ fn end_row(own: &mut Own<'_>, job: &JobId, checked: Checked) {
                     own.noted.pending.extend(PendingRow::of(&row));
                 }
                 if state == "mismatch" {
+                    let id = row.get("id").and_then(crate::payments_store::whole);
                     crate::log::warn(
                         "a phone payment's row is another transaction than the one confirmed",
-                        json!({ "id": row["id"] }),
+                        json!({ "id": id }),
                     );
                 }
             }
+            true
         }
-        Err(error) => history_error("a phone payment's row couldn't be ended", &error),
+        Err(error) => {
+            history_error("a phone payment's row couldn't be ended", &error);
+            false
+        }
     }
 }
 
 /// The file's records are lost: every `unverified` row ends `unknown`, with
-/// `lost: true` (`tx-recorder.js` `phoneLost`), in one transaction.
-fn end_lost_rows(own: &mut Own<'_>) {
+/// `lost: true` (`tx-recorder.js` `phoneLost`), in one transaction, but a
+/// row of a later payment, whose job `held` names (the core has its record).
+/// Whether that is done.
+fn end_lost_rows(own: &mut Own<'_>, held: &[String]) -> bool {
     let wall = own.wall_ms;
-    let mut lost = Map::new();
-    lost.insert("lost".into(), json!(true));
+    let lost = vec![("lost", JsValue::Bool(true))];
+    let later = |row: &JsValue| {
+        let job = phone_check(row)
+            .and_then(|check| check.get("job"))
+            .and_then(JsValue::as_str);
+        job.is_some_and(|job| held.iter().any(|held| held == job))
+    };
     let ended = own.store.rewrite_found_own(
         &fc_wallet_state::payments::unverified(),
         |row| {
-            (row["status"] == "unverified").then(|| check_ended(row, "unknown", lost.clone(), wall))
+            let ends = status_of(row) == Some("unverified") && !later(row);
+            ends.then(|| check_ended(row, "unknown", lost.clone(), wall))
         },
         false,
         wall,
     );
     match ended {
-        Ok(rows) if rows.is_empty() => {}
-        Ok(_) => own.noted.changed = true,
-        Err(error) => history_error("the phone payments' rows couldn't be ended", &error),
+        Ok(rows) => {
+            own.noted.changed |= !rows.is_empty();
+            true
+        }
+        Err(error) => {
+            history_error("the phone payments' rows couldn't be ended", &error);
+            false
+        }
     }
 }
 

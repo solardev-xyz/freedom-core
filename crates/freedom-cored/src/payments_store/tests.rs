@@ -1344,13 +1344,23 @@ fn an_unproven_file_in_the_freedom_root_is_never_imported() {
     .unwrap();
 }
 
+/// JSON text as the store takes it.
+fn js(value: serde_json::Value) -> JsValue {
+    fc_json::parse(&value.to_string()).unwrap()
+}
+
+/// A record's member, as JSON.
+fn member(record: &JsValue, name: &str) -> serde_json::Value {
+    serde_json::from_str(&record.get(name).unwrap().stringify()).unwrap()
+}
+
 /// A phone's row waiting on `job`, `status` and its check's `state`.
-fn phone_row(job: &str, status: &str, state: &str, created_at: u64) -> serde_json::Value {
-    serde_json::json!({
+fn phone_row(job: &str, status: &str, state: &str, created_at: u64) -> JsValue {
+    js(serde_json::json!({
         "kind": "wallet-send", "chainId": 100, "amount": "5", "status": status,
         "createdAt": created_at,
         "metadata": { "phoneCheck": { "state": state, "job": job, "answeredAt": 1 } },
-    })
+    }))
 }
 
 /// The core's own writes (design 0025, "The phone's and x402's rows"): a
@@ -1362,29 +1372,31 @@ fn the_cores_own_writes_read_the_row_in_their_transaction() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let mut store = named(root);
-    let entry = serde_json::json!({
+    let entry = js(serde_json::json!({
         "kind": "x402", "chainId": 8453, "amount": "1", "status": "no-receipt",
         "metadata": { "awaitingReceipt": true },
-    });
+    }));
     let row = store.append_own(&entry, T).unwrap();
-    assert_eq!(row["id"], 1);
-    assert_eq!(row["confirmedAt"], T);
-    let awaiting = |row: &serde_json::Value| row["metadata"]["awaitingReceipt"] == true;
-    let patch = serde_json::json!({ "status": "settled", "metadata": {} });
+    assert_eq!(member(&row, "id"), 1);
+    assert_eq!(member(&row, "confirmedAt"), T);
+    let awaiting = |row: &JsValue| {
+        row.get("metadata").and_then(|m| m.get("awaitingReceipt")) == Some(&JsValue::Bool(true))
+    };
+    let patch = js(serde_json::json!({ "status": "settled", "metadata": {} }));
     let settled = store
         .rewrite_own(1, |row| awaiting(row).then(|| patch.clone()), T + 5)
         .unwrap()
         .unwrap();
-    assert_eq!(settled["status"], "settled");
-    assert_eq!(settled["confirmedAt"], T + 5);
+    assert_eq!(member(&settled, "status"), "settled");
+    assert_eq!(member(&settled, "confirmedAt"), T + 5);
     let table = table_at(root);
     let again = store.rewrite_own(1, |row| awaiting(row).then(|| patch.clone()), T + 9);
-    assert_eq!(again.unwrap(), None);
-    assert_eq!(
+    assert!(again.unwrap().is_none());
+    assert!(
         store
             .rewrite_own(7, |_| Some(patch.clone()), T + 9)
-            .unwrap(),
-        None
+            .unwrap()
+            .is_none()
     );
     assert_eq!(table_at(root), table);
 }
@@ -1392,7 +1404,9 @@ fn the_cores_own_writes_read_the_row_in_their_transaction() {
 /// The rows that may wait on a phone's job, as `rowOfJob` reads them: an
 /// `unverified` one before an `unknown` one, the newest first, and none of
 /// another job or status. Rewritten in one transaction, the first the caller
-/// takes alone, or each.
+/// takes alone, or each. A row an older writer left with text no JSON
+/// reader but JavaScript's takes (a lone surrogate) is read and rewritten
+/// as it is (Codex's A4 on #802).
 #[test]
 fn a_phones_job_finds_its_row() {
     let dir = tempfile::tempdir().unwrap();
@@ -1407,14 +1421,20 @@ fn a_phones_job_finds_its_row() {
     ] {
         store.append_own(&entry, T).unwrap();
     }
-    let ids = |rows: Vec<serde_json::Value>| -> Vec<i64> {
-        rows.iter().map(|row| row["id"].as_i64().unwrap()).collect()
+    // An earlier writer's row, its note's text with a lone surrogate.
+    let odd = fc_json::parse(
+        r#"{"kind":"wallet-send","chainId":100,"amount":"5","status":"unverified","createdAt":1,"metadata":{"note":"\ud800"}}"#,
+    )
+    .unwrap();
+    store.append_own(&odd, T).unwrap();
+    let ids = |rows: Vec<JsValue>| -> Vec<serde_json::Value> {
+        rows.iter().map(|row| member(row, "id")).collect()
     };
     let found = store.found_own(&codec::of_phone_job("a1"), T).unwrap();
     assert_eq!(ids(found), [3, 2, 1]);
     let found = store.found_own(&codec::unverified(), T).unwrap();
-    assert_eq!(ids(found), [2, 3, 4]);
-    let ended = serde_json::json!({ "status": "unknown" });
+    assert_eq!(ids(found), [6, 2, 3, 4]);
+    let ended = js(serde_json::json!({ "status": "unknown" }));
     let first = store
         .rewrite_found_own(&codec::of_phone_job("a1"), |_| Some(ended.clone()), true, T)
         .unwrap();
@@ -1422,6 +1442,12 @@ fn a_phones_job_finds_its_row() {
     let all = store
         .rewrite_found_own(&codec::unverified(), |_| Some(ended.clone()), false, T)
         .unwrap();
-    assert_eq!(ids(all), [2, 4]);
+    assert_eq!(ids(all), [6, 2, 4]);
     assert!(store.found_own(&codec::unverified(), T).unwrap().is_empty());
+    let kept = call(&mut store, "payments.get_by_id", r#"{"id":6}"#).unwrap();
+    assert!(
+        kept.stringify().contains(r#""note":"\ud800""#),
+        "{}",
+        kept.stringify()
+    );
 }
