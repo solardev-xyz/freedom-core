@@ -266,6 +266,9 @@ fc-approval = { path = "../fc-approval" }
 # as Ant's serde_yaml reads it (design 0013, PRF-7f), which
 # nodes.adopt_bee_password checks (PRF-7h). A logic crate of this workspace.
 fc-bee = { path = "../fc-bee" }
+# The chains and tokens every app has built in, which builtins.list serves
+# (#784). A logic crate of this workspace, with no dependencies.
+fc-builtins = { path = "../fc-builtins" }
 # The chain-data machine the chain thread drives (design 0005).
 fc-chain = { path = "../fc-chain" }
 # dweb.open's planning (design 0006), on the naming thread.

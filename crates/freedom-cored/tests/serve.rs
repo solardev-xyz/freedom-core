@@ -1052,6 +1052,7 @@ fn only_protocol_2_is_spoken() {
         "swarm.identities",
         "swarm.history",
         "swarm.manifest",
+        "builtins.list",
         "fragments",
         "myotis_refusal_codes",
         "exclude_sources",

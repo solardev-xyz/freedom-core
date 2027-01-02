@@ -150,6 +150,7 @@
     { "name": "swarm.identities", "callers": ["chrome", "shell"], "mutates": false, "changes": true, "deadline_ms": null },
     { "name": "swarm.history", "callers": ["chrome", "shell"], "mutates": false, "changes": true, "deadline_ms": null },
     { "name": "swarm.manifest", "callers": ["shell"], "mutates": false, "changes": true, "deadline_ms": null },
+    { "name": "builtins.list", "callers": ["chrome", "shell"], "mutates": false, "changes": false, "deadline_ms": null },
     { "name": "chain.configure", "callers": ["chrome", "shell"], "mutates": false, "changes": true, "deadline_ms": null },
     { "name": "chain.availability", "callers": ["chrome", "shell"], "mutates": false, "changes": true, "deadline_ms": null },
     { "name": "chain.request", "callers": ["chrome", "shell"], "mutates": false, "changes": false, "deadline_ms": 120000 },

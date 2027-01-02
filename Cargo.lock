@@ -528,6 +528,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "fc-builtins"
+version = "0.51.1"
+dependencies = [
+ "fc-evm",
+]
+
+[[package]]
 name = "fc-chain"
 version = "0.51.1"
 dependencies = [
@@ -888,6 +895,7 @@ dependencies = [
  "ed25519-dalek",
  "fc-approval",
  "fc-bee",
+ "fc-builtins",
  "fc-chain",
  "fc-dweb",
  "fc-eip1193",

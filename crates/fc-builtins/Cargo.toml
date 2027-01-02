@@ -1,0 +1,18 @@
+[package]
+name = "fc-builtins"
+description = "The chains and tokens every Freedom app has built in (#784; design 0005, \"Built-in chains and tokens\")"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[dev-dependencies]
+# The EIP-55 checksum each address is held to.
+fc-evm = { path = "../fc-evm" }
