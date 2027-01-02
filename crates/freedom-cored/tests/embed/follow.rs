@@ -1,10 +1,15 @@
 //! What went out is followed until it is final (design 0022, SND-5): the real
 //! engine, with the test as the app, the chain's nodes and both clocks. And
 //! on desktop from its hello on, under main's `sends` (design 0025, DSK-1):
-//! [`again_on_desktop`].
+//! [`again_on_desktop`], with the rows of what main sent before (DSK-3).
 
 use super::chain::{Chain, word};
-use super::sends::{GWEI, Payer, accepts, coins, method_of, refuses, runs, unsent};
+use super::desktop_sends::{
+    SAFE, is_the_references, row_of, the_references_rows, their_metadata, transaction_of,
+};
+use super::sends::{
+    GWEI, Payer, accepts, coins, hash_of, method_of, params_of, refuses, runs, unsent,
+};
 use super::*;
 
 const VAULT: &str = "FREEDOM_CORED_TEST_APPROVAL_CLOCK";
@@ -34,6 +39,13 @@ struct Days {
 /// Runs the test `name` in its own process, whose clocks stand still. None in
 /// this one.
 fn begin(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir, Days)> {
+    let (alone, root) = child(name)?;
+    let days = Days::on(Payer::new(root.path()), 0);
+    Some((alone, root, days))
+}
+
+/// [`begin`], with no wallet started yet.
+fn child(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir)> {
     let alone = alone();
     let (root, ..) = dirs();
     let [vault, wall] = ["vault", "wall"].map(|clock| root.path().join(clock));
@@ -42,8 +54,7 @@ fn begin(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir, Days
     if !in_child(&format!("follow::{name}"), &env) {
         return None;
     }
-    let days = Days::on(Payer::new(root.path()), 0);
-    Some((alone, root, days))
+    Some((alone, root))
 }
 
 fn tell(clocks: &[std::path::PathBuf; 2], at: u64) {
@@ -835,6 +846,241 @@ fn a_payment_sent_again_is_looked_for_anew() {
     days.ends();
 }
 
+/// The reference's row of `case` as the core writes it at a start after the
+/// payment `intent` was handed over and the row never written: without
+/// main's display members, which the journal doesn't keep, and its payment
+/// possibly sent (design 0025, "The row").
+fn found_again(case: &Value, intent: &Value) -> Value {
+    let mut metadata = their_metadata(&case["row"], intent, false);
+    metadata["outcome"] = json!("uncertain");
+    metadata
+}
+
+/// Main wrote the journal before the switch, as today's desktop does, and
+/// ended between each payment's handoff and its row: the wallet's own send,
+/// the agent's, a domain step, a page's and the Safe's executions and
+/// deployment, as `vectors/sends-desktop.json` has them. The first core
+/// under the switch writes each row at its first sweep, from the journal as
+/// main left it (design 0025, "The data"): the reference's row but main's
+/// display members, with a Safe's own members from the key and the sender.
+/// Desktop's alone ([`again_on_desktop`]).
+fn mains_payments_get_the_references_rows() {
+    let name = "again_on_desktop::mains_payments_get_the_references_rows";
+    let Some((_alone, root)) = child(name) else {
+        return;
+    };
+    let cases = the_references_rows();
+    assert_eq!(cases.len(), 9);
+    let keys: Value = serde_json::from_slice(
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/keys.json"))
+            .unwrap(),
+    )
+    .unwrap();
+    let key = keys["vectors"][0]["userWallets"][0]["privateKey"]
+        .as_str()
+        .unwrap();
+    let key = k256::ecdsa::SigningKey::from_slice(&fc_evm::parse_bytes(key, "key").unwrap());
+    let key = key.unwrap();
+    assert_eq!(fc_evm::checksum_address(&fc_evm::address_of(&key)), WALLET);
+    // Today's desktop: a hello without `sends`, and main's journal.
+    let mut shell = Shell::over(root.path(), super::sends::keys().stores());
+    let hello = shell.call(
+        "shell",
+        "core.hello",
+        json!({
+            "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+            "frames": ["stream"], "grant_root": root.path().join("userData"),
+            "grant_moved": ["dapp"],
+            "store_moved": ["vault_meta", "rpc_api_keys", "intents", "payments"],
+        }),
+    );
+    assert_eq!(hello["result"].get("sends"), None, "{hello}");
+    let run = "00000000-0000-4000-8000-000000000025";
+    let mut sent = Vec::new();
+    for (case, nonce) in cases.iter().zip(7u64..) {
+        let mut tx = match case.get("call") {
+            // The executor's call of the Safe, with the SafeTx's.
+            Some(call) => {
+                let to = fc_evm::parse_address(call["to"].as_str().unwrap()).unwrap();
+                let value = fc_evm::parse_unsigned(call["value"].as_str().unwrap()).unwrap();
+                let data = fc_evm::parse_bytes(call["data"].as_str().unwrap(), "data").unwrap();
+                let data = fc_safe::exec_call(&to, &value, &data, &[0x11; 65]);
+                let mut tx = coins(0);
+                tx["to"] = json!(SAFE);
+                tx["data"] = json!(fc_evm::to_hex(&data));
+                tx
+            }
+            None => transaction_of(case),
+        };
+        tx["gas_limit"] = json!("300000");
+        tx["nonce"] = json!(nonce.to_string());
+        let signed = fc_evm::Transaction::from_json(&tx)
+            .unwrap()
+            .sign(&key)
+            .unwrap();
+        let hash = fc_evm::to_hex(&signed.hash);
+        let committed = shell.call(
+            "shell",
+            "intents.commit",
+            json!({
+                "run": run, "chain_id": 100, "sender": WALLET, "nonce": nonce,
+                "hash": hash, "raw": fc_evm::to_hex(&signed.raw), "via": "original",
+                "context": case["journal"],
+            }),
+        );
+        let intent = committed["result"]["intent"]["intentId"].clone();
+        assert!(intent.is_string(), "{committed}");
+        let handoff = shell.call(
+            "shell",
+            "intents.handoff",
+            json!({ "run": run, "intent_id": intent }),
+        );
+        assert!(handoff["result"].is_object(), "{handoff}");
+        sent.push((intent, hash));
+    }
+    assert_eq!(shell.close(), End::Closed);
+    // The switch.
+    let mut days = Days::on(Payer::new(root.path()), 0);
+    assert_eq!(days.payer.held_payments().len(), cases.len());
+    assert!(days.payer.history().is_empty());
+    days.chain(120, 100, json!([]));
+    days.pass(15 * SECOND);
+    days.until("the rows", |payer| payer.history().len() == cases.len());
+    let rows = days.payer.history();
+    for (case, (intent, hash)) in cases.iter().zip(&sent) {
+        let place = case["id"].as_str().unwrap();
+        let of = |row: &&Value| row["metadata"]["intentId"] == *intent;
+        let row = rows.iter().find(of).unwrap();
+        assert_eq!(row["txHash"], json!(hash), "{place}");
+        is_the_references(row, &case["row"], &found_again(case, intent), place);
+    }
+    days.ends();
+}
+
+/// Desktop's core killed between a payment's handoff and its row (design
+/// 0025, DSK-3): the next start writes the row, the same as the core would
+/// have written it but main's display members, which went with the core.
+/// Its kind and origin are main's `row`'s, from the journal. Desktop's alone
+/// ([`again_on_desktop`]).
+fn a_row_lost_with_its_core_is_written_at_the_next_start() {
+    let name = "again_on_desktop::a_row_lost_with_its_core_is_written_at_the_next_start";
+    let Some((_alone, root, mut days)) = begin(name) else {
+        return;
+    };
+    let cases = the_references_rows();
+    let case = cases
+        .iter()
+        .find(|case| case["id"] == "agent-token")
+        .unwrap();
+    days.payer.holds("eth_sendRawTransaction");
+    let tx = transaction_of(case);
+    let token = days.payer.confirms(0, &tx);
+    let params = json!({
+        "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+        "tx": tx, "token": token, "row": row_of(case),
+    });
+    days.payer.shell.begin("shell", "send.start", params);
+    days.payer.holding(1);
+    let raw = params_of(&days.payer.held[0])[0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(days.payer.kinds(), ["commit", "handoff"]);
+    let commit = &days.payer.journal()[0];
+    assert_eq!(commit["context"]["origin"], "freedom-agent");
+    let intent = commit["intent_id"].clone();
+    let Days { payer, at } = days;
+    payer.shell.killed();
+    let mut payer = Payer::over(root.path());
+    payer.opens();
+    let mut days = Days::on(payer, at);
+    assert!(days.payer.history().is_empty());
+    days.chain(120, 100, json!([]));
+    days.pass(15 * SECOND);
+    days.until("the row", |payer| !payer.history().is_empty());
+    let row = days.row();
+    assert_eq!(row["txHash"], json!(hash_of(&raw)));
+    is_the_references(
+        &row,
+        &case["row"],
+        &found_again(case, &intent),
+        "agent-token",
+    );
+    days.ends();
+}
+
+/// Desktop's first row of a payment can fail, the history held by another
+/// connection past its wait: main's display members wait for the row the
+/// core writes next in this start, a sweep's or a settlement's (design
+/// 0025, "The row"). Desktop's alone ([`again_on_desktop`]).
+fn mains_display_outlives_a_row_that_failed() {
+    let name = "again_on_desktop::mains_display_outlives_a_row_that_failed";
+    let Some((_alone, root, mut days)) = begin(name) else {
+        return;
+    };
+    days.chain(120, 100, json!([]));
+    let display = json!({ "source": "agent", "assetSymbol": "xDAI" });
+    let start = |days: &mut Days, value: u64| {
+        let tx = coins(value);
+        let token = days.payer.confirms(0, &tx);
+        let params = json!({
+            "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+            "tx": tx, "token": token,
+            "row": { "origin": "freedom-agent", "metadata": display },
+        });
+        days.payer.call("send.start", params)
+    };
+    let held = |start: &mut dyn FnMut() -> Value| {
+        let history =
+            rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"));
+        let history = history.unwrap();
+        history.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let sent = start();
+        history.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(sent["result"]["outcome"], "sent", "{sent}");
+        assert_eq!(sent["result"]["payment_id"], Value::Null, "{sent}");
+        sent
+    };
+    let shows = |row: &Value| {
+        for name in ["source", "assetSymbol"] {
+            assert_eq!(row["metadata"][name], display[name], "{row}");
+        }
+    };
+    let row_of = |days: &mut Days, sent: &Value| {
+        let rows = days.payer.history();
+        let of = |row: &&Value| row["metadata"]["intentId"] == sent["result"]["intent_id"];
+        rows.iter().find(of).cloned()
+    };
+    // A sweep's: the next payment's row brings one in two minutes.
+    let swept = held(&mut || start(&mut days, 5));
+    assert!(days.payer.history().is_empty());
+    let next = start(&mut days, 6);
+    assert!(next["result"]["payment_id"].is_i64(), "{next}");
+    days.pass(2 * MINUTE);
+    days.until("the sweep's row", |payer| payer.history().len() == 2);
+    let row = row_of(&mut days, &swept).unwrap();
+    shows(&row);
+    assert_eq!(row["metadata"]["outcome"], "sent");
+    // A settlement's, before any sweep: the first two are mined too.
+    let settled = held(&mut || start(&mut days, 7));
+    assert!(row_of(&mut days, &settled).is_none());
+    let txs: Vec<Value> = [&swept, &next, &settled]
+        .iter()
+        .map(|sent| {
+            let (hash, nonce) = (&sent["result"]["hash"], &sent["result"]["nonce"]);
+            json!({ "hash": hash, "nonce": nonce, "block": 121 })
+        })
+        .collect();
+    days.chain(150, 130, json!(txs));
+    days.pass(MINUTE);
+    days.until("the end", |payer| payer.held_payments().is_empty());
+    let row = row_of(&mut days, &settled).unwrap();
+    shows(&row);
+    assert_eq!(row["metadata"]["finality"]["label"], "paid", "{row}");
+    assert_eq!(row["status"], "confirmed");
+    days.ends();
+}
+
 /// The rows of the app before this core have no payment in the journal. One
 /// older than a day is looked for once in each run.
 #[test]
@@ -1220,6 +1466,8 @@ fn colibri_is_asked_only_for_what_just_went_out() {
 }
 
 /// The node takes a minute over the bytes, and the payment is final by then.
+/// On desktop, the row the settlement makes has main's display members
+/// (design 0025, "The row"), as the broadcast's would have.
 #[test]
 fn a_payment_that_ends_while_it_goes_out_has_one_row() {
     let test = "a_payment_that_ends_while_it_goes_out_has_one_row";
@@ -1228,14 +1476,38 @@ fn a_payment_that_ends_while_it_goes_out_has_one_row() {
     };
     days.chain(120, 100, json!([]));
     days.payer.holds("eth_sendRawTransaction");
-    let id = days.payer.starts(0, &coins(5));
+    let display = json!({ "source": "agent", "assetSymbol": "xDAI" });
+    let id = match desktop() {
+        false => days.payer.starts(0, &coins(5)),
+        true => {
+            let token = days.payer.confirms(0, &coins(5));
+            let params = json!({
+                "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+                "tx": coins(5), "token": token,
+                "row": { "origin": "freedom-agent", "metadata": display },
+            });
+            days.payer.shell.begin("shell", "send.start", params)
+        }
+    };
     days.payer.holding(1);
     let hash = days.held()["hash"].clone();
     days.chain(150, 130, json!([mined(&hash, 121)]));
     days.pass(MINUTE);
     days.until("the end", |payer| payer.held_payments().is_empty());
     assert_eq!(days.status(), "confirmed");
-    let end = days.row()["metadata"]["finality"].clone();
+    let shown = |metadata: &Value| {
+        let members = ["source", "assetSymbol"].map(|name| metadata.get(name).cloned());
+        let theirs = ["source", "assetSymbol"].map(|name| Some(display[name].clone()));
+        assert_eq!(
+            members,
+            theirs.map(|member| member.filter(|_| desktop())),
+            "{metadata}"
+        );
+    };
+    let row = days.row();
+    let end = row["metadata"]["finality"].clone();
+    assert_eq!(end["label"], "paid", "{row}");
+    shown(&row["metadata"]);
     days.payer.lets_go();
     let answer = days.payer.answer(id);
     assert_eq!(answer["result"]["hash"], hash, "{answer}");
@@ -1248,6 +1520,7 @@ fn a_payment_that_ends_while_it_goes_out_has_one_row() {
     };
     assert_eq!((status.as_str(), json!(of)), ("confirmed", hash));
     assert_eq!(metadata["finality"], end);
+    shown(metadata);
     // Nor is it looked for any more.
     assert_eq!(days.asked_in(10 * MINUTE), [""; 0]);
     days.ends();
@@ -1407,6 +1680,21 @@ mod again_on_desktop {
     #[test]
     fn a_closing_binds_every_transaction_in_order() {
         on_desktop(super::a_closing_binds_every_transaction_in_order);
+    }
+
+    #[test]
+    fn mains_payments_get_the_references_rows() {
+        on_desktop(super::mains_payments_get_the_references_rows);
+    }
+
+    #[test]
+    fn a_row_lost_with_its_core_is_written_at_the_next_start() {
+        on_desktop(super::a_row_lost_with_its_core_is_written_at_the_next_start);
+    }
+
+    #[test]
+    fn mains_display_outlives_a_row_that_failed() {
+        on_desktop(super::mains_display_outlives_a_row_that_failed);
     }
 
     #[test]

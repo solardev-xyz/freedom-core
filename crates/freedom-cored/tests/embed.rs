@@ -273,13 +273,19 @@ impl Shell {
     }
 
     fn send(&self, message: &Value) {
-        let payload = serde_json::to_vec(message).unwrap();
+        self.send_text(&serde_json::to_string(message).unwrap());
+    }
+
+    /// A message as its text, which may say what no `Value` holds: a
+    /// member twice, say.
+    fn send_text(&self, message: &str) {
+        let payload = message.as_bytes();
         if let Some(process) = &self.process {
-            let frame = common::raw_frame(0x01, &payload);
+            let frame = common::raw_frame(0x01, payload);
             (&process.stdin).write_all(&frame).unwrap();
             return;
         }
-        self.engine.as_ref().unwrap().send(0x01, &payload).unwrap();
+        self.engine.as_ref().unwrap().send(0x01, payload).unwrap();
     }
 
     fn begin(&mut self, caller: &str, method: &str, params: Value) -> u64 {

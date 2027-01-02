@@ -24,14 +24,17 @@
 //!   the signature that request looks at the page one last time, and every
 //!   answer goes back through it ([`page`]).
 //! - **On desktop** (design 0025, DSK-1), once main's hello took `sends`:
-//!   the same, with main in the app's place, and two differences. What acts
-//!   is main's own, and a resend or a closing spends the user's token that
-//!   main presents (`intent-resend`, `intent-close`), bound to the payment
-//!   as the core's journal has it (Q33): a resend is of its latest
-//!   transaction only, as the reference's. And a payment is never given up:
-//!   `send.discard` isn't served, nor offered (Q32). A page's payment from a
-//!   vault account comes here too (DSK-2), and main hears the history row's
-//!   id beside its hash.
+//!   the same, with main in the app's place, and three differences. What
+//!   acts is main's own, and a resend or a closing spends the user's token
+//!   that main presents (`intent-resend`, `intent-close`), bound to the
+//!   payment as the core's journal has it (Q33): a resend is of its latest
+//!   transaction only, as the reference's. A payment is never given up:
+//!   `send.discard` isn't served, nor offered (Q32). And `send.start` takes
+//!   main's `row` (DSK-3): the journal's kind and origin, and display members
+//!   for the history row's first write. Everything else of the row is the
+//!   core's, from the journal ([`history`]). A page's payment from a vault
+//!   account comes here too (DSK-2), and main hears the history row's id
+//!   beside its hash.
 //! - Nothing here logs an address, a hash or a node's text.
 
 mod follow;
@@ -102,6 +105,32 @@ const BROADCAST_MS: u64 = 60_000;
 /// The longest symbol the history takes.
 const MAX_SYMBOL: usize = 64;
 
+/// The kinds main may name in a desktop's `send.start` (design 0025, "Methods
+/// and protocol"): a Safe's come from their keys.
+const ROW_KINDS: [&str; 2] = ["wallet-send", "dapp-send"];
+
+/// The longest origin a desktop's `send.start` names, in UTF-16 units, as the
+/// journal counts it.
+const MAX_ORIGIN: usize = 2048;
+
+/// The most that main's display members take in a history row, as JSON.
+const MAX_METADATA: usize = 4096;
+
+/// The members of a row's metadata that are the core's to write, or the
+/// phone's path's: main's display members may not set them. `symbol` and
+/// `decimals` come from `asset`.
+const OWN_MEMBERS: [&str; 9] = [
+    "intentId",
+    "outcome",
+    "finality",
+    "phoneCheck",
+    "safeAddress",
+    "safeTxHash",
+    "executor",
+    "symbol",
+    "decimals",
+];
+
 pub fn handles(method: &str) -> bool {
     METHODS.contains(&method)
 }
@@ -119,6 +148,11 @@ pub struct Hold<'a> {
     /// Desktop's core, under design 0025's switch: a resend and a closing
     /// take main's token, and nothing is given up.
     pub desktop: bool,
+    /// Main's display members of each held payment that has no row yet, by
+    /// its id (design 0025, "The row"): the first write of its row takes
+    /// them, whichever step makes it, and they go with it, or with the
+    /// payment's end. At most as many as the journal holds.
+    pub displays: &'a mut BTreeMap<String, Map<String, Value>>,
     pub notes: Notes,
 }
 
@@ -230,6 +264,22 @@ pub struct Start {
     tx: Map<String, Value>,
     yes: Yes,
     asset: Option<Asset>,
+    /// What main says of a desktop's payment; an app's and a page's say
+    /// nothing.
+    row: Box<MainsRow>,
+}
+
+/// A desktop's `send.start`'s `row` (design 0025, "The row"): the journal's
+/// kind and origin, where 0022's aren't meant, and main's display members of
+/// the history row (the agent's `source` and `assetSymbol`, a domain step's
+/// `domainOperationId`, `domain` and `domainStep`), which go with its first
+/// write alone. The journal keeps no more, so a row written at a later start
+/// has none of them.
+#[derive(Default)]
+struct MainsRow {
+    kind: Option<&'static str>,
+    origin: Option<String>,
+    metadata: Map<String, Value>,
 }
 
 /// What lets a new payment be signed.
@@ -320,17 +370,24 @@ impl Sends {
     ) -> Vec<Out> {
         let mut outs = Vec::new();
         let mut hold = vault.sends();
-        let Ok(params) = fc_evm::parse_json(raw.unwrap_or("{}")) else {
-            return vec![refuse(id, &invalid("Invalid parameters"))];
-        };
-        let result = match method {
-            "send.list" => held::list(&mut hold, &params, &self.broadcasting())
-                .map(|page| outs.push(reply(id, &page))),
-            "send.fees" => self.fees(id, context, &params, &mut hold, &mut outs),
-            _ => self.queue(id, method, context, &params, &mut hold, &mut outs),
+        // A token is burnt at its first presentation, however the request
+        // ends: every one at the top of the params, as they came, whether or
+        // not they parse, and whichever of them a parser keeps.
+        let Presented { tokens, named } = presented(raw.unwrap_or_default());
+        let result = match fc_evm::parse_json(raw.unwrap_or("{}")) {
+            Err(_) => Err(invalid("Invalid parameters")),
+            // Whatever either is: a parser keeps one, and the other was
+            // presented all the same.
+            Ok(_) if named > 1 => Err(invalid("token: given more than once")),
+            Ok(params) => match method {
+                "send.list" => held::list(&mut hold, &params, &self.broadcasting())
+                    .map(|page| outs.push(reply(id, &page))),
+                "send.fees" => self.fees(id, context, &params, &mut hold, &mut outs),
+                _ => self.queue(id, method, context, &params, &mut hold, &mut outs),
+            },
         };
         if let Err(error) = result {
-            if let Some(token) = params.get("token").and_then(Value::as_str) {
+            for token in &tokens {
                 hold.approvals.burn(token);
             }
             outs.push(refuse(id, &error));
@@ -901,7 +958,12 @@ impl Sends {
 /// to give; everything else is checked now, so a request that can't be signed
 /// never takes a turn.
 fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody> {
-    let fields = object(params, &["account", "expect", "tx", "token"], &["asset"])?;
+    // An app's payment has 0022's kind and no origin: `row` is a desktop's.
+    let optional: &[&str] = match hold.desktop {
+        true => &["asset", "row"],
+        false => &["asset"],
+    };
+    let fields = object(params, &["account", "expect", "tx", "token"], optional)?;
     let index = fields["account"]
         .as_u64()
         .and_then(|index| u32::try_from(index).ok())
@@ -927,6 +989,13 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         tx: tx.clone(),
         yes: Yes::Wallet(Zeroizing::new(text(fields, "token")?.to_owned())),
         asset: fields.get("asset").map(asset).transpose()?,
+        row: Box::new(
+            fields
+                .get("row")
+                .map(mains_row)
+                .transpose()?
+                .unwrap_or_default(),
+        ),
     };
     hold.unlocked()?;
     Ok(((chain_id, fc_evm::to_hex(&sender)), start))
@@ -946,6 +1015,172 @@ fn asset(value: &Value) -> Result<Asset, ErrorBody> {
         symbol: symbol.to_owned(),
         decimals,
     })
+}
+
+/// A desktop's `row { kind?, origin?, metadata? }`, within its bounds. Each
+/// member given is checked, and none is taken for another: a kind that isn't
+/// one of [`ROW_KINDS`], an origin that is empty or past [`MAX_ORIGIN`], and
+/// metadata that is no object, sets one of [`OWN_MEMBERS`] or is past
+/// [`MAX_METADATA`] are refused. The core can't tell a site's key from any
+/// other text, as with every key main attests (fc-approval's stores).
+fn mains_row(value: &Value) -> Result<MainsRow, ErrorBody> {
+    let fields = object(value, &[], &["kind", "origin", "metadata"])?;
+    let kind = match fields.get("kind") {
+        None => None,
+        Some(kind) => Some(
+            ROW_KINDS
+                .into_iter()
+                .find(|known| kind == known)
+                .ok_or_else(|| invalid("row.kind: expected wallet-send or dapp-send"))?,
+        ),
+    };
+    let origin = match fields.get("origin") {
+        None => None,
+        Some(origin) => {
+            let fits =
+                |origin: &&str| !origin.is_empty() && origin.encode_utf16().count() <= MAX_ORIGIN;
+            let origin = origin.as_str().filter(fits).ok_or_else(|| {
+                invalid("row.origin: expected a site's key or freedom-agent, of at most 2048 characters")
+            })?;
+            Some(origin.to_owned())
+        }
+    };
+    let metadata = match fields.get("metadata") {
+        None => Map::new(),
+        Some(metadata) => {
+            let members = metadata
+                .as_object()
+                .ok_or_else(|| invalid("row.metadata: expected an object"))?;
+            if let Some(own) = members
+                .keys()
+                .find(|name| OWN_MEMBERS.contains(&name.as_str()))
+            {
+                return Err(invalid(format!(
+                    "row.metadata: {} is the core's to write",
+                    fc_evm::shortened(own)
+                )));
+            }
+            // As the history keeps it: `JSON.stringify`'s text, whose
+            // numbers are JavaScript's (`1e20` is 21 digits).
+            let stored = fc_json::parse(&metadata.to_string()).map(|value| value.stringify().len());
+            if stored.map_or(true, |stored| stored > MAX_METADATA) {
+                return Err(invalid("row.metadata: larger than 4 KiB"));
+            }
+            members.clone()
+        }
+    };
+    Ok(MainsRow {
+        kind,
+        origin,
+        metadata,
+    })
+}
+
+/// The `token` members at the top of a request's params.
+#[derive(Default)]
+struct Presented {
+    /// Each whose value is a string, whichever of them a parser would keep.
+    tokens: Vec<Zeroizing<String>>,
+    /// How many are named `token`, whatever their values.
+    named: usize,
+}
+
+/// The `token` members at the top of a request's params, `raw`, read without
+/// parsing anything else: params that don't parse whole (nested deeper than
+/// they may be, say) still presented their token. A name is read as JSON
+/// reads it, escapes and all.
+fn presented(raw: &str) -> Presented {
+    let bytes = raw.as_bytes();
+    let mut found = Presented::default();
+    let mut at = spaces(bytes, 0);
+    if bytes.get(at) != Some(&b'{') {
+        return found;
+    }
+    at += 1;
+    loop {
+        at = spaces(bytes, at);
+        let Some(end) = string_end(bytes, at) else {
+            return found;
+        };
+        let name = raw
+            .get(at..end)
+            .and_then(|name| serde_json::from_str::<String>(name).ok());
+        at = spaces(bytes, end);
+        if bytes.get(at) != Some(&b':') {
+            return found;
+        }
+        at = spaces(bytes, at + 1);
+        let Some(end) = value_end(bytes, at) else {
+            return found;
+        };
+        if name.as_deref() == Some("token") {
+            found.named += 1;
+            let token = raw
+                .get(at..end)
+                .and_then(|token| serde_json::from_str::<String>(token).ok());
+            found.tokens.extend(token.map(Zeroizing::new));
+        }
+        at = spaces(bytes, end);
+        if bytes.get(at) != Some(&b',') {
+            return found;
+        }
+        at += 1;
+    }
+}
+
+/// Past the JSON whitespace at `at`.
+fn spaces(bytes: &[u8], mut at: usize) -> usize {
+    while bytes
+        .get(at)
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+    {
+        at += 1;
+    }
+    at
+}
+
+/// Past the JSON string that starts at `at`, if one does and ends.
+fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if bytes.get(at) != Some(&b'"') {
+        return None;
+    }
+    let mut at = at + 1;
+    loop {
+        match bytes.get(at)? {
+            b'\\' => at += 2,
+            b'"' => return Some(at + 1),
+            _ => at += 1,
+        }
+    }
+}
+
+/// Past the JSON value that starts at `at`, counting its depth rather than
+/// descending into it: at the `,` or `}` after a number or a literal, past a
+/// string, an array or an object.
+fn value_end(bytes: &[u8], mut at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    loop {
+        match bytes.get(at)? {
+            b'"' => {
+                at = string_end(bytes, at)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth == 0 => return Some(at),
+            b'}' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            b',' if depth == 0 => return Some(at),
+            _ => {}
+        }
+        at += 1;
+    }
 }
 
 fn at_nonce(tx: &Map<String, Value>, nonce: u64) -> Value {
@@ -1092,14 +1327,18 @@ impl Hold<'_> {
             );
         }
         let site = context.page.as_ref().map(|page| page.origin.as_str());
+        // A page's is its site's. A desktop's wallet send names its own, or
+        // has 0022's.
+        let kind = match site {
+            Some(_) => "dapp-send",
+            None => start.row.kind.unwrap_or("wallet-send"),
+        };
+        let origin = site.or(start.row.origin.as_deref());
         let mut from = vec![
-            (
-                "kind",
-                JsValue::string(site.map_or("wallet-send", |_| "dapp-send")),
-            ),
+            ("kind", JsValue::string(kind)),
             ("walletIndex", JsValue::Number(f64::from(start.index))),
         ];
-        from.extend(site.map(|site| ("origin", JsValue::string(site))));
+        from.extend(origin.map(|origin| ("origin", JsValue::string(origin))));
         let args = object_of(vec![
             ("chainId", JsValue::Number(*chain_id as f64)),
             ("sender", JsValue::string(sender.as_str())),
@@ -1110,6 +1349,13 @@ impl Hold<'_> {
             ("context", object_of(from)),
         ]);
         let intent = self.commit(args, None)?;
+        // Kept for its row's first write, whenever that comes: after this
+        // broadcast, a later one's, a sweep or its end.
+        let room = self.displays.len() < fc_wallet_state::intents::LIMITS.held;
+        if !start.row.metadata.is_empty() && room {
+            self.displays
+                .insert(intent.clone(), start.row.metadata.clone());
+        }
         let mut handed = self.hand_over(&intent, None, start.asset.clone())?;
         if let (Yes::Rule, Some(site)) = (&start.yes, site) {
             handed.sent.ruled = Some(site.to_owned());
@@ -1283,6 +1529,7 @@ impl Hold<'_> {
     fn discard(&mut self, intent: &str) -> Result<(), ErrorBody> {
         let args = object_of(vec![("intentId", JsValue::string(intent))]);
         self.write("intents.void", args)?;
+        self.displays.remove(intent);
         Ok(())
     }
 
@@ -1558,6 +1805,51 @@ mod tests {
             );
         }
         assert_eq!(broadcast(b"", &hash).outcome, "uncertain");
+    }
+
+    /// The tokens at the top of params that may not parse whole, and none
+    /// deeper; whatever the params hold, nothing panics.
+    #[test]
+    fn a_presented_token_is_found_without_parsing() {
+        let deep = format!("{}\"x\"{}", "[".repeat(300), "]".repeat(300));
+        let mut cases = vec![
+            (r#"{"token":"a","account":0}"#.to_owned(), vec!["a"], 1),
+            (
+                format!(r#"{{"row":{{"metadata":{deep}}},"token":"b"}}"#),
+                vec!["b"],
+                1,
+            ),
+            (
+                format!(r#"{{ "token" : "c" , "row" : {deep} }}"#),
+                vec!["c"],
+                1,
+            ),
+            (r#"{"token":"d!"}"#.to_owned(), vec!["d!"], 1),
+            (
+                r#"{"row":{"note":"}\"],{","token":"x"},"token":"e"}"#.to_owned(),
+                vec!["e"],
+                1,
+            ),
+            (r#"{"token":"f","token":"g"}"#.to_owned(), vec!["f", "g"], 2),
+            (r#"{"token":5,"tx":{}}"#.to_owned(), vec![], 1),
+            (r#"{"token":"h","row":[[["#.to_owned(), vec!["h"], 1),
+            (r#"{"token":"i"#.to_owned(), vec![], 0),
+            (r#"{"token""#.to_owned(), vec![], 0),
+            (r#"["token","j"]"#.to_owned(), vec![], 0),
+            (String::new(), vec![], 0),
+            ("\\".to_owned(), vec![], 0),
+        ];
+        // A name is a name whatever its value, in either order.
+        for other in ["null", "true", "7", "[\"k\"]", "{\"token\":\"k\"}"] {
+            cases.push((format!(r#"{{"token":{other},"token":"k"}}"#), vec!["k"], 2));
+            cases.push((format!(r#"{{"token":"k","token":{other}}}"#), vec!["k"], 2));
+        }
+        for (raw, tokens, named) in cases {
+            let found = presented(&raw);
+            let strings: Vec<String> = found.tokens.iter().map(|token| token.to_string()).collect();
+            assert_eq!(strings, tokens, "{raw}");
+            assert_eq!(found.named, named, "{raw}");
+        }
     }
 
     /// Nor does any failure say that nothing went out, but the one that does.

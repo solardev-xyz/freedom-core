@@ -42,6 +42,9 @@ pub struct Record {
     pub index: Option<u32>,
     pub kind: String,
     pub origin: Option<String>,
+    /// The journal's key, which names a Safe's execution or deployment
+    /// (design 0025, "The row").
+    pub key: Option<String>,
     /// How often it was handed over.
     pub handoffs: u64,
     payment: Option<Payment>,
@@ -109,6 +112,9 @@ impl Record {
                 .unwrap_or("wallet-send")
                 .to_owned(),
             origin: of_context("origin")
+                .and_then(JsValue::as_str)
+                .map(str::to_owned),
+            key: of_context("key")
                 .and_then(JsValue::as_str)
                 .map(str::to_owned),
             handoffs: number(member("handoffCount"))?,

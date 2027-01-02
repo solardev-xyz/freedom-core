@@ -1036,6 +1036,10 @@ pub struct Vault {
     /// What an app's core knows of the held payments (design 0022), from the
     /// hello on.
     tracker: fc_sends::tracker::Tracker,
+    /// Main's display members of desktop's held payments that have no row
+    /// yet (design 0025, "The row"), by their id, for their row's first
+    /// write. Only this start's: the journal keeps none.
+    displays: std::collections::BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
     /// The session with a paired desktop (design 0023).
     remote: fc_eip1193::remote::Sessions,
     /// The app is in front: `host.lifecycle`'s last word.
@@ -1576,6 +1580,7 @@ impl Vault {
             intents: crate::intents::IntentStore::new(),
             payments: crate::payments_store::Store::new(),
             tracker: fc_sends::tracker::Tracker::default(),
+            displays: std::collections::BTreeMap::new(),
             remote: fc_eip1193::remote::Sessions::default(),
             front: true,
             sends: false,
@@ -1696,6 +1701,7 @@ impl Vault {
             clocks,
             front,
             desktop: self.host == Host::Process,
+            displays: &mut self.displays,
             notes: crate::sends::Notes::default(),
         }
     }

@@ -350,6 +350,7 @@ impl Hold<'_> {
         ]);
         let row = self.row_to_end(&record);
         self.write("intents.retire", args)?;
+        self.displays.remove(intent);
         crate::log::info(
             "a payment was closed by hand",
             json!({ "chain_id": record.chain_id, "block": block }),
@@ -406,6 +407,7 @@ impl Records for Hold<'_> {
             return;
         }
         crate::log::info("a payment is final", about);
+        self.displays.remove(&payment.id);
         if let Some(row) = row {
             self.end_row(&row, label, hash.as_deref(), Some(block));
         }
