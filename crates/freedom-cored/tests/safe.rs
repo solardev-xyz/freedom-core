@@ -666,6 +666,10 @@ fn a_safe_tx_is_prepared_proposed_and_reloaded() {
             "safeTxHash": pending["safeTxHash"],
         }))
     );
+    // And who proposed it, last: the wallet (design 0025, "A Safe's
+    // executor").
+    let source = entry.as_object_mut().unwrap().shift_remove("coreSource");
+    assert_eq!(source, Some(json!("wallet")));
     assert_eq!(entry, *pending);
     // A restart reads it back, the vault locked.
     drop(core);
