@@ -1734,6 +1734,8 @@ impl Vault {
     /// and the core took it.
     pub fn configure_sends(&mut self, sends: bool) {
         self.sends = sends && self.host == Host::Process;
+        // Its `send.discard` spends an `intent-discard` (DSK-6b).
+        self.approvals.set_discards(self.sends);
     }
 
     /// Whether a desktop core took main's `sends` (design 0025): 0022's

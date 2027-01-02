@@ -1106,11 +1106,16 @@ impl Sends {
                 return;
             };
             // Its token died while it waited (design 0025, "Clocks"): it
-            // ends as the spend would refuse it, and asks nothing.
-            if self
-                .expiries
-                .get(&id)
-                .is_some_and(|at| *at <= hold.clocks.vault_ms)
+            // ends as the spend would refuse it, and asks nothing. But a
+            // discard reads `may` first at its turn, whatever the token
+            // (Q32), and its spend refuses a dead one; while it waits, it
+            // ends at its token's death as any ([`Sends::tick`]).
+            let reads_may_first = matches!(work, Work::Discard { .. });
+            if !reads_may_first
+                && self
+                    .expiries
+                    .get(&id)
+                    .is_some_and(|at| *at <= hold.clocks.vault_ms)
             {
                 if let Some(token) = work.token() {
                     hold.approvals.burn(token);

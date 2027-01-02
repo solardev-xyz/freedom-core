@@ -386,3 +386,111 @@ fn an_intent_discard_is_mains_and_spent_only_by_a_discard() {
         assert_eq!(payer.shell.close(), End::Closed);
     });
 }
+
+/// A discard's token dies (Codex's review of #801, A2). At its turn a
+/// discard reads `may` first, whatever the token: a payment a resend has
+/// sent since is `SEND_NOT_OFFERED`, and one still offered hears the
+/// spend's `expired`, nothing voided. While it waits behind another
+/// request, it ends at its token's death, as any does.
+#[test]
+fn a_discards_token_that_dies() {
+    const CLOCK: &str = "FREEDOM_CORED_TEST_APPROVAL_CLOCK";
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let clock = root.path().join("clock");
+        set_clock(&clock, 1_000_000);
+        let env = [(CLOCK, clock.as_os_str())];
+        if !in_child("desktop_discard::a_discards_token_that_dies", &env) {
+            return;
+        }
+        let clock = std::env::var(CLOCK).unwrap();
+        let mut payer = Payer::new(root.path());
+        payer.broadcasts = VecDeque::from([unsent()]);
+        let first = payer.sends(&coins(5));
+        let sent_since = first["error"]["data"]["intent_id"].clone();
+        let early = users(&mut payer, &sent_since);
+        payer.broadcasts = VecDeque::from([accepts()]);
+        let again = payer.call("send.again", json!({ "intent_id": sent_since }));
+        assert_eq!(again["result"]["outcome"], "sent", "{again}");
+        // Its token dead, the turn free: not offered, as any token would be.
+        set_clock(&clock, 1_120_000);
+        not_offered(&discard(&mut payer, &sent_since, &early));
+        // Still offered: the spend refuses the dead token.
+        payer.broadcasts = VecDeque::from([unsent()]);
+        let next = payer.sends(&coins(6));
+        let offered = next["error"]["data"]["intent_id"].clone();
+        let held = payer.held_payments();
+        assert_eq!(held[1]["may"], json!(["again", "discard"]), "{held:?}");
+        let dying = users(&mut payer, &offered);
+        set_clock(&clock, 1_240_000);
+        refused_as(&discard(&mut payer, &offered, &dying), "expired");
+        assert_eq!(voids(&payer), 0);
+        // Waiting behind a payment whose count is held, whose token lives
+        // on: it ends at its own token's death.
+        let waiting = users(&mut payer, &offered);
+        set_clock(&clock, 1_300_000);
+        payer.holds("eth_getTransactionCount");
+        let holder = payer.starts(0, &coins(1));
+        payer.holding(1);
+        let params = json!({ "intent_id": offered, "token": waiting });
+        let id = payer.shell.begin("shell", "send.discard", params);
+        set_clock(&clock, 1_360_000);
+        refused_as(&payer.answer(id), "expired");
+        payer.count = json!("0x");
+        payer.lets_go();
+        let refused = payer.answer(holder);
+        assert_eq!(refused["error"]["data"]["outcome"], "not_sent", "{refused}");
+        payer.count = json!("0x7");
+        assert_eq!(voids(&payer), 0);
+        // The user's, alive, gives it up.
+        let token = users(&mut payer, &offered);
+        assert_eq!(discard(&mut payer, &offered, &token)["result"], json!({}));
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// Without design 0025's switch `intent-discard` is no kind the core knows
+/// (Codex's review of #801, A3): `approval.issue` and `approval.spend`
+/// answer it as any name they don't know, as before the kind came. An
+/// app's discard takes no token, and a desktop whose main didn't declare
+/// `sends` discards nothing.
+fn no_kind_without_the_switch() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut payer = Payer::new(root.path());
+    let payload = json!({
+        "intent_id": "7b0c6c1e-0c62-4a6e-9a49-0d6a3f6d1a07", "chain_id": "100",
+        "sender": WALLET.to_lowercase(), "nonce": "7",
+        "hashes": [format!("0x{}", "11".repeat(32))],
+    });
+    for kind in ["intent-discard", "x402-cap-update"] {
+        for (method, params) in [
+            (
+                "approval.issue",
+                json!({ "kind": kind, "payload": payload }),
+            ),
+            (
+                "approval.spend",
+                json!({ "token": "a1".repeat(32), "kind": kind, "payload": payload }),
+            ),
+        ] {
+            let refused = payer.call(method, params);
+            let place = format!("{kind} {method}: {refused}");
+            assert_eq!(code(&refused), "invalid_argument", "{place}");
+            let message = &refused["error"]["message"];
+            assert_eq!(message, "unknown confirmation kind", "{place}");
+        }
+    }
+    assert_eq!(payer.shell.close(), End::Closed);
+}
+
+#[test]
+fn intent_discard_is_no_kind_in_an_app() {
+    no_kind_without_the_switch();
+}
+
+#[test]
+fn intent_discard_is_no_kind_on_a_desktop_without_the_switch() {
+    on_desktop_unswitched(no_kind_without_the_switch);
+}
