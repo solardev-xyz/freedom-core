@@ -257,6 +257,9 @@ pub struct Sends {
     sited: BTreeSet<u64>,
     /// Those of them that have left it since the page requests last heard.
     left: Vec<u64>,
+    /// The request entering its account's queue now: one that finds the
+    /// turn free reads `may` before its token's life ([`Sends::run`]).
+    entering: Option<u64>,
 }
 
 /// Which of the core's requests to main one is.
@@ -638,6 +641,7 @@ impl Sends {
             expiries: BTreeMap::new(),
             sited: BTreeSet::new(),
             left: Vec::new(),
+            entering: None,
         }
     }
 
@@ -955,7 +959,9 @@ impl Sends {
             },
         );
         self.turns.entry(account.clone()).or_default().push_back(id);
+        self.entering = Some(id);
         self.run(&account, hold, outs);
+        self.entering = None;
         Ok(())
     }
 
@@ -1106,15 +1112,16 @@ impl Sends {
                 return;
             };
             // Its token died while it waited (design 0025, "Clocks"): it
-            // ends as the spend would refuse it, and asks nothing. But a
-            // resend, a closing and a discard read `may` first at their
-            // turn, whatever the token (Q33, Q32): the spend of main's
-            // token, which comes after it, refuses a dead one. While one
-            // waits, it ends at its token's death as any ([`Sends::tick`]).
-            let reads_may_first = matches!(
-                work,
-                Work::Again { .. } | Work::Close { .. } | Work::Discard { .. }
-            );
+            // ends as the spend would refuse it, and asks nothing, whoever
+            // passed the turn on and whenever. But a resend, a closing and a
+            // discard that find the turn free as they come read `may`
+            // first, whatever the token (Q33, Q32): the spend of main's
+            // token, which comes after it, refuses a dead one.
+            let reads_may_first = self.entering == Some(id)
+                && matches!(
+                    work,
+                    Work::Again { .. } | Work::Close { .. } | Work::Discard { .. }
+                );
             if !reads_may_first
                 && self
                     .expiries

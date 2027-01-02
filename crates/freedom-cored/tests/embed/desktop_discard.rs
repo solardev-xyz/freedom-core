@@ -496,6 +496,70 @@ fn a_resends_token_that_dies() {
     });
 }
 
+/// Requests that wait for the turn end at their token's death, whoever
+/// passes the turn on and whenever (Codex's review of #801, B1): a
+/// discard, a closing and a resend queued behind a payment whose count is
+/// held, their tokens dead 500 ms before the holder's, are each `expired`,
+/// though the loop first looks after both have died, before their two
+/// minutes' wait is up, and ends the holder first; and the payment they
+/// name is under way.
+#[test]
+fn waiters_whose_tokens_died_end_expired() {
+    const CLOCK: &str = "FREEDOM_CORED_TEST_APPROVAL_CLOCK";
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let clock = root.path().join("clock");
+        set_clock(&clock, 1_000_000);
+        let env = [(CLOCK, clock.as_os_str())];
+        if !in_child(
+            "desktop_discard::waiters_whose_tokens_died_end_expired",
+            &env,
+        ) {
+            return;
+        }
+        let clock = std::env::var(CLOCK).unwrap();
+        let mut payer = Payer::new(root.path());
+        payer.broadcasts = VecDeque::from([unsent()]);
+        let first = payer.sends(&coins(5));
+        let intent = first["error"]["data"]["intent_id"].clone();
+        let asked = json!({ "intent_id": intent });
+        let waiters = [
+            ("send.discard", asked.clone()),
+            ("send.close", json!({ "intent_id": intent, "block": 1 })),
+            ("send.again", asked.clone()),
+        ]
+        .map(|(method, params)| (method, payer.mains_token(method, params)));
+        // The payment goes out once more, its broadcast held; a newer
+        // payment holds the turn at its count, its token 500 ms younger.
+        payer.holds("eth_sendRawTransaction");
+        let going = payer.begin("send.again", asked);
+        payer.holding(1);
+        set_clock(&clock, 1_000_500);
+        payer.holds("eth_getTransactionCount");
+        let holder = payer.starts(0, &coins(1));
+        payer.holding(2);
+        // They come later, so they haven't waited their two minutes when
+        // the loop looks: only their tokens' death ends them.
+        set_clock(&clock, 1_050_000);
+        let ids = waiters.map(|(method, params)| payer.shell.begin("shell", method, params));
+        // Answered after the three, in order: they wait for the turn.
+        let status = payer.call("vault.status", json!({}));
+        assert!(status["result"].is_object(), "{status}");
+        set_clock(&clock, 1_120_600);
+        for id in ids {
+            refused_as(&payer.answer(id), "expired");
+        }
+        refused_as(&payer.answer(holder), "expired");
+        payer.lets_go();
+        let went = payer.answer(going);
+        assert_eq!(went["error"]["data"]["outcome"], "not_sent", "{went}");
+        assert_eq!(voids(&payer), 0);
+        assert_eq!(payer.held_payments().len(), 1);
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
 /// Without design 0025's switch `intent-discard` is no kind the core knows
 /// (Codex's review of #801, A3): `approval.issue` and `approval.spend`
 /// answer it as any name they don't know, as before the kind came. An
