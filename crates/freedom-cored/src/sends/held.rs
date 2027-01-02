@@ -324,7 +324,7 @@ impl Hold<'_> {
         let (intents, run) = self.intents.own_state(self.clocks.wall_ms)?;
         let run = run.to_string();
         let summary = intents.summary(intent).ok_or_else(crate::vault::internal)?;
-        let earlier_out = intents.may_be_out(intent, 1);
+        let earlier_out = intents.earlier_may_be_out(intent);
         // 0005's conditions for a void, on desktop too (design 0025, Q32):
         // each start of the core is a run.
         let voidable = intents.void_refusal(intent, &run) == Some(None);

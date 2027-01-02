@@ -2971,16 +2971,20 @@ impl Hold<'_> {
     /// `send_failed` for the held payment `intent`, which wasn't handed over
     /// now.
     fn held_unsent(&mut self, reason: Reason, intent: &str) -> Refusal {
-        self.failed("not_sent", reason, intent, 0)
+        self.failed("not_sent", reason, intent, false)
     }
 
-    /// `send_failed` for the held payment `intent`: `tried` of its handoffs
-    /// ended so now, and one before them may be out all the same.
-    fn failed(&mut self, outcome: &str, reason: Reason, intent: &str, tried: usize) -> Refusal {
+    /// `send_failed` for the held payment `intent`, where one of its handoffs
+    /// may be out all the same: one before its last, which ended so now
+    /// where it was `tried` now, or else any.
+    fn failed(&mut self, outcome: &str, reason: Reason, intent: &str, tried: bool) -> Refusal {
         let earlier_out = self
             .intents
             .own_state(self.clocks.wall_ms)
-            .is_ok_and(|(intents, _)| intents.may_be_out(intent, tried));
+            .is_ok_and(|(intents, _)| match tried {
+                true => intents.earlier_may_be_out(intent),
+                false => intents.any_may_be_out(intent),
+            });
         send_failed(json!({
             "outcome": outcome, "reason": reason.as_str(),
             "intent_id": intent, "earlier_out": earlier_out,
@@ -3029,7 +3033,7 @@ impl Hold<'_> {
             json!({ "chain_id": sent.record.chain_id, "outcome": outcome, "source": source, "class": class }),
         );
         if matches!(outcome, "rejected" | "not_sent") {
-            let mut refusal = self.failed(outcome, reason, intent, 1);
+            let mut refusal = self.failed(outcome, reason, intent, true);
             refusal.text = heard(payload);
             return Err(refusal);
         }

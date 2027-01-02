@@ -241,7 +241,8 @@ struct Outcome {
 
 /// What compaction folded of a held intent's handoffs in this run, kept in
 /// memory for the send layer's two reads, [`Intents::handoff_ends`] and
-/// [`Intents::may_be_out`] (design 0022, "Held payments"; 0025's DSK-6b):
+/// [`Intents::any_may_be_out`] and [`Intents::earlier_may_be_out`] (design
+/// 0022, "Held payments"; 0025's DSK-6b):
 /// the file keeps only the summary, whose `possibly_sent` counts a refused
 /// try as out, while the send layer tells a payment by how each try of this
 /// run ended. Nothing the reference has reads it: no record, view or load,
@@ -1878,13 +1879,26 @@ impl Intents {
             .unwrap_or_default()
     }
 
-    /// Whether a handoff of intent `intent_id` may be out, its last
-    /// `but_last` aside (design 0022, `earlier-handoff`): it ended as sent or
-    /// uncertain, or its end isn't known. Of an earlier run's the store only
-    /// knows whether they all stayed here, so a refused one counts as out.
-    /// This run's are read as they ended, those compaction folded included
-    /// ([`RunFold`]).
-    pub fn may_be_out(&self, intent_id: &str, but_last: usize) -> bool {
+    /// Whether any handoff of intent `intent_id` may be out: it ended as
+    /// sent or uncertain, or its end isn't known. Of an earlier run's the
+    /// store only knows whether they all stayed here, so a refused one
+    /// counts as out. This run's are read as they ended, those compaction
+    /// folded included ([`RunFold`]).
+    pub fn any_may_be_out(&self, intent_id: &str) -> bool {
+        self.out_but_last(intent_id, 0)
+    }
+
+    /// [`Intents::any_may_be_out`], its last handoff aside, which the caller
+    /// tells of itself (design 0022, `earlier-handoff`).
+    pub fn earlier_may_be_out(&self, intent_id: &str) -> bool {
+        self.out_but_last(intent_id, 1)
+    }
+
+    /// The two questions above, and no other: a fold keeps what they read
+    /// exactly, while an end it dropped counts whatever is skipped (Codex's
+    /// review of freedom-core #801, C1). Over 50 ends are newer than any
+    /// dropped one, beside the open handoffs and the last refusal.
+    fn out_but_last(&self, intent_id: &str, but_last: usize) -> bool {
         let Some(intent) = self.by_id.get(&JsString::from(intent_id)) else {
             return false;
         };
@@ -2521,12 +2535,12 @@ mod tests {
             ended("h3", Some(("not_sent", None))),
         ]);
         let before = ends(&intents);
-        assert!(intents.may_be_out("aaaaaaaa", 0));
+        assert!(intents.any_may_be_out("aaaaaaaa"));
         intents.compacted();
         let intent = &intents.by_id[&JsString::from("aaaaaaaa")];
         assert_eq!((intent.summary, intent.handoffs.len()), ((2.0, true), 1));
         assert_eq!(ends(&intents), before);
-        assert!(intents.may_be_out("aaaaaaaa", 0));
+        assert!(intents.any_may_be_out("aaaaaaaa"));
         // The open one ends, then another comes, and a second fold keeps
         // the order.
         let intent = intents.by_id.values_mut().next().unwrap();
@@ -2543,13 +2557,13 @@ mod tests {
                 unsent.clone()
             ]
         );
-        assert!(!intents.may_be_out("aaaaaaaa", 0));
+        assert!(!intents.any_may_be_out("aaaaaaaa"));
         intents.compacted();
         assert_eq!(
             ends(&intents),
             [refused, unsent.clone(), unsent.clone(), unsent]
         );
-        assert!(!intents.may_be_out("aaaaaaaa", 0));
+        assert!(!intents.any_may_be_out("aaaaaaaa"));
         assert!(
             intents
                 .by_id
@@ -2578,8 +2592,10 @@ mod tests {
         }
         let mut intents = holding(handoffs);
         // The uncertain one may be out, and once dropped it still counts.
-        let out =
-            |intents: &Intents| [0, MAX_RUN_ENDS].map(|but| intents.may_be_out("aaaaaaaa", but));
+        let out = |intents: &Intents| {
+            let id = "aaaaaaaa";
+            [intents.any_may_be_out(id), intents.earlier_may_be_out(id)]
+        };
         assert_eq!(out(&intents), [true, true]);
         intents.compacted();
         let kept = ends(&intents);
@@ -2587,6 +2603,44 @@ mod tests {
         assert_eq!(kept[0], Some(("rejected", Some("nonce".to_owned()))));
         assert!(kept[1..].iter().all(|end| *end == Some(("not_sent", None))));
         assert_eq!(out(&intents), [true, true]);
+    }
+
+    /// Both questions the send layer asks read the same before a fold and
+    /// after it, whatever the bound dropped (Codex's review of
+    /// freedom-core #801, C1): a refusal and a try that may be out, then
+    /// tries that never left, the last refusal kept in its place.
+    #[test]
+    fn both_questions_read_the_same_across_a_fold() {
+        let unsent =
+            |count: usize| (0..count).map(|at| ended(&format!("n{at}"), Some(("not_sent", None))));
+        let refused = || ended("r", Some(("rejected", None)));
+        let sent = || ended("s", Some(("sent", None)));
+        let cases: [Vec<Handoff>; 4] = [
+            [refused(), sent()]
+                .into_iter()
+                .chain(unsent(MAX_RUN_ENDS - 1))
+                .collect(),
+            std::iter::once(sent())
+                .chain(unsent(MAX_RUN_ENDS))
+                .collect(),
+            std::iter::once(refused())
+                .chain(unsent(MAX_RUN_ENDS + 1))
+                .collect(),
+            unsent(MAX_RUN_ENDS)
+                .chain([ended("u", Some(("uncertain", None))), refused()])
+                .collect(),
+        ];
+        let asked = |intents: &Intents| {
+            let id = "aaaaaaaa";
+            [intents.any_may_be_out(id), intents.earlier_may_be_out(id)]
+        };
+        for (at, handoffs) in cases.into_iter().enumerate() {
+            let mut intents = holding(handoffs);
+            let before = asked(&intents);
+            intents.compacted();
+            assert!(ends(&intents).len() <= MAX_RUN_ENDS, "{at}");
+            assert_eq!(asked(&intents), before, "{at}");
+        }
     }
 
     /// However many ends a fold takes, it keeps no more than the bound, and
