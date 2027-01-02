@@ -166,9 +166,12 @@ pub struct Hold<'a> {
     /// The accounts [`Hold::signer_of`] found for a sender and its recorded
     /// index in this step: the records and the vault don't change within
     /// one, and each look derives every vault account's address.
-    pub resolved: BTreeMap<(String, Option<u32>), Option<(u32, crate::accounts::SignerKind)>>,
+    pub resolved: BTreeMap<(String, Option<u32>), Option<Signer>>,
     pub notes: Notes,
 }
+
+/// The account that signs a held payment again: its index and kind.
+pub type Signer = (u32, crate::accounts::SignerKind);
 
 /// Whose turn it is about: a chain and an address, in lowercase.
 type Account = (u64, String);

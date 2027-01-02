@@ -523,7 +523,12 @@ fn an_activation_is_sped_up_by_its_own_send() {
         payer.broadcasts = VecDeque::from([accepts()]);
         payer.gas_price = 60 * GWEI;
         payer.tip = Some(3 * GWEI);
+        // A newer activation's send burns the older's token: it speeds up
+        // nothing.
+        let older = payer.prepared("safe.deploy");
         let higher = payer.prepared("safe.deploy");
+        let burnt = speed_up(&mut payer, &older);
+        assert_eq!(burnt["error"]["data"]["reason"], "unknown_token", "{burnt}");
         let sped = speed_up(&mut payer, &higher);
         assert_eq!(sped["result"]["outcome"], "sent", "{sped}");
         let raws = payer.given();

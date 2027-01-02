@@ -189,6 +189,9 @@ impl SpeedUp {
         if kind_of(&self.key) != Some("safe-deploy") {
             return Err(not_offered().into());
         }
+        // Burnt while it waited (a newer `safe.deploy` burns the Safe's
+        // older token): refused as its spend would refuse it.
+        hold.approvals.executor_key_of(&self.token)?;
         let record = hold.record(&self.intent)?;
         let held = {
             let (intents, _) = hold.intents.own_state(hold.clocks.wall_ms)?;
