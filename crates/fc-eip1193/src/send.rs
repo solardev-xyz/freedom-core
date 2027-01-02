@@ -447,6 +447,12 @@ impl Prepare {
         account_index(&self.wallet_index)
     }
 
+    /// The device that signs it, where it isn't a vault account: a Ledger, a
+    /// phone or a Safe, as the core's list gave the account's kind.
+    pub fn device(&self) -> Option<Device> {
+        self.device
+    }
+
     /// The account read again from `wallets`, the core's list now, where
     /// the list gave it no address when the request was asked (a vault
     /// account with none stored, the vault locked): a rule's send once the

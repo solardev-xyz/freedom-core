@@ -1937,6 +1937,193 @@ mod desktop_alone {
             }
         });
     }
+
+    /// A journal the OS won't read stops only the payments the core sends
+    /// itself, a vault account's, before their rule or their prompt, as in an
+    /// app: `storage` (`INTENT_STORE_UNAVAILABLE`), with nothing asked or
+    /// signed. A phone's and a Safe's send never wait on it, and reach their
+    /// `{ device }`. Once the journal reads, the vault's pays.
+    #[test]
+    fn an_unreadable_journal_stops_only_the_cores_own_sends() {
+        const SAFE: &str = "0x1111111111111111111111111111111111111111";
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let mut web = Web::new(root.path(), &json!({}));
+            let mut index = |method: &str, params: Value| {
+                let added = web.payer.shell.call("shell", method, params);
+                let index = added["result"]["wallet"]["index"].as_u64();
+                u32::try_from(index.unwrap_or_else(|| panic!("{added}"))).unwrap()
+            };
+            let phone = index("accounts.add_remote", json!({ "address": PHONE }));
+            let safe = index(
+                "accounts.add_safe",
+                json!({ "address": SAFE, "owners": [0, 1], "threshold": 1, "salt_nonce": "0" }),
+            );
+            assert_eq!(web.payer.shell.close(), End::Closed);
+            let (vault, ruled_vault) = ("https://vault.example", "https://rule.example");
+            let grants = json!({
+                SITE: grant(SITE, phone, 100), OTHER: grant(OTHER, safe, 100),
+                vault: grant(vault, 0, 100), ruled_vault: ruled(grant(ruled_vault, 0, 100)),
+            });
+            let file = root.path().join("userData/wallet-intents.jsonl");
+            std::fs::write(&file, b"").unwrap();
+            let Some(unreadable) = common::Unreadable::make(&file) else {
+                return;
+            };
+            let mut web = Web::again(root.path(), &grants, 2);
+            web.payer.opens();
+            for (site, kind, token) in [(SITE, "remote", "dapp-send"), (OTHER, "safe", "safe-send")]
+            {
+                let id = web.asks(site, &call(1));
+                web.approves();
+                let answer = web.payer.answer(id);
+                let device = &answer["result"]["device"];
+                assert_eq!(
+                    (&device["type"], &device["kind"]),
+                    (&json!(kind), &json!(token)),
+                    "{answer}"
+                );
+            }
+            for (site, value) in [(vault, 1), (ruled_vault, 0)] {
+                let id = web.asks(site, &call(value));
+                let refused = web.payer.answer(id);
+                assert_eq!(code(&refused), "storage", "{refused}");
+                assert_eq!(
+                    refused["error"]["data"]["code"], "INTENT_STORE_UNAVAILABLE",
+                    "{refused}"
+                );
+            }
+            let asks = web.payer.asks.as_ref().unwrap();
+            assert!(asks.is_empty(), "{asks:?}");
+            assert!(web.payer.sent().is_empty());
+            drop(unreadable);
+            let hash = web.pays(vault, &call(1));
+            assert_eq!(web.payer.held_payments()[0]["hash"], hash);
+            web.ends();
+        });
+    }
+
+    /// The chain becomes far cheaper while the user reads: the fee is then
+    /// above the check's threshold at the approve.
+    fn cheaper(web: &mut Web) {
+        (web.payer.gas_price, web.payer.tip) = (2 * GWEI, Some(GWEI));
+        let reference = json!({ "chain_id": 100, "deadline_ms": 30_000 });
+        let read = web.payer.call("chain.fee_reference", reference);
+        assert!(read["result"].is_object(), "{read}");
+    }
+
+    /// What renews main's watchdog on a page's send (design 0025, "Methods
+    /// and protocol"), as the core gives it. A new prompt follows only an
+    /// approve that needs one again, here the fee left unconfirmed, as often
+    /// as the user leaves it so; or the one prompt a rule's send falls back
+    /// to. Main's `busy`, `closed` and reject, on the first prompt or the
+    /// fallback, end the request with nothing more asked.
+    #[test]
+    fn a_prompt_comes_again_only_after_an_approve() {
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let grants = json!({ SITE: grant(SITE, 0, 100), OTHER: ruled(grant(OTHER, 0, 100)) });
+            let mut web = Web::new(root.path(), &grants);
+            web.payer.gas_price = 16 * GWEI;
+            let id = web.asks(SITE, &call(1));
+            let mut prompt = web.prompted();
+            cheaper(&mut web);
+            let unconfirmed = json!({ "alwaysAllow": false, "feeAcknowledged": false });
+            for _ in 0..3 {
+                web.yes(&prompt, &unconfirmed);
+                prompt = web.prompted();
+                let view = &prompt["params"]["view"];
+                assert_eq!(view["feeAskAgain"], true, "{prompt}");
+            }
+            web.yes(
+                &prompt,
+                &json!({ "alwaysAllow": false, "feeAcknowledged": true }),
+            );
+            web.looks();
+            web.paid(id);
+            let answered = |prompt: &Value, how: &str| match how {
+                "busy" => json!({ "prompt": prompt["params"]["prompt"], "busy": true }),
+                "no" => json!({
+                    "prompt": prompt["params"]["prompt"], "handle": handle(prompt),
+                    "approve": false, "choices": {},
+                }),
+                reason => json!({ "prompt": prompt["params"]["prompt"], "closed": reason }),
+            };
+            let busy = json!({ "error": { "code": -32002, "message": "Another wallet request is already pending" } });
+            let rejected =
+                json!({ "error": { "code": 4001, "message": "User rejected the request" } });
+            for how in ["busy", "no", "closed", "navigated", "cancelled", "expired"] {
+                let heard = if how == "busy" { &busy } else { &rejected };
+                // The first prompt.
+                let id = web.asks(SITE, &call(2));
+                let prompt = web.prompted();
+                web.payer.reply(&prompt, &answered(&prompt, how));
+                assert_eq!(web.hears(id), heard.to_string(), "{how}");
+                web.asks_nothing();
+                // The prompt a rule's send falls back to at its last look, the
+                // chain dearer again.
+                (web.payer.gas_price, web.payer.tip) = (16 * GWEI, Some(2 * GWEI));
+                let reference = json!({ "chain_id": 100, "deadline_ms": 30_000 });
+                web.payer.call("chain.fee_reference", reference);
+                let id = web.asks(OTHER, &call(0));
+                let look = web.asked("approval.recheck");
+                cheaper(&mut web);
+                web.payer
+                    .reply(&look, &json!({ "live": true, "agent": false }));
+                let prompt = web.prompted();
+                web.payer.reply(&prompt, &answered(&prompt, how));
+                assert_eq!(web.hears(id), heard.to_string(), "{how}");
+                web.asks_nothing();
+            }
+            assert_eq!(web.sent().len(), 1);
+            web.ends();
+        });
+    }
+
+    /// Main's deadline ends a prompt the core opened once the send was
+    /// protected, one the user never saw (design 0025, "Who ends a send"):
+    /// main writes the cancel of the page's request first, then the prompt's
+    /// `closed: expired`. The core answers `cancelled`, which main tells the
+    /// page as "Request timed out", and the late close ends nothing more. In
+    /// the other order the core reads the close as the user's no, answers
+    /// 4001, and the cancel finds nothing: one answer either way, and nothing
+    /// signed.
+    #[test]
+    fn a_hidden_prompt_is_cancelled_before_it_is_closed() {
+        on_desktop(|| {
+            let _alone = alone();
+            for cancel_first in [true, false] {
+                let (root, ..) = dirs();
+                let grants = json!({ SITE: ruled(grant(SITE, 0, 100)) });
+                let mut web = Web::new(root.path(), &grants);
+                web.payer.gas_price = 16 * GWEI;
+                let id = web.asks(SITE, &call(0));
+                let look = web.asked("approval.recheck");
+                cheaper(&mut web);
+                web.payer
+                    .reply(&look, &json!({ "live": true, "agent": false }));
+                let prompt = web.prompted();
+                let expired = json!({ "prompt": prompt["params"]["prompt"], "closed": "expired" });
+                if cancel_first {
+                    web.cancels(id);
+                    web.payer.reply(&prompt, &expired);
+                    let answer = web.payer.answer(id);
+                    assert_eq!(code(&answer), "cancelled", "{answer}");
+                } else {
+                    web.payer.reply(&prompt, &expired);
+                    let heard = web.hears(id);
+                    assert!(heard.contains("4001"), "{heard}");
+                    web.cancels(id);
+                }
+                web.asks_nothing();
+                assert!(!web.payer.done.contains_key(&id), "{cancel_first}");
+                web.sent_nothing();
+                web.ends();
+            }
+        });
+    }
 }
 
 /// Without `sends` in main's hello, a desktop core answers a page's payment

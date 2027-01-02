@@ -2702,8 +2702,11 @@ impl Core {
                     return refused;
                 }
                 // An app's core sends it (design 0022), so its records are
-                // the core's too.
-                if self.vault.sends_itself()
+                // the core's too. A desktop's under design 0025's switch has
+                // them by the switch, and reads its journal only for a
+                // payment it sends itself, once the signer is known
+                // (`Connects`): a phone's or a Safe's send never waits on it.
+                if self.host == methods::Host::App
                     && let Err(error) = self.vault.sends().moved()
                 {
                     return self.error(id, error);

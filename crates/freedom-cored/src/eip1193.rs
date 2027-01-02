@@ -127,7 +127,10 @@
 //!   payment is signed only in the step of main's last recheck answered
 //!   `live`, so main's protection, which begins at the first approve it
 //!   relays or the first recheck it answers so, always comes first. A
-//!   device's send still answers `{ device }`: a Ledger's until DSK-4.
+//!   device's send still answers `{ device }`: a Ledger's until DSK-4. Only
+//!   a payment the core sends reads the journal, once its signer is known:
+//!   a journal the OS won't read refuses a vault account's send then, and no
+//!   device's.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -913,6 +916,18 @@ impl Connects {
                 );
                 match prepared {
                     Err(answer) => vec![reply(id, &answer)],
+                    // On desktop under design 0025's switch, a payment the
+                    // core sends itself, a vault account's, needs its journal,
+                    // read once the signer is known and before its rule or
+                    // its prompt, as an app's is read first. A device's send
+                    // never waits on it.
+                    Ok(prepare)
+                        if vault.desktop_sends()
+                            && prepare.device().is_none()
+                            && let Err(refused) = vault.sends().moved() =>
+                    {
+                        vec![error(id, refused)]
+                    }
                     Ok(prepare) => {
                         let agent = held.context.agent;
                         let chosen = prepare.rule_query(agent).is_some_and(|query| {
