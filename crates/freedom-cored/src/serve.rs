@@ -3282,6 +3282,12 @@ impl Core {
                             .submit(id, *operation, Then::Safe, Turn::Wait, Instant::now());
                     self.ledger_ended(ended)
                 }
+                // A page's Ledger payment that ended while its device
+                // signed (design 0025): the lane ends its operation now.
+                Out::CancelDevice(id) => {
+                    let ended = self.ledger.cancel(id, Instant::now());
+                    self.ledger_ended(ended)
+                }
                 // A Ledger's payment (design 0025): its signature, prepared
                 // at main and authorized, waits its turn on the device lane,
                 // the account's turn held meanwhile.

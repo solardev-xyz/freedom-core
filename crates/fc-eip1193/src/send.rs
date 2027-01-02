@@ -163,6 +163,9 @@ pub struct Prepare {
     /// A Safe's SafeTx, built by the core before the prompt under SAFE-3's
     /// field (design 0016, C1); `None` otherwise.
     built: Option<SafeBuilt>,
+    /// The core sends a Ledger account's payment itself (design 0025, "A
+    /// Ledger's send"): its approve is [`Judged::Send`], not `{ device }`.
+    sends_ledger: bool,
 }
 
 /// A Safe's SafeTx the core built at `safe.prepare`'s reads, before the
@@ -250,6 +253,9 @@ pub struct Prepared {
     shown: Shown,
     /// Asked in a tab the Agent holds.
     custody: bool,
+    /// A Ledger account's, which the core sends itself (design 0025, "A
+    /// Ledger's send").
+    ledger: bool,
 }
 
 /// `quantityOf`: a quantity as decimal text, `None` when absent; `Err` for
@@ -424,6 +430,7 @@ impl Send {
             custody: agent != Some(false),
             paused: self.world.paused(),
             built: None,
+            sends_ledger: false,
         })
     }
 }
@@ -455,6 +462,14 @@ impl Prepare {
     /// design 0025).
     pub fn replace_paused(&mut self, paused: bool) {
         self.paused = Some(paused);
+    }
+
+    /// Where the core sends a Ledger account's payment itself (design 0025,
+    /// "A Ledger's send": on desktop under the switch), its approve is a
+    /// [`Judged::Send`] of a Ledger's, no longer `{ device }`. A phone's
+    /// and a Safe's are unchanged.
+    pub fn send_ledger(&mut self) {
+        self.sends_ledger = self.device == Some(Device::Ledger);
     }
 
     /// The account read again from `wallets`, the core's list now, where
@@ -918,7 +933,8 @@ impl Judge {
         // spends it on the device's send (`approval.spend`, or `phone.job`);
         // "Always allow" rides in it, for the device send's receipt or the
         // phone payment's rule (0012).
-        if let Some(device) = self.prepare.device {
+        let ledger = self.prepare.sends_ledger;
+        if let Some(device) = self.prepare.device.filter(|_| !ledger) {
             let tx = self.tx();
             return Judged::Device(DeviceApproval::send(
                 device,
@@ -937,6 +953,7 @@ impl Judge {
             remember,
             shown: self.prepare.shown(),
             custody: self.prepare.custody,
+            ledger,
         })
     }
 }
@@ -1272,6 +1289,12 @@ impl Prepared {
     /// Whether the token carries "Always allow".
     pub fn remember(&self) -> bool {
         self.remember
+    }
+
+    /// Whether a Ledger signs it, in the core (design 0025, "A Ledger's
+    /// send").
+    pub fn ledger(&self) -> bool {
+        self.ledger
     }
 
     /// The last look before the payment is signed, in an app (design 0022,
@@ -1610,6 +1633,19 @@ mod tests {
         );
     }
 
+    /// Design 0025, "A Ledger's send": where the core sends a Ledger's
+    /// payment itself, only a Ledger's prepare is marked so; a phone's and
+    /// a Safe's keep their `{ device }`, and an unmarked Ledger's too.
+    #[test]
+    fn only_a_ledgers_send_is_the_cores() {
+        for (kind, marked) in [("ledger", true), ("remote", false), ("safe", false)] {
+            let mut prepare = device_send(1000, kind, "0x");
+            assert!(!prepare.sends_ledger, "{kind}");
+            prepare.send_ledger();
+            assert_eq!(prepare.sends_ledger, marked, "{kind}");
+        }
+    }
+
     /// APR-7: while `agent` isn't `false` (true, or missing), a vault
     /// account's contract call shows `alwaysAllow: false`, at its first
     /// prompt and when its fee is asked again, and offers it unticked only;
@@ -1863,6 +1899,7 @@ mod tests {
             remember: false,
             shown: Shown::None,
             custody,
+            ledger: false,
         }
     }
 

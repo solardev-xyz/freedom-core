@@ -23,7 +23,7 @@ const APPROVE: &str = "0x095ea7b300000000000000000000000055555555555555555555555
 
 const NOT_CONNECTED: &str =
     r#"{"error":{"code":4100,"message":"Not connected. Call eth_requestAccounts first."}}"#;
-const NO_ADDRESS: &str =
+pub const NO_ADDRESS: &str =
     r#"{"error":{"code":4100,"message":"This page has no address to connect from yet"}}"#;
 #[cfg(feature = "testhooks")]
 const DEADLINE: &str = r#"{"error":{"code":-32603,"message":"The request's deadline passed"}}"#;
@@ -111,7 +111,7 @@ impl Web {
     }
 
     /// Another engine, on what is at `root` and `grants`.
-    fn again(root: &Path, grants: &Value, endpoints: usize) -> Web {
+    pub fn again(root: &Path, grants: &Value, endpoints: usize) -> Web {
         let file = root.join("userData/dapp-permissions.json");
         if grants.is_null() {
             let _ = std::fs::remove_file(file);
@@ -143,7 +143,7 @@ impl Web {
         self.requests(page, &body)
     }
 
-    fn asks(&mut self, site: &str, tx: &Value) -> u64 {
+    pub fn asks(&mut self, site: &str, tx: &Value) -> u64 {
         self.asks_as(&page_of(site), tx)
     }
 
@@ -165,7 +165,7 @@ impl Web {
         assert!(asks.is_empty(), "{asks:?}");
     }
 
-    fn prompted(&mut self) -> Value {
+    pub fn prompted(&mut self) -> Value {
         let prompt = self.asked("approval.request");
         assert_eq!(prompt["params"]["kind"], "eth.send", "{prompt}");
         prompt
@@ -195,7 +195,7 @@ impl Web {
     }
 
     /// The engine's next look at a page finds it as it was.
-    fn looks(&mut self) {
+    pub fn looks(&mut self) {
         let look = self.asked("approval.recheck");
         self.payer
             .reply(&look, &json!({ "live": true, "agent": false }));
@@ -249,7 +249,7 @@ impl Web {
         self.sent().iter().map(|raw| decoded(raw).nonce()).collect()
     }
 
-    fn cancels(&self, id: u64) {
+    pub fn cancels(&self, id: u64) {
         self.payer
             .shell
             .send(&json!({ "type": "cancel", "id": id }));
@@ -301,7 +301,7 @@ fn relayed(answer: &Value) -> Value {
     answer
 }
 
-fn handle(prompt: &Value) -> String {
+pub fn handle(prompt: &Value) -> String {
     format!("{:064x}", 1_000 + prompt["id"].as_u64().unwrap())
 }
 
@@ -1707,9 +1707,8 @@ mod desktop_alone {
     use super::super::sends::{journal, params_of};
     use super::*;
 
-    /// A phone of ABANDON_MNEMONIC's, and a Ledger.
+    /// A phone of ABANDON_MNEMONIC's.
     const PHONE: &str = "0xb6716976A3ebe8D39aCEB04372f22Ff8e6802D7A";
-    const LEDGER: &str = "0x6Fac4D18c912343BF86fa7049364Dd4E424Ab9C0";
 
     /// The row main hears beside each page's hash is that payment's own, for
     /// the user's yes, the Agent's sheet's in a tab the Agent holds (for the
@@ -1898,11 +1897,11 @@ mod desktop_alone {
         });
     }
 
-    /// A phone's send is the phone's, and a Ledger's stays main's until
-    /// DSK-4: each still answers `{ device }` under the switch, and the core
-    /// signs and writes nothing of it.
+    /// A phone's send is the phone's: it still answers `{ device }` under
+    /// the switch, and the core signs and writes nothing of it. A Ledger's
+    /// is the core's from DSK-4 (`ledger_sends::a_pages_ledger_send_*`).
     #[test]
-    fn a_devices_send_is_still_answered_device() {
+    fn a_phones_send_is_still_answered_device() {
         on_desktop(|| {
             let _alone = alone();
             let (root, ..) = dirs();
@@ -1913,36 +1912,32 @@ mod desktop_alone {
                 index.unwrap_or_else(|| panic!("{added}"))
             };
             let phone = index("accounts.add_remote", json!({ "address": PHONE }));
-            let ledger = index(
-                "accounts.add_ledger",
-                json!({ "address": LEDGER, "path": "44'/60'/0'/0/0" }),
-            );
             assert_eq!(web.payer.shell.close(), End::Closed);
-            for (account, kind) in [(phone, "remote"), (ledger, "ledger")] {
-                let account = u32::try_from(account).unwrap();
-                let grants = json!({ SITE: grant(SITE, account, 100) });
-                let mut web = Web::again(root.path(), &grants, 2);
-                web.payer.opens();
-                let id = web.asks(SITE, &call(1));
-                web.approves();
-                let answer = web.payer.answer(id);
-                let device = &answer["result"]["device"];
-                assert_eq!(
-                    (&device["type"], &device["kind"], &device["account"]),
-                    (&json!(kind), &json!("dapp-send"), &json!(account)),
-                    "{answer}"
-                );
-                web.sent_nothing();
-                web.ends();
-            }
+            let account = u32::try_from(phone).unwrap();
+            let grants = json!({ SITE: grant(SITE, account, 100) });
+            let mut web = Web::again(root.path(), &grants, 2);
+            web.payer.opens();
+            let id = web.asks(SITE, &call(1));
+            web.approves();
+            let answer = web.payer.answer(id);
+            let device = &answer["result"]["device"];
+            assert_eq!(
+                (&device["type"], &device["kind"], &device["account"]),
+                (&json!("remote"), &json!("dapp-send"), &json!(account)),
+                "{answer}"
+            );
+            web.sent_nothing();
+            web.ends();
         });
     }
 
     /// A journal the OS won't read stops only the payments the core sends
-    /// itself, a vault account's, before their rule or their prompt, as in an
-    /// app: `storage` (`INTENT_STORE_UNAVAILABLE`), with nothing asked or
-    /// signed. A phone's and a Safe's send never wait on it, and reach their
-    /// `{ device }`. Once the journal reads, the vault's pays.
+    /// itself, a vault account's and a Ledger's (DSK-4), before their rule
+    /// or their prompt, as in an app: `storage` (`INTENT_STORE_UNAVAILABLE`),
+    /// with nothing asked or signed. A phone's and a Safe's send never wait
+    /// on it, and reach their `{ device }`. Once the journal reads, the
+    /// vault's pays, and the Ledger's is asked of the user: no rule answers a
+    /// device's send, its site's rule matching or not.
     #[test]
     fn an_unreadable_journal_stops_only_the_cores_own_sends() {
         const SAFE: &str = "0x1111111111111111111111111111111111111111";
@@ -1960,11 +1955,20 @@ mod desktop_alone {
                 "accounts.add_safe",
                 json!({ "address": SAFE, "owners": [0, 1], "threshold": 1, "salt_nonce": "0" }),
             );
+            let path = "44'/60'/0'/3";
+            let address = super::super::device::account_at(path).address;
+            let address = fc_evm::checksum_address(&address);
+            let ledger = index(
+                "accounts.add_ledger",
+                json!({ "address": address, "path": path }),
+            );
             assert_eq!(web.payer.shell.close(), End::Closed);
             let (vault, ruled_vault) = ("https://vault.example", "https://rule.example");
+            let ruled_ledger = "https://ledger.example";
             let grants = json!({
                 SITE: grant(SITE, phone, 100), OTHER: grant(OTHER, safe, 100),
                 vault: grant(vault, 0, 100), ruled_vault: ruled(grant(ruled_vault, 0, 100)),
+                ruled_ledger: ruled(grant(ruled_ledger, ledger, 100)),
             });
             let file = root.path().join("userData/wallet-intents.jsonl");
             std::fs::write(&file, b"").unwrap();
@@ -1985,7 +1989,7 @@ mod desktop_alone {
                     "{answer}"
                 );
             }
-            for (site, value) in [(vault, 1), (ruled_vault, 0)] {
+            for (site, value) in [(vault, 1), (ruled_vault, 0), (ruled_ledger, 0)] {
                 let id = web.asks(site, &call(value));
                 let refused = web.payer.answer(id);
                 assert_eq!(code(&refused), "storage", "{refused}");
@@ -2000,6 +2004,12 @@ mod desktop_alone {
             drop(unreadable);
             let hash = web.pays(vault, &call(1));
             assert_eq!(web.payer.held_payments()[0]["hash"], hash);
+            // The Ledger's is the user's to approve, its rule matching.
+            let id = web.asks(ruled_ledger, &call(0));
+            let prompt = web.prompted();
+            web.no(&prompt);
+            assert!(web.hears(id).contains("4001"));
+            assert_eq!(web.payer.held_payments().len(), 1);
             web.ends();
         });
     }

@@ -180,6 +180,10 @@ struct Relay {
     hold_apdu: BTreeMap<u64, usize>,
     /// What main holds unanswered.
     held: Vec<Value>,
+    /// A page's request's own `to` and `data`, which its preparation must
+    /// carry on chain 100: what main pins at the decision it accepts is
+    /// DSK-7e's, so the relay pins the rest as the core prepares it.
+    page_pins: BTreeMap<u64, Value>,
     /// The stream main admits for every request, where the test gives it.
     admits: Option<Vec<(String, u64)>>,
     /// The replies main relays, where a recording gives them.
@@ -212,6 +216,11 @@ impl Relay {
         match message["method"].as_str().unwrap() {
             "shell.ledger_prepare" => self.prepare(payer, message),
             "shell.ledger_apdu" => self.apdu(payer, message),
+            // A page's question, which the test answers.
+            "approval.request" | "approval.recheck" => {
+                self.held.push(message);
+                false
+            }
             other => panic!("{other}: {message}"),
         }
     }
@@ -230,6 +239,20 @@ impl Relay {
         assert_eq!(keys, BTreeSet::from(["for", "tx"]), "{message}");
         self.preparations.push(params.clone());
         let parent = params["for"].as_u64().unwrap();
+        if let Some(page) = self.page_pins.remove(&parent) {
+            let tx = &params["tx"];
+            let to = tx["to"].as_str().unwrap().to_lowercase();
+            assert_eq!(to, page["to"].as_str().unwrap().to_lowercase(), "{message}");
+            assert_eq!(
+                (&tx["data"], &tx["chain_id"]),
+                (&page["data"], &json!("100"))
+            );
+            let pinned = Pinned {
+                tx: without_nonce(tx),
+                with_nonce: false,
+            };
+            self.pinned.insert(parent, pinned);
+        }
         let checked = self.check(parent, &params["tx"]);
         if self.hold_prepare.remove(&parent) {
             self.held.push(message);
@@ -1175,5 +1198,200 @@ fn a_token_that_dies_in_the_queue_ends_the_wait() {
             2
         );
         days.ends();
+    });
+}
+
+use super::page_sends::{NO_ADDRESS, SITE, Web, call, grant};
+
+/// A wallet with a website connected to a Ledger record at [`LEGACY_PATH`]
+/// the core adds itself, on desktop under the switch: its index.
+fn ledger_web(root: &Path) -> (Web, u32) {
+    let mut web = Web::new(root, &json!({}));
+    let params = json!({ "address": address_at(LEGACY_PATH), "path": LEGACY_PATH });
+    let added = web.payer.shell.call("shell", "accounts.add_ledger", params);
+    let index = added["result"]["wallet"]["index"].as_u64();
+    let index = u32::try_from(index.unwrap_or_else(|| panic!("{added}"))).unwrap();
+    assert_eq!(web.payer.shell.close(), End::Closed);
+    let mut web = Web::again(root, &json!({ SITE: grant(SITE, index, 100) }), 2);
+    web.payer.opens();
+    (web, index)
+}
+
+/// The site asks for `tx`, pinned at the relay, and the user says yes with
+/// `choices`; then main answers the first look `live`.
+fn page_asks(web: &mut Web, relay: &mut Relay, tx: &Value, choices: &Value) -> u64 {
+    let id = web.asks(SITE, tx);
+    relay.page_pins.insert(id, tx.clone());
+    let prompt = web.prompted();
+    web.yes(&prompt, choices);
+    web.looks();
+    id
+}
+
+/// Main's answer to the page's next look, held at the relay.
+fn looks_again(web: &mut Web, relay: &mut Relay, id: u64, live: bool) {
+    held(&mut web.payer, relay, id);
+    let look = relay.held.pop().unwrap();
+    assert_eq!(look["method"], "approval.recheck", "{look}");
+    web.payer
+        .reply(&look, &json!({ "live": live, "agent": false }));
+}
+
+/// A page's Ledger send on desktop (design 0025, "A Ledger's send"): the
+/// user's yes, the first look, main's preparation, the device, the look
+/// after it, and the commit and the handoff in the step of its answer. The
+/// page hears the hash, main the row's id; the journal has the site's
+/// payment from the Ledger account, and the relay saw one preparation and
+/// the honest stream's three APDUs.
+#[test]
+fn a_pages_ledger_send_goes_through_the_core() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let (mut web, index) = ledger_web(root.path());
+        let mut relay = Relay::new();
+        let id = page_asks(&mut web, &mut relay, &call(1), &json!({}));
+        looks_again(&mut web, &mut relay, id, true);
+        let (hash, row) = web.paid_with_row(id);
+        assert!(row.is_some_and(|row| row.is_some()), "{row:?}");
+        let sent = web.payer.sent();
+        assert_eq!(json!(hash_of(sent.last().unwrap())), json!(hash));
+        let signed = super::sends::decoded(sent.last().unwrap());
+        assert_eq!(super::sends::sender_of(&signed), address_at(LEGACY_PATH));
+        assert_eq!(
+            (relay.preparations.len(), relay.stream_of(id).len()),
+            (1, 3)
+        );
+        let commit = &journal(root.path())[0];
+        assert_eq!(commit["context"]["kind"], "dapp-send");
+        assert_eq!(commit["context"]["origin"], SITE);
+        assert_eq!(commit["context"]["wallet_index"], index);
+        web.ends();
+    });
+}
+
+/// The page's request ended while its Ledger signs (main's cancel), or
+/// while it is looked at after the device: 0001's `cancelled`, the lane's
+/// APDU cancelled in the same step, the signed bytes dropped, nothing
+/// written; the next payment gets the same nonce.
+#[test]
+fn a_pages_ledger_send_is_cancelled_until_its_commit() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let (mut web, _) = ledger_web(root.path());
+        let mut relay = Relay::new();
+        // While the device waits for the user.
+        let id = page_asks(&mut web, &mut relay, &call(1), &json!({}));
+        relay.hold_apdu.insert(id, 2);
+        held(&mut web.payer, &mut relay, id);
+        let apdu = relay.held[0]["id"].as_u64().unwrap();
+        web.cancels(id);
+        let answer = answered(&mut web.payer, &mut relay, id);
+        assert_eq!(code(&answer), "cancelled", "{answer}");
+        while !relay.cancels.contains(&apdu) {
+            assert!(step(&mut web.payer, &mut relay));
+        }
+        assert!(journal(root.path()).is_empty());
+        // While the page is looked at after the device.
+        relay.device = Device::default();
+        let id = page_asks(&mut web, &mut relay, &call(1), &json!({}));
+        held(&mut web.payer, &mut relay, id);
+        assert_eq!(relay.held[0]["method"], "approval.recheck");
+        web.cancels(id);
+        let answer = answered(&mut web.payer, &mut relay, id);
+        assert_eq!(code(&answer), "cancelled", "{answer}");
+        assert!(journal(root.path()).is_empty());
+        relay.held.clear();
+        // The nonce was never taken.
+        relay.device = Device::default();
+        let id = page_asks(&mut web, &mut relay, &call(1), &json!({}));
+        looks_again(&mut web, &mut relay, id, true);
+        web.paid(id);
+        let nonces: Vec<Value> = relay
+            .preparations
+            .iter()
+            .map(|p| p["tx"]["nonce"].clone())
+            .collect();
+        assert_eq!(nonces, [json!("7"), json!("7"), json!("7")]);
+        web.ends();
+    });
+}
+
+/// The look after the device refuses it (the document no longer holds its
+/// key): the page hears so, and nothing is written, but a ticked "Always
+/// allow" is, as the device's signature passed its checks
+/// (`Approvals::device_signed`), as the reference writes it before its
+/// `afterSignature` check.
+#[test]
+fn a_look_after_the_device_can_refuse_it() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let (mut web, _) = ledger_web(root.path());
+        let mut relay = Relay::new();
+        let before = web.grants();
+        let choices = json!({ "alwaysAllow": true, "feeAcknowledged": false });
+        let id = page_asks(&mut web, &mut relay, &call(0), &choices);
+        looks_again(&mut web, &mut relay, id, false);
+        let answer = web.payer.answer(id);
+        assert_eq!(answer["result"].to_string(), NO_ADDRESS, "{answer}");
+        assert!(journal(root.path()).is_empty());
+        assert!(web.payer.sent().is_empty());
+        assert_ne!(web.grants(), before);
+        web.ends();
+    });
+}
+
+/// The user's no on the device is 4001, as the reference answers it; a
+/// device that can't sign the call is its Ledger text. Nothing is written.
+#[test]
+fn a_pages_ledger_send_hears_the_devices_no() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let (mut web, _) = ledger_web(root.path());
+        for (status, heard) in [
+            (
+                0x6985,
+                r#"{"error":{"code":4001,"message":"User rejected the request"}}"#,
+            ),
+            (0x6a80, "Blind signing"),
+        ] {
+            let mut relay = Relay::new();
+            relay.device.fault = Some((2, Fault::Status(status)));
+            let id = page_asks(&mut web, &mut relay, &call(1), &json!({}));
+            let answer = answered(&mut web.payer, &mut relay, id);
+            assert!(answer["result"].to_string().contains(heard), "{answer}");
+            assert!(journal(root.path()).is_empty());
+        }
+        web.ends();
+    });
+}
+
+/// The look after the device has 30 s of its own (the test's window, 1 s):
+/// past them the page hears that its deadline passed, the signed bytes are
+/// dropped and nothing is written.
+#[test]
+fn the_look_after_the_device_has_an_end() {
+    const WINDOW: &str = "FREEDOM_CORED_TEST_SEND_LOOK_MS";
+    on_desktop(|| {
+        let name = "ledger_sends::the_look_after_the_device_has_an_end";
+        let _alone = alone();
+        if !in_child(name, &[(WINDOW, std::ffi::OsStr::new("1000"))]) {
+            return;
+        }
+        let (root, ..) = dirs();
+        let (mut web, _) = ledger_web(root.path());
+        let mut relay = Relay::new();
+        let id = page_asks(&mut web, &mut relay, &call(1), &json!({}));
+        held(&mut web.payer, &mut relay, id);
+        assert_eq!(relay.held[0]["method"], "approval.recheck");
+        let answer = answered(&mut web.payer, &mut relay, id);
+        let text = answer["result"].to_string();
+        assert!(text.contains("The request's deadline passed"), "{answer}");
+        assert!(journal(root.path()).is_empty());
+        relay.held.clear();
+        web.ends();
     });
 }

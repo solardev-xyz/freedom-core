@@ -187,6 +187,10 @@ pub enum Out {
     /// lane: [`crate::sends::Sends::device_ended`] finishes it however it
     /// ends.
     SendLedger(u64, Box<crate::signing::Device>),
+    /// Request `id`'s Ledger operation is no longer wanted: a page's
+    /// request ended while its Ledger signed (design 0025, "A Ledger's
+    /// send"), and the lane ends it in the same step.
+    CancelDevice(u64),
     /// A page's payment the core sends (design 0022, "Pages"; on desktop
     /// design 0025, DSK-2): from its request to the payments, and back.
     Payment(crate::sends::FromPage),
