@@ -301,6 +301,9 @@
 //! - `FREEDOM_CORED_TEST_SEND_LOOK_MS` is how long the read of an account's
 //!   count and the last look at the page may take together before its payment
 //!   is signed (design 0022).
+//! - `FREEDOM_CORED_TEST_PRIVATE_HOLD` names a file containing claim or
+//!   confirm. The test payment worker marks its arrival with .held and
+//!   waits for .release before asking to commit or reporting the readback.
 //! - `FREEDOM_CORED_TEST_METHODS` enables the `test.*` methods
 //!   (`testmethods`), which make responses of any size. Builds without the
 //!   feature don't compile them, nor this hook.
@@ -990,6 +993,11 @@ pub fn receipt_ttl_ms(default: u64) -> u64 {
     default
 }
 
+#[cfg(feature = "testhooks")]
+pub fn private_payment_hold(at: &str) {
+    hold_file("FREEDOM_CORED_TEST_PRIVATE_HOLD", at);
+}
+
 /// `FREEDOM_CORED_TEST_GRANT_WRITE_HOLD` names a file holding a store's
 /// name (`swarm`, …): the loop's next write of that store, under the store's
 /// lock, writes `<file>.held` and waits until `<file>.release` exists or the
@@ -997,7 +1005,12 @@ pub fn receipt_ttl_ms(default: u64) -> u64 {
 /// lock taken while it sends other requests.
 #[cfg(feature = "testhooks")]
 pub fn grant_write_hold(store: &str) {
-    let Some(file) = std::env::var_os("FREEDOM_CORED_TEST_GRANT_WRITE_HOLD") else {
+    hold_file("FREEDOM_CORED_TEST_GRANT_WRITE_HOLD", store);
+}
+
+#[cfg(feature = "testhooks")]
+fn hold_file(name: &str, store: &str) {
+    let Some(file) = std::env::var_os(name) else {
         return;
     };
     if !std::fs::read_to_string(&file).is_ok_and(|held| held.trim() == store) {
@@ -1398,6 +1411,7 @@ const CORE_HOOK_FILES: &[&str] = &[
     "FREEDOM_CORED_TEST_WALL_CLOCK",
     "FREEDOM_CORED_TEST_SWARM_MINE_BLOCK",
     "FREEDOM_CORED_TEST_SWARM_LOAD_HOLD",
+    "FREEDOM_CORED_TEST_PRIVATE_HOLD",
     "FREEDOM_CORED_TEST_GRANT_WRITE_HOLD",
 ];
 

@@ -43,6 +43,9 @@
 //! Error codes come with the exact JS message for the method, so main can
 //! pass them through (design 0001's parity table).
 
+#[cfg(feature = "testhooks")]
+pub(crate) mod private_payments;
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
