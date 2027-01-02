@@ -152,9 +152,80 @@ fn the_designs_eleven_kinds() {
             None => assert_eq!(kind["design"], false, "{name}"),
         }
     }
-    // `sign-in` is main's later kind (freedom-browser #1152).
+    // `sign-in` is main's later kind (freedom-browser #1152), and
+    // `intent-discard` design 0025's (Q32): the reference has neither.
     assert_eq!(Kind::from_name("sign-in"), Some(Kind::SignIn));
-    assert_eq!(taken, Kind::ALL.len() - 1);
+    assert_eq!(Kind::from_name("intent-discard"), Some(Kind::IntentDiscard));
+    assert_eq!(taken, Kind::ALL.len() - 2);
+}
+
+/// `intent-discard` has no reference (design 0025, Q32): it binds as
+/// `intent-close` is. Each of the reference's `intent-close` cases, asked
+/// as an `intent-discard`, is issued or refused as it is, with the same
+/// facts but the kind; each of its pairs is alike or apart as it is; and a
+/// token of either kind is never spent as the other.
+#[test]
+fn an_intent_discard_binds_as_the_references_intent_close() {
+    let vectors = load();
+    let cases = cases(&vectors);
+    let as_discard = |case: &Value| {
+        let mut owned = owned(case).unwrap();
+        assert_eq!(owned.kind, Kind::IntentClose);
+        owned.kind = Kind::IntentDiscard;
+        owned
+    };
+    let mut seen = 0;
+    for case in vectors["bindings"].as_array().unwrap() {
+        if case["kind"] != "intent-close" {
+            continue;
+        }
+        let (close, discard) = (owned(case).unwrap(), as_discard(case));
+        let facts = |owned: &Owned| fc_approval::bind(&owned.request(), &LIMITS);
+        match (facts(&close), facts(&discard)) {
+            (Ok(closing), Ok(discarding)) => {
+                assert_eq!(case["expect"], "issued", "{}", close.id);
+                let renamed = closing
+                    .facts()
+                    .replace(r#""kind":"intent-close""#, r#""kind":"intent-discard""#);
+                assert_eq!(discarding.facts(), renamed, "{}", close.id);
+                let mut tokens = Tokens::new(LIMITS);
+                let mut rng = CountingRng(0);
+                for (minted, presented) in [(&close, &discard), (&discard, &close)] {
+                    let issued = issue(&mut tokens, minted, 1_000_000, &mut rng);
+                    let refused = spend(&mut tokens, &issued, presented, 1_000_000);
+                    assert_eq!(refused.unwrap_err(), Refusal::Mismatch, "{}", close.id);
+                }
+                assert_eq!(tokens.outstanding(), 0);
+            }
+            (Err(_), Err(_)) => assert_eq!(case["expect"], "refused", "{}", close.id),
+            (closing, discarding) => panic!("{}: {closing:?} / {discarding:?}", close.id),
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, 14);
+    let mut pairs = 0;
+    for pair in vectors["pairs"].as_array().unwrap() {
+        let (a, b) = (
+            &cases[pair["a"].as_str().unwrap()],
+            &cases[pair["b"].as_str().unwrap()],
+        );
+        if a["kind"] != "intent-close" || b["kind"] != "intent-close" {
+            continue;
+        }
+        let (a, b) = (as_discard(a), as_discard(b));
+        for (first, second) in [(&a, &b), (&b, &a)] {
+            let mut tokens = Tokens::new(LIMITS);
+            let minted = issue(&mut tokens, first, 1_000_000, &mut CountingRng(0));
+            let result = spend(&mut tokens, &minted, second, 1_000_000);
+            match pair["core"].as_str().unwrap() {
+                "alike" => assert_eq!(result.unwrap().kind, Kind::IntentDiscard),
+                _ => assert_eq!(result.unwrap_err(), Refusal::Mismatch),
+            }
+            assert_eq!(tokens.outstanding(), 0);
+        }
+        pairs += 1;
+    }
+    assert_eq!(pairs, 8);
 }
 
 /// Every kind binds the reference's facts: what it binds gets a token that

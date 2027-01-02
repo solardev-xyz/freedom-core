@@ -1119,6 +1119,12 @@ impl Approvals {
         if kind == Kind::X402Payment {
             return Err(refusal(Refusal::Mismatch));
         }
+        // An `intent-discard` is spent only by desktop's `send.discard`
+        // (design 0025, Q32): presented here, it is burnt.
+        if kind == Kind::IntentDiscard {
+            self.tokens.discard(token);
+            return Err(refusal(Refusal::Mismatch));
+        }
         // Design 0016's `safe-send`, the SafeTx the core built, is spent
         // only by `safe.propose` (D6): presented here, it is burnt.
         if kind == Kind::SafeSend && fc_approval::is_built_safe_send(&fields["payload"]) {
@@ -1645,10 +1651,11 @@ impl Approvals {
     }
 
     /// Spends a token of a kind that binds no account (`intent-resend`,
-    /// `intent-close`) on `payload`, as `approval.spend` would for a request
-    /// of `caller`'s: desktop's `send.again` and `send.close` (design 0025,
-    /// Q33), whose payload the core builds from its own journal. Burnt
-    /// whatever the answer.
+    /// `intent-close`, `intent-discard`) on `payload`, as `approval.spend`
+    /// would for a request of `caller`'s: desktop's `send.again`,
+    /// `send.close` and `send.discard` (design 0025, Q33, Q32), whose
+    /// payload the core builds from its own journal. Burnt whatever the
+    /// answer.
     pub fn spend_intent(
         &mut self,
         caller: CallerKind,

@@ -10,12 +10,13 @@ use super::sends::{
 };
 use super::*;
 
-/// 0022's methods but `send.discard`, which a desktop never serves (Q32),
-/// and desktop's own `send.withdraw_origin` (DSK-5b).
-const SENDS: [&str; 7] = [
+/// 0022's methods, `send.discard` with the user's token (Q32, DSK-6b), and
+/// desktop's own `send.withdraw_origin` (DSK-5b).
+const SENDS: [&str; 8] = [
     "send.start",
     "send.again",
     "send.replace",
+    "send.discard",
     "send.close",
     "send.fees",
     "send.list",
@@ -79,7 +80,6 @@ fn the_switch_needs_mains_word_and_both_records() {
             for method in SENDS {
                 assert_eq!(offers(&hello, method), takes, "{place}: {method}");
             }
-            assert!(!offers(&hello, "send.discard"), "{place}");
             for method in WITHDRAWN {
                 assert_eq!(offers(&hello, method), !takes, "{place}: {method}");
             }
@@ -106,9 +106,9 @@ fn the_switch_needs_mains_word_and_both_records() {
 
 /// Under the switch the core refuses main what it now does itself: the
 /// journal's writes, a transaction's signature, and the rows of the payments
-/// it sends (Q35). What acts is main's alone; a resend and a closing spend
-/// the user's token, bound to the payment as the journal has it (Q33); and
-/// nothing is given up (Q32).
+/// it sends (Q35). What acts is main's alone; and a resend, a closing and a
+/// discarding spend the user's token, bound to the payment as the journal
+/// has it (Q33, Q32).
 #[test]
 fn what_the_switch_refuses_main() {
     on_desktop(|| {
@@ -125,23 +125,23 @@ fn what_the_switch_refuses_main() {
             "send.start",
             "send.again",
             "send.replace",
+            "send.discard",
             "send.close",
             "send.withdraw_origin",
         ] {
             let refused = payer.shell.call("chrome", method, json!({}));
             assert_eq!(code(&refused), "forbidden", "{method}");
         }
-        let discard = payer.shell.call("shell", "send.discard", json!({}));
-        assert_eq!(code(&discard), "unknown_method", "{discard}");
         // A payment held, which never left.
         payer.broadcasts = VecDeque::from([unsent()]);
         let first = payer.sends(&coins(5));
         let intent = first["error"]["data"]["intent_id"].clone();
         let held = payer.held_payments();
-        assert_eq!(held[0]["may"], json!(["again"]), "{held:?}");
-        // A resend and a closing take the user's token.
+        assert_eq!(held[0]["may"], json!(["again", "discard"]), "{held:?}");
+        // A resend, a closing and a discarding take the user's token.
         for (method, params) in [
             ("send.again", json!({ "intent_id": intent })),
+            ("send.discard", json!({ "intent_id": intent })),
             ("send.close", json!({ "intent_id": intent, "block": 1 })),
         ] {
             let refused = payer.shell.call("shell", method, params);

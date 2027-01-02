@@ -422,7 +422,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::bind::{Handle, Page};
+    use crate::bind::{Handle, MAX_CLOSE_HASHES, Page};
 
     const LIMITS: Limits = Limits {
         max_view_len: 1 << 20,
@@ -590,6 +590,80 @@ mod tests {
         let gone = store.issue(&send, 0, &mut source).unwrap();
         store.discard(&gone.token.to_text());
         assert!(!store.bind_key(&gone.token, bound));
+    }
+
+    /// An `intent-discard` binds what an `intent-close` binds, and its own
+    /// kind (design 0025, Q32): the same facts but the kind, the same
+    /// refusals, no account, no page. Neither token is spent as the other,
+    /// and each is burnt by the other's presentation.
+    #[test]
+    fn an_intent_discard_binds_as_an_intent_close() {
+        let payload = json!({
+            "intent_id": "7b0c6c1e-0c62-4a6e-9a49-0d6a3f6d1a07",
+            "chain_id": "100",
+            "sender": "0x".to_owned() + &"AB".repeat(20),
+            "nonce": "7",
+            "hashes": ["0x".to_owned() + &"a1".repeat(32), "0x".to_owned() + &"b2".repeat(32)],
+        });
+        let discard = request(Kind::IntentDiscard, &ACCOUNT, &payload, None);
+        let close = request(Kind::IntentClose, &ACCOUNT, &payload, None);
+        let (discarding, closing) = (
+            bind(&discard, &LIMITS).unwrap(),
+            bind(&close, &LIMITS).unwrap(),
+        );
+        assert_eq!(
+            discarding.facts(),
+            closing
+                .facts()
+                .replace(r#""kind":"intent-close""#, r#""kind":"intent-discard""#)
+        );
+        assert_ne!(discarding.digest(), closing.digest());
+        assert_eq!(discarding.scope(), Scope::Wallet);
+        let mut store = Tokens::new(LIMITS);
+        let mut source = rng();
+        for (minted, presented) in [(&discard, &close), (&close, &discard)] {
+            let token = store.issue(minted, 0, &mut source).unwrap().token.to_text();
+            assert_eq!(
+                store.spend(&token, presented, 0).unwrap_err(),
+                Refusal::Mismatch
+            );
+            assert_eq!(
+                store.spend(&token, minted, 0).unwrap_err(),
+                Refusal::UnknownToken
+            );
+        }
+        let token = store
+            .issue(&discard, 0, &mut source)
+            .unwrap()
+            .token
+            .to_text();
+        assert_eq!(
+            store.spend(&token, &discard, 0).unwrap().kind,
+            Kind::IntentDiscard
+        );
+        // What a closing's binding refuses, a discard's refuses: an account,
+        // a page, no hashes, too many.
+        let account = json!(0);
+        let page = page();
+        let refused = [
+            request(Kind::IntentDiscard, &account, &payload, None),
+            request(Kind::IntentDiscard, &ACCOUNT, &payload, Some(&page)),
+        ];
+        for asked in refused {
+            assert!(store.issue(&asked, 0, &mut source).is_err());
+        }
+        for hashes in [
+            json!([]),
+            json!(vec![payload["hashes"][0].clone(); MAX_CLOSE_HASHES + 1]),
+        ] {
+            let mut payload = payload.clone();
+            payload["hashes"] = hashes;
+            for kind in [Kind::IntentClose, Kind::IntentDiscard] {
+                let asked = request(kind, &ACCOUNT, &payload, None);
+                assert!(store.issue(&asked, 0, &mut source).is_err(), "{kind:?}");
+            }
+        }
+        assert_eq!(store.outstanding(), 0);
     }
 
     /// A token is spent only by the caller kind that minted it, and burnt
@@ -1495,6 +1569,7 @@ mod tests {
                     | Kind::IntentResend
                     | Kind::IntentReplace
                     | Kind::IntentClose
+                    | Kind::IntentDiscard
                     | Kind::ExecutorSend
                     | Kind::X402Payment
                     | Kind::SignIn

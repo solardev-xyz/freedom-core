@@ -491,8 +491,8 @@ pub const METHODS: &[Method] = &[
     // Design 0022: an app's engine sends a payment itself, so nothing else
     // there signs one, or writes the journal or the history of them. Design
     // 0025: desktop's core too, once main's hello took `sends`, where what
-    // acts is main's own (the user's token is main's to ask for), and a
-    // payment is never given up (Q32).
+    // acts is main's own (the user's token is main's to ask for), a
+    // payment that never left given up with its `intent-discard` (Q32).
     row("send.start", SHELL, false, SEND)
         .only(APP)
         .under_sends(SHELL),
@@ -502,7 +502,9 @@ pub const METHODS: &[Method] = &[
     row("send.replace", SHELL, false, SEND)
         .only(APP)
         .under_sends(SHELL),
-    row("send.discard", CS, false, SEND).only(APP),
+    row("send.discard", CS, false, SEND)
+        .only(APP)
+        .under_sends(SHELL),
     row("send.close", CS, false, SEND)
         .only(APP)
         .under_sends(SHELL),
@@ -1946,10 +1948,10 @@ mod tests {
     }
 
     /// Design 0025, "The switch": once main's hello took `sends`, a desktop
-    /// core serves 0022's methods but `send.discard` (Q32), what acts main's
-    /// alone, and no longer the journal's writes or `sign.transaction`
-    /// (Q37); the journal's reads stay. Without it, and in an app, every row
-    /// is as it was.
+    /// core serves 0022's methods, `send.discard` among them (Q32), what
+    /// acts main's alone, and no longer the journal's writes or
+    /// `sign.transaction` (Q37); the journal's reads stay. Without it, and in
+    /// an app, every row is as it was.
     #[test]
     fn sends_gives_desktop_the_send_methods() {
         const CALLERS: [CallerKind; 3] = [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell];
@@ -1997,7 +1999,7 @@ mod tests {
             ("send.start", false, true),
             ("send.again", false, true),
             ("send.replace", false, true),
-            ("send.discard", false, false),
+            ("send.discard", false, true),
             ("send.close", false, true),
             ("send.fees", true, true),
             ("send.list", true, true),
@@ -2012,8 +2014,8 @@ mod tests {
             }
         }
         assert_eq!(
-            sending("send.discard", CallerKind::Shell),
-            Admission::Unknown
+            sending("send.discard", CallerKind::Chrome),
+            Admission::Forbidden
         );
         assert_eq!(
             sending("send.again", CallerKind::Chrome),

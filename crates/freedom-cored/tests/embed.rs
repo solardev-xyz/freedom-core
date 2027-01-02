@@ -20,6 +20,9 @@ mod copies;
 // A desktop core takes `sends` only in a build with the test hooks, until
 // DSK-6 (design 0025).
 #[cfg(feature = "testhooks")]
+#[path = "embed/desktop_discard.rs"]
+mod desktop_discard;
+#[cfg(feature = "testhooks")]
 #[path = "embed/desktop_sends.rs"]
 mod desktop_sends;
 /// fc-ledger's scripted device and its vector loaders, for a Ledger's

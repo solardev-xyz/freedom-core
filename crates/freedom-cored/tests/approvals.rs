@@ -208,6 +208,7 @@ fn a_page_mints_nothing_itself() {
         "intent-resend",
         "intent-replace",
         "intent-close",
+        "intent-discard",
         "executor-send",
         "x402-payment",
         "sign-in",
@@ -342,6 +343,7 @@ fn each_caller_mints_only_its_kinds() {
         "intent-resend",
         "intent-replace",
         "intent-close",
+        "intent-discard",
         "x402-payment",
     ] {
         let params = json!({ "kind": kind, "payload": {} });

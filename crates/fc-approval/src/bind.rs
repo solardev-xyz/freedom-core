@@ -29,7 +29,7 @@ pub const MAX_NONCE: u64 = (1 << 53) - 1;
 
 /// The most hashes an `intent-close` binds: the reference's
 /// `MAX_CLOSE_HASHES`, above the intent store's bound on an intent's
-/// signatures.
+/// signatures. An `intent-discard` binds as many (design 0025, Q32).
 pub const MAX_CLOSE_HASHES: usize = 64;
 
 /// The largest account index: what `sign.*`'s key references take
@@ -113,7 +113,7 @@ pub struct Page {
 /// | `safe-message` | the Safe's index | `{ safe, chain_id, method, params }`: the Safe's address and chain, and the dApp's request |
 /// | `intent-resend` | none | `{ intent_id, chain_id, sender, nonce, hash }` |
 /// | `intent-replace` | none, or the index of the account that signs it again, which `sign.transaction` requires | `{ intent_id, sender, tx }`: `tx` as `sign.transaction` takes it, its `nonce` required and bound |
-/// | `intent-close` | none | `{ intent_id, chain_id, sender, nonce, hashes }` |
+/// | `intent-close`, `intent-discard` | none | `{ intent_id, chain_id, sender, nonce, hashes }` |
 /// | `x402-payment` | the account's index | `{ detection: { tab, id, url }, accept_index, accept, grant? }`; `grant` is `null` or `{ cap_amount, window_seconds }`: a cap above 0 that covers the entry's amount, on an entry with a cap tuple (`x402::tuple`) |
 ///
 /// An account is a JSON integer from 0 to 2^31 - 1. Quantities (`chain_id`,
@@ -320,7 +320,10 @@ pub fn bind(request: &Request<'_>, limits: &Limits) -> Result<Binding, Error> {
                 "tx": transaction(&fields["tx"], Nonce::Bound)?,
             })
         }
-        Kind::IntentClose => {
+        // A discard binds what a closing binds (design 0025, Q32): the
+        // payment and every hash it has, in the journal's order. The kind
+        // is in the facts, so neither token is spent as the other.
+        Kind::IntentClose | Kind::IntentDiscard => {
             let fields = object(
                 payload,
                 "payload",

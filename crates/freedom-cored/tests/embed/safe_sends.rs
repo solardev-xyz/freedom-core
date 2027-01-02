@@ -1066,3 +1066,46 @@ fn a_refusals_class_outlives_a_try_that_never_left() {
         assert_eq!(payer.shell.close(), End::Closed);
     });
 }
+
+/// A Safe's execution and its deployment that never left are given up as
+/// any payment is (design 0025, Q32; DSK-6b), with the user's
+/// `intent-discard`: the void frees the executor's nonce and the intent's
+/// key, and nothing else. The SafeTx stays on its board, and its next
+/// execution is a first one under the same key; the deployment is asked
+/// again, and sent as a new one.
+#[test]
+fn a_safes_payment_that_never_left_is_given_up_as_any() {
+    on_desktop(|| {
+        let _alone = alone();
+        let flow = flow();
+        for (method, key) in [
+            ("safe.execute", execution_key(&flow)),
+            ("safe.deploy", json!(deployment_key(&flow))),
+        ] {
+            let (root, ..) = dirs();
+            let execution = method == "safe.execute";
+            let mut payer = safes(root.path(), execution, execution);
+            payer.broadcasts = VecDeque::from([unsent()]);
+            let send = payer.prepared(method);
+            let first = payer.sends_safe(&send);
+            assert_eq!(first["error"]["data"]["outcome"], "not_sent", "{first}");
+            let intent = first["error"]["data"]["intent_id"].clone();
+            let held = payer.the_held();
+            assert_eq!(held["may"], json!(["again", "discard"]), "{method}: {held}");
+            // The harness presents the token main asks for.
+            let given_up = payer.call("send.discard", json!({ "intent_id": intent }));
+            assert_eq!(given_up["result"], json!({}), "{method}: {given_up}");
+            assert!(payer.held_payments().is_empty(), "{method}");
+            // The execution's SafeTx is still the board's: `safe.execute`
+            // prepares it again, under the same key.
+            payer.broadcasts = VecDeque::from([accepts()]);
+            let send = payer.prepared(method);
+            let sent = payer.sends_safe(&send);
+            assert_eq!(sent["result"]["outcome"], "sent", "{method}: {sent}");
+            assert_ne!(sent["result"]["intent_id"], intent, "{method}");
+            assert_eq!(sent["result"]["nonce"], 7, "{method}");
+            assert_eq!(payer.last_commit()["context"]["key"], key, "{method}");
+            assert_eq!(payer.shell.close(), End::Closed);
+        }
+    });
+}
