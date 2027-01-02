@@ -1,7 +1,8 @@
 //! What went out is followed until it is final (design 0022, SND-5): the real
 //! engine, with the test as the app, the chain's nodes and both clocks. And
 //! on desktop from its hello on, under main's `sends` (design 0025, DSK-1):
-//! [`again_on_desktop`], with the rows of what main sent before (DSK-3).
+//! [`again_on_desktop`], with the rows of what main sent before (DSK-3), and
+//! the `dropped` sweep over the rows main wrote before the journal (DSK-6).
 
 use super::chain::{Chain, word};
 use super::desktop_sends::{
@@ -1663,6 +1664,288 @@ fn only_its_own_receipt_says_what_became_of_it() {
     days.ends();
 }
 
+/// `vectors/sends-desktop.json`'s sweep `id`: `payment-history.js`'s over
+/// rows main wrote before the journal.
+fn the_references_sweep(id: &str) -> Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/sends-desktop.json");
+    let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let sweeps = file["sweeps"].as_array().unwrap();
+    sweeps
+        .iter()
+        .find(|sweep| sweep["id"] == id)
+        .unwrap()
+        .clone()
+}
+
+/// Every column of every row of the history, as `payments.pending` answers
+/// them, the metadata parsed.
+fn whole_rows(root: &Path) -> Vec<Value> {
+    use rusqlite::types::Value as Cell;
+    let history = rusqlite::Connection::open(root.join("userData/payment-history.sqlite")).unwrap();
+    let mut found = history
+        .prepare("SELECT * FROM payments ORDER BY id")
+        .unwrap();
+    let names: Vec<String> = found.column_names().map(str::to_owned).collect();
+    let row = |row: &rusqlite::Row<'_>| {
+        let mut columns = serde_json::Map::new();
+        for (index, name) in names.iter().enumerate() {
+            let value = match row.get::<_, Cell>(index)? {
+                Cell::Null => Value::Null,
+                Cell::Integer(number) => json!(number),
+                Cell::Text(text) => json!(text),
+                other => panic!("{name}: {other:?}"),
+            };
+            columns.insert(name.clone(), value);
+        }
+        Ok(Value::Object(columns))
+    };
+    let rows = found.query_map([], row).unwrap().map(Result::unwrap);
+    rows.map(parsed_metadata).collect()
+}
+
+fn parsed_metadata(mut row: Value) -> Value {
+    if let Some(text) = row["metadata"].as_str() {
+        row["metadata"] = serde_json::from_str(text).unwrap();
+    }
+    row
+}
+
+/// Writes the reference's `rows` into the history, as main left them.
+fn writes_rows(root: &Path, rows: &[Value]) {
+    use rusqlite::types::Value as Cell;
+    let history = rusqlite::Connection::open(root.join("userData/payment-history.sqlite")).unwrap();
+    for row in rows {
+        let columns = row.as_object().unwrap();
+        let names: Vec<&str> = columns.keys().map(String::as_str).collect();
+        let slots: Vec<String> = (1..=names.len()).map(|n| format!("?{n}")).collect();
+        let sql = format!(
+            "INSERT INTO payments ({}) VALUES ({})",
+            names.join(", "),
+            slots.join(", ")
+        );
+        let cells = columns.values().map(|value| match value {
+            Value::Null => Cell::Null,
+            Value::Number(number) => Cell::Integer(number.as_i64().unwrap()),
+            Value::String(text) => Cell::Text(text.clone()),
+            other => panic!("{other}"),
+        });
+        history
+            .execute(&sql, rusqlite::params_from_iter(cells))
+            .unwrap();
+    }
+}
+
+/// The wall clock and the vault's at `at`.
+fn now_at(at: u64) {
+    let clocks = [VAULT, WALL].map(|clock| std::env::var_os(clock).unwrap().into());
+    tell(&clocks, at);
+}
+
+/// Answers the engine's reads with `reads`, the reference's, in their order:
+/// each is the same method and params, and a quorum's members are all
+/// answered alike. One that `fails` fails at every source the engine asks.
+fn answers_reads(days: &mut Days, reads: &[Value]) {
+    for read in reads {
+        let answer = match read.get("fails") {
+            Some(_) => refuses(-32000, "the node failed"),
+            None => json!({ "result": read["result"] }),
+        };
+        let mut answered = 0;
+        loop {
+            if answered == 0 {
+                while days.payer.held.is_empty() {
+                    days.payer.turn();
+                }
+            }
+            days.quiet();
+            let asked = std::mem::take(&mut days.payer.held);
+            let (this, next): (Vec<Value>, Vec<Value>) = asked.into_iter().partition(|request| {
+                method_of(request) == read["method"] && params_of(request) == read["params"]
+            });
+            assert!(next.is_empty() || answered > 0, "{read} {next:?}");
+            days.payer.held = next;
+            if this.is_empty() {
+                break;
+            }
+            for request in &this {
+                days.payer.node(request, &answer);
+            }
+            answered += this.len();
+            // A success ends the read; a failure goes on to the next source.
+            if read.get("fails").is_none() {
+                days.quiet();
+                break;
+            }
+        }
+        assert!(answered > 0, "{read}");
+    }
+    days.quiet();
+    assert_eq!(days.payer.held, [] as [Value; 0]);
+}
+
+/// Replays the reference's sweep `id` on desktop: each pass's reads, in their
+/// order, at its time, and the history after it. A start is the core's, 15
+/// seconds before its first sweep; a confirming sweep comes at the time the
+/// reference's timer was set for, and not a moment before.
+fn replays_the_references_sweep(name: &str, id: &str) {
+    let Some((_alone, root, days)) = begin(name) else {
+        return;
+    };
+    let case = the_references_sweep(id);
+    days.ends();
+    writes_rows(root.path(), case["rows"].as_array().unwrap());
+    assert_eq!(
+        whole_rows(root.path()),
+        case["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(parsed_metadata)
+            .collect::<Vec<_>>()
+    );
+    let mut running: Option<Days> = None;
+    for pass in case["passes"].as_array().unwrap() {
+        let at = pass["at"].as_u64().unwrap();
+        let mut days = match pass["by"].as_str().unwrap() {
+            "start" => {
+                if let Some(days) = running.take() {
+                    days.ends();
+                }
+                now_at(at - 15 * SECOND);
+                let mut days = Days::on(Payer::over(root.path()), at - 15 * SECOND);
+                days.payer.holds(RECEIPT);
+                days.payer.holds("eth_getTransactionCount");
+                days.quiet();
+                assert_eq!(days.payer.held, [] as [Value; 0]);
+                days.pass(15 * SECOND);
+                days
+            }
+            _ => {
+                let mut days = running.take().unwrap();
+                days.quiet();
+                days.pass(at - 1 - days.at);
+                days.quiet();
+                assert_eq!(days.payer.held, [] as [Value; 0], "{id}: before {at}");
+                days.pass(1);
+                days
+            }
+        };
+        answers_reads(&mut days, pass["reads"].as_array().unwrap());
+        let history: Vec<Value> = pass["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .cloned()
+            .map(parsed_metadata)
+            .collect();
+        assert_eq!(whole_rows(root.path()), history, "{id} at {at}");
+        running = Some(days);
+    }
+    running.unwrap().ends();
+}
+
+/// A row seen dropped, and again two minutes later, is `dropped`; a phone's
+/// row, and one whose nonce the sender hasn't passed, stay pending.
+fn a_row_seen_dropped_twice_is_dropped() {
+    let name = "again_on_desktop::a_row_seen_dropped_twice_is_dropped";
+    replays_the_references_sweep(name, "seen-twice");
+}
+
+/// A read that finds the row pending clears its sighting.
+fn a_sighting_starts_over_when_the_row_is_pending() {
+    let name = "again_on_desktop::a_sighting_starts_over_when_the_row_is_pending";
+    replays_the_references_sweep(name, "seen-cleared");
+}
+
+/// The source that passed the nonce finds the receipt after all.
+fn a_row_mined_after_all_is_confirmed() {
+    let name = "again_on_desktop::a_row_mined_after_all_is_confirmed";
+    replays_the_references_sweep(name, "mined-after-all");
+}
+
+/// A row more than a day old, seen dropped at a start, doesn't wait for the
+/// next start to be confirmed.
+fn an_old_row_seen_dropped_is_confirmed_in_two_minutes() {
+    let name = "again_on_desktop::an_old_row_seen_dropped_is_confirmed_in_two_minutes";
+    replays_the_references_sweep(name, "a-day-old");
+}
+
+/// Seen again before its two minutes are up: confirmed when they are.
+fn a_sighting_is_confirmed_no_sooner_than_two_minutes() {
+    let name = "again_on_desktop::a_sighting_is_confirmed_no_sooner_than_two_minutes";
+    replays_the_references_sweep(name, "too-soon");
+}
+
+/// A read that fails decides nothing.
+fn a_failed_read_keeps_the_sighting() {
+    let name = "again_on_desktop::a_failed_read_keeps_the_sighting";
+    replays_the_references_sweep(name, "unknown");
+}
+
+/// A sighting later than the clock is seen again now.
+fn a_sighting_after_the_clock_is_seen_again() {
+    let name = "again_on_desktop::a_sighting_after_the_clock_is_seen_again";
+    replays_the_references_sweep(name, "clock-set-back");
+}
+
+/// Rows that main wrote before the journal, in an app's history, stay
+/// `pending` there (design 0022): only their receipt is read.
+#[test]
+fn an_apps_rows_without_an_intent_stay_pending() {
+    let Some((_alone, root, days)) = begin("an_apps_rows_without_an_intent_stay_pending") else {
+        return;
+    };
+    let case = the_references_sweep("seen-twice");
+    let rows = case["rows"].as_array().unwrap();
+    let at = days.at;
+    days.ends();
+    writes_rows(root.path(), rows);
+    let mut days = Days::on(Payer::over(root.path()), at);
+    days.chain(120, 100, json!([]));
+    days.payer.count = json!("0x8");
+    assert_eq!(days.asked_in(15 * SECOND), [RECEIPT]);
+    let mut hashes: Vec<&Value> = days.payer.seen.iter().map(|(_, hash)| hash).collect();
+    hashes.dedup();
+    assert_eq!(
+        hashes,
+        rows.iter().map(|row| &row["tx_hash"]).collect::<Vec<_>>()
+    );
+    assert_eq!(days.asked_in(10 * MINUTE), [RECEIPT]);
+    let rows: Vec<Value> = rows.iter().cloned().map(parsed_metadata).collect();
+    assert_eq!(whole_rows(root.path()), rows);
+    days.ends();
+}
+
+/// A row of an intent stays `pending` until the tracker ends its payment,
+/// whatever its metadata says of its nonce (design 0025, "Following a
+/// payment"). Desktop's alone ([`again_on_desktop`]).
+fn a_row_of_an_intent_is_never_dropped() {
+    let name = "again_on_desktop::a_row_of_an_intent_is_never_dropped";
+    let Some((_alone, root, days)) = begin(name) else {
+        return;
+    };
+    let mut rows = the_references_sweep("seen-twice")["rows"]
+        .as_array()
+        .unwrap()[..1]
+        .to_vec();
+    let mut metadata: Value = serde_json::from_str(rows[0]["metadata"].as_str().unwrap()).unwrap();
+    metadata["intentId"] = json!("payment-9");
+    metadata["txDroppedSeenAt"] = json!(START);
+    rows[0]["metadata"] = json!(metadata.to_string());
+    let at = days.at;
+    days.ends();
+    writes_rows(root.path(), &rows);
+    let mut days = Days::on(Payer::over(root.path()), at);
+    days.chain(120, 100, json!([]));
+    days.payer.count = json!("0x8");
+    assert_eq!(days.asked_in(15 * SECOND), [RECEIPT]);
+    assert_eq!(days.asked_in(2 * MINUTE), [RECEIPT]);
+    let rows: Vec<Value> = rows.into_iter().map(parsed_metadata).collect();
+    assert_eq!(whole_rows(root.path()), rows);
+    days.ends();
+}
+
 /// Design 0022's tests of following a payment again, on desktop (design
 /// 0025, DSK-1): the tracker and the sweep begin at main's hello that takes
 /// `sends`, and `send.changed` goes to main. One is an app's alone: a
@@ -1795,5 +2078,45 @@ mod again_on_desktop {
     #[test]
     fn only_its_own_receipt_says_what_became_of_it() {
         on_desktop(super::only_its_own_receipt_says_what_became_of_it);
+    }
+
+    #[test]
+    fn a_row_seen_dropped_twice_is_dropped() {
+        on_desktop(super::a_row_seen_dropped_twice_is_dropped);
+    }
+
+    #[test]
+    fn a_sighting_starts_over_when_the_row_is_pending() {
+        on_desktop(super::a_sighting_starts_over_when_the_row_is_pending);
+    }
+
+    #[test]
+    fn a_row_mined_after_all_is_confirmed() {
+        on_desktop(super::a_row_mined_after_all_is_confirmed);
+    }
+
+    #[test]
+    fn an_old_row_seen_dropped_is_confirmed_in_two_minutes() {
+        on_desktop(super::an_old_row_seen_dropped_is_confirmed_in_two_minutes);
+    }
+
+    #[test]
+    fn a_sighting_is_confirmed_no_sooner_than_two_minutes() {
+        on_desktop(super::a_sighting_is_confirmed_no_sooner_than_two_minutes);
+    }
+
+    #[test]
+    fn a_failed_read_keeps_the_sighting() {
+        on_desktop(super::a_failed_read_keeps_the_sighting);
+    }
+
+    #[test]
+    fn a_sighting_after_the_clock_is_seen_again() {
+        on_desktop(super::a_sighting_after_the_clock_is_seen_again);
+    }
+
+    #[test]
+    fn a_row_of_an_intent_is_never_dropped() {
+        on_desktop(super::a_row_of_an_intent_is_never_dropped);
     }
 }

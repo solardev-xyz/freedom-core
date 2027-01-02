@@ -29,12 +29,38 @@ pub struct Asset {
 }
 
 /// A row that has no receipt yet, and the transaction it names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub id: i64,
     pub chain_id: u64,
     pub hash: String,
     pub created_at: u64,
+    /// On desktop, what a pending row without an intent says of its
+    /// transaction.
+    pub unjournaled: Option<Unjournaled>,
+}
+
+/// A pending row without an intent, on desktop (design 0025, "Following a
+/// payment"): what `payment-history.js` `repollPendingOnce` reads of its
+/// metadata.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Unjournaled {
+    /// `txFrom` and `txNonce`, where it has both (`sentFields`): the row was
+    /// written before the journal (`tx-recorder.js` `withSentFields`).
+    pub sent: Option<(String, u64)>,
+    pub seen: Sighting,
+}
+
+/// A row's `txDroppedSeenAt`: when a sweep first saw its transaction
+/// dropped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Sighting {
+    /// It has none.
+    None,
+    /// The wall clock's time, a finite number.
+    At(f64),
+    /// One that is no finite number.
+    Other,
 }
 
 impl Hold<'_> {
@@ -72,6 +98,7 @@ impl Hold<'_> {
                 chain_id: record.chain_id,
                 hash: sent.hash.clone(),
                 created_at: row["createdAt"].as_u64().unwrap_or_default(),
+                unjournaled: None,
             });
         }
         Some(id)
@@ -202,12 +229,14 @@ impl Hold<'_> {
         let rows = answer
             .as_ref()
             .and_then(|answer| answer["payments"].as_array());
+        let desktop = self.desktop;
         let row = |row: &Value| {
             Some(Row {
                 id: row["id"].as_i64()?,
                 chain_id: row["chain_id"].as_u64()?,
                 hash: row["tx_hash"].as_str()?.to_owned(),
                 created_at: row["created_at"].as_u64().unwrap_or_default(),
+                unjournaled: desktop.then(|| unjournaled(&row["metadata"])).flatten(),
             })
         };
         let rows = rows.into_iter().flatten().filter_map(row);
@@ -312,6 +341,39 @@ fn unread(method: &str, error: &super::ErrorBody) {
         "the payment history couldn't be read or written",
         json!({ "method": method, "code": error.code }),
     );
+}
+
+/// What a sweep reads of a pending row's `metadata`, its text, as
+/// `rowMetadata` parses it: the fields of a send written before the journal
+/// (`sentFields`: a `txFrom` text and a `txNonce` that is a safe integer, not
+/// below 0) and a sighting. None for a row of an intent, whose payment stays
+/// `pending` until the tracker ends it (design 0022), and for one that has
+/// neither.
+fn unjournaled(metadata: &Value) -> Option<Unjournaled> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    let text = metadata.as_str().filter(|text| !text.is_empty())?;
+    let metadata = fc_json::parse(text).ok()?;
+    if crate::payments::names_intent(Some(&metadata)) {
+        return None;
+    }
+    let from = metadata.get("txFrom").and_then(JsValue::as_str);
+    let nonce = match metadata.get("txNonce") {
+        Some(JsValue::Number(nonce))
+            if nonce.fract() == 0.0 && (0.0..=MAX_SAFE_INTEGER).contains(nonce) =>
+        {
+            Some(*nonce as u64)
+        }
+        _ => None,
+    };
+    let seen = match metadata.get("txDroppedSeenAt") {
+        None => Sighting::None,
+        Some(JsValue::Number(at)) if at.is_finite() => Sighting::At(*at),
+        Some(_) => Sighting::Other,
+    };
+    let sent = from
+        .zip(nonce)
+        .map(|(from, nonce)| (from.to_owned(), nonce));
+    (sent.is_some() || seen != Sighting::None).then_some(Unjournaled { sent, seen })
 }
 
 fn has_receipt(row: &Value) -> bool {
@@ -522,6 +584,71 @@ mod tests {
 
     fn checksummed(address: &[u8; 20]) -> Value {
         json!(checksum_address(address))
+    }
+
+    /// What a sweep reads of a pending row's metadata on desktop, as
+    /// `rowMetadata` and `sentFields` read it.
+    #[test]
+    fn a_row_without_an_intent_names_its_sender_and_nonce() {
+        let read = |metadata: Value| unjournaled(&metadata);
+        let sent = |nonce| Some((SENDER.to_owned(), nonce));
+        let of = |text: &str| read(json!(text));
+        let from = format!(r#""txFrom":"{SENDER}""#);
+        assert_eq!(
+            of(&format!("{{{from},\"txNonce\":7}}")),
+            Some(Unjournaled {
+                sent: sent(7),
+                seen: Sighting::None
+            })
+        );
+        // JSON's numbers: 7.0 is 7, and -0 is 0.
+        for (nonce, expected) in [
+            ("7.0", 7),
+            ("-0", 0),
+            ("9007199254740991", 9_007_199_254_740_991),
+        ] {
+            let text = format!("{{{from},\"txNonce\":{nonce}}}");
+            assert_eq!(of(&text).unwrap().sent, sent(expected), "{nonce}");
+        }
+        // No safe integer of at least 0, or no sender: no send to look at.
+        for nonce in ["-1", "7.5", "9007199254740992", "1e400", "\"7\"", "null"] {
+            let text = format!("{{{from},\"txNonce\":{nonce}}}");
+            assert_eq!(of(&text), None, "{nonce}");
+            let text = format!("{{{from},\"txNonce\":{nonce},\"txDroppedSeenAt\":5}}");
+            let seen = Some(Unjournaled {
+                sent: None,
+                seen: Sighting::At(5.0),
+            });
+            assert_eq!(of(&text), seen, "{nonce}");
+        }
+        assert_eq!(of(r#"{"txFrom":7,"txNonce":7}"#), None);
+        assert_eq!(of(r#"{"txNonce":7}"#), None);
+        // A sighting: a finite number, or anything else that is there.
+        let seen = |text: &str| {
+            of(&format!(
+                "{{{from},\"txNonce\":7,\"txDroppedSeenAt\":{text}}}"
+            ))
+            .unwrap()
+            .seen
+        };
+        assert_eq!(seen("1790000030000"), Sighting::At(1_790_000_030_000.0));
+        assert_eq!(seen("-2.5"), Sighting::At(-2.5));
+        for other in ["null", "\"1790000030000\"", "1e400", "{}"] {
+            assert_eq!(seen(other), Sighting::Other, "{other}");
+        }
+        // The last of a duplicate, as `JSON.parse` keeps it.
+        assert_eq!(seen("1,\"txDroppedSeenAt\":2"), Sighting::At(2.0));
+        // A row of an intent stays pending until its payment ends; metadata
+        // that isn't a JSON object has nothing to look at.
+        let intent = format!("{{\"intentId\":\"payment-0\",{from},\"txNonce\":7}}");
+        assert_eq!(of(&intent), None);
+        let unnamed = format!("{{\"intentId\":null,{from},\"txNonce\":7}}");
+        assert_eq!(of(&unnamed).unwrap().sent, sent(7));
+        for text in ["", "no JSON", "[7]", "7", "null"] {
+            assert_eq!(of(text), None, "{text}");
+        }
+        assert_eq!(read(json!(7)), None);
+        assert_eq!(read(Value::Null), None);
     }
 
     #[test]

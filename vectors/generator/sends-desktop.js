@@ -3,9 +3,11 @@
 // vectors/sends-desktop.json (design 0025, DSK-3): the history rows
 // freedom-browser's main writes today for each of desktop's callers, which
 // the core's rows are compared with under the design's four differences
-// ("The row"). Its reference is the design's own: integration/rust-core at
-// DESKTOP_SENDS_REFERENCE_COMMIT, whose src/main/wallet/tx-recorder.js the
-// design describes, and which the other files' references predate.
+// ("The row"); and (DSK-6) main's sweep of the rows it wrote before the
+// journal, `sweeps` (below). Its reference is the design's own:
+// integration/rust-core at DESKTOP_SENDS_REFERENCE_COMMIT, whose
+// src/main/wallet/tx-recorder.js the design describes, and which the other
+// files' references predate.
 //
 // It runs by itself, apart from generate.js:
 //   node vectors/generator/sends-desktop.js <generate|check> --freedom-browser <checkout>
@@ -74,13 +76,16 @@ function checkedCommit(checkout) {
   return commit;
 }
 
+/** What the scripted send answers an intent's, as `broadcastIntent` does. */
+const journaled = (params, from) => ({
+  hash: HASH, nonce: 7, from, to: params.to, value: String(params.value ?? '0'), chainId: params.chainId,
+  explorerUrl: null, intentId: 'payment-0', outcome: 'sent',
+});
+
 /** tx-recorder.js over a scripted send and a history that keeps its rows:
- * `notes` gets the journal's key and context of each send, and each row. */
-function recorder(checkout, notes) {
-  const answer = (params, from) => ({
-    hash: HASH, nonce: 7, from, to: params.to, value: String(params.value ?? '0'), chainId: params.chainId,
-    explorerUrl: null, intentId: 'payment-0', outcome: 'sent',
-  });
+ * `notes` gets the journal's key and context of each send, and each row.
+ * `answer` is the send's answer, an intent's unless another is given. */
+function recorder(checkout, notes, answer = journaled) {
   let id = 0;
   return loadWithInternals(checkout, 'src/main/wallet/tx-recorder.js', [], {
     '../logger': { info: quiet, warn: quiet, error: quiet },
@@ -214,6 +219,318 @@ async function build(checkout) {
   return rows;
 }
 
+// === The dropped sweep (design 0025, DSK-6) ================================
+//
+// `sweeps`: payment-history.js `repollPending` over rows written before the
+// journal, loaded whole and unpatched with its requires stubbed, and
+// transaction-service.js `getTransactionStatus` as its status read, loaded
+// the same way over chain-data.js, whose core driver is scripted. The rows
+// are what tx-recorder.js appends for a send answered without an intent, as
+// transaction-service.js answered before the journal, with its `from` and
+// `nonce` (`withSentFields`), and for a phone's payment, whose answer names
+// no nonce. The history is the generator's: it keeps the rows as SQLite
+// holds them (`payments.pending`'s form) and applies each write the sweep
+// asks for as the core's store does, so that the next pass reads them; the
+// replay checks the core's own store against each pass's `history`. A pass
+// is a start (a new run of main, which sweeps at once: an earlier run's
+// timer went with it) or the confirming sweep's timer firing at the time it
+// was set for. `Date.now()` counts from SWEEP_EPOCH, and the chain answers
+// each read in turn from the pass's script, from the first source of
+// READ_ORDER the read doesn't exclude.
+
+// The replay's wall clock at 0 (crates/freedom-cored/tests/embed/follow.rs
+// `START`).
+const SWEEP_EPOCH = 1_790_000_000_000;
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+// Chain 100's read order in the replay (follow.rs `chains`).
+const READ_ORDER = ['quorum', 'direct'];
+// The store's reason for a dropped row (fc-wallet-state `DROPPED_REASON`,
+// the module's own before the core kept the history).
+const DROPPED_REASON = 'nonce used by another transaction';
+
+const sent = (byte) => `0x${byte.repeat(32)}`;
+const [A, B, PHONE] = [sent('a1'), sent('b2'), sent('f3')];
+const receipt = (hash) => ({
+  transactionHash: hash, blockNumber: '0x79', blockHash: `0x${'c0'.repeat(32)}`, status: '0x1',
+  gasUsed: '0x5208', effectiveGasPrice: '0x6fc23ac00',
+});
+// A read's answer: no receipt; the sender's `latest` nonce past 7, or at it;
+// a receipt; or a failure.
+const NONE = { result: null };
+const PAST = { result: '0x8' };
+const AT = { result: '0x7' };
+const MINED = (hash) => ({ result: receipt(hash) });
+const FAILS = { fails: true };
+
+// Each scenario: its rows (`nonce` null for a phone's payment, `createdAt`
+// from SWEEP_EPOCH), and its passes, each with the answers to its reads in
+// their order. A row with a nonce reads its receipt, then, when there is
+// none, the sender's nonce and, when that is past the row's, the receipt
+// again from the same source.
+const young = (hash, nonce = 7, amount = '5', createdAt = -MINUTE) => ({ hash, nonce, amount, createdAt });
+const SWEEPS = [
+  {
+    id: 'seen-twice',
+    about: 'a row seen dropped, and again two minutes later: dropped. A phone\'s row, which names no nonce, and a row whose nonce the sender hasn\'t passed, stay pending',
+    rows: [young(A), young(PHONE, null, '6', -MINUTE + 1), young(B, 9, '7', -MINUTE + 2)],
+    passes: [
+      { by: 'start', at: 30_000, answers: [NONE, PAST, NONE, NONE, NONE, PAST] },
+      { by: 'timer', at: 150_000, answers: [NONE, PAST, NONE, NONE, NONE, PAST] },
+    ],
+  },
+  {
+    id: 'seen-cleared',
+    about: 'a sighting cleared by a read that finds the row pending, then seen afresh, twice: dropped',
+    rows: [young(A)],
+    passes: [
+      { by: 'start', at: 30_000, answers: [NONE, PAST, NONE] },
+      { by: 'timer', at: 150_000, answers: [NONE, AT] },
+      { by: 'start', at: 600_000, answers: [NONE, PAST, NONE] },
+      { by: 'timer', at: 720_000, answers: [NONE, PAST, NONE] },
+    ],
+  },
+  {
+    id: 'mined-after-all',
+    about: 'a sighting cleared by the receipt the second read finds, and the receipt at the next start',
+    rows: [young(A)],
+    passes: [
+      { by: 'start', at: 30_000, answers: [NONE, PAST, NONE] },
+      { by: 'timer', at: 150_000, answers: [NONE, PAST, MINED(A)] },
+      { by: 'start', at: 600_000, answers: [MINED(A)] },
+    ],
+  },
+  {
+    id: 'a-day-old',
+    about: 'a row older than a day, seen dropped at a start: the confirming sweep reads it too',
+    rows: [young(A, 7, '5', -2 * DAY)],
+    passes: [
+      { by: 'start', at: 30_000, answers: [NONE, PAST, NONE] },
+      { by: 'timer', at: 150_000, answers: [NONE, PAST, NONE] },
+    ],
+  },
+  {
+    id: 'too-soon',
+    about: 'seen again at a start a minute after the first sighting: nothing yet, and the confirming sweep at two minutes',
+    rows: [young(A)],
+    passes: [
+      { by: 'start', at: 30_000, answers: [NONE, PAST, NONE] },
+      { by: 'start', at: 90_000, answers: [NONE, PAST, NONE] },
+      { by: 'timer', at: 150_000, answers: [NONE, PAST, NONE] },
+    ],
+  },
+  {
+    id: 'unknown',
+    about: 'a nonce read that fails decides nothing and keeps the sighting, which the next start confirms',
+    rows: [young(A)],
+    passes: [
+      { by: 'start', at: 30_000, answers: [NONE, PAST, NONE] },
+      { by: 'timer', at: 150_000, answers: [NONE, FAILS] },
+      { by: 'start', at: 600_000, answers: [NONE, PAST, NONE] },
+    ],
+  },
+  {
+    id: 'clock-set-back',
+    about: 'a sighting later than the clock, which was set back: seen again now, and dropped two minutes later',
+    rows: [young(A)],
+    passes: [
+      { by: 'start', at: 600_000, answers: [NONE, PAST, NONE] },
+      { by: 'start', at: 30_000, answers: [NONE, PAST, NONE] },
+      { by: 'timer', at: 150_000, answers: [NONE, PAST, NONE] },
+    ],
+  },
+];
+
+/** `entry`, as the history stores it with its id and creation time: each
+ * column as `payments.pending` reads it. */
+function storedRow(entry, id, createdAt) {
+  return {
+    id, kind: entry.kind, chain_id: entry.chainId, tx_hash: entry.txHash ?? null,
+    from_address: entry.fromAddress ?? null, to_address: entry.toAddress ?? null, asset: entry.asset ?? null,
+    amount: entry.amount, origin: entry.origin ?? null, url: entry.url ?? null, status: entry.status ?? 'pending',
+    created_at: createdAt, confirmed_at: null, gas_used: null, gas_price: null,
+    metadata: entry.metadata ? JSON.stringify(entry.metadata) : null,
+  };
+}
+
+/** The rows tx-recorder.js appends for `specs`' sends, each answered as a
+ * send without an intent was: its hash, and its nonce where it has one. */
+async function rowsBefore(checkout, specs) {
+  const rows = [];
+  for (const [index, spec] of specs.entries()) {
+    const notes = {};
+    const answer = (params, from) => ({
+      hash: spec.hash, from, to: params.to, value: String(params.value ?? '0'), chainId: params.chainId,
+      explorerUrl: null, ...(spec.nonce === null ? { phoneCheck: 'verified' } : { nonce: spec.nonce }),
+    });
+    const tx = { to: SHOP, value: spec.amount, data: '0x', chainId: CHAIN, ...fees };
+    const display = { kind: 'wallet-send', asset: null, toAddress: SHOP, amount: spec.amount };
+    await recorder(checkout, notes, answer).signAndRecord(tx, signer, display);
+    rows.push(storedRow(notes.row, index + 1, SWEEP_EPOCH + spec.createdAt));
+  }
+  return rows;
+}
+
+/** The sweep's `vaultBackend.payments`: `rows`, each write noted in
+ * `noted.writes` and applied as the core's store applies it. */
+function history(rows, clock, noted) {
+  const metadataOf = (row) => {
+    try { return row.metadata ? JSON.parse(row.metadata) : null; } catch { return null; }
+  };
+  const pending = (id) => rows.find((row) => row.id === id && row.status === 'pending') ?? null;
+  const record = (row) => row && { ...row, metadata: metadataOf(row) };
+  return {
+    pending: async () =>
+      structuredClone(rows.filter((row) => row.status === 'pending').sort((a, b) => a.created_at - b.created_at)),
+    // Only a row still pending (`dropped_seen_patch`): null removes the
+    // sighting.
+    setDroppedSeen: async (id, seenAt) => {
+      noted.writes.push({ method: 'payments.set_dropped_seen', params: { id, seen_at: seenAt } });
+      const row = pending(id);
+      if (!row) return;
+      const metadata = { ...(metadataOf(row) || {}) };
+      if (seenAt === null) delete metadata.txDroppedSeenAt;
+      else metadata.txDroppedSeenAt = seenAt;
+      row.metadata = JSON.stringify(metadata);
+    },
+    // Only a row still pending (`dropped_patch`), final from now.
+    markDropped: async (id) => {
+      noted.writes.push({ method: 'payments.mark_dropped', params: { id } });
+      const row = pending(id);
+      if (!row) return null;
+      row.metadata = JSON.stringify({ ...(metadataOf(row) || {}), failureReason: DROPPED_REASON });
+      Object.assign(row, { status: 'dropped', confirmed_at: clock() });
+      return record(row);
+    },
+    markConfirmed: async (id, gas) => {
+      noted.writes.push({ method: 'payments.mark_confirmed', params: { id, receipt: gas } });
+      const row = rows.find((row) => row.id === id);
+      Object.assign(row, { status: 'confirmed', confirmed_at: clock(), gas_used: gas.gasUsed ?? null,
+        gas_price: gas.gasPrice ?? null });
+      return record(row);
+    },
+  };
+}
+
+/** transaction-service.js `getTransactionStatus` over chain-data.js, whose
+ * core driver answers from `script.answers` and notes each read in
+ * `script.reads`. */
+function statusRead(checkout) {
+  const script = { answers: [], reads: [] };
+  const driver = {
+    request: async (chainId, method, params, options = {}) => {
+      assert.equal(chainId, CHAIN);
+      const exclude = [...(options.excludeSources ?? [])];
+      const source = READ_ORDER.find((name) => !exclude.includes(name)) ?? null;
+      assert.ok(script.answers.length > 0, `an unscripted read: ${method} ${JSON.stringify(params)}`);
+      const answer = script.answers.shift();
+      const read = { method, params: structuredClone(params), exclude, source };
+      if (answer.fails || source === null) {
+        script.reads.push({ ...read, fails: true });
+        throw new Error('the node failed');
+      }
+      script.reads.push({ ...read, result: answer.result });
+      return { result: structuredClone(answer.result), source, verified: false };
+    },
+  };
+  const driverModule = loadWithInternals(checkout, 'src/main/core/chain-driver.js', [], {
+    ethers: { keccak256: () => assert.fail('no hash is computed') },
+    './core-client': { JsonParams: class {} },
+    './frame': loadWithInternals(checkout, 'src/main/core/frame.js', [], {}),
+    './core-deadlines': loadWithInternals(checkout, 'src/main/core/core-deadlines.js', [], {}),
+  });
+  const chainData = loadWithInternals(checkout, 'src/main/networks/chain-data.js', [], {
+    '../core/chain-driver': driverModule,
+    '../core/chain': { chainDriver: () => driver },
+  });
+  // Its module scope builds two ABIs; the status read uses neither.
+  const transactions = loadWithInternals(checkout, 'src/main/wallet/transaction-service.js', [], {
+    ethers: { Interface: class {} },
+    '../networks/chain-data': chainData,
+    './chains': { getTxExplorerUrl: () => null },
+    './remote/errors': {},
+    './intent-store': {},
+    '../core/core-client': {},
+    './nonce-reservations': {},
+    './signing-utils': {},
+  });
+  return { script, getTransactionStatus: transactions.getTransactionStatus };
+}
+
+/** payment-history.js for one run of main, over `payments`. */
+function sweeper(checkout, payments) {
+  return loadWithInternals(checkout, 'src/main/payment-history.js', [], {
+    './logger': { info: quiet, warn: quiet, error: quiet },
+    electron: { ipcMain: { handle() {} } },
+    '../shared/ipc-channels': loadWithInternals(checkout, 'src/shared/ipc-channels.js', [], {}),
+    './lib/broadcast-to-all-webcontents': { broadcastToAllWebContents: quiet },
+    './core/vault-backend': { vaultBackend: { payments } },
+  });
+}
+
+/** Lets every promise the sweep has settle: nothing it awaits is I/O. */
+async function drained() {
+  for (let turn = 0; turn < 100; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+}
+
+/** One scenario's passes, with the clock, the timers and the console the
+ * reference's. */
+async function sweepOf(checkout, scenario) {
+  const rows = await rowsBefore(checkout, scenario.rows);
+  const before = structuredClone(rows);
+  const read = statusRead(checkout);
+  let clock = 0;
+  let timers = [];
+  const noted = { writes: [] };
+  const payments = history(rows, () => SWEEP_EPOCH + clock, noted);
+  const real = { now: Date.now, setTimeout: global.setTimeout, error: console.error };
+  Date.now = () => SWEEP_EPOCH + clock;
+  global.setTimeout = (fn, ms) => {
+    timers.push({ fn, ms, at: clock + ms });
+    return { unref() {} };
+  };
+  // getTransactionStatus logs a failed read there.
+  console.error = quiet;
+  const passes = [];
+  try {
+    for (const pass of scenario.passes) {
+      read.script.answers = structuredClone(pass.answers);
+      read.script.reads = [];
+      noted.writes = [];
+      if (pass.by === 'start') {
+        timers = [];
+        clock = pass.at;
+        await sweeper(checkout, payments).repollPending(read.getTransactionStatus);
+      } else {
+        assert.equal(timers.length, 1, `${scenario.id}: one confirming sweep is due`);
+        const [timer] = timers.splice(0);
+        assert.equal(timer.at, pass.at, `${scenario.id}: the confirming sweep's time`);
+        clock = timer.at;
+        timer.fn();
+        await drained();
+      }
+      assert.equal(read.script.answers.length, 0, `${scenario.id}: every answer was read`);
+      assert.ok(timers.length <= 1, `${scenario.id}: one timer at most`);
+      passes.push({
+        by: pass.by, at: pass.at, reads: read.script.reads, writes: noted.writes,
+        confirmIn: timers[0]?.ms ?? null,
+        history: structuredClone([...rows].sort((a, b) => a.id - b.id)),
+      });
+    }
+  } finally {
+    Date.now = real.now;
+    global.setTimeout = real.setTimeout;
+    console.error = real.error;
+  }
+  return { id: scenario.id, about: scenario.about, rows: before, passes };
+}
+
+async function sweeps(checkout) {
+  const recorded = [];
+  for (const scenario of SWEEPS) recorded.push(await sweepOf(checkout, scenario));
+  return recorded;
+}
+
 async function main() {
   const [mode, flag, checkout, ...rest] = process.argv.slice(2);
   const generator = 'vectors/generator/sends-desktop.js';
@@ -222,7 +539,8 @@ async function main() {
   const reference = path.resolve(checkout);
   // Nothing here depends on Node's version, which the file doesn't name.
   const meta = { freedomBrowserCommit: checkedCommit(reference), generator };
-  const text = JSON.stringify({ meta, rows: await build(reference) }, null, 2) + '\n';
+  const file = { meta, rows: await build(reference), sweeps: await sweeps(reference) };
+  const text = JSON.stringify(file, null, 2) + '\n';
   const destination = path.join(OUTPUT, FILENAME);
   if (mode === 'check') {
     const committed = fs.readFileSync(destination, 'utf8');

@@ -202,6 +202,8 @@ enum Reader {
     Watched(Row),
     /// The receipt of a pending row of the history.
     Swept(Row),
+    /// What a sweep reads further of a row without an intent, on desktop.
+    Taken(Row, follow::Taken),
 }
 
 struct Open {

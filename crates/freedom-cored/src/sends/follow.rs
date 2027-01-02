@@ -9,6 +9,13 @@
 //!   for a minute after each handoff, and later in a sweep over the history's
 //!   pending rows ([`Receipts`]). It marks the row and nothing else: only the
 //!   tracker ends a payment.
+//! - **A row without an intent** that names its sender and nonce was
+//!   written before the journal. On desktop the sweep marks it `dropped` once
+//!   another transaction has taken its nonce, as `payment-history.js`
+//!   `repollPendingOnce` does (design 0025, "Following a payment"): seen so
+//!   twice, 2 minutes apart, with a read that finds it pending in between
+//!   starting over. The rows of intents stay `pending` until the tracker ends
+//!   their payment.
 //! - **`send.changed {}`** follows every step that changed the held payments
 //!   or the history, once.
 //! - **While the app is away** nothing is read that wasn't yet. What fell due
@@ -16,20 +23,22 @@
 
 use std::collections::VecDeque;
 
-use fc_chain::machine::ReadOptions;
+use fc_chain::machine::{ReadOptions, SOURCES};
 use fc_evm::{parse_address, parse_bytes, to_hex};
 use fc_json::JsValue;
 use fc_protocol::message::Context;
 use fc_sends::labels::{Answer, Bracket, End, Hash, Subject};
+use fc_sends::nonce::pending_count;
 use fc_sends::receipt::{self, Mined};
 use fc_sends::tracker::{self, AFTER_START_MS, Ask, FAST_MS, Now, Records, SLOW_MS, Tracker};
 use serde_json::{Value, json};
 
-use super::history::Row;
+use super::history::{Row, Sighting};
 use super::{Hold, READ_MS, Reader, Sends, object_of};
 use crate::vault::{Out, Vault, event_payload};
 
 const RECEIPT: &str = "eth_getTransactionReceipt";
+const COUNT: &str = "eth_getTransactionCount";
 
 /// `waitForTransaction`'s: a minute, with 2 seconds after each answer.
 const WATCH_MS: u64 = 60_000;
@@ -40,6 +49,19 @@ const YOUNG_MS: u64 = 3_600_000;
 
 /// A pending row older than this is looked for once in each run.
 const OLD_MS: u64 = 86_400_000;
+
+/// A row without an intent seen dropped is marked so when it is seen again
+/// this long after (`DROPPED_CONFIRM_MS`): long enough for a lagging node to
+/// catch up.
+const DROPPED_CONFIRM_MS: u64 = 120_000;
+
+/// The soonest a sweep comes to confirm a sighting (`scheduleDroppedConfirm`).
+const CONFIRM_FLOOR_MS: u64 = 1_000;
+
+/// The sources that can't answer that a transaction has no receipt
+/// (`transaction-service.js` `SOURCES_WITHOUT_NULL_RECEIPTS`): Myotis serves
+/// none, and Colibri can't prove an absent transaction.
+const WITHOUT_NULL_RECEIPTS: [&str; 2] = ["myotis", "colibri"];
 
 /// What a step wrote, for those that follow the payments.
 #[derive(Default)]
@@ -73,6 +95,23 @@ pub struct Receipts {
     reading: bool,
     /// A sweep of this run has looked for the old rows.
     swept: bool,
+    /// The running sweep saw a row without an intent dropped: the least wait
+    /// until one can be confirmed.
+    confirm: Option<u64>,
+    /// The next sweep confirms a sighting, and looks at every pending row
+    /// whatever its age, as the reference's sweep does (design 0025): an old
+    /// row seen dropped doesn't wait for the next start.
+    whole: bool,
+}
+
+/// What a sweep reads of a row without an intent whose receipt isn't there
+/// (`transaction-service.js` `nonceTakenByAnotherTransaction`).
+pub(super) enum Taken {
+    /// The sender's `latest` nonce, from a source that answers a missing
+    /// receipt with null.
+    Count,
+    /// The receipt again, from the source that answered the nonce.
+    Again(String),
 }
 
 impl Receipts {
@@ -114,6 +153,12 @@ impl Receipts {
             watched.row.clone()
         })
         .collect()
+    }
+
+    /// A sighting of the running sweep can be confirmed in `wait`.
+    fn confirm_in(&mut self, wait: u64) {
+        let wait = wait.max(CONFIRM_FLOOR_MS);
+        self.confirm = Some(self.confirm.map_or(wait, |least| least.min(wait)));
     }
 
     /// A read of the watched `row` is over.
@@ -185,7 +230,8 @@ impl Sends {
         if self.receipts.left.is_none() && self.receipts.due.is_some_and(|due| due <= now.steady) {
             self.receipts.due = None;
             hold.check_rows(&self.broadcasting());
-            let since = match self.receipts.swept {
+            let whole = std::mem::take(&mut self.receipts.whole);
+            let since = match self.receipts.swept && !whole {
                 true => now.wall.saturating_sub(OLD_MS),
                 false => 0,
             };
@@ -204,6 +250,10 @@ impl Sends {
         }
         self.receipts.left = None;
         self.receipts.swept = true;
+        if let Some(wait) = self.receipts.confirm.take() {
+            self.receipts.whole = true;
+            self.receipts.sweep_in(now.steady, wait);
+        }
         let pending = hold.pending_rows(now.wall.saturating_sub(OLD_MS));
         let young = now.wall.saturating_sub(YOUNG_MS);
         if pending.iter().any(|row| row.created_at > young) {
@@ -260,12 +310,170 @@ impl Sends {
             Reader::Swept(row) => {
                 self.receipts.reading = false;
                 let mined = mined(&row);
+                // `!receipt`: a read that answered none.
+                let missing =
+                    reply.is_some_and(|reply| !reply.get("result").is_some_and(JsValue::truthy));
                 hold.mark(&row, mined);
+                if missing {
+                    self.missing(&mut hold, row, &mut outs);
+                }
+            }
+            Reader::Taken(row, taken) => {
+                self.receipts.reading = false;
+                self.taken(&mut hold, row, taken, reply, &mut outs);
             }
         }
         self.follow(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
+    }
+}
+
+impl Sends {
+    /// `row`'s receipt isn't there. One without an intent, on desktop, may
+    /// never be mined: its sender's nonce is read, if it has one.
+    fn missing(&mut self, hold: &mut Hold<'_>, row: Row, outs: &mut Vec<Out>) {
+        let Some(unjournaled) = &row.unjournaled else {
+            return;
+        };
+        let Some((from, _)) = &unjournaled.sent else {
+            // Nothing says it can't be mined any more: it is pending.
+            return self.sighted(hold, &row, false);
+        };
+        let params = json!([from, "latest"]).to_string();
+        self.look_further(
+            row,
+            Taken::Count,
+            COUNT,
+            params,
+            without_null_receipts(),
+            outs,
+        );
+    }
+
+    /// What the read `taken` of `row` answered, `reply` (none where it
+    /// failed, which decides nothing). The transaction was dropped if the
+    /// sender's nonce is past the row's and the source that said so still has
+    /// no receipt for it (`nonceTakenByAnotherTransaction`): one source's
+    /// view of the chain, since a source whose head is ahead could count this
+    /// very transaction while another has no receipt for it yet.
+    fn taken(
+        &mut self,
+        hold: &mut Hold<'_>,
+        row: Row,
+        taken: Taken,
+        reply: Option<&JsValue>,
+        outs: &mut Vec<Out>,
+    ) {
+        let Some(reply) = reply else {
+            return;
+        };
+        let source = reply.get("source").and_then(JsValue::as_str);
+        let dropped = match taken {
+            Taken::Count => {
+                let sent = row.unjournaled.as_ref().and_then(|row| row.sent.as_ref());
+                // A count that is no quantity decides nothing, as a nonce's
+                // (deviation `pending-quantity`).
+                let count = reply.get("result").and_then(JsValue::as_str);
+                let (Some((_, nonce)), Some(count)) = (sent, count.and_then(pending_count)) else {
+                    return;
+                };
+                match source {
+                    Some(source) if count > *nonce => {
+                        let (params, exclude) = (json!([row.hash]).to_string(), all_but(source));
+                        let again = Taken::Again(source.to_owned());
+                        return self.look_further(row, again, RECEIPT, params, exclude, outs);
+                    }
+                    _ => false,
+                }
+            }
+            Taken::Again(asked) => {
+                source == Some(asked.as_str()) && !reply.get("result").is_some_and(JsValue::truthy)
+            }
+        };
+        self.sighted(hold, &row, dropped);
+    }
+
+    /// The read `taken` of `row`, which the sweep waits for.
+    fn look_further(
+        &mut self,
+        row: Row,
+        taken: Taken,
+        method: &'static str,
+        params: String,
+        exclude_sources: Vec<String>,
+        outs: &mut Vec<Out>,
+    ) {
+        self.receipts.reading = true;
+        let options = ReadOptions {
+            background: true,
+            exclude_sources,
+            ..ReadOptions::default()
+        };
+        let chain_id = row.chain_id;
+        let whose = Reader::Taken(row, taken);
+        outs.push(self.ask(whose, chain_id, method, params, options, READ_MS));
+    }
+
+    /// A row without an intent was seen dropped, or pending.
+    fn sighted(&mut self, hold: &mut Hold<'_>, row: &Row, dropped: bool) {
+        if let Some(wait) = hold.sighted(row, dropped) {
+            self.receipts.confirm_in(wait);
+        }
+    }
+}
+
+/// `transaction-service.js` `sourcesWithoutReceipts`: those that can't say
+/// that there is no receipt, and any that serves none.
+fn without_null_receipts() -> Vec<String> {
+    let serves_none = SOURCES
+        .iter()
+        .filter(|source| !fc_chain::source_serves_method(source, RECEIPT));
+    let sources = WITHOUT_NULL_RECEIPTS.iter().chain(serves_none);
+    sources.map(|source| (*source).to_owned()).collect()
+}
+
+/// Every source the router knows but `source` (`allSourcesBut`).
+fn all_but(source: &str) -> Vec<String> {
+    let others = SOURCES.iter().filter(|other| **other != source);
+    others.map(|other| (*other).to_owned()).collect()
+}
+
+/// What a sweep does with a row without an intent once its reads have said
+/// whether its transaction was dropped (`repollPendingOnce`).
+#[derive(Debug, PartialEq)]
+enum Sighted {
+    /// Seen again at least 2 minutes after the first sighting: `dropped`.
+    Dropped,
+    /// Its first sighting, written now, or again where it is later than now
+    /// (the clock was set back), to be confirmed after the wait.
+    Seen(u64),
+    /// Seen before, to be confirmed after the wait.
+    Waits(u64),
+    /// A read found it pending: its sighting goes.
+    Cleared,
+    /// Pending, and never seen dropped.
+    Nothing,
+}
+
+/// [`Sighted`], for a row whose sighting is `seen`, at `now` by the wall
+/// clock, as the reference reads `Date.now()` and `txDroppedSeenAt`.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Date.now(), and a wait within DROPPED_CONFIRM_MS"
+)]
+fn sighted(seen: Sighting, dropped: bool, now: u64) -> Sighted {
+    let (now, confirm) = (now as f64, DROPPED_CONFIRM_MS as f64);
+    match (dropped, seen) {
+        (false, Sighting::None) => Sighted::Nothing,
+        (false, _) => Sighted::Cleared,
+        (true, Sighting::At(at)) if now - at >= confirm => Sighted::Dropped,
+        (true, Sighting::At(at)) if at <= now => {
+            Sighted::Waits((confirm - (now - at)).ceil() as u64)
+        }
+        (true, _) => Sighted::Seen(DROPPED_CONFIRM_MS),
     }
 }
 
@@ -309,6 +517,44 @@ impl Hold<'_> {
             "gasUsed": mined.gas_used, "gasPrice": mined.gas_price,
         });
         self.update_history(&json!(row.id), &patch);
+    }
+
+    /// Writes what the sweep made of `row`, a row without an intent, seen
+    /// `dropped` or pending. The wait until its sighting can be confirmed.
+    /// Each write is of a row still pending, read and written in one
+    /// transaction, so a receipt written meanwhile stands.
+    fn sighted(&mut self, row: &Row, dropped: bool) -> Option<u64> {
+        let seen = row.unjournaled.as_ref()?.seen;
+        let now = self.clocks.wall_ms;
+        match sighted(seen, dropped, now) {
+            Sighted::Dropped => {
+                let marked = self.read_history("payments.mark_dropped", &json!({ "id": row.id }));
+                if marked.is_some_and(|marked| !marked["payment"].is_null()) {
+                    self.notes.changed = true;
+                    crate::log::info(
+                        "a payment can't be mined: another transaction took its nonce",
+                        json!({ "chain_id": row.chain_id }),
+                    );
+                }
+                None
+            }
+            // A sighting that isn't written is confirmed by no sweep, as the
+            // reference's write that throws.
+            Sighted::Seen(wait) => self.dropped_seen(row, json!(now)).map(|_| wait),
+            Sighted::Waits(wait) => Some(wait),
+            Sighted::Cleared => {
+                self.dropped_seen(row, Value::Null);
+                None
+            }
+            Sighted::Nothing => None,
+        }
+    }
+
+    /// The sweep's own bookkeeping, which no page shows: nothing is told of
+    /// it (`setDroppedSeenAt`). None where it couldn't be written.
+    fn dropped_seen(&mut self, row: &Row, seen_at: Value) -> Option<Value> {
+        let params = json!({ "id": row.id, "seen_at": seen_at });
+        self.read_history("payments.set_dropped_seen", &params)
     }
 
     /// Ends the held payment `intent` by hand (0005's retirement), on the
@@ -524,6 +770,7 @@ mod tests {
             chain_id: 100,
             hash: "0x01".to_owned(),
             created_at: 0,
+            unjournaled: None,
         };
         let mut receipts = Receipts::default();
         receipts.sweep_in(0, 5);
@@ -536,5 +783,58 @@ mod tests {
         assert_eq!(receipts.next(), None);
         receipts.left = None;
         assert_eq!(receipts.next(), Some(5));
+    }
+
+    /// `repollPendingOnce`'s bookkeeping of a row without an intent.
+    #[test]
+    fn a_sighting_is_confirmed_two_minutes_on() {
+        const NOW: u64 = 1_790_000_150_000;
+        let at = |ago: f64| Sighting::At(NOW as f64 - ago);
+        // Pending: a sighting goes, and nothing is written without one.
+        assert_eq!(sighted(Sighting::None, false, NOW), Sighted::Nothing);
+        assert_eq!(sighted(at(1.0), false, NOW), Sighted::Cleared);
+        assert_eq!(sighted(Sighting::Other, false, NOW), Sighted::Cleared);
+        // Dropped: seen now, confirmed 2 minutes on.
+        assert_eq!(sighted(Sighting::None, true, NOW), Sighted::Seen(120_000));
+        assert_eq!(sighted(Sighting::Other, true, NOW), Sighted::Seen(120_000));
+        assert_eq!(sighted(at(120_000.0), true, NOW), Sighted::Dropped);
+        assert_eq!(sighted(at(600_000.0), true, NOW), Sighted::Dropped);
+        assert_eq!(sighted(at(60_000.0), true, NOW), Sighted::Waits(60_000));
+        assert_eq!(sighted(at(119_999.5), true, NOW), Sighted::Waits(1));
+        assert_eq!(sighted(at(0.0), true, NOW), Sighted::Waits(120_000));
+        // Later than now: the clock was set back, so it is seen again now.
+        assert_eq!(sighted(at(-1.0), true, NOW), Sighted::Seen(120_000));
+    }
+
+    /// The sources a sweep's reads of a row without an intent leave out are
+    /// those `transaction-service.js` leaves out, as `sends-desktop.json`
+    /// recorded them: Colibri for the receipt, those that can't answer a
+    /// missing receipt for the nonce, and all but the nonce's source for the
+    /// receipt again.
+    #[test]
+    fn the_sources_are_the_references() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../vectors/sends-desktop.json"
+        );
+        let file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut seen = 0;
+        for scenario in file["sweeps"].as_array().unwrap() {
+            for pass in scenario["passes"].as_array().unwrap() {
+                let mut counted = false;
+                for read in pass["reads"].as_array().unwrap() {
+                    let expected = match (read["method"].as_str().unwrap(), counted) {
+                        (COUNT, _) => without_null_receipts(),
+                        (RECEIPT, true) => all_but(read["source"].as_str().unwrap()),
+                        (RECEIPT, false) => vec!["colibri".to_owned()],
+                        (other, _) => panic!("{other}"),
+                    };
+                    assert_eq!(read["exclude"], json!(expected), "{read}");
+                    counted = read["method"] == COUNT;
+                    seen += 1;
+                }
+            }
+        }
+        assert!(seen > 0);
     }
 }

@@ -279,5 +279,1770 @@
         "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
       }
     }
+  ],
+  "sweeps": [
+    {
+      "id": "seen-twice",
+      "about": "a row seen dropped, and again two minutes later: dropped. A phone's row, which names no nonce, and a row whose nonce the sender hasn't passed, stay pending",
+      "rows": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789999940000,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+        },
+        {
+          "id": 2,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xf3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "6",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789999940001,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": null
+        },
+        {
+          "id": 3,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "7",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789999940002,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":9}"
+        }
+      ],
+      "passes": [
+        {
+          "by": "start",
+          "at": 30000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xf3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000030000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            },
+            {
+              "id": 2,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xf3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "6",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940001,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": null
+            },
+            {
+              "id": 3,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "7",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940002,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":9}"
+            }
+          ]
+        },
+        {
+          "by": "timer",
+          "at": 150000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xf3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.mark_dropped",
+              "params": {
+                "id": 1
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "dropped",
+              "created_at": 1789999940000,
+              "confirmed_at": 1790000150000,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000,\"failureReason\":\"nonce used by another transaction\"}"
+            },
+            {
+              "id": 2,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xf3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "6",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940001,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": null
+            },
+            {
+              "id": 3,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "7",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940002,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":9}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "seen-cleared",
+      "about": "a sighting cleared by a read that finds the row pending, then seen afresh, twice: dropped",
+      "rows": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789999940000,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+        }
+      ],
+      "passes": [
+        {
+          "by": "start",
+          "at": 30000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000030000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            }
+          ]
+        },
+        {
+          "by": "timer",
+          "at": 150000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x7"
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": null
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+            }
+          ]
+        },
+        {
+          "by": "start",
+          "at": 600000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000600000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000600000}"
+            }
+          ]
+        },
+        {
+          "by": "timer",
+          "at": 720000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.mark_dropped",
+              "params": {
+                "id": 1
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "dropped",
+              "created_at": 1789999940000,
+              "confirmed_at": 1790000720000,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000600000,\"failureReason\":\"nonce used by another transaction\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "mined-after-all",
+      "about": "a sighting cleared by the receipt the second read finds, and the receipt at the next start",
+      "rows": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789999940000,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+        }
+      ],
+      "passes": [
+        {
+          "by": "start",
+          "at": 30000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000030000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            }
+          ]
+        },
+        {
+          "by": "timer",
+          "at": 150000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": {
+                "transactionHash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "blockNumber": "0x79",
+                "blockHash": "0xc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                "status": "0x1",
+                "gasUsed": "0x5208",
+                "effectiveGasPrice": "0x6fc23ac00"
+              }
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": null
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+            }
+          ]
+        },
+        {
+          "by": "start",
+          "at": 600000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": {
+                "transactionHash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+                "blockNumber": "0x79",
+                "blockHash": "0xc0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
+                "status": "0x1",
+                "gasUsed": "0x5208",
+                "effectiveGasPrice": "0x6fc23ac00"
+              }
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.mark_confirmed",
+              "params": {
+                "id": 1,
+                "receipt": {
+                  "gasUsed": "21000",
+                  "gasPrice": "30000000000"
+                }
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "confirmed",
+              "created_at": 1789999940000,
+              "confirmed_at": 1790000600000,
+              "gas_used": "21000",
+              "gas_price": "30000000000",
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "a-day-old",
+      "about": "a row older than a day, seen dropped at a start: the confirming sweep reads it too",
+      "rows": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789827200000,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+        }
+      ],
+      "passes": [
+        {
+          "by": "start",
+          "at": 30000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000030000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789827200000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            }
+          ]
+        },
+        {
+          "by": "timer",
+          "at": 150000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.mark_dropped",
+              "params": {
+                "id": 1
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "dropped",
+              "created_at": 1789827200000,
+              "confirmed_at": 1790000150000,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000,\"failureReason\":\"nonce used by another transaction\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "too-soon",
+      "about": "seen again at a start a minute after the first sighting: nothing yet, and the confirming sweep at two minutes",
+      "rows": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789999940000,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+        }
+      ],
+      "passes": [
+        {
+          "by": "start",
+          "at": 30000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000030000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            }
+          ]
+        },
+        {
+          "by": "start",
+          "at": 90000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [],
+          "confirmIn": 60000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            }
+          ]
+        },
+        {
+          "by": "timer",
+          "at": 150000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.mark_dropped",
+              "params": {
+                "id": 1
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "dropped",
+              "created_at": 1789999940000,
+              "confirmed_at": 1790000150000,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000,\"failureReason\":\"nonce used by another transaction\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "unknown",
+      "about": "a nonce read that fails decides nothing and keeps the sighting, which the next start confirms",
+      "rows": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789999940000,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+        }
+      ],
+      "passes": [
+        {
+          "by": "start",
+          "at": 30000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000030000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            }
+          ]
+        },
+        {
+          "by": "timer",
+          "at": 150000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "fails": true
+            }
+          ],
+          "writes": [],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            }
+          ]
+        },
+        {
+          "by": "start",
+          "at": 600000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.mark_dropped",
+              "params": {
+                "id": 1
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "dropped",
+              "created_at": 1789999940000,
+              "confirmed_at": 1790000600000,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000,\"failureReason\":\"nonce used by another transaction\"}"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "clock-set-back",
+      "about": "a sighting later than the clock, which was set back: seen again now, and dropped two minutes later",
+      "rows": [
+        {
+          "id": 1,
+          "kind": "wallet-send",
+          "chain_id": 100,
+          "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "to_address": "0xabababababababababababababababababababab",
+          "asset": null,
+          "amount": "5",
+          "origin": null,
+          "url": null,
+          "status": "pending",
+          "created_at": 1789999940000,
+          "confirmed_at": null,
+          "gas_used": null,
+          "gas_price": null,
+          "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7}"
+        }
+      ],
+      "passes": [
+        {
+          "by": "start",
+          "at": 600000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000600000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000600000}"
+            }
+          ]
+        },
+        {
+          "by": "start",
+          "at": 30000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.set_dropped_seen",
+              "params": {
+                "id": 1,
+                "seen_at": 1790000030000
+              }
+            }
+          ],
+          "confirmIn": 120000,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "pending",
+              "created_at": 1789999940000,
+              "confirmed_at": null,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000}"
+            }
+          ]
+        },
+        {
+          "by": "timer",
+          "at": 150000,
+          "reads": [
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": null
+            },
+            {
+              "method": "eth_getTransactionCount",
+              "params": [
+                "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+                "latest"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri"
+              ],
+              "source": "quorum",
+              "result": "0x8"
+            },
+            {
+              "method": "eth_getTransactionReceipt",
+              "params": [
+                "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+              ],
+              "exclude": [
+                "myotis",
+                "colibri",
+                "direct"
+              ],
+              "source": "quorum",
+              "result": null
+            }
+          ],
+          "writes": [
+            {
+              "method": "payments.mark_dropped",
+              "params": {
+                "id": 1
+              }
+            }
+          ],
+          "confirmIn": null,
+          "history": [
+            {
+              "id": 1,
+              "kind": "wallet-send",
+              "chain_id": 100,
+              "tx_hash": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+              "from_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+              "to_address": "0xabababababababababababababababababababab",
+              "asset": null,
+              "amount": "5",
+              "origin": null,
+              "url": null,
+              "status": "dropped",
+              "created_at": 1789999940000,
+              "confirmed_at": 1790000150000,
+              "gas_used": null,
+              "gas_price": null,
+              "metadata": "{\"txFrom\":\"0x9858EfFD232B4033E47d90003D41EC34EcaEda94\",\"txNonce\":7,\"txDroppedSeenAt\":1790000030000,\"failureReason\":\"nonce used by another transaction\"}"
+            }
+          ]
+        }
+      ]
+    }
   ]
 }
