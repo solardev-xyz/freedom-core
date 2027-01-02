@@ -24,17 +24,18 @@
 //!   the signature that request looks at the page one last time, and every
 //!   answer goes back through it ([`page`]).
 //! - **On desktop** (design 0025, DSK-1), once main's hello took `sends`:
-//!   the same, with main in the app's place, and three differences. What
-//!   acts is main's own, and a resend or a closing spends the user's token
-//!   that main presents (`intent-resend`, `intent-close`), bound to the
-//!   payment as the core's journal has it (Q33): a resend is of its latest
-//!   transaction only, as the reference's. A payment is never given up:
-//!   `send.discard` isn't served, nor offered (Q32). And `send.start` takes
-//!   main's `row` (DSK-3): the journal's kind and origin, and display members
-//!   for the history row's first write. Everything else of the row is the
-//!   core's, from the journal ([`history`]). A page's payment from a vault
-//!   account comes here too (DSK-2), and main hears the history row's id
-//!   beside its hash.
+//!   the same, with main in the app's place, and two differences. What acts
+//!   is main's own, and a resend, a closing or a discarding spends the
+//!   user's token that main presents (`intent-resend`, `intent-close`,
+//!   `intent-discard`), bound to the payment as the core's journal has it
+//!   (Q33, Q32), under the account's turn once `may` offers the action: a
+//!   resend is of its latest transaction only, as the reference's, and a
+//!   payment is given up under 0005's conditions for a void, as in an app
+//!   (DSK-6b). And `send.start` takes main's `row` (DSK-3): the journal's
+//!   kind and origin, and display members for the history row's first
+//!   write. Everything else of the row is the core's, from the journal
+//!   ([`history`]). A page's payment from a vault account comes here too
+//!   (DSK-2), and main hears the history row's id beside its hash.
 //! - **A Safe's executor on desktop** (design 0025, DSK-5a): a `send.start`
 //!   presenting the `executor-send` token a Safe step minted is always a new
 //!   payment, journaled under the step's intent key, which the token binds
@@ -93,7 +94,7 @@ use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::Context;
 use fc_sends::failure::Reason;
 use fc_sends::fees::Fees;
-use fc_sends::tracker::{Ask, Tracker};
+use fc_sends::tracker::{Ask, Records as _, Tracker};
 use fc_sends::{failure, fees, nonce};
 use fc_vault::state::VaultState;
 use serde_json::{Map, Value, json};
@@ -198,8 +199,8 @@ pub struct Hold<'a> {
     pub clocks: Clocks,
     /// The app is in front; a desktop always is.
     pub front: bool,
-    /// Desktop's core, under design 0025's switch: a resend and a closing
-    /// take main's token, and nothing is given up.
+    /// Desktop's core, under design 0025's switch: a resend, a closing and
+    /// a discarding take main's token.
     pub desktop: bool,
     /// Main's display members of each held payment that has no row yet, by
     /// its id (design 0025, "The row"): the first write of its row takes
@@ -256,6 +257,9 @@ pub struct Sends {
     sited: BTreeSet<u64>,
     /// Those of them that have left it since the page requests last heard.
     left: Vec<u64>,
+    /// The request entering its account's queue now: one that finds the
+    /// turn free reads `may` before its token's life ([`Sends::run`]).
+    entering: Option<u64>,
 }
 
 /// Which of the core's requests to main one is.
@@ -459,6 +463,8 @@ enum Work {
     Retry(executor::Retry),
     Discard {
         intent: String,
+        /// Desktop's: the `intent-discard` token main presents (Q32).
+        token: Option<Zeroizing<String>>,
     },
     Close {
         intent: String,
@@ -475,10 +481,10 @@ impl Work {
             Work::Start(start) => start.token(),
             Work::Replace { token, .. } => Some(token),
             Work::SpeedUp(speed_up) => Some(speed_up.token()),
-            Work::Again { token, .. } | Work::Close { token, .. } => {
+            Work::Again { token, .. } | Work::Discard { token, .. } | Work::Close { token, .. } => {
                 token.as_deref().map(String::as_str)
             }
-            Work::Discard { .. } | Work::Retry(_) => None,
+            Work::Retry(_) => None,
         }
     }
 }
@@ -635,6 +641,7 @@ impl Sends {
             expiries: BTreeMap::new(),
             sited: BTreeSet::new(),
             left: Vec::new(),
+            entering: None,
         }
     }
 
@@ -798,12 +805,13 @@ impl Sends {
                     },
                 )
             }
-            // Never a desktop's (Q32): its table doesn't serve it.
-            "send.discard" if !hold.desktop => {
-                let fields = object(params, &["intent_id"], &[])?;
+            // On desktop with the user's `intent-discard` (design 0025, Q32).
+            "send.discard" => {
+                let fields = object(params, &hold.token_named(&["intent_id"]), &[])?;
                 let record = hold.record(text(fields, "intent_id")?)?;
+                let token = token_of(fields)?;
                 let intent = record.intent.clone();
-                (record.account(), None, Work::Discard { intent })
+                (record.account(), None, Work::Discard { intent, token })
             }
             "send.close" => {
                 let named = hold.token_named(&["intent_id", "block"]);
@@ -951,7 +959,9 @@ impl Sends {
             },
         );
         self.turns.entry(account.clone()).or_default().push_back(id);
+        self.entering = Some(id);
         self.run(&account, hold, outs);
+        self.entering = None;
         Ok(())
     }
 
@@ -1102,11 +1112,21 @@ impl Sends {
                 return;
             };
             // Its token died while it waited (design 0025, "Clocks"): it
-            // ends as the spend would refuse it, and asks nothing.
-            if self
-                .expiries
-                .get(&id)
-                .is_some_and(|at| *at <= hold.clocks.vault_ms)
+            // ends as the spend would refuse it, and asks nothing, whoever
+            // passed the turn on and whenever. But a resend, a closing and a
+            // discard that find the turn free as they come read `may`
+            // first, whatever the token (Q33, Q32): the spend of main's
+            // token, which comes after it, refuses a dead one.
+            let reads_may_first = self.entering == Some(id)
+                && matches!(
+                    work,
+                    Work::Again { .. } | Work::Close { .. } | Work::Discard { .. }
+                );
+            if !reads_may_first
+                && self
+                    .expiries
+                    .get(&id)
+                    .is_some_and(|at| *at <= hold.clocks.vault_ms)
             {
                 if let Some(token) = work.token() {
                     hold.approvals.burn(token);
@@ -1217,8 +1237,13 @@ impl Sends {
                 .map(|handed| Acted::Handed(Box::new(handed))),
             // At its turn ([`Sends::run`]).
             Work::Retry(_) => Err(crate::vault::internal().into()),
-            Work::Discard { intent } => {
+            // `may` first: a payment a try may have sent since, or a node
+            // refused, isn't offered, whatever the token (design 0025, Q32).
+            Work::Discard { intent, token } => {
                 hold.offered(intent, &broadcasting, |may| may.discard)?;
+                if let Some(token) = token {
+                    hold.discard_spent(context, intent, token)?;
+                }
                 hold.discard(intent)?;
                 Ok(Acted::Done)
             }
@@ -2522,8 +2547,8 @@ impl Hold<'_> {
     }
 
     /// A request's `required` members, and on desktop its `token` too (design
-    /// 0025, Q33): a resend or a closing there is main's, with the user's
-    /// token it asked for, as today.
+    /// 0025, Q33, Q32): a resend, a closing or a discarding there is main's,
+    /// with the user's token it asked for.
     fn token_named<'a>(&self, required: &[&'a str]) -> Vec<&'a str> {
         let mut named = required.to_vec();
         if self.desktop {
@@ -2558,6 +2583,26 @@ impl Hold<'_> {
             "hash": record.hash,
         });
         let kind = fc_approval::Kind::IntentResend;
+        let clocks = self.clocks;
+        self.approvals
+            .spend_intent(context.caller, token, kind, &payload, clocks)
+    }
+
+    /// Spends main's `intent-discard` token on the held payment `intent` as
+    /// the journal has it now, under the account's turn (design 0025, Q32):
+    /// bound as an `intent-close` is, to the payment and every hash it has,
+    /// in order. A token given for other hashes, or for another payment, is
+    /// refused, and nothing is voided.
+    fn discard_spent(
+        &mut self,
+        context: &Context,
+        intent: &str,
+        token: &str,
+    ) -> Result<(), ErrorBody> {
+        let record = self.record(intent)?;
+        let payment = self.get(intent).ok_or_else(not_offered)?;
+        let payload = every_hash(&record, &payment);
+        let kind = fc_approval::Kind::IntentDiscard;
         let clocks = self.clocks;
         self.approvals
             .spend_intent(context.caller, token, kind, &payload, clocks)
@@ -2926,23 +2971,29 @@ impl Hold<'_> {
     /// `send_failed` for the held payment `intent`, which wasn't handed over
     /// now.
     fn held_unsent(&mut self, reason: Reason, intent: &str) -> Refusal {
-        self.failed("not_sent", reason, intent, 0)
+        self.failed("not_sent", reason, intent, false)
     }
 
-    /// `send_failed` for the held payment `intent`: `tried` of its handoffs
-    /// ended so now, and one before them may be out all the same.
-    fn failed(&mut self, outcome: &str, reason: Reason, intent: &str, tried: usize) -> Refusal {
+    /// `send_failed` for the held payment `intent`, where one of its handoffs
+    /// may be out all the same: one before its last, which ended so now
+    /// where it was `tried` now, or else any.
+    fn failed(&mut self, outcome: &str, reason: Reason, intent: &str, tried: bool) -> Refusal {
         let earlier_out = self
             .intents
             .own_state(self.clocks.wall_ms)
-            .is_ok_and(|(intents, _)| intents.may_be_out(intent, tried));
+            .is_ok_and(|(intents, _)| match tried {
+                true => intents.earlier_may_be_out(intent),
+                false => intents.any_may_be_out(intent),
+            });
         send_failed(json!({
             "outcome": outcome, "reason": reason.as_str(),
             "intent_id": intent, "earlier_out": earlier_out,
         }))
     }
 
-    /// 0005's void: a payment that never left the phone is given up.
+    /// 0005's void: a payment that never left the phone, or desktop's core
+    /// (design 0025, Q32), is given up. The journal checks 0005's conditions
+    /// once more, and syncs before the answer.
     fn discard(&mut self, intent: &str) -> Result<(), ErrorBody> {
         let args = object_of(vec![("intentId", JsValue::string(intent))]);
         self.write("intents.void", args)?;
@@ -2982,7 +3033,7 @@ impl Hold<'_> {
             json!({ "chain_id": sent.record.chain_id, "outcome": outcome, "source": source, "class": class }),
         );
         if matches!(outcome, "rejected" | "not_sent") {
-            let mut refusal = self.failed(outcome, reason, intent, 1);
+            let mut refusal = self.failed(outcome, reason, intent, true);
             refusal.text = heard(payload);
             return Err(refusal);
         }
@@ -3177,6 +3228,25 @@ fn text<'a>(fields: &'a Map<String, Value>, name: &str) -> Result<&'a str, Error
         .get(name)
         .and_then(Value::as_str)
         .ok_or_else(|| invalid(format!("{name}: expected a string")))
+}
+
+/// What an `intent-close` or an `intent-discard` binds (design 0025): the
+/// held payment `record` and every hash it has, `payment`'s, in the
+/// journal's order (`intent-ipc.js` `closeBinding`).
+fn every_hash(record: &Record, payment: &fc_sends::tracker::Payment) -> Value {
+    let hashes: Vec<String> = payment
+        .of
+        .hashes
+        .iter()
+        .map(|hash| fc_evm::to_hex(hash))
+        .collect();
+    json!({
+        "intent_id": record.intent,
+        "chain_id": record.chain_id.to_string(),
+        "sender": record.sender,
+        "nonce": record.nonce.to_string(),
+        "hashes": hashes,
+    })
 }
 
 /// A request's `token`, where it names one.

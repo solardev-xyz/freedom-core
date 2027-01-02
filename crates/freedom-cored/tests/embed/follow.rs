@@ -628,6 +628,18 @@ fn a_closing_binds_every_transaction_in_order() {
     let replaced = days.payer.call("send.replace", params);
     assert_eq!(replaced["result"]["outcome"], "uncertain", "{replaced}");
     let (first, second) = (&sent["result"]["hash"], &replaced["result"]["hash"]);
+    // Two of the user's tokens, which die long before the closing is
+    // offered (Codex's review of #801): at the turn `may` is read first, so
+    // the first is `SEND_NOT_OFFERED` then, as any token would be, not
+    // `expired`, and the second is refused once the closing is offered.
+    let payload = json!({
+        "intent_id": intent, "chain_id": "100", "sender": WALLET, "nonce": "7",
+        "hashes": [first, second],
+    });
+    let mut dying = [(); 2].map(|()| {
+        let asked = json!({ "kind": "intent-close", "payload": payload });
+        json!({ "intent_id": intent, "block": 100, "token": days.payer.issues(asked) })
+    });
     // Its nonce is used at the finalized block, by neither, for a day.
     let chain = |fails: Value| {
         json!({
@@ -640,6 +652,8 @@ fn a_closing_binds_every_transaction_in_order() {
     days.quiet();
     days.pass(24 * HOUR - 1);
     days.quiet();
+    let late = days.payer.call("send.close", dying[0].take());
+    assert_eq!(late["error"]["data"]["code"], "SEND_NOT_OFFERED", "{late}");
     days.pass(10 * MINUTE);
     days.quiet();
     days.chain_with(chain(json!({ "block": { "fails": true } })));
@@ -683,6 +697,12 @@ fn a_closing_binds_every_transaction_in_order() {
         replay["error"]["data"]["reason"], "unknown_token",
         "{replay}"
     );
+    assert_eq!(days.held()["intent_id"], intent);
+    // Offered now, the spend refuses the second dead token: a day on, a
+    // mint has dropped it from the approvals, so it is no token they have.
+    let dead = days.payer.call("send.close", dying[1].take());
+    assert_eq!(dead["error"]["code"], "not_authorized", "{dead}");
+    assert_eq!(dead["error"]["data"]["reason"], "unknown_token", "{dead}");
     assert_eq!(days.held()["intent_id"], intent);
     let (_, closed) = close(&mut days, &intent, [first, second], 100);
     assert_eq!(closed["result"], json!({}), "{closed}");

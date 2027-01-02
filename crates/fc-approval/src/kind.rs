@@ -1,7 +1,9 @@
-//! The eleven token kinds (design 0012, "Tokens").
+//! The eleven token kinds (design 0012, "Tokens"), and the kinds later
+//! designs add.
 
 /// What a confirmation is for. The names are the reference's
-/// (`signing-confirmation.js`, `KINDS`).
+/// (`signing-confirmation.js`, `KINDS`), but `intent-discard`'s, which
+/// design 0025 adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     WalletSend,
@@ -13,6 +15,10 @@ pub enum Kind {
     IntentResend,
     IntentReplace,
     IntentClose,
+    /// Giving up a payment that never left (design 0025, Q32): bound as
+    /// `intent-close` is. The reference has no such kind: desktop never
+    /// offered a void (`intent-store.js`'s `void` has no caller).
+    IntentDiscard,
     ExecutorSend,
     X402Payment,
     /// Signing in to the site a tab loaded, with an ERC-4361 message
@@ -44,7 +50,7 @@ pub enum Scope {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 12] = [
+    pub const ALL: [Kind; 13] = [
         Kind::WalletSend,
         Kind::DappSend,
         Kind::SignMessage,
@@ -54,6 +60,7 @@ impl Kind {
         Kind::IntentResend,
         Kind::IntentReplace,
         Kind::IntentClose,
+        Kind::IntentDiscard,
         Kind::ExecutorSend,
         Kind::X402Payment,
         Kind::SignIn,
@@ -70,6 +77,7 @@ impl Kind {
             Kind::IntentResend => "intent-resend",
             Kind::IntentReplace => "intent-replace",
             Kind::IntentClose => "intent-close",
+            Kind::IntentDiscard => "intent-discard",
             Kind::ExecutorSend => "executor-send",
             Kind::X402Payment => "x402-payment",
             Kind::SignIn => "sign-in",
@@ -90,6 +98,7 @@ impl Kind {
             | Kind::IntentResend
             | Kind::IntentReplace
             | Kind::IntentClose
+            | Kind::IntentDiscard
             | Kind::ExecutorSend
             | Kind::X402Payment
             | Kind::SignIn => PageRule::Forbidden,
@@ -101,7 +110,7 @@ impl Kind {
     pub fn takes_account(self) -> bool {
         !matches!(
             self,
-            Kind::IntentResend | Kind::IntentReplace | Kind::IntentClose
+            Kind::IntentResend | Kind::IntentReplace | Kind::IntentClose | Kind::IntentDiscard
         )
     }
 }

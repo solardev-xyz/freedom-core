@@ -309,24 +309,26 @@ impl Payer {
         self.answer(id)
     }
 
-    /// Begins the app's `method`, or main's. On desktop a resend and a
-    /// closing present the user's token, as main asks for it today (design
-    /// 0025, Q33), unless the test gives one.
+    /// Begins the app's `method`, or main's. On desktop a resend, a closing
+    /// and a discarding present the user's token, as main asks for it
+    /// (design 0025, Q33, Q32), unless the test gives one.
     pub fn begin(&mut self, method: &str, params: Value) -> u64 {
         let params = self.mains_token(method, params);
         self.shell.begin("shell", method, params)
     }
 
-    /// `params`, with the token desktop's main presents for a resend or a
-    /// closing (`intent-ipc.js` `resendBinding`, `closeBinding`): minted for
-    /// the payment as the journal has it, with its latest hash, the one a
-    /// desktop resends, or every hash it has. For one the journal doesn't
-    /// have main mints none (`heldView`): the test presents one that names
-    /// nothing, and hears the core's refusal.
-    fn mains_token(&mut self, method: &str, mut params: Value) -> Value {
+    /// `params`, with the token desktop's main presents for a resend, a
+    /// closing or a discarding (`intent-ipc.js` `resendBinding`,
+    /// `closeBinding`, and design 0025's `intent-discard`, bound as a
+    /// closing): minted for the payment as the journal has it, with its
+    /// latest hash, the one a desktop resends, or every hash it has. For one
+    /// the journal doesn't have main mints none (`heldView`): the test
+    /// presents one that names nothing, and hears the core's refusal.
+    pub fn mains_token(&mut self, method: &str, mut params: Value) -> Value {
         let kind = match method {
             "send.again" => "intent-resend",
             "send.close" => "intent-close",
+            "send.discard" => "intent-discard",
             _ => return params,
         };
         if !desktop() || params.get("token").is_some() {
@@ -488,15 +490,6 @@ pub fn sender_of(tx: &SignedTx) -> String {
 
 pub fn hash_of(raw: &str) -> String {
     fc_evm::to_hex(&fc_evm::keccak256(&parse_bytes(raw, "raw").unwrap()))
-}
-
-/// What a held payment's `may` says, as the core this test runs says it: on
-/// desktop never `discard` (design 0025, Q32).
-pub fn may(offered: &[&str]) -> Value {
-    let offered = offered
-        .iter()
-        .filter(|may| !desktop() || **may != "discard");
-    json!(offered.collect::<Vec<_>>())
 }
 
 /// A payment of `value` to the shop.
@@ -837,7 +830,7 @@ fn every_ending_is_told_as_what_it_is() {
         }
         assert_eq!(
             (&last["attention"], &last["may"]),
-            (&json!(attention), &self::may(&may)),
+            (&json!(attention), &json!(may)),
             "{answer}"
         );
     }
@@ -848,12 +841,10 @@ fn every_ending_is_told_as_what_it_is() {
     // One that a later payment waits behind can't be given up.
     assert_eq!(held[2]["may"], json!(["again"]), "{held:?}");
     let refused = payer.call("send.discard", json!({ "intent_id": held[2]["intent_id"] }));
-    let unserved = if desktop() {
-        "unknown_method"
-    } else {
-        "invalid_argument"
-    };
-    assert_eq!(code(&refused), unserved, "{refused}");
+    assert_eq!(
+        refused["error"]["data"]["code"], "SEND_NOT_OFFERED",
+        "{refused}"
+    );
     assert_eq!(held[4]["may"], json!(["again", "replace"]));
     // Without a network now, the two that a node refused have left the phone
     // before, and what each was refused for still says what helps.
@@ -1151,6 +1142,82 @@ fn a_payment_that_never_left_can_be_given_up() {
     assert_eq!(payer.shell.close(), End::Closed);
 }
 
+/// A discard compacts the journal, as the reference's void does, and
+/// compaction folds this run's finished tries into each payment's summary,
+/// where a refused one counts as out. What the others show stays as it was
+/// all the same: how each try of this run ended and why a node refused it,
+/// so no replacement is offered that wasn't, and a try that never leaves
+/// says no earlier one may be out (Codex's review of #801, A1).
+#[test]
+fn a_discard_keeps_how_the_others_ended() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut payer = Payer::new(root.path());
+    for answer in [
+        refuses(-32000, "insufficient funds for gas * price + value"),
+        accepts(),
+        refuses(-32000, "transaction underpriced"),
+        unsent(),
+    ] {
+        payer.broadcasts = VecDeque::from([answer]);
+        payer.sends(&coins(5));
+    }
+    let shown = |held: &[Value]| -> Vec<Value> {
+        let members = ["intent_id", "attention", "may", "gap", "reason_class"];
+        let shown = |payment: &Value| json!(members.map(|name| payment.get(name)));
+        held.iter().map(shown).collect()
+    };
+    let before = payer.held_payments();
+    let told: Vec<(&Value, &Value)> = before
+        .iter()
+        .map(|payment| (&payment["attention"], &payment["may"]))
+        .collect();
+    assert_eq!(
+        json!(told),
+        json!([
+            ["refused", ["again"]],
+            ["sent", ["again"]],
+            ["refused", ["again", "replace"]],
+            ["not-sent", ["again", "discard"]],
+        ])
+    );
+    let last = json!({ "intent_id": before[3]["intent_id"] });
+    let given_up = payer.call("send.discard", last);
+    assert_eq!(given_up["result"], json!({}), "{given_up}");
+    // Compacted: the tries of this run are folded into the summaries.
+    let kinds = payer.kinds();
+    assert!(!kinds.iter().any(|kind| kind == "outcome"), "{kinds:?}");
+    let after = payer.held_payments();
+    assert_eq!(shown(&after), shown(&before[..3]));
+    // A replacement the refusal didn't offer still isn't, and nothing goes.
+    let refused = &before[0]["intent_id"];
+    let raised = json!({
+        "max_fee_per_gas": (78 * GWEI).to_string(),
+        "max_priority_fee_per_gas": (22 * GWEI / 10).to_string(),
+    });
+    let token = payer.issues(json!({
+        "kind": "intent-replace", "fee_ack": true,
+        "payload": { "intent_id": refused, "fees": raised },
+    }));
+    let sent = payer.sent().len();
+    let params = json!({ "intent_id": refused, "fees": raised, "token": token });
+    let replaced = payer.call("send.replace", params);
+    assert_eq!(
+        replaced["error"]["data"]["code"], "SEND_NOT_OFFERED",
+        "{replaced}"
+    );
+    assert_eq!(payer.sent().len(), sent);
+    // A try that never leaves: no earlier one may be out, and the payment
+    // stays refused, for the same reason.
+    payer.broadcasts = VecDeque::from([unsent()]);
+    let again = payer.call("send.again", json!({ "intent_id": refused }));
+    assert_eq!(reason(&again), json!(["not_sent", "provider"]));
+    assert_eq!(again["error"]["data"]["earlier_out"], false, "{again}");
+    let now = payer.held_payments();
+    assert_eq!(shown(&now[..1]), shown(&before[..1]));
+    assert_eq!(payer.shell.close(), End::Closed);
+}
+
 /// A cancel ends a payment that waits or that has no nonce yet, with its
 /// token, and does nothing to one that is on its way.
 #[test]
@@ -1392,7 +1459,7 @@ fn what_cant_be_written_down_isnt_sent() {
     assert_eq!(held[0]["intent_id"], sent["error"]["data"]["intent_id"]);
     assert_eq!(
         (&held[0]["attention"], &held[0]["may"]),
-        (&json!("not-sent"), &may(&["again", "discard"]))
+        (&json!("not-sent"), &json!(["again", "discard"]))
     );
     assert!(payer.sent().is_empty());
     assert_eq!(sent["error"]["data"]["earlier_out"], false);
@@ -1759,6 +1826,16 @@ mod again_on_desktop {
     #[test]
     fn a_payment_without_a_count_isnt_sent() {
         on_desktop(super::a_payment_without_a_count_isnt_sent);
+    }
+
+    #[test]
+    fn a_payment_that_never_left_can_be_given_up() {
+        on_desktop(super::a_payment_that_never_left_can_be_given_up);
+    }
+
+    #[test]
+    fn a_discard_keeps_how_the_others_ended() {
+        on_desktop(super::a_discard_keeps_how_the_others_ended);
     }
 
     #[test]

@@ -1558,12 +1558,12 @@ struct HelloParams {
     /// Design 0025's switch ("The switch"): `true` once main sends every
     /// payment through the core. A desktop core takes it only where
     /// `store_moved`'s echo names `intents` and `payments`, and until DSK-6
-    /// only in a build with the test hooks; it then serves 0022's `send.*`
-    /// (but `send.discard`), refuses the journal's writes, `sign.transaction`
-    /// and main's writes of the rows of intents, and follows the payments
-    /// from the hello on. Absent means `false`: everything as before. An
-    /// app's core sends its payments anyway, and ignores it. Answered with
-    /// `sends: true` when taken.
+    /// only in a build with the test hooks; it then serves 0022's `send.*`,
+    /// refuses the journal's writes, `sign.transaction` and main's writes of
+    /// the rows of intents, and follows the payments from the hello on.
+    /// Absent means `false`: everything as before. An app's core sends its
+    /// payments anyway, and ignores it. Answered with `sends: true` when
+    /// taken.
     #[serde(default)]
     sends: bool,
 }

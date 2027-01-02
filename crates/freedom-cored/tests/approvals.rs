@@ -208,6 +208,7 @@ fn a_page_mints_nothing_itself() {
         "intent-resend",
         "intent-replace",
         "intent-close",
+        "intent-discard",
         "executor-send",
         "x402-payment",
         "sign-in",
@@ -351,13 +352,16 @@ fn each_caller_mints_only_its_kinds() {
             None,
         );
     }
-    // Unknown kinds and members.
-    let unknown = json!({ "kind": "x402-cap-update", "account": 0, "payload": {} });
-    refused(
-        &issue(&mut core, &mut id, &shell(), unknown),
-        "invalid_argument",
-        None,
-    );
+    // Unknown kinds and members. `intent-discard` is one without design
+    // 0025's switch, which this hello doesn't take (DSK-6b).
+    for kind in ["x402-cap-update", "intent-discard"] {
+        let unknown = json!({ "kind": kind, "account": 0, "payload": {} });
+        for context in [chrome(), shell()] {
+            let reply = issue(&mut core, &mut id, &context, unknown.clone());
+            refused(&reply, "invalid_argument", None);
+            assert_eq!(reply["error"]["message"], "unknown confirmation kind");
+        }
+    }
     let extra =
         json!({ "kind": "wallet-send", "account": 0, "payload": { "tx": send_tx() }, "page": 1 });
     refused(

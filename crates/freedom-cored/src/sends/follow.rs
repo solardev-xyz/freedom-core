@@ -607,14 +607,7 @@ impl Hold<'_> {
         let record = self.record(intent)?;
         let payment = self.get(intent).ok_or_else(super::not_offered)?;
         if let Some(token) = token {
-            let hashes: Vec<String> = payment.of.hashes.iter().map(|hash| to_hex(hash)).collect();
-            let payload = json!({
-                "intent_id": intent,
-                "chain_id": record.chain_id.to_string(),
-                "sender": record.sender,
-                "nonce": record.nonce.to_string(),
-                "hashes": hashes,
-            });
+            let payload = super::every_hash(&record, &payment);
             let (kind, clocks) = (fc_approval::Kind::IntentClose, self.clocks);
             self.approvals
                 .spend_intent(context.caller, token, kind, &payload, clocks)?;

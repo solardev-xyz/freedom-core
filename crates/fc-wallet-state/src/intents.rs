@@ -17,7 +17,7 @@
 //! file aside with it.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Display;
 
 use fc_evm::{DecodeError, SignedTx, U256, decode_signed, keccak256, to_hex};
@@ -54,6 +54,10 @@ pub const LIMITS: Limits = Limits {
 };
 
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// The most ends of this run a held intent keeps past compaction
+/// ([`RunFold`]); older ones fold into what the send layer reads of them.
+const MAX_RUN_ENDS: usize = 64;
 const TEXT_ORIGIN: usize = 2048;
 const TEXT_KEY: usize = 256;
 const OUTCOME_SOURCE: usize = 64;
@@ -235,6 +239,69 @@ struct Outcome {
     run: JsString,
 }
 
+/// What compaction folded of a held intent's handoffs in this run, kept in
+/// memory for the send layer's two reads, [`Intents::handoff_ends`] and
+/// [`Intents::any_may_be_out`] and [`Intents::earlier_may_be_out`] (design
+/// 0022, "Held payments"; 0025's DSK-6b):
+/// the file keeps only the summary, whose `possibly_sent` counts a refused
+/// try as out, while the send layer tells a payment by how each try of this
+/// run ended. Nothing the reference has reads it: no record, view or load,
+/// so the journal and its vectors are unchanged. A void compacts the file
+/// (`compactQuietly`), and so does a write that finds no room.
+#[derive(Debug, Clone, Default)]
+struct RunFold {
+    /// Whether a handoff of an earlier run may have been sent: the summary's
+    /// word before this run's first fold, which folds this run's in.
+    earlier: Option<bool>,
+    /// This run's handoffs at the last fold, in their order: at most
+    /// [`MAX_RUN_ENDS`] of them, with those still open then and the last
+    /// refusal in their places ([`RunFold::push`]).
+    ends: VecDeque<RunEnd>,
+    /// Whether one of the ends dropped past the bound may be out.
+    dropped_out: bool,
+}
+
+impl RunFold {
+    /// `end`, the next of this run's handoffs, past the ends kept. Past
+    /// [`MAX_RUN_ENDS`] the oldest that ended goes, and what the send
+    /// layer reads of it stays: whether it may be out, in `dropped_out`.
+    /// An open one stays, as there are at most `open_handoffs_per_intent`
+    /// of those, and so does the last refusal, in its place, as a try that
+    /// never left says no more than the refusal before it (0022's
+    /// `earlier-refusal`). Each push drops at most one, so the ends never
+    /// grow past the bound and those few.
+    fn push(&mut self, end: RunEnd) {
+        self.ends.push_back(end);
+        if self.ends.len() <= MAX_RUN_ENDS {
+            return;
+        }
+        let refused = |end: &RunEnd| matches!(end, RunEnd::Ended("rejected", _));
+        let last_refusal = self.ends.iter().rposition(refused);
+        let droppable = self
+            .ends
+            .iter()
+            .enumerate()
+            .position(|(at, end)| matches!(end, RunEnd::Ended(..)) && Some(at) != last_refusal);
+        if let Some(RunEnd::Ended(outcome, _)) = droppable.and_then(|at| self.ends.remove(at)) {
+            self.dropped_out |= out(outcome);
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RunEnd {
+    /// It ended so, and was folded: its outcome and reason class.
+    Ended(&'static str, Option<JsString>),
+    /// It was still open: its end is the handoff's own, once written.
+    Open(JsString),
+}
+
+/// Whether a handoff that ended `outcome` may be out (0022's
+/// `earlier-handoff`).
+fn out(outcome: &str) -> bool {
+    matches!(outcome, "sent" | "uncertain")
+}
+
 #[derive(Debug, Clone)]
 struct Handoff {
     id: JsString,
@@ -290,6 +357,8 @@ struct Intent {
     /// had. The reference sizes it again only with a new hash, so a
     /// withdrawn origin keeps counting until then.
     sized: Cell<Option<(usize, usize)>>,
+    /// This run's ends that compaction folded, for the send layer alone.
+    run_fold: RunFold,
 }
 
 impl Intent {
@@ -321,6 +390,64 @@ impl Intent {
         )
     }
 
+    /// How this run's handoffs ended, in their order, those compaction
+    /// folded included: each one's outcome and reason class, none for one
+    /// whose end isn't known.
+    fn run_ends(&self) -> Vec<Option<(&'static str, Option<&str>)>> {
+        fn end(handoff: &Handoff) -> Option<(&'static str, Option<&str>)> {
+            let end = handoff.outcome.as_ref()?;
+            Some((end.outcome, end.reason_class.as_ref().map(JsString::as_str)))
+        }
+        let fold = &self.run_fold;
+        let mut ends = Vec::with_capacity(fold.ends.len() + self.handoffs.len());
+        let mut named = Vec::new();
+        for kept in &fold.ends {
+            ends.push(match kept {
+                RunEnd::Ended(outcome, class) => {
+                    Some((*outcome, class.as_ref().map(JsString::as_str)))
+                }
+                RunEnd::Open(id) => {
+                    named.push(id);
+                    self.handoff(id).and_then(end)
+                }
+            });
+        }
+        let since = self.handoffs.iter().filter(|h| !named.contains(&&h.id));
+        ends.extend(since.map(end));
+        ends
+    }
+
+    /// Before compaction folds this run's finished handoffs: their ends, in
+    /// order with those still open, for the send layer ([`RunFold`]), into
+    /// a fold that stays within its bound as each comes.
+    fn keep_run_ends(&mut self) {
+        let ended = |handoff: &Handoff| match &handoff.outcome {
+            Some(end) => RunEnd::Ended(end.outcome, end.reason_class.clone()),
+            None => RunEnd::Open(handoff.id.clone()),
+        };
+        let before = std::mem::take(&mut self.run_fold.ends);
+        let mut fold = RunFold {
+            earlier: Some(self.run_fold.earlier.unwrap_or(self.summary.1)),
+            ends: VecDeque::with_capacity(MAX_RUN_ENDS + 1),
+            dropped_out: self.run_fold.dropped_out,
+        };
+        let mut named = Vec::new();
+        for end in before {
+            fold.push(match end {
+                RunEnd::Open(id) => {
+                    let now = self.handoff(&id).map_or(RunEnd::Open(id.clone()), ended);
+                    named.push(id);
+                    now
+                }
+                ended => ended,
+            });
+        }
+        for handoff in self.handoffs.iter().filter(|h| !named.contains(&h.id)) {
+            fold.push(ended(handoff));
+        }
+        self.run_fold = fold;
+    }
+
     /// The summary as compaction writes it: finished handoffs folded in.
     fn folded(&self) -> (f64, bool) {
         let finished: Vec<&Handoff> = self.finished().collect();
@@ -338,6 +465,7 @@ impl Intent {
     fn close(&mut self, at: f64) {
         self.summary = self.tally();
         self.handoffs.clear();
+        self.run_fold = RunFold::default();
         for entry in &mut self.hashes {
             entry.raw = None;
             entry.fields = None;
@@ -381,6 +509,7 @@ fn fresh(
         created_at: at,
         updated_at: at,
         sized: Cell::new(None),
+        run_fold: RunFold::default(),
     }
 }
 
@@ -1656,6 +1785,7 @@ impl Intents {
         self.by_id
             .retain(|id, i| i.state == State::Held || kept.contains(id));
         for intent in self.by_id.values_mut().filter(|i| i.state == State::Held) {
+            intent.keep_run_ends();
             intent.summary = intent.folded();
             intent.handoffs.retain(|h| h.outcome.is_none());
         }
@@ -1740,34 +1870,47 @@ impl Intents {
 
     /// How this run's handoffs of intent `intent_id` ended, in their order:
     /// each one's outcome and reason class. None for one whose end isn't
-    /// known.
+    /// known. Those compaction folded in this run are still told
+    /// ([`RunFold`]).
     pub fn handoff_ends(&self, intent_id: &str) -> Vec<Option<(&'static str, Option<&str>)>> {
-        let intent = self.by_id.get(&JsString::from(intent_id));
-        let handoffs = intent.map_or(&[][..], |intent| &intent.handoffs);
-        let ends = handoffs.iter().map(|handoff| {
-            let end = handoff.outcome.as_ref()?;
-            let class = end.reason_class.as_ref().map(JsString::as_str);
-            Some((end.outcome, class))
-        });
-        ends.collect()
+        self.by_id
+            .get(&JsString::from(intent_id))
+            .map(Intent::run_ends)
+            .unwrap_or_default()
     }
 
-    /// Whether a handoff of intent `intent_id` may be out, its last
-    /// `but_last` aside (design 0022, `earlier-handoff`): it ended as sent or
-    /// uncertain, or its end isn't known. Of an earlier run's the store only
-    /// knows whether they all stayed here, so a refused one counts as out.
-    pub fn may_be_out(&self, intent_id: &str, but_last: usize) -> bool {
+    /// Whether any handoff of intent `intent_id` may be out: it ended as
+    /// sent or uncertain, or its end isn't known. Of an earlier run's the
+    /// store only knows whether they all stayed here, so a refused one
+    /// counts as out. This run's are read as they ended, those compaction
+    /// folded included ([`RunFold`]).
+    pub fn any_may_be_out(&self, intent_id: &str) -> bool {
+        self.out_but_last(intent_id, 0)
+    }
+
+    /// [`Intents::any_may_be_out`], its last handoff aside, which the caller
+    /// tells of itself (design 0022, `earlier-handoff`).
+    pub fn earlier_may_be_out(&self, intent_id: &str) -> bool {
+        self.out_but_last(intent_id, 1)
+    }
+
+    /// The two questions above, and no other: a fold keeps what they read
+    /// exactly, while an end it dropped counts whatever is skipped (Codex's
+    /// review of freedom-core #801, C1). Over 50 ends are newer than any
+    /// dropped one, beside the open handoffs and the last refusal.
+    fn out_but_last(&self, intent_id: &str, but_last: usize) -> bool {
         let Some(intent) = self.by_id.get(&JsString::from(intent_id)) else {
             return false;
         };
-        let mut handoffs = intent.handoffs.iter().rev().skip(but_last);
-        intent.summary.1
-            || handoffs.any(|handoff| {
-                handoff
-                    .outcome
-                    .as_ref()
-                    .is_none_or(|o| matches!(o.outcome, "sent" | "uncertain"))
-            })
+        let fold = &intent.run_fold;
+        let earlier = fold.earlier.unwrap_or(intent.summary.1) || fold.dropped_out;
+        let ends = intent.run_ends();
+        earlier
+            || ends
+                .iter()
+                .rev()
+                .skip(but_last)
+                .any(|end| end.is_none_or(|(outcome, _)| out(outcome)))
     }
 
     /// The held payments `origin` asked for, each as its [`summary`].
@@ -2342,6 +2485,223 @@ mod tests {
         ] {
             assert_eq!(HeldKey::parse(&cursor), None, "{cursor}");
         }
+    }
+
+    fn ended(id: &str, outcome: Option<(&'static str, Option<&str>)>) -> Handoff {
+        let run = JsString::from("run");
+        Handoff {
+            id: JsString::from(id),
+            hash: String::new(),
+            at: 0.0,
+            run: run.clone(),
+            outcome: outcome.map(|(outcome, class)| Outcome {
+                outcome,
+                source: None,
+                reason_class: class.map(JsString::from),
+                at: 0.0,
+                run,
+            }),
+            record: JsValue::Null,
+        }
+    }
+
+    fn holding(handoffs: Vec<Handoff>) -> Intents {
+        let id = JsString::from("aaaaaaaa");
+        let mut intent = fresh(id.clone(), 100.0, "0xab".into(), 7.0, None, None, 0.0);
+        intent.handoffs = handoffs;
+        Intents {
+            limits: LIMITS,
+            by_id: BTreeMap::from([(id, intent)]),
+            sequence: 0,
+        }
+    }
+
+    fn ends(intents: &Intents) -> Vec<Option<(&'static str, Option<String>)>> {
+        let ends = intents.handoff_ends("aaaaaaaa").into_iter();
+        ends.map(|end| end.map(|(outcome, class)| (outcome, class.map(str::to_owned))))
+            .collect()
+    }
+
+    /// Compaction folds this run's finished handoffs into the summary, as
+    /// the reference's does, and the send layer still reads how each ended,
+    /// in order, those still open by their own end once it is written
+    /// (Codex's review of freedom-core #801, A1). The summary itself is the
+    /// reference's: a refused one counts as possibly sent.
+    #[test]
+    fn compaction_keeps_this_runs_ends_for_the_send_layer() {
+        let mut intents = holding(vec![
+            ended("h1", Some(("rejected", Some("insufficient funds")))),
+            ended("h2", None),
+            ended("h3", Some(("not_sent", None))),
+        ]);
+        let before = ends(&intents);
+        assert!(intents.any_may_be_out("aaaaaaaa"));
+        intents.compacted();
+        let intent = &intents.by_id[&JsString::from("aaaaaaaa")];
+        assert_eq!((intent.summary, intent.handoffs.len()), ((2.0, true), 1));
+        assert_eq!(ends(&intents), before);
+        assert!(intents.any_may_be_out("aaaaaaaa"));
+        // The open one ends, then another comes, and a second fold keeps
+        // the order.
+        let intent = intents.by_id.values_mut().next().unwrap();
+        intent.handoffs[0] = ended("h2", Some(("not_sent", None)));
+        intent.handoffs.push(ended("h4", Some(("not_sent", None))));
+        let refused = Some(("rejected", Some("insufficient funds".to_owned())));
+        let unsent = Some(("not_sent", None));
+        assert_eq!(
+            ends(&intents),
+            [
+                refused.clone(),
+                unsent.clone(),
+                unsent.clone(),
+                unsent.clone()
+            ]
+        );
+        assert!(!intents.any_may_be_out("aaaaaaaa"));
+        intents.compacted();
+        assert_eq!(
+            ends(&intents),
+            [refused, unsent.clone(), unsent.clone(), unsent]
+        );
+        assert!(!intents.any_may_be_out("aaaaaaaa"));
+        assert!(
+            intents
+                .by_id
+                .values()
+                .all(|intent| intent.handoffs.is_empty())
+        );
+        // A close forgets them.
+        intents
+            .by_id
+            .values_mut()
+            .for_each(|intent| intent.close(1.0));
+        assert!(ends(&intents).is_empty());
+    }
+
+    /// Past [`MAX_RUN_ENDS`] the oldest that ended go, and what the send
+    /// layer reads of them stays: that one may be out, and the last refusal,
+    /// in its place.
+    #[test]
+    fn this_runs_ends_are_bounded() {
+        let mut handoffs = vec![
+            ended("r", Some(("rejected", Some("nonce")))),
+            ended("u", Some(("uncertain", None))),
+        ];
+        for at in 0..MAX_RUN_ENDS {
+            handoffs.push(ended(&format!("n{at}"), Some(("not_sent", None))));
+        }
+        let mut intents = holding(handoffs);
+        // The uncertain one may be out, and once dropped it still counts.
+        let out = |intents: &Intents| {
+            let id = "aaaaaaaa";
+            [intents.any_may_be_out(id), intents.earlier_may_be_out(id)]
+        };
+        assert_eq!(out(&intents), [true, true]);
+        intents.compacted();
+        let kept = ends(&intents);
+        assert_eq!(kept.len(), MAX_RUN_ENDS);
+        assert_eq!(kept[0], Some(("rejected", Some("nonce".to_owned()))));
+        assert!(kept[1..].iter().all(|end| *end == Some(("not_sent", None))));
+        assert_eq!(out(&intents), [true, true]);
+    }
+
+    /// Both questions the send layer asks read the same before a fold and
+    /// after it, whatever the bound dropped (Codex's review of
+    /// freedom-core #801, C1): a refusal and a try that may be out, then
+    /// tries that never left, the last refusal kept in its place.
+    #[test]
+    fn both_questions_read_the_same_across_a_fold() {
+        let unsent =
+            |count: usize| (0..count).map(|at| ended(&format!("n{at}"), Some(("not_sent", None))));
+        let refused = || ended("r", Some(("rejected", None)));
+        let sent = || ended("s", Some(("sent", None)));
+        let cases: [Vec<Handoff>; 4] = [
+            [refused(), sent()]
+                .into_iter()
+                .chain(unsent(MAX_RUN_ENDS - 1))
+                .collect(),
+            std::iter::once(sent())
+                .chain(unsent(MAX_RUN_ENDS))
+                .collect(),
+            std::iter::once(refused())
+                .chain(unsent(MAX_RUN_ENDS + 1))
+                .collect(),
+            unsent(MAX_RUN_ENDS)
+                .chain([ended("u", Some(("uncertain", None))), refused()])
+                .collect(),
+        ];
+        let asked = |intents: &Intents| {
+            let id = "aaaaaaaa";
+            [intents.any_may_be_out(id), intents.earlier_may_be_out(id)]
+        };
+        for (at, handoffs) in cases.into_iter().enumerate() {
+            let mut intents = holding(handoffs);
+            let before = asked(&intents);
+            intents.compacted();
+            assert!(ends(&intents).len() <= MAX_RUN_ENDS, "{at}");
+            assert_eq!(asked(&intents), before, "{at}");
+        }
+    }
+
+    /// However many ends a fold takes, it keeps no more than the bound, and
+    /// those few it may not drop (Codex's review of freedom-core #801, B2).
+    #[test]
+    fn a_fold_stays_within_its_bound_as_it_goes() {
+        let mut handoffs: Vec<Handoff> = (0..4096)
+            .map(|at| ended(&format!("n{at}"), Some(("not_sent", None))))
+            .collect();
+        handoffs.push(ended("late", Some(("sent", None))));
+        let mut intents = holding(handoffs);
+        intents.compacted();
+        let fold = &intents.by_id[&JsString::from("aaaaaaaa")].run_fold;
+        assert_eq!(fold.ends.len(), MAX_RUN_ENDS);
+        assert!(
+            fold.ends.capacity() <= 2 * (MAX_RUN_ENDS + 1),
+            "{}",
+            fold.ends.capacity()
+        );
+        assert!(!fold.dropped_out);
+        assert_eq!(ends(&intents).last(), Some(&Some(("sent", None))));
+    }
+
+    /// A refusal the bound would drop keeps its place among the open
+    /// handoffs before it (Codex's review of freedom-core #801, B3): one of
+    /// them that later ends refused is older, and doesn't outrank it.
+    #[test]
+    fn a_kept_refusal_keeps_its_place() {
+        let mut handoffs = vec![
+            ended("open", None),
+            ended("fees", Some(("rejected", Some("transaction underpriced")))),
+        ];
+        for at in 0..MAX_RUN_ENDS {
+            handoffs.push(ended(&format!("n{at}"), Some(("not_sent", None))));
+        }
+        let mut intents = holding(handoffs);
+        intents.compacted();
+        let intent = intents.by_id.values_mut().next().unwrap();
+        intent.handoffs[0] = ended("open", Some(("rejected", Some("insufficient funds"))));
+        let kept = ends(&intents);
+        assert_eq!(kept.len(), MAX_RUN_ENDS);
+        let refusals: Vec<Option<String>> = kept
+            .iter()
+            .flatten()
+            .filter(|(outcome, _)| *outcome == "rejected")
+            .map(|(_, class)| class.clone())
+            .collect();
+        let classes = ["insufficient funds", "transaction underpriced"];
+        assert_eq!(refusals, classes.map(|class| Some(class.to_owned())));
+        // A newer refusal lets the older go.
+        let intent = intents.by_id.values_mut().next().unwrap();
+        intent
+            .handoffs
+            .push(ended("nonce", Some(("rejected", Some("nonce")))));
+        intents.compacted();
+        let kept = ends(&intents);
+        assert_eq!(
+            kept.last(),
+            Some(&Some(("rejected", Some("nonce".to_owned()))))
+        );
+        assert_eq!(kept.len(), MAX_RUN_ENDS);
     }
 
     #[test]

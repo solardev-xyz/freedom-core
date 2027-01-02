@@ -324,9 +324,10 @@ impl Hold<'_> {
         let (intents, run) = self.intents.own_state(self.clocks.wall_ms)?;
         let run = run.to_string();
         let summary = intents.summary(intent).ok_or_else(crate::vault::internal)?;
-        let earlier_out = intents.may_be_out(intent, 1);
-        // Never on desktop, which doesn't give a payment up (design 0025, Q32).
-        let voidable = !self.desktop && intents.void_refusal(intent, &run) == Some(None);
+        let earlier_out = intents.earlier_may_be_out(intent);
+        // 0005's conditions for a void, on desktop too (design 0025, Q32):
+        // each start of the core is a run.
+        let voidable = intents.void_refusal(intent, &run) == Some(None);
         let couldnt_confirm = match summary.get("unreadSince") {
             Some(JsValue::Number(_)) => self.couldnt_confirm(intent),
             _ => None,

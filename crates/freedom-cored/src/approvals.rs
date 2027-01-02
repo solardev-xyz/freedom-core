@@ -193,6 +193,10 @@ pub struct Approvals {
     records: Option<crate::accounts::Records>,
     /// SAFE-3's field (design 0016, C1): main's hello declared `safe3`.
     safe3: bool,
+    /// Design 0025's switch (DSK-6b): a desktop core took main's `sends`,
+    /// so `intent-discard` is a kind it knows. Elsewhere it is none, as
+    /// before the kind came: an app's discard takes no token.
+    discards: bool,
     /// On a phone: there is no wallet, so no site is connected to one.
     no_wallet: bool,
 }
@@ -811,6 +815,7 @@ impl Approvals {
             x402: x402::X402State::default(),
             records: None,
             safe3: false,
+            discards: false,
             no_wallet: false,
         }
     }
@@ -946,7 +951,8 @@ impl Approvals {
             &["kind", "payload"],
             &["account", "handle", "fee_ack", "phone"],
         )?;
-        let kind = Kind::from_name(string(fields, "kind")?)
+        let kind = self
+            .kind_named(string(fields, "kind")?)
             .ok_or_else(|| invalid("unknown confirmation kind"))?;
         // Design 0012, "Tokens": page kinds only under `page`, wallet kinds
         // only under `shell`.
@@ -1112,11 +1118,18 @@ impl Approvals {
             &["account", "handle"],
         )?;
         let token = string(fields, "token")?;
-        let kind = Kind::from_name(string(fields, "kind")?)
+        let kind = self
+            .kind_named(string(fields, "kind")?)
             .ok_or_else(|| invalid("unknown confirmation kind"))?;
         // An x402 payment is spent by the payment's own signature
         // (X402-1), never here.
         if kind == Kind::X402Payment {
+            return Err(refusal(Refusal::Mismatch));
+        }
+        // An `intent-discard` is spent only by desktop's `send.discard`
+        // (design 0025, Q32): presented here, it is burnt.
+        if kind == Kind::IntentDiscard {
+            self.tokens.discard(token);
             return Err(refusal(Refusal::Mismatch));
         }
         // Design 0016's `safe-send`, the SafeTx the core built, is spent
@@ -1440,7 +1453,7 @@ impl Approvals {
         };
         let named = match fields.get("kind") {
             None => None,
-            Some(kind) => Some(named_kind(kind)?),
+            Some(kind) => Some(self.named_kind(kind)?),
         };
         let presented = match (named, intent) {
             (Some(_), Some(_)) => {
@@ -1645,10 +1658,11 @@ impl Approvals {
     }
 
     /// Spends a token of a kind that binds no account (`intent-resend`,
-    /// `intent-close`) on `payload`, as `approval.spend` would for a request
-    /// of `caller`'s: desktop's `send.again` and `send.close` (design 0025,
-    /// Q33), whose payload the core builds from its own journal. Burnt
-    /// whatever the answer.
+    /// `intent-close`, `intent-discard`) on `payload`, as `approval.spend`
+    /// would for a request of `caller`'s: desktop's `send.again`,
+    /// `send.close` and `send.discard` (design 0025, Q33, Q32), whose
+    /// payload the core builds from its own journal. Burnt whatever the
+    /// answer.
     pub fn spend_intent(
         &mut self,
         caller: CallerKind,
@@ -1698,15 +1712,6 @@ impl Approvals {
             Decision::NotCovered(reason) => Err(reason.name()),
         }
     }
-}
-
-/// `sign.transaction`'s `authorization.kind`: one of the token kinds'
-/// names. Whether it names one `sign.transaction` spends, and the token's,
-/// is [`Presented::spends_transaction`]'s to say.
-fn named_kind(kind: &Value) -> Result<Kind, ErrorBody> {
-    kind.as_str()
-        .and_then(Kind::from_name)
-        .ok_or_else(|| invalid("authorization.kind: expected a token kind"))
 }
 
 /// An authorization's intent, `{ id }`: the id an `intent-replace` binds.
@@ -2334,6 +2339,28 @@ impl Approvals {
     /// SAFE-3's field (design 0016, C1), as main's hello declared it.
     pub fn set_safe3(&mut self, safe3: bool) {
         self.safe3 = safe3;
+    }
+
+    /// Whether a desktop core took design 0025's switch (DSK-6b), whose
+    /// `send.discard` spends an `intent-discard`.
+    pub fn set_discards(&mut self, discards: bool) {
+        self.discards = discards;
+    }
+
+    /// The token kind `name` names, as this core knows them: `intent-discard`
+    /// only under design 0025's switch ([`Approvals::set_discards`]), so an
+    /// app and a desktop without it answer it as any name they don't know.
+    fn kind_named(&self, name: &str) -> Option<Kind> {
+        Kind::from_name(name).filter(|kind| *kind != Kind::IntentDiscard || self.discards)
+    }
+
+    /// `sign.transaction`'s `authorization.kind`: one of the token kinds'
+    /// names. Whether it names one `sign.transaction` spends, and the
+    /// token's, is [`Presented::spends_transaction`]'s to say.
+    fn named_kind(&self, kind: &Value) -> Result<Kind, ErrorBody> {
+        kind.as_str()
+            .and_then(|name| self.kind_named(name))
+            .ok_or_else(|| invalid("authorization.kind: expected a token kind"))
     }
 
     /// Whether main's hello declared SAFE-3's field (design 0016, C1).
