@@ -2232,18 +2232,18 @@ impl Approvals {
         }
     }
 
-    /// The signer a presented token expects, read without spending it
-    /// (design 0013, "The expected signer"): the address a token the core
-    /// minted binds (the account its prompt showed, an executor's quoted
-    /// address), or an `intent-replace`'s sender, the account whose
-    /// transaction it replaces. None without a token, or for one that binds
-    /// neither.
     /// When the outstanding token `token` dies, on the vault's clock, if it
     /// is outstanding (design 0025, "Clocks"). Nothing is spent.
     pub(crate) fn token_expiry(&self, token: &str) -> Option<u64> {
         self.tokens.expires_at(token)
     }
 
+    /// The signer a presented token expects, read without spending it
+    /// (design 0013, "The expected signer"): the address a token the core
+    /// minted binds (the account its prompt showed, an executor's quoted
+    /// address), or an `intent-replace`'s sender, the account whose
+    /// transaction it replaces. None without a token, or for one that binds
+    /// neither.
     pub(crate) fn token_signer(&self, authorization: Option<&Value>) -> Option<[u8; 20]> {
         let token = authorization?.get("token")?.as_str()?;
         self.tokens.signer(token).or_else(|| {
