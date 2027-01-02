@@ -624,8 +624,17 @@ fn each_bound_of_a_row_is_refused() {
         ] {
             refused.push(json!({ "metadata": { "source": "agent", own: "main's" } }));
         }
-        // 4097 bytes of JSON.
+        // 4097 bytes of JSON; and 4,407 as the history keeps it, where
+        // `1e20` is 21 digits, though serde writes it in 4.
         refused.push(json!({ "metadata": { "note": "x".repeat(4086) } }));
+        refused.push(json!({ "metadata": { "n": vec![1e20; 200] } }));
+        // Nested past what params may be, which refuses them whole: the
+        // token is burnt all the same.
+        let mut deep = json!("x".repeat(4096));
+        for _ in 0..130 {
+            deep = json!([deep]);
+        }
+        refused.push(json!({ "metadata": { "note": deep } }));
         let mut tried = Vec::new();
         for row in refused {
             let (answer, params) = start(&mut payer, Some(row.clone()), None);

@@ -1696,6 +1696,7 @@ impl Vault {
             clocks,
             front,
             desktop: self.host == Host::Process,
+            displays: Default::default(),
             notes: crate::sends::Notes::default(),
         }
     }

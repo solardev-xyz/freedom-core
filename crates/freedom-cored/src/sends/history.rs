@@ -235,9 +235,16 @@ impl Hold<'_> {
         }
     }
 
-    /// A row for `record`'s payment as it was made, whose end isn't known.
+    /// A row for `record`'s payment as it was made, whose end isn't known,
+    /// with main's display members if its broadcast is out.
     fn add_row(&mut self, record: &Record, metadata: &Value) -> Option<Value> {
-        let mut entry = entry(record, &record.hash, metadata);
+        let mut metadata = metadata.clone();
+        for (name, value) in self.displays.get(&record.intent).into_iter().flatten() {
+            if metadata.get(name).is_none() {
+                metadata[name] = value.clone();
+            }
+        }
+        let mut entry = entry(record, &record.hash, &metadata);
         entry["createdAt"] = json!(record.created_at);
         self.append_history(entry)
     }
@@ -539,13 +546,31 @@ mod tests {
             (&row["toAddress"], &row["asset"], &row["amount"]),
             (&checksummed(&SHOP), &Value::Null, &json!("42"))
         );
-        // Calldata that carries no call says nothing of what is paid.
-        let (row, metadata) = row_of(&record(context, Some(SAFE), 0, &transfer(&SHOP, 1)));
-        assert_eq!(
-            (&row["toAddress"], &row["asset"], &row["amount"]),
-            (&Value::Null, &Value::Null, &json!("0"))
-        );
-        assert_eq!(metadata["safeTxHash"], json!(safe_tx_hash));
+        // Calldata that carries no call says nothing of what is paid: no
+        // `execTransaction`, one cut short after four words `(to, 5, 96, 0)`,
+        // and one whose `data` argument is among its head's words.
+        let mut short = fc_safe::EXEC_TRANSACTION_SELECTOR.to_vec();
+        short.extend([0; 12]);
+        short.extend(SHOP);
+        for word in [5, 96, 0] {
+            short.extend(U256::from_u64(word).to_be_bytes());
+        }
+        let mut overlapping = execution(&SHOP, 5, &[]);
+        overlapping[4 + 64..4 + 96].copy_from_slice(&U256::from_u64(96).to_be_bytes());
+        for (case, data) in [
+            ("a transfer", transfer(&SHOP, 1)),
+            ("cut short", short),
+            ("overlapping", overlapping),
+        ] {
+            let (row, metadata) = row_of(&record(context.clone(), Some(SAFE), 0, &data));
+            assert_eq!(
+                (&row["toAddress"], &row["asset"], &row["amount"]),
+                (&Value::Null, &Value::Null, &json!("0")),
+                "{case}"
+            );
+            assert_eq!(row["fromAddress"], checksummed(&SAFE), "{case}");
+            assert_eq!(metadata["safeTxHash"], json!(safe_tx_hash), "{case}");
+        }
         // A key that isn't as main writes it, or of another chain, names no
         // hash.
         for key in [

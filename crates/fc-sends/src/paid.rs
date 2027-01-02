@@ -11,6 +11,9 @@ const TRANSFER: [u8; 4] = [0xa9, 0x05, 0x9c, 0xbb];
 /// address,address,bytes)`.
 const EXEC_TRANSACTION: [u8; 4] = [0x6a, 0x76, 0x12, 0x02];
 
+/// Its arguments' head: a word for each of its ten.
+const EXEC_HEAD: usize = 10 * 32;
+
 /// What a transaction pays.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Paid {
@@ -41,14 +44,23 @@ pub fn paid(to: &[u8; 20], value: &U256, data: &[u8]) -> Paid {
 
 /// What a Safe's execution pays: the call its executor's transaction carries,
 /// `execTransaction(to, value, data, …)`, read as [`paid`] reads any. None
-/// for `data` that isn't such a call, or whose `data` argument lies outside
-/// it. As for a `transfer`, what an address's word has before the address
-/// doesn't matter, nor do the arguments after `data`.
+/// for `data` that isn't such a call: one without the whole head of its ten
+/// arguments, or whose `data` argument isn't a word past that head and
+/// within the calldata, so that no payment is read from a call cut short
+/// or from words that are other arguments. As for a `transfer`, what an
+/// address's word has before the address doesn't matter, nor do the other
+/// arguments' values.
 pub fn executed(data: &[u8]) -> Option<Paid> {
     let args = data.strip_prefix(&EXEC_TRANSACTION)?;
+    if args.len() < EXEC_HEAD {
+        return None;
+    }
     let to = args.get(12..32)?.try_into().ok()?;
     let value = U256::from_be_slice(args.get(32..64)?)?;
     let offset = position(args.get(64..96)?)?;
+    if offset < EXEC_HEAD || offset % 32 != 0 {
+        return None;
+    }
     let start = offset.checked_add(32)?;
     let length = position(args.get(offset..start)?)?;
     let inner = args.get(start..start.checked_add(length)?)?;
@@ -149,6 +161,17 @@ mod tests {
         assert_eq!(executed(&transfer_of(0xab, 7)), None);
         assert_eq!(executed(&good[..100]), None);
         assert_eq!(executed(&good[..4 + 320 + 32 + 10]), None);
+        // Cut short: the selector and four words, `(to, 5, 96, 0)`, whose
+        // last would read as an empty call paying 5.
+        let mut short = EXEC_TRANSACTION.to_vec();
+        for word in [address(0xab), word(5), word(96), word(0)] {
+            short.extend(word);
+        }
+        assert_eq!(executed(&short), None);
+        // A `data` argument among the head's words, or not on a word.
+        for offset in [0, 96, 288, 321, 330] {
+            assert_eq!(executed(&execution(0xab, 5, &[], offset)), None, "{offset}");
+        }
         // An offset or a length past the arguments, or past any `usize`.
         for offset in [good.len() as u64, u64::MAX, 1 << 40] {
             assert_eq!(executed(&execution(0xab, 5, &[], offset)), None, "{offset}");

@@ -131,7 +131,7 @@ impl Sends {
     /// at a desktop's that took `sends` (design 0025): the first look comes a
     /// little later.
     pub fn begin(&mut self, vault: &mut Vault) {
-        let hold = vault.sends();
+        let hold = self.hold(vault);
         let now = hold.now();
         *hold.tracker = Tracker::new(now);
         self.receipts.sweep_in(now.steady, AFTER_START_MS);
@@ -233,7 +233,7 @@ impl Sends {
     /// The chain's whole response to one of these reads.
     pub(super) fn heard(&mut self, whose: Reader, payload: &[u8], vault: &mut Vault) -> Vec<Out> {
         let mut outs = Vec::new();
-        let mut hold = vault.sends();
+        let mut hold = self.hold(vault);
         let now = hold.now();
         let response = std::str::from_utf8(payload)
             .ok()

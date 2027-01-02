@@ -148,6 +148,10 @@ pub struct Hold<'a> {
     /// Desktop's core, under design 0025's switch: a resend and a closing
     /// take main's token, and nothing is given up.
     pub desktop: bool,
+    /// Main's display members of each payment whose broadcast is out, by its
+    /// id (design 0025, "The row"): the first write of its row takes them,
+    /// whichever step makes it. A settlement can come first.
+    pub displays: BTreeMap<String, Map<String, Value>>,
     pub notes: Notes,
 }
 
@@ -366,8 +370,13 @@ impl Sends {
         vault: &mut Vault,
     ) -> Vec<Out> {
         let mut outs = Vec::new();
-        let mut hold = vault.sends();
+        let mut hold = self.hold(vault);
         let Ok(params) = fc_evm::parse_json(raw.unwrap_or("{}")) else {
+            // A token is burnt at its first presentation, however the
+            // request ends: one whose params don't parse whole too.
+            for token in presented(raw.unwrap_or_default()) {
+                hold.approvals.burn(&token);
+            }
             return vec![refuse(id, &invalid("Invalid parameters"))];
         };
         let result = match method {
@@ -538,7 +547,7 @@ impl Sends {
     /// What a page's request says of its payment.
     pub fn page(&mut self, message: FromPage, vault: &mut Vault) -> Vec<Out> {
         let mut outs = Vec::new();
-        let mut hold = vault.sends();
+        let mut hold = self.hold(vault);
         match message {
             FromPage::Pay(page) => {
                 let Page {
@@ -606,6 +615,23 @@ impl Sends {
         self.leave(account, id);
         self.acted(id, context, done.map(Some), hold.desktop, outs);
         self.run(account, hold, outs);
+    }
+
+    /// What the event loop's vault gives a send for one step, with the
+    /// display members of the payments whose broadcast is out.
+    fn hold<'a>(&self, vault: &'a mut Vault) -> Hold<'a> {
+        let mut hold = vault.sends();
+        hold.displays = self
+            .open
+            .values()
+            .filter_map(|open| match &open.step {
+                Step::Broadcast(sent) if !sent.display.is_empty() => {
+                    Some((sent.record.intent.clone(), (*sent.display).clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        hold
     }
 
     fn room(&self) -> Result<(), ErrorBody> {
@@ -800,7 +826,7 @@ impl Sends {
         };
         let mut outs = Vec::new();
         let mut used = None;
-        let mut hold = vault.sends();
+        let mut hold = self.hold(vault);
         match step {
             Step::Count {
                 account,
@@ -871,7 +897,7 @@ impl Sends {
         let Some(open) = self.open.remove(&id) else {
             return Vec::new();
         };
-        let mut hold = vault.sends();
+        let mut hold = self.hold(vault);
         let mut outs = vec![answer(id, &open.context, Err(refusal), hold.desktop)];
         self.over(id, &open.step, &mut hold, &mut outs);
         self.follow(&mut hold, &mut outs);
@@ -929,7 +955,7 @@ impl Sends {
             outs.extend(self.end(id, waiting(), vault));
         }
         if self.follow_due(vault).is_some_and(|due| due <= now) {
-            let mut hold = vault.sends();
+            let mut hold = self.hold(vault);
             self.follow(&mut hold, &mut outs);
             vault.after_send(&mut outs);
         }
@@ -1050,7 +1076,10 @@ fn mains_row(value: &Value) -> Result<MainsRow, ErrorBody> {
                     fc_evm::shortened(own)
                 )));
             }
-            if metadata.to_string().len() > MAX_METADATA {
+            // As the history keeps it: `JSON.stringify`'s text, whose
+            // numbers are JavaScript's (`1e20` is 21 digits).
+            let stored = fc_json::parse(&metadata.to_string()).map(|value| value.stringify().len());
+            if stored.map_or(true, |stored| stored > MAX_METADATA) {
                 return Err(invalid("row.metadata: larger than 4 KiB"));
             }
             members.clone()
@@ -1061,6 +1090,103 @@ fn mains_row(value: &Value) -> Result<MainsRow, ErrorBody> {
         origin,
         metadata,
     })
+}
+
+/// The `token` members at the top of a request's params, `raw`, read without
+/// parsing anything else: params that don't parse whole (nested deeper than
+/// they may be, say) still presented their token. Every one found is given,
+/// whichever of them a parser would keep; one that isn't a string is none.
+fn presented(raw: &str) -> Vec<Zeroizing<String>> {
+    let bytes = raw.as_bytes();
+    let mut tokens = Vec::new();
+    let mut at = spaces(bytes, 0);
+    if bytes.get(at) != Some(&b'{') {
+        return tokens;
+    }
+    at += 1;
+    loop {
+        at = spaces(bytes, at);
+        let Some(end) = string_end(bytes, at) else {
+            return tokens;
+        };
+        let name = raw
+            .get(at..end)
+            .and_then(|name| serde_json::from_str::<String>(name).ok());
+        at = spaces(bytes, end);
+        if bytes.get(at) != Some(&b':') {
+            return tokens;
+        }
+        at = spaces(bytes, at + 1);
+        let Some(end) = value_end(bytes, at) else {
+            return tokens;
+        };
+        if name.as_deref() == Some("token") {
+            let token = raw
+                .get(at..end)
+                .and_then(|token| serde_json::from_str::<String>(token).ok());
+            tokens.extend(token.map(Zeroizing::new));
+        }
+        at = spaces(bytes, end);
+        if bytes.get(at) != Some(&b',') {
+            return tokens;
+        }
+        at += 1;
+    }
+}
+
+/// Past the JSON whitespace at `at`.
+fn spaces(bytes: &[u8], mut at: usize) -> usize {
+    while bytes
+        .get(at)
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+    {
+        at += 1;
+    }
+    at
+}
+
+/// Past the JSON string that starts at `at`, if one does and ends.
+fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
+    if bytes.get(at) != Some(&b'"') {
+        return None;
+    }
+    let mut at = at + 1;
+    loop {
+        match bytes.get(at)? {
+            b'\\' => at += 2,
+            b'"' => return Some(at + 1),
+            _ => at += 1,
+        }
+    }
+}
+
+/// Past the JSON value that starts at `at`, counting its depth rather than
+/// descending into it: at the `,` or `}` after a number or a literal, past a
+/// string, an array or an object.
+fn value_end(bytes: &[u8], mut at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    loop {
+        match bytes.get(at)? {
+            b'"' => {
+                at = string_end(bytes, at)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+                continue;
+            }
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth == 0 => return Some(at),
+            b'}' | b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            b',' if depth == 0 => return Some(at),
+            _ => {}
+        }
+        at += 1;
+    }
 }
 
 fn at_nonce(tx: &Map<String, Value>, nonce: u64) -> Value {
@@ -1679,6 +1805,43 @@ mod tests {
             );
         }
         assert_eq!(broadcast(b"", &hash).outcome, "uncertain");
+    }
+
+    /// The tokens at the top of params that may not parse whole, and none
+    /// deeper; whatever the params hold, nothing panics.
+    #[test]
+    fn a_presented_token_is_found_without_parsing() {
+        let deep = format!("{}\"x\"{}", "[".repeat(300), "]".repeat(300));
+        for (raw, tokens) in [
+            (r#"{"token":"a","account":0}"#.to_owned(), vec!["a"]),
+            (
+                format!(r#"{{"row":{{"metadata":{deep}}},"token":"b"}}"#),
+                vec!["b"],
+            ),
+            (
+                format!(r#"{{ "token" : "c" , "row" : {deep} }}"#),
+                vec!["c"],
+            ),
+            (r#"{"\u0074oken":"d\u0021"}"#.to_owned(), vec!["d!"]),
+            (
+                r#"{"row":{"note":"}\"],{","token":"x"},"token":"e"}"#.to_owned(),
+                vec!["e"],
+            ),
+            (r#"{"token":"f","token":"g"}"#.to_owned(), vec!["f", "g"]),
+            (r#"{"token":5,"tx":{}}"#.to_owned(), vec![]),
+            (r#"{"token":"h","row":[[["#.to_owned(), vec!["h"]),
+            (r#"{"token":"i"#.to_owned(), vec![]),
+            (r#"{"token""#.to_owned(), vec![]),
+            (r#"["token","j"]"#.to_owned(), vec![]),
+            (String::new(), vec![]),
+            ("\\".to_owned(), vec![]),
+        ] {
+            let found: Vec<String> = presented(&raw)
+                .iter()
+                .map(|token| token.to_string())
+                .collect();
+            assert_eq!(found, tokens, "{raw}");
+        }
     }
 
     /// Nor does any failure say that nothing went out, but the one that does.

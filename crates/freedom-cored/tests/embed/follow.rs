@@ -1394,6 +1394,8 @@ fn colibri_is_asked_only_for_what_just_went_out() {
 }
 
 /// The node takes a minute over the bytes, and the payment is final by then.
+/// On desktop, the row the settlement makes has main's display members
+/// (design 0025, "The row"), as the broadcast's would have.
 #[test]
 fn a_payment_that_ends_while_it_goes_out_has_one_row() {
     let test = "a_payment_that_ends_while_it_goes_out_has_one_row";
@@ -1402,14 +1404,38 @@ fn a_payment_that_ends_while_it_goes_out_has_one_row() {
     };
     days.chain(120, 100, json!([]));
     days.payer.holds("eth_sendRawTransaction");
-    let id = days.payer.starts(0, &coins(5));
+    let display = json!({ "source": "agent", "assetSymbol": "xDAI" });
+    let id = match desktop() {
+        false => days.payer.starts(0, &coins(5)),
+        true => {
+            let token = days.payer.confirms(0, &coins(5));
+            let params = json!({
+                "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+                "tx": coins(5), "token": token,
+                "row": { "origin": "freedom-agent", "metadata": display },
+            });
+            days.payer.shell.begin("shell", "send.start", params)
+        }
+    };
     days.payer.holding(1);
     let hash = days.held()["hash"].clone();
     days.chain(150, 130, json!([mined(&hash, 121)]));
     days.pass(MINUTE);
     days.until("the end", |payer| payer.held_payments().is_empty());
     assert_eq!(days.status(), "confirmed");
-    let end = days.row()["metadata"]["finality"].clone();
+    let shown = |metadata: &Value| {
+        let members = ["source", "assetSymbol"].map(|name| metadata.get(name).cloned());
+        let theirs = ["source", "assetSymbol"].map(|name| Some(display[name].clone()));
+        assert_eq!(
+            members,
+            theirs.map(|member| member.filter(|_| desktop())),
+            "{metadata}"
+        );
+    };
+    let row = days.row();
+    let end = row["metadata"]["finality"].clone();
+    assert_eq!(end["label"], "paid", "{row}");
+    shown(&row["metadata"]);
     days.payer.lets_go();
     let answer = days.payer.answer(id);
     assert_eq!(answer["result"]["hash"], hash, "{answer}");
@@ -1422,6 +1448,7 @@ fn a_payment_that_ends_while_it_goes_out_has_one_row() {
     };
     assert_eq!((status.as_str(), json!(of)), ("confirmed", hash));
     assert_eq!(metadata["finality"], end);
+    shown(metadata);
     // Nor is it looked for any more.
     assert_eq!(days.asked_in(10 * MINUTE), [""; 0]);
     days.ends();
