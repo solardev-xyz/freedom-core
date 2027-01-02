@@ -1746,9 +1746,20 @@ fn now_at(at: u64) {
 /// answered alike. One that `fails` fails at every source the engine asks.
 fn answers_reads(days: &mut Days, reads: &[Value]) {
     for read in reads {
-        let answer = match read.get("fails") {
-            Some(_) => refuses(-32000, "the node failed"),
-            None => json!({ "result": read["result"] }),
+        answers_read(days, read);
+    }
+    days.quiet();
+    assert_eq!(days.payer.held, [] as [Value; 0]);
+}
+
+/// Answers the engine's `read`, one of [`answers_reads`]: with its `result`,
+/// or as it `fails`, or without a result where it has neither.
+fn answers_read(days: &mut Days, read: &Value) {
+    {
+        let answer = match (read.get("fails"), read.get("result")) {
+            (Some(_), _) => refuses(-32000, "the node failed"),
+            (None, Some(result)) => json!({ "result": result }),
+            (None, None) => json!({}),
         };
         let mut answered = 0;
         loop {
@@ -1779,8 +1790,6 @@ fn answers_reads(days: &mut Days, reads: &[Value]) {
         }
         assert!(answered > 0, "{read}");
     }
-    days.quiet();
-    assert_eq!(days.payer.held, [] as [Value; 0]);
 }
 
 /// Replays the reference's sweep `id` on desktop: each pass's reads, in their
@@ -1887,6 +1896,140 @@ fn a_failed_read_keeps_the_sighting() {
 fn a_sighting_after_the_clock_is_seen_again() {
     let name = "again_on_desktop::a_sighting_after_the_clock_is_seen_again";
     replays_the_references_sweep(name, "clock-set-back");
+}
+
+/// A row whose hash is empty is never read, nor dropped.
+fn a_row_without_a_hash_is_never_read() {
+    let name = "again_on_desktop::a_row_without_a_hash_is_never_read";
+    replays_the_references_sweep(name, "no-hash");
+}
+
+/// A read that is `eth_getTransactionReceipt` of `hash`, with `result`, or
+/// none.
+fn receipt_read(hash: &Value, result: Option<Value>) -> Value {
+    let mut read = json!({ "method": RECEIPT, "params": [hash] });
+    if let Some(result) = result {
+        read["result"] = result;
+    }
+    read
+}
+
+fn count_read(result: &str) -> Value {
+    json!({ "method": "eth_getTransactionCount", "params": [WALLET, "latest"], "result": result })
+}
+
+/// The reference's first row, seen dropped three minutes before the first
+/// sweep, at 30 seconds: seen again, it is dropped at once. The engine is
+/// started, its reads held, and its first sweep due.
+fn seen_long_ago(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir, Days, Value)> {
+    let (alone, root, days) = begin(name)?;
+    let mut row = the_references_sweep("seen-twice")["rows"][0].clone();
+    let mut metadata: Value = serde_json::from_str(row["metadata"].as_str().unwrap()).unwrap();
+    metadata["txDroppedSeenAt"] = json!(START + 30 * SECOND - 3 * MINUTE);
+    row["metadata"] = json!(metadata.to_string());
+    let at = days.at;
+    days.ends();
+    writes_rows(root.path(), std::slice::from_ref(&row));
+    let mut days = Days::on(Payer::over(root.path()), at);
+    days.payer.holds(RECEIPT);
+    days.payer.holds("eth_getTransactionCount");
+    days.pass(30 * SECOND - at);
+    Some((alone, root, days, row))
+}
+
+/// Main writes a row without an intent while the sweep's reads of it are
+/// out (design 0025, Q35: such rows are still main's to write): what they
+/// found is of the row as it was, so it writes nothing to the row as it is.
+/// The next sweep reads it afresh. Here main gives it another transaction
+/// and nonce. Desktop's alone ([`again_on_desktop`]).
+fn a_row_changed_while_it_is_read_is_left_alone() {
+    let name = "again_on_desktop::a_row_changed_while_it_is_read_is_left_alone";
+    let Some((_alone, root, mut days, row)) = seen_long_ago(name) else {
+        return;
+    };
+    answers_read(&mut days, &receipt_read(&row["tx_hash"], Some(Value::Null)));
+    let other = json!(word("b2", 1));
+    let metadata = json!({ "txFrom": WALLET, "txNonce": 10 });
+    let patch = json!({ "txHash": other, "metadata": metadata });
+    let updated = days
+        .payer
+        .call("payments.update", json!({ "id": 1, "patch": patch }));
+    assert_eq!(updated["result"]["payment"]["txHash"], other, "{updated}");
+    answers_read(&mut days, &count_read("0x8"));
+    answers_read(&mut days, &receipt_read(&row["tx_hash"], Some(Value::Null)));
+    days.quiet();
+    assert_eq!(days.payer.held, [] as [Value; 0]);
+    let mut expected = parsed_metadata(row);
+    expected["tx_hash"] = other.clone();
+    expected["metadata"] = metadata;
+    assert_eq!(whole_rows(root.path()), [expected.clone()]);
+    // Its own transaction, whose nonce the sender hasn't passed.
+    days.pass(2 * MINUTE);
+    let reads = [receipt_read(&other, Some(Value::Null)), count_read("0x8")];
+    answers_reads(&mut days, &reads);
+    assert_eq!(whole_rows(root.path()), [expected]);
+    days.ends();
+}
+
+/// [`a_row_changed_while_it_is_read_is_left_alone`], where main takes only
+/// the sighting back. Desktop's alone ([`again_on_desktop`]).
+fn a_sighting_taken_back_while_it_is_read_stays_back() {
+    let name = "again_on_desktop::a_sighting_taken_back_while_it_is_read_stays_back";
+    let Some((_alone, root, mut days, row)) = seen_long_ago(name) else {
+        return;
+    };
+    answers_read(&mut days, &receipt_read(&row["tx_hash"], Some(Value::Null)));
+    answers_read(&mut days, &count_read("0x8"));
+    let unseen = json!({ "id": 1, "seen_at": null });
+    let cleared = days.payer.call("payments.set_dropped_seen", unseen);
+    assert!(cleared["result"].is_object(), "{cleared}");
+    answers_read(&mut days, &receipt_read(&row["tx_hash"], Some(Value::Null)));
+    days.quiet();
+    let mut expected = parsed_metadata(row.clone());
+    expected["metadata"]
+        .as_object_mut()
+        .unwrap()
+        .remove("txDroppedSeenAt");
+    assert_eq!(whole_rows(root.path()), [expected]);
+    // Seen afresh at the next sweep.
+    days.pass(2 * MINUTE);
+    let reads = [
+        receipt_read(&row["tx_hash"], Some(Value::Null)),
+        count_read("0x8"),
+        receipt_read(&row["tx_hash"], Some(Value::Null)),
+    ];
+    answers_reads(&mut days, &reads);
+    let rows = whole_rows(root.path());
+    assert_eq!(rows[0]["status"], "pending");
+    assert_eq!(
+        rows[0]["metadata"]["txDroppedSeenAt"],
+        START + 30 * SECOND + 2 * MINUTE
+    );
+    days.ends();
+}
+
+/// A receipt read whose answer has no result says nothing of the chain
+/// (deviation `receipt-null`, design 0025), where the reference's
+/// `!receipt` takes it for no receipt: neither the first read nor the one
+/// from the nonce's source marks the row. Desktop's alone
+/// ([`again_on_desktop`]).
+fn a_reply_without_a_result_decides_nothing() {
+    let name = "again_on_desktop::a_reply_without_a_result_decides_nothing";
+    let Some((_alone, root, mut days, row)) = seen_long_ago(name) else {
+        return;
+    };
+    answers_reads(&mut days, &[receipt_read(&row["tx_hash"], None)]);
+    let rows = vec![parsed_metadata(row.clone())];
+    assert_eq!(whole_rows(root.path()), rows);
+    days.pass(2 * MINUTE);
+    let reads = [
+        receipt_read(&row["tx_hash"], Some(Value::Null)),
+        count_read("0x8"),
+        receipt_read(&row["tx_hash"], None),
+    ];
+    answers_reads(&mut days, &reads);
+    assert_eq!(whole_rows(root.path()), rows);
+    days.ends();
 }
 
 /// Rows that main wrote before the journal, in an app's history, stay
@@ -2118,5 +2261,25 @@ mod again_on_desktop {
     #[test]
     fn a_row_of_an_intent_is_never_dropped() {
         on_desktop(super::a_row_of_an_intent_is_never_dropped);
+    }
+
+    #[test]
+    fn a_row_without_a_hash_is_never_read() {
+        on_desktop(super::a_row_without_a_hash_is_never_read);
+    }
+
+    #[test]
+    fn a_row_changed_while_it_is_read_is_left_alone() {
+        on_desktop(super::a_row_changed_while_it_is_read_is_left_alone);
+    }
+
+    #[test]
+    fn a_sighting_taken_back_while_it_is_read_stays_back() {
+        on_desktop(super::a_sighting_taken_back_while_it_is_read_stays_back);
+    }
+
+    #[test]
+    fn a_reply_without_a_result_decides_nothing() {
+        on_desktop(super::a_reply_without_a_result_decides_nothing);
     }
 }

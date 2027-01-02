@@ -33,8 +33,9 @@ use fc_sends::receipt::{self, Mined};
 use fc_sends::tracker::{self, AFTER_START_MS, Ask, FAST_MS, Now, Records, SLOW_MS, Tracker};
 use serde_json::{Value, json};
 
-use super::history::{Row, Sighting};
+use super::history::{Row, Sighting, unjournaled_of};
 use super::{Hold, READ_MS, Reader, Sends, object_of};
+use crate::payments_store::Sweep;
 use crate::vault::{Out, Vault, event_payload};
 
 const RECEIPT: &str = "eth_getTransactionReceipt";
@@ -310,9 +311,7 @@ impl Sends {
             Reader::Swept(row) => {
                 self.receipts.reading = false;
                 let mined = mined(&row);
-                // `!receipt`: a read that answered none.
-                let missing =
-                    reply.is_some_and(|reply| !reply.get("result").is_some_and(JsValue::truthy));
+                let missing = reply.is_some_and(no_receipt);
                 hold.mark(&row, mined);
                 if missing {
                     self.missing(&mut hold, row, &mut outs);
@@ -387,9 +386,14 @@ impl Sends {
                     _ => false,
                 }
             }
-            Taken::Again(asked) => {
-                source == Some(asked.as_str()) && !reply.get("result").is_some_and(JsValue::truthy)
-            }
+            // Another source's answer decides nothing final, nor does one that
+            // says nothing of the receipt.
+            Taken::Again(asked) if source == Some(asked.as_str()) => match reply.get("result") {
+                Some(receipt) if receipt.truthy() => false,
+                _ if no_receipt(reply) => true,
+                _ => return,
+            },
+            Taken::Again(_) => false,
         };
         self.sighted(hold, &row, dropped);
     }
@@ -421,6 +425,15 @@ impl Sends {
             self.receipts.confirm_in(wait);
         }
     }
+}
+
+/// Whether a receipt read's `reply` says there is none: its `result` is
+/// `null`. The reference's `!receipt` also takes a reply without one, or a
+/// falsy one, for none (deviation `receipt-null`, design 0025): it says
+/// nothing of the chain, and twice over it would mark a row `dropped` for
+/// good.
+fn no_receipt(reply: &JsValue) -> bool {
+    matches!(reply.get("result"), Some(JsValue::Null))
 }
 
 /// `transaction-service.js` `sourcesWithoutReceipts`: those that can't say
@@ -521,15 +534,16 @@ impl Hold<'_> {
 
     /// Writes what the sweep made of `row`, a row without an intent, seen
     /// `dropped` or pending. The wait until its sighting can be confirmed.
-    /// Each write is of a row still pending, read and written in one
-    /// transaction, so a receipt written meanwhile stands.
+    /// Each write is of a row still pending and still as the sweep read it
+    /// (the same chain, transaction, sender, nonce and sighting, and no
+    /// intent), read and written in one transaction: a receipt or a row main
+    /// wrote meanwhile stands, and the next sweep reads it afresh.
     fn sighted(&mut self, row: &Row, dropped: bool) -> Option<u64> {
         let seen = row.unjournaled.as_ref()?.seen;
         let now = self.clocks.wall_ms;
         match sighted(seen, dropped, now) {
             Sighted::Dropped => {
-                let marked = self.read_history("payments.mark_dropped", &json!({ "id": row.id }));
-                if marked.is_some_and(|marked| !marked["payment"].is_null()) {
+                if self.sighting(row, Sweep::Dropped)? {
                     self.notes.changed = true;
                     crate::log::info(
                         "a payment can't be mined: another transaction took its nonce",
@@ -540,21 +554,41 @@ impl Hold<'_> {
             }
             // A sighting that isn't written is confirmed by no sweep, as the
             // reference's write that throws.
-            Sighted::Seen(wait) => self.dropped_seen(row, json!(now)).map(|_| wait),
+            Sighted::Seen(wait) => self.sighting(row, Sweep::SeenAt(now))?.then_some(wait),
             Sighted::Waits(wait) => Some(wait),
             Sighted::Cleared => {
-                self.dropped_seen(row, Value::Null);
+                self.sighting(row, Sweep::Unseen);
                 None
             }
             Sighted::Nothing => None,
         }
     }
 
-    /// The sweep's own bookkeeping, which no page shows: nothing is told of
-    /// it (`setDroppedSeenAt`). None where it couldn't be written.
-    fn dropped_seen(&mut self, row: &Row, seen_at: Value) -> Option<Value> {
-        let params = json!({ "id": row.id, "seen_at": seen_at });
-        self.read_history("payments.set_dropped_seen", &params)
+    /// `write` of `row`, as the sweep read it. A sighting is the sweep's own
+    /// bookkeeping, which no page shows and of which nothing is told
+    /// (`setDroppedSeenAt`). Whether it wrote; None where the history failed.
+    fn sighting(&mut self, row: &Row, write: Sweep) -> Option<bool> {
+        #[expect(clippy::cast_precision_loss, reason = "a chain id, as a JS number")]
+        let chain_id = row.chain_id as f64;
+        let still = |record: &JsValue| {
+            let text = |name| record.get(name).and_then(JsValue::as_str);
+            record.get("chainId") == Some(&JsValue::Number(chain_id))
+                && text("txHash") == Some(row.hash.as_str())
+                && record.get("metadata").and_then(unjournaled_of) == row.unjournaled
+        };
+        match self
+            .payments
+            .sighting(row.id, write, still, self.clocks.wall_ms)
+        {
+            Ok(written) => Some(written),
+            Err(error) => {
+                crate::log::error(
+                    "the payment history couldn't be read or written",
+                    json!({ "method": "a sighting", "code": error.code }),
+                );
+                None
+            }
+        }
     }
 
     /// Ends the held payment `intent` by hand (0005's retirement), on the

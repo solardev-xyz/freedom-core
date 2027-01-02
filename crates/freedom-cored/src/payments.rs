@@ -341,6 +341,45 @@ impl Payments {
         })
     }
 
+    /// The core's own sweep's write of a row without an intent (design
+    /// 0025, "Following a payment"): `mark_dropped`, or with `seen_at`
+    /// `set_dropped_seen`. Only while the row, read in the write's own
+    /// transaction, is still pending and still the one the sweep read, as
+    /// `still` says of its record: main may write such a row while the
+    /// sweep's reads are out. The record written, or `null`.
+    pub fn sighting(
+        &mut self,
+        id: &JsValue,
+        seen_at: Option<&JsValue>,
+        still: impl FnOnce(&JsValue) -> bool,
+        now_ms: f64,
+    ) -> Result<JsValue, Error> {
+        codec::by_id(id)?;
+        let write = |tx: &Transaction<'_>| {
+            let existing = row_by_id(tx, id)?;
+            if !existing
+                .as_ref()
+                .is_some_and(|row| still(&codec::record(row)))
+            {
+                return Ok(JsValue::Null);
+            }
+            let patch = match seen_at {
+                None => codec::dropped_patch(existing.as_ref()),
+                Some(seen_at) => codec::dropped_seen_patch(existing.as_ref(), seen_at),
+            };
+            match patch {
+                Some(patch) => update_in(tx, id, &patch, now_ms),
+                None => Ok(JsValue::Null),
+            }
+        };
+        // A sighting's record is answered to no one, so it isn't held to a
+        // reply's room (`set_dropped_seen`).
+        match seen_at {
+            None => self.write_row(write),
+            Some(_) => self.write(write),
+        }
+    }
+
     /// The repoll's read: every pending row, oldest first.
     pub fn pending(&mut self) -> Result<Vec<Row>, Error> {
         rows(&self.conn, &codec::pending())

@@ -330,6 +330,15 @@ const SWEEPS = [
     ],
   },
   {
+    id: 'no-hash',
+    about: 'a row whose hash is empty is never read, nor dropped, beside one that is',
+    rows: [young('', 7, '4', -MINUTE - 1), young(A)],
+    passes: [
+      { by: 'start', at: 30_000, answers: [NONE, PAST, NONE] },
+      { by: 'timer', at: 150_000, answers: [NONE, PAST, NONE] },
+    ],
+  },
+  {
     id: 'clock-set-back',
     about: 'a sighting later than the clock, which was set back: seen again now, and dropped two minutes later',
     rows: [young(A)],

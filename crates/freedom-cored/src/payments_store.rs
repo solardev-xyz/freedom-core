@@ -58,6 +58,18 @@ pub const MIGRATED_FILE: &str = "x402-receipts.json.migrated";
 /// place, unread, and the database serves without it.
 pub const MAX_LEGACY_BYTES: usize = 16 << 20;
 
+/// What the core's sweep writes of a row without an intent (design 0025,
+/// "Following a payment").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sweep {
+    /// `mark_dropped`.
+    Dropped,
+    /// `set_dropped_seen` at this time.
+    SeenAt(u64),
+    /// `set_dropped_seen` of `null`: the sighting goes.
+    Unseen,
+}
+
 /// What the import did at the database's first open.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Legacy {
@@ -283,6 +295,40 @@ impl Store {
             .map(row)
             .collect::<Result<_, _>>()
             .map_err(|_| crate::vault::internal())
+    }
+
+    /// The core's own sweep's write of a row without an intent
+    /// ([`Payments::sighting`]), while the row is still the one `still` says.
+    /// Whether it wrote.
+    pub fn sighting(
+        &mut self,
+        id: i64,
+        write: Sweep,
+        still: impl FnOnce(&JsValue) -> bool,
+        now_ms: u64,
+    ) -> Result<bool, ErrorBody> {
+        self.moved()?;
+        let roots = self.roots.as_ref().ok_or_else(crate::vault::internal)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Date.now(), a JS number of milliseconds, and a row's id"
+        )]
+        let (now, id, seen_at) = (
+            now_ms as f64,
+            JsValue::Number(id as f64),
+            match write {
+                Sweep::Dropped => None,
+                Sweep::SeenAt(at) => Some(JsValue::Number(at as f64)),
+                Sweep::Unseen => Some(JsValue::Null),
+            },
+        );
+        let payments = Store::opened(roots, &mut self.open, || now)?;
+        // As a write of the core's own through [`Store::request`].
+        let room = fc_protocol::frame::MAX_PAYLOAD;
+        payments.set_row_room(room.saturating_sub(r#"{"payment":}"#.len()));
+        payments.set_intents_guarded(false);
+        let written = payments.sighting(&id, seen_at.as_ref(), still, now)?;
+        Ok(!matches!(written, JsValue::Null))
     }
 
     /// The checks `method`'s reference function makes before its first

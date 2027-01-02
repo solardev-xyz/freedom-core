@@ -224,6 +224,8 @@ impl Hold<'_> {
     }
 
     /// The rows created after `since` that wait for a receipt, oldest first.
+    /// On desktop one whose hash is empty is left out, as `repollPendingOnce`
+    /// leaves out a falsy one.
     pub fn pending_rows(&mut self, since: u64) -> Vec<Row> {
         let answer = self.read_history("payments.pending", &json!({}));
         let rows = answer
@@ -234,7 +236,10 @@ impl Hold<'_> {
             Some(Row {
                 id: row["id"].as_i64()?,
                 chain_id: row["chain_id"].as_u64()?,
-                hash: row["tx_hash"].as_str()?.to_owned(),
+                hash: row["tx_hash"]
+                    .as_str()
+                    .filter(|hash| !desktop || !hash.is_empty())?
+                    .to_owned(),
                 created_at: row["created_at"].as_u64().unwrap_or_default(),
                 unjournaled: desktop.then(|| unjournaled(&row["metadata"])).flatten(),
             })
@@ -350,10 +355,15 @@ fn unread(method: &str, error: &super::ErrorBody) {
 /// `pending` until the tracker ends it (design 0022), and for one that has
 /// neither.
 fn unjournaled(metadata: &Value) -> Option<Unjournaled> {
-    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
     let text = metadata.as_str().filter(|text| !text.is_empty())?;
-    let metadata = fc_json::parse(text).ok()?;
-    if crate::payments::names_intent(Some(&metadata)) {
+    unjournaled_of(&fc_json::parse(text).ok()?)
+}
+
+/// [`unjournaled`], of metadata parsed: a record's, as the store reads it
+/// back in a write's own transaction.
+pub fn unjournaled_of(metadata: &JsValue) -> Option<Unjournaled> {
+    const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+    if crate::payments::names_intent(Some(metadata)) {
         return None;
     }
     let from = metadata.get("txFrom").and_then(JsValue::as_str);
