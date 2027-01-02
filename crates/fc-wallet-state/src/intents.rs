@@ -17,7 +17,7 @@
 //! file aside with it.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Display;
 
 use fc_evm::{DecodeError, SignedTx, U256, decode_signed, keccak256, to_hex};
@@ -252,12 +252,39 @@ struct RunFold {
     /// Whether a handoff of an earlier run may have been sent: the summary's
     /// word before this run's first fold, which folds this run's in.
     earlier: Option<bool>,
-    /// This run's handoffs at the last fold, in their order.
-    ends: Vec<RunEnd>,
-    /// Of the ends dropped past [`MAX_RUN_ENDS`], the oldest first: whether
-    /// one may be out, and the reason class of the last a node refused.
+    /// This run's handoffs at the last fold, in their order: at most
+    /// [`MAX_RUN_ENDS`] of them, with those still open then and the last
+    /// refusal in their places ([`RunFold::push`]).
+    ends: VecDeque<RunEnd>,
+    /// Whether one of the ends dropped past the bound may be out.
     dropped_out: bool,
-    dropped_refusal: Option<Option<JsString>>,
+}
+
+impl RunFold {
+    /// `end`, the next of this run's handoffs, past the ends kept. Past
+    /// [`MAX_RUN_ENDS`] the oldest that ended goes, and what the send
+    /// layer reads of it stays: whether it may be out, in `dropped_out`.
+    /// An open one stays, as there are at most `open_handoffs_per_intent`
+    /// of those, and so does the last refusal, in its place, as a try that
+    /// never left says no more than the refusal before it (0022's
+    /// `earlier-refusal`). Each push drops at most one, so the ends never
+    /// grow past the bound and those few.
+    fn push(&mut self, end: RunEnd) {
+        self.ends.push_back(end);
+        if self.ends.len() <= MAX_RUN_ENDS {
+            return;
+        }
+        let refused = |end: &RunEnd| matches!(end, RunEnd::Ended("rejected", _));
+        let last_refusal = self.ends.iter().rposition(refused);
+        let droppable = self
+            .ends
+            .iter()
+            .enumerate()
+            .position(|(at, end)| matches!(end, RunEnd::Ended(..)) && Some(at) != last_refusal);
+        if let Some(RunEnd::Ended(outcome, _)) = droppable.and_then(|at| self.ends.remove(at)) {
+            self.dropped_out |= out(outcome);
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -371,10 +398,7 @@ impl Intent {
             Some((end.outcome, end.reason_class.as_ref().map(JsString::as_str)))
         }
         let fold = &self.run_fold;
-        let mut ends = Vec::with_capacity(fold.ends.len() + self.handoffs.len() + 1);
-        if let Some(class) = &fold.dropped_refusal {
-            ends.push(Some(("rejected", class.as_ref().map(JsString::as_str))));
-        }
+        let mut ends = Vec::with_capacity(fold.ends.len() + self.handoffs.len());
         let mut named = Vec::new();
         for kept in &fold.ends {
             ends.push(match kept {
@@ -393,43 +417,34 @@ impl Intent {
     }
 
     /// Before compaction folds this run's finished handoffs: their ends, in
-    /// order with those still open, for the send layer ([`RunFold`]).
+    /// order with those still open, for the send layer ([`RunFold`]), into
+    /// a fold that stays within its bound as each comes.
     fn keep_run_ends(&mut self) {
-        let mut kept: Vec<RunEnd> = Vec::with_capacity(self.run_fold.ends.len());
-        let mut named = Vec::new();
         let ended = |handoff: &Handoff| match &handoff.outcome {
             Some(end) => RunEnd::Ended(end.outcome, end.reason_class.clone()),
             None => RunEnd::Open(handoff.id.clone()),
         };
-        for end in &self.run_fold.ends {
-            kept.push(match end {
+        let before = std::mem::take(&mut self.run_fold.ends);
+        let mut fold = RunFold {
+            earlier: Some(self.run_fold.earlier.unwrap_or(self.summary.1)),
+            ends: VecDeque::with_capacity(MAX_RUN_ENDS + 1),
+            dropped_out: self.run_fold.dropped_out,
+        };
+        let mut named = Vec::new();
+        for end in before {
+            fold.push(match end {
                 RunEnd::Open(id) => {
-                    named.push(id.clone());
-                    self.handoff(id).map_or(RunEnd::Open(id.clone()), ended)
+                    let now = self.handoff(&id).map_or(RunEnd::Open(id.clone()), ended);
+                    named.push(id);
+                    now
                 }
-                ended => ended.clone(),
+                ended => ended,
             });
         }
-        let since = self.handoffs.iter().filter(|h| !named.contains(&h.id));
-        kept.extend(since.map(ended));
-        let fold = &mut self.run_fold;
-        fold.earlier.get_or_insert(self.summary.1);
-        // Past the bound, the oldest that ended go: what the send layer
-        // reads of them stays (one may be out; the last refusal's class).
-        // An open one stays, and there are at most
-        // `open_handoffs_per_intent` of those.
-        while kept.len() > MAX_RUN_ENDS {
-            let Some(at) = kept.iter().position(|end| matches!(end, RunEnd::Ended(..))) else {
-                break;
-            };
-            if let RunEnd::Ended(outcome, class) = kept.remove(at) {
-                fold.dropped_out |= out(outcome);
-                if outcome == "rejected" {
-                    fold.dropped_refusal = Some(class);
-                }
-            }
+        for handoff in self.handoffs.iter().filter(|h| !named.contains(&h.id)) {
+            fold.push(ended(handoff));
         }
-        fold.ends = kept;
+        self.run_fold = fold;
     }
 
     /// The summary as compaction writes it: finished handoffs folded in.
@@ -2550,8 +2565,8 @@ mod tests {
     }
 
     /// Past [`MAX_RUN_ENDS`] the oldest that ended go, and what the send
-    /// layer reads of them stays: that one may be out, and the class of the
-    /// last a node refused, ahead of the rest.
+    /// layer reads of them stays: that one may be out, and the last refusal,
+    /// in its place.
     #[test]
     fn this_runs_ends_are_bounded() {
         let mut handoffs = vec![
@@ -2568,10 +2583,71 @@ mod tests {
         assert_eq!(out(&intents), [true, true]);
         intents.compacted();
         let kept = ends(&intents);
-        assert_eq!(kept.len(), MAX_RUN_ENDS + 1);
+        assert_eq!(kept.len(), MAX_RUN_ENDS);
         assert_eq!(kept[0], Some(("rejected", Some("nonce".to_owned()))));
         assert!(kept[1..].iter().all(|end| *end == Some(("not_sent", None))));
         assert_eq!(out(&intents), [true, true]);
+    }
+
+    /// However many ends a fold takes, it keeps no more than the bound, and
+    /// those few it may not drop (Codex's review of freedom-core #801, B2).
+    #[test]
+    fn a_fold_stays_within_its_bound_as_it_goes() {
+        let mut handoffs: Vec<Handoff> = (0..4096)
+            .map(|at| ended(&format!("n{at}"), Some(("not_sent", None))))
+            .collect();
+        handoffs.push(ended("late", Some(("sent", None))));
+        let mut intents = holding(handoffs);
+        intents.compacted();
+        let fold = &intents.by_id[&JsString::from("aaaaaaaa")].run_fold;
+        assert_eq!(fold.ends.len(), MAX_RUN_ENDS);
+        assert!(
+            fold.ends.capacity() <= 2 * (MAX_RUN_ENDS + 1),
+            "{}",
+            fold.ends.capacity()
+        );
+        assert!(!fold.dropped_out);
+        assert_eq!(ends(&intents).last(), Some(&Some(("sent", None))));
+    }
+
+    /// A refusal the bound would drop keeps its place among the open
+    /// handoffs before it (Codex's review of freedom-core #801, B3): one of
+    /// them that later ends refused is older, and doesn't outrank it.
+    #[test]
+    fn a_kept_refusal_keeps_its_place() {
+        let mut handoffs = vec![
+            ended("open", None),
+            ended("fees", Some(("rejected", Some("transaction underpriced")))),
+        ];
+        for at in 0..MAX_RUN_ENDS {
+            handoffs.push(ended(&format!("n{at}"), Some(("not_sent", None))));
+        }
+        let mut intents = holding(handoffs);
+        intents.compacted();
+        let intent = intents.by_id.values_mut().next().unwrap();
+        intent.handoffs[0] = ended("open", Some(("rejected", Some("insufficient funds"))));
+        let kept = ends(&intents);
+        assert_eq!(kept.len(), MAX_RUN_ENDS);
+        let refusals: Vec<Option<String>> = kept
+            .iter()
+            .flatten()
+            .filter(|(outcome, _)| *outcome == "rejected")
+            .map(|(_, class)| class.clone())
+            .collect();
+        let classes = ["insufficient funds", "transaction underpriced"];
+        assert_eq!(refusals, classes.map(|class| Some(class.to_owned())));
+        // A newer refusal lets the older go.
+        let intent = intents.by_id.values_mut().next().unwrap();
+        intent
+            .handoffs
+            .push(ended("nonce", Some(("rejected", Some("nonce")))));
+        intents.compacted();
+        let kept = ends(&intents);
+        assert_eq!(
+            kept.last(),
+            Some(&Some(("rejected", Some("nonce".to_owned()))))
+        );
+        assert_eq!(kept.len(), MAX_RUN_ENDS);
     }
 
     #[test]
