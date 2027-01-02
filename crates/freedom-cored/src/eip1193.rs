@@ -132,16 +132,21 @@
 //!   the OS won't read refuses a vault account's send then, or a Ledger's,
 //!   and no other device's.
 //! - **A Ledger account's payment on desktop** (design 0025, "A Ledger's
-//!   send"; DSK-4): the approve goes to the payments as a vault's does, no
-//!   longer as `{ device }`. Its first look comes before the device; the
-//!   request then stays here, its clock stopped, while main prepares the
-//!   stream and the device signs, so that its cancel, its document's end or
-//!   its deadline still reaches the payments, which end the device's
+//!   send"; DSK-4): its prepare is marked the core's (`send_ledger`), so its
+//!   approve is a `send::Judged::Send` of a Ledger's (`Prepared::ledger`)
+//!   and goes to the payments as a vault's does, no longer as `{ device }`.
+//!   It reads the journal first, as a vault's does: only a phone's and a
+//!   Safe's send skip it. Its look comes before the device, and the
+//!   `FromPage::Sign` of that look's last answer starts main's preparation;
+//!   the request then stays here, its clock stopped, while main prepares
+//!   the stream and the device signs, so that its cancel, its document's
+//!   end or its deadline still reaches the payments, which end the device's
 //!   operation in that step. After the checked signature it is looked at
-//!   again, with 30 s of its own, and signed and handed over only in the
-//!   step of that look's last answer. Main's cancel while the device signs
-//!   answers 0001's `cancelled`; the user's no on the device is 4001, and
-//!   another failure the reference's text for its code.
+//!   again, with 30 s of its own, and the second `FromPage::Sign`, in the
+//!   step of that look's last answer, commits and hands over the signature
+//!   the device made. Main's cancel while the device signs answers 0001's
+//!   `cancelled`; the user's no on the device is 4001, and another failure
+//!   the reference's text for its code.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -980,9 +985,11 @@ impl Connects {
                     Ok(mut prepare) => {
                         // D12's pause is the core's where it sends the payment
                         // itself: the site's turn and its held payments, read
-                        // once the signer is known, so that a device's send,
-                        // which no rule answers, never opens the journal. A
-                        // journal that can't be read counts as a held payment.
+                        // once the signer is known, for a vault account's send
+                        // alone, since no rule answers a device's. A phone's or
+                        // a Safe's send never opens the journal; a Ledger's read
+                        // it above. A journal that can't be read counts as a
+                        // held payment.
                         if vault.sends_itself() && prepare.device().is_none() {
                             let busy = self.sites.contains_key(&held.key);
                             prepare.replace_paused(busy || vault.sends().waits_for(&held.key));

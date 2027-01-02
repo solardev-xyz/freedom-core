@@ -1932,10 +1932,12 @@ mod desktop_alone {
     }
 
     /// A journal the OS won't read stops only the payments the core sends
-    /// itself, a vault account's, before their rule or their prompt, as in an
-    /// app: `storage` (`INTENT_STORE_UNAVAILABLE`), with nothing asked or
-    /// signed. A phone's and a Safe's send never wait on it, and reach their
-    /// `{ device }`. Once the journal reads, the vault's pays.
+    /// itself, a vault account's and a Ledger's (DSK-4), before their rule
+    /// or their prompt, as in an app: `storage` (`INTENT_STORE_UNAVAILABLE`),
+    /// with nothing asked or signed. A phone's and a Safe's send never wait
+    /// on it, and reach their `{ device }`. Once the journal reads, the
+    /// vault's pays, and the Ledger's is asked of the user: no rule answers a
+    /// device's send, its site's rule matching or not.
     #[test]
     fn an_unreadable_journal_stops_only_the_cores_own_sends() {
         const SAFE: &str = "0x1111111111111111111111111111111111111111";
@@ -1953,11 +1955,20 @@ mod desktop_alone {
                 "accounts.add_safe",
                 json!({ "address": SAFE, "owners": [0, 1], "threshold": 1, "salt_nonce": "0" }),
             );
+            let path = "44'/60'/0'/3";
+            let address = super::super::device::account_at(path).address;
+            let address = fc_evm::checksum_address(&address);
+            let ledger = index(
+                "accounts.add_ledger",
+                json!({ "address": address, "path": path }),
+            );
             assert_eq!(web.payer.shell.close(), End::Closed);
             let (vault, ruled_vault) = ("https://vault.example", "https://rule.example");
+            let ruled_ledger = "https://ledger.example";
             let grants = json!({
                 SITE: grant(SITE, phone, 100), OTHER: grant(OTHER, safe, 100),
                 vault: grant(vault, 0, 100), ruled_vault: ruled(grant(ruled_vault, 0, 100)),
+                ruled_ledger: ruled(grant(ruled_ledger, ledger, 100)),
             });
             let file = root.path().join("userData/wallet-intents.jsonl");
             std::fs::write(&file, b"").unwrap();
@@ -1978,7 +1989,7 @@ mod desktop_alone {
                     "{answer}"
                 );
             }
-            for (site, value) in [(vault, 1), (ruled_vault, 0)] {
+            for (site, value) in [(vault, 1), (ruled_vault, 0), (ruled_ledger, 0)] {
                 let id = web.asks(site, &call(value));
                 let refused = web.payer.answer(id);
                 assert_eq!(code(&refused), "storage", "{refused}");
@@ -1993,6 +2004,12 @@ mod desktop_alone {
             drop(unreadable);
             let hash = web.pays(vault, &call(1));
             assert_eq!(web.payer.held_payments()[0]["hash"], hash);
+            // The Ledger's is the user's to approve, its rule matching.
+            let id = web.asks(ruled_ledger, &call(0));
+            let prompt = web.prompted();
+            web.no(&prompt);
+            assert!(web.hears(id).contains("4001"));
+            assert_eq!(web.payer.held_payments().len(), 1);
             web.ends();
         });
     }
