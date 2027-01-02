@@ -64,6 +64,13 @@ impl Answer {
         Answer(out)
     }
 
+    /// `4001` "User rejected the request": a payment the user declined on
+    /// their Ledger (design 0025, "A Ledger's send"), as the reference
+    /// answers a device's rejection (`page-core-sends.js` `failure`).
+    pub fn rejected() -> Answer {
+        Answer::error(4001, "User rejected the request")
+    }
+
     /// `-32603` with `text`: why a payment wasn't sent (design 0022,
     /// "Answers"), in the reference's words.
     pub fn unsent(text: &str) -> Answer {

@@ -337,6 +337,9 @@ enum Step {
         account: Account,
         start: Start,
         pending: u64,
+        /// The end of the 30 s from the count's request, which a Ledger's
+        /// preparation has too (design 0025, "Clocks").
+        until: Instant,
     },
     /// Today's fees are being read, for a replacement of what pays these.
     Fees(Fees),
@@ -360,6 +363,15 @@ enum Step {
         guarded: Guarded,
         until: Instant,
         asked: Option<u64>,
+    },
+    /// A page's Ledger send, 7 (design 0025, "A Ledger's send"): its
+    /// signature checked, and the page looked at again, with 30 s of its
+    /// own. Nothing is written until the look's answer; the signed bytes
+    /// are in memory alone.
+    Signed {
+        account: Account,
+        ledger: Ledger,
+        signed: Signed,
     },
     /// Handed over: its broadcast is out.
     Broadcast(Sent),
@@ -582,6 +594,8 @@ impl From<ErrorBody> for Refusal {
     fn from(error: ErrorBody) -> Self {
         let text = if error.code == ErrorCode::NotAuthorized {
             format!("Signing was not confirmed: {}", error.message)
+        } else if let Some(code) = ledger_code(&error) {
+            ledger_text(code).to_owned()
         } else {
             failure::page_text(&error.message, false)
         };
@@ -962,6 +976,9 @@ impl Sends {
                 }
             }
             FromPage::Sign(id) => match self.open.remove(&id) {
+                // A Ledger's first look passed (design 0025, "A Ledger's
+                // send", 2): its nonce, and main's preparation, within what
+                // is left of the count's 30 s.
                 Some(Open {
                     context,
                     step:
@@ -969,6 +986,20 @@ impl Sends {
                             account,
                             start,
                             pending,
+                            until,
+                        },
+                }) if start.ledger => {
+                    let (hold, outs) = (&mut hold, &mut outs);
+                    self.ledger_start(id, context, account, start, pending, until, hold, outs);
+                }
+                Some(Open {
+                    context,
+                    step:
+                        Step::Look {
+                            account,
+                            start,
+                            pending,
+                            ..
                         },
                 }) => self.pays(
                     id,
@@ -979,10 +1010,36 @@ impl Sends {
                     &mut hold,
                     &mut outs,
                 ),
+                // Its look after the device passed, 8: the commit and the
+                // handoff in this step.
+                Some(Open {
+                    context,
+                    step:
+                        Step::Signed {
+                            account,
+                            ledger,
+                            signed,
+                        },
+                }) => {
+                    let broadcasting = self.broadcasting();
+                    let done =
+                        hold.signed_on_device(&context, &account, &ledger, signed, &broadcasting);
+                    if let Some(token) = ledger.token() {
+                        hold.approvals.burn(token);
+                    }
+                    self.leave(&account, id);
+                    self.acted(id, context, done.map(Some), hold.desktop, &mut outs);
+                    self.run(&account, &mut hold, &mut outs);
+                }
                 _ => outs.push(refuse(id, &crate::vault::internal())),
             },
             FromPage::Ended(id) => {
                 if let Some(open) = self.open.remove(&id) {
+                    // A page's Ledger operation ends in this step: the lane
+                    // cancels it, and its end finds nothing here.
+                    if matches!(open.step, Step::Signing { .. }) {
+                        outs.push(Out::CancelDevice(id));
+                    }
                     self.over(id, &open.step, &mut hold, &mut outs);
                 }
             }
@@ -1296,12 +1353,14 @@ impl Sends {
                 }
                 Ok(pending) if context.page.is_some() => {
                     let spent = u64::try_from(since.elapsed().as_millis()).unwrap_or(READ_MS);
-                    let left_ms = crate::testhooks::send_look_ms(READ_MS).saturating_sub(spent);
+                    let window = crate::testhooks::send_look_ms(READ_MS);
+                    let left_ms = window.saturating_sub(spent);
                     outs.push(Out::Page(ToPage::Look { id, left_ms }));
                     let step = Step::Look {
                         account,
                         start,
                         pending,
+                        until: since + Duration::from_millis(window),
                     };
                     self.open.insert(id, Open { context, step });
                 }
@@ -1334,7 +1393,8 @@ impl Sends {
             | Step::Look { .. }
             | Step::Prepare { .. }
             | Step::Signing { .. }
-            | Step::Guard { .. }) => {
+            | Step::Guard { .. }
+            | Step::Signed { .. }) => {
                 self.open.insert(id, Open { context, step });
             }
         }
@@ -1410,7 +1470,10 @@ impl Sends {
                 }
                 (ledger.token(), Some(account))
             }
-            Step::Signing { account, ledger } => (ledger.token(), Some(account)),
+            Step::Signing { account, ledger }
+            | Step::Signed {
+                account, ledger, ..
+            } => (ledger.token(), Some(account)),
             Step::Guard {
                 account,
                 guarded,
@@ -1851,12 +1914,34 @@ impl Sends {
         };
         let broadcasting = self.broadcasting();
         let mut hold = vault.sends();
-        let done = ended.map_err(Refusal::from).and_then(|signed| {
+        let checked = ended.map_err(Refusal::from).and_then(|signed| {
             crate::testhooks::send_signed();
+            // A page's "Always allow" is written here, as the signature
+            // passes its checks (`Approvals::device_signed`).
             let clocks = hold.clocks;
             let result = signing::finish(&mut *hold.approvals, clocks, pending, signed)?;
-            let signed: Signed =
-                serde_json::from_str(result.get()).map_err(|_| crate::vault::internal())?;
+            serde_json::from_str::<Signed>(result.get())
+                .map_err(|_| crate::vault::internal().into())
+        });
+        // A page's is looked at again first, with 30 s of its own (design
+        // 0025, "A Ledger's send", 7), the account's turn still held.
+        let checked = match (checked, &context.page) {
+            (Ok(signed), Some(_)) => {
+                let left_ms = crate::testhooks::send_look_ms(READ_MS);
+                outs.push(Out::Page(ToPage::Look { id, left_ms }));
+                let step = Step::Signed {
+                    account,
+                    ledger,
+                    signed,
+                };
+                self.open.insert(id, Open { context, step });
+                self.follow(&mut hold, &mut outs);
+                vault.after_send(&mut outs);
+                return outs;
+            }
+            (checked, _) => checked,
+        };
+        let done = checked.and_then(|signed| {
             hold.signed_on_device(&context, &account, &ledger, signed, &broadcasting)
         });
         if let Some(token) = ledger.token() {
@@ -2014,6 +2099,50 @@ fn unspent(open: &Open) -> bool {
                 ..
             }
     )
+}
+
+/// A Ledger's failure's code, `device_failed`'s `data.ledger`.
+fn ledger_code(error: &ErrorBody) -> Option<&str> {
+    let data = error
+        .data
+        .as_ref()
+        .filter(|_| error.code == ErrorCode::DeviceFailed);
+    data.and_then(|data| data["ledger"].as_str())
+}
+
+/// What a page hears of a Ledger's failure: the reference's text for its
+/// code (`ledger/errors.js`, `MESSAGES`), which `page-core-sends.js`
+/// `failure` relays. Its `LEDGER_USER_REJECTED` is 4001 instead.
+fn ledger_text(code: &str) -> &'static str {
+    match code {
+        "LEDGER_DEVICE_NOT_FOUND" => "No Ledger device found. Connect it via USB and unlock it.",
+        "LEDGER_DEVICE_LOCKED" => "Ledger is locked. Unlock it with your PIN.",
+        "LEDGER_ETH_APP_NOT_OPEN" => "Open the Ethereum app on your Ledger.",
+        "LEDGER_USER_REJECTED" => "Request rejected on the Ledger device.",
+        "LEDGER_DISCONNECTED" => "Ledger was disconnected. Reconnect it and try again.",
+        "LEDGER_BUSY" => "Ledger is busy with another request. Finish or dismiss it on the device.",
+        "LEDGER_WRONG_DEVICE" => {
+            "This Ledger does not hold the selected account. Connect the device this account was added from."
+        }
+        "LEDGER_BLIND_SIGNING_REQUIRED" => {
+            "Ledger cannot display this contract call. Enable \"Blind signing\" (called \"Contract data\" on older app versions) in the Ethereum app settings, then try again."
+        }
+        "LEDGER_BAD_SIGNATURE" => {
+            "The Ledger returned a signature that doesn't match this request. Nothing was sent."
+        }
+        "LEDGER_ACCOUNT_UNCHECKED" => {
+            "This Ledger account hasn't been checked on its Ledger yet. Connect that Ledger and open Connect Hardware Wallet, then try again."
+        }
+        "LEDGER_UNRESPONSIVE" => "The Ledger stopped answering. Reconnect it and try again.",
+        "LEDGER_TIMEOUT" => {
+            "The Ledger wasn't confirmed in 5 minutes. If it still shows the request, reject it there."
+        }
+        "LEDGER_TOO_LARGE" => "This request is too large for a Ledger to sign. Nothing was sent.",
+        "LEDGER_TYPE_NOT_CANONICAL" => {
+            "This request writes a type in a form a Ledger can't sign. Nothing was sent."
+        }
+        _ => "Ledger error. Reconnect the device and try again.",
+    }
 }
 
 /// `device_failed` with `LEDGER_UNKNOWN` (design 0025, "Methods"): main
@@ -3078,6 +3207,20 @@ fn answer(id: u64, context: &Context, result: Result<Value, Refusal>, desktop: b
             Ok(result) => reply(id, &result),
             Err(refusal) => refuse(id, &refusal.error),
         };
+    }
+    // A page's request main cancelled, whose Ledger operation the lane
+    // ended: 0001's `cancelled`, as its own request answers a cancel.
+    if let Err(refusal) = &result
+        && refusal.error.code == ErrorCode::Cancelled
+    {
+        return Out::Page(ToPage::Cancelled { id });
+    }
+    // The user's no on the device is 4001, as the reference answers it.
+    if let Err(refusal) = &result
+        && ledger_code(&refusal.error) == Some("LEDGER_USER_REJECTED")
+    {
+        let answer = Answer::rejected();
+        return Out::Page(ToPage::Answer { id, answer });
     }
     let answer = match result {
         Ok(result) => {

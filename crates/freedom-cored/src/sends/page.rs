@@ -31,6 +31,11 @@ pub enum ToPage {
         id: u64,
         answer: Answer,
     },
+    /// Main cancelled the request while its Ledger signed (design 0025):
+    /// 0001's `cancelled`.
+    Cancelled {
+        id: u64,
+    },
 }
 
 /// What lets a page's payment go on.
@@ -75,12 +80,17 @@ impl Page {
             ),
             Payment::Ruled(rule) => (rule.account(), rule.prepare().shown(), rule.tx(), None),
         };
+        // A Ledger's on desktop under the switch (design 0025, "A Ledger's
+        // send"): no rule answers a device's send.
+        let ledger = matches!(payment, Payment::Approved(approved) if approved.ledger());
         let Shown::Address(sender) = shown else {
             return Err(Answer::account_gone());
         };
-        if !vault.eip1193_approver(index, shown, None) {
+        let device = ledger.then_some(fc_eip1193::sign::Device::Ledger);
+        if !vault.eip1193_approver(index, shown, device) {
             return Err(Answer::account_gone());
         }
+        let kind = if ledger { "ledger" } else { "vault" };
         let tx: Option<Map<String, Value>> = tx.and_then(|tx| serde_json::from_str(&tx).ok());
         let chain_id = tx
             .as_ref()
@@ -103,7 +113,7 @@ impl Page {
             until,
             start: Start {
                 index,
-                expect: json!({ "address": fc_evm::checksum_address(&sender), "kind": "vault" }),
+                expect: json!({ "address": fc_evm::checksum_address(&sender), "kind": kind }),
                 tx,
                 yes: match approved {
                     Some(approved) => Yes::Page { approved, until },
@@ -111,7 +121,7 @@ impl Page {
                 },
                 asset: None,
                 row: Box::default(),
-                ledger: false,
+                ledger,
                 look: false,
             },
         })

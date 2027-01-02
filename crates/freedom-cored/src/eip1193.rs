@@ -127,10 +127,21 @@
 //!   payment is signed only in the step of main's last recheck answered
 //!   `live`, so main's protection, which begins at the first approve it
 //!   relays or the first recheck it answers so, always comes first. A
-//!   device's send still answers `{ device }`: a Ledger's until DSK-4. Only
-//!   a payment the core sends reads the journal, once its signer is known:
-//!   a journal the OS won't read refuses a vault account's send then, and no
-//!   device's.
+//!   phone's send and a Safe's still answer `{ device }`. Only a payment
+//!   the core sends reads the journal, once its signer is known: a journal
+//!   the OS won't read refuses a vault account's send then, or a Ledger's,
+//!   and no other device's.
+//! - **A Ledger account's payment on desktop** (design 0025, "A Ledger's
+//!   send"; DSK-4): the approve goes to the payments as a vault's does, no
+//!   longer as `{ device }`. Its first look comes before the device; the
+//!   request then stays here, its clock stopped, while main prepares the
+//!   stream and the device signs, so that its cancel, its document's end or
+//!   its deadline still reaches the payments, which end the device's
+//!   operation in that step. After the checked signature it is looked at
+//!   again, with 30 s of its own, and signed and handed over only in the
+//!   step of that look's last answer. Main's cancel while the device signs
+//!   answers 0001's `cancelled`; the user's no on the device is 4001, and
+//!   another failure the reference's text for its code.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -332,6 +343,9 @@ struct SafeReads {
 /// on desktop design 0025).
 struct Paying {
     payment: Payment,
+    /// A Ledger's, past its first look (design 0025, "A Ledger's send"): the
+    /// device signs it, and the page is looked at again after.
+    looked: bool,
     /// What [`crate::sends`] gets once the site's turn has come; `None` from
     /// then on.
     page: Option<Box<sends::Page>>,
@@ -940,16 +954,25 @@ impl Connects {
                     |key| vault.dapp_entry(key),
                     |index| vault.eip1193_signs(index),
                 );
+                // On desktop under design 0025's switch the core sends a
+                // Ledger's payment itself too (DSK-4): its approve goes to the
+                // payments, not back to main as `{ device }`.
+                let prepared = prepared.map(|mut prepare| {
+                    if vault.desktop_sends() {
+                        prepare.send_ledger();
+                    }
+                    prepare
+                });
                 match prepared {
                     Err(answer) => vec![reply(id, &answer)],
                     // On desktop under design 0025's switch, a payment the
-                    // core sends itself, a vault account's, needs its journal,
-                    // read once the signer is known and before its rule or
-                    // its prompt, as an app's is read first. A device's send
-                    // never waits on it.
+                    // core sends itself, a vault account's or a Ledger's,
+                    // needs its journal, read once the signer is known and
+                    // before its rule or its prompt, as an app's is read
+                    // first. A phone's or a Safe's send never waits on it.
                     Ok(prepare)
                         if vault.desktop_sends()
-                            && prepare.device().is_none()
+                            && matches!(prepare.device(), None | Some(sign::Device::Ledger))
                             && let Err(refused) = vault.sends().moved() =>
                     {
                         vec![error(id, refused)]
@@ -1026,6 +1049,7 @@ impl Connects {
         held.budget.prompt_opened(now);
         let paying = Paying {
             payment,
+            looked: false,
             page: Some(Box::new(page)),
             left,
         };
@@ -1061,6 +1085,13 @@ impl Connects {
                 self.open.remove(&id);
                 self.paying.remove(&id);
                 let mut outs = vec![reply(id, &answer)];
+                outs.extend(self.pump());
+                outs
+            }
+            ToPage::Cancelled { id } => {
+                self.open.remove(&id);
+                self.paying.remove(&id);
+                let mut outs = vec![error(id, ErrorBody::new(ErrorCode::Cancelled, "Cancelled"))];
                 outs.extend(self.pump());
                 outs
             }
@@ -1101,6 +1132,26 @@ impl Connects {
         }
         if !last && held.binding.is_some() {
             return self.go(id, held, Pending::Name(Then::Looked(paying)), vault);
+        }
+        // A Ledger's first look (design 0025, "A Ledger's send", 2): the
+        // device signs next, and the request stays here until its look
+        // after, so that its cancel, its document's end or its deadline
+        // still reaches the payments. The device's wait isn't the page's.
+        let ledger = matches!(&paying.payment, Payment::Approved(prepared) if prepared.ledger());
+        if ledger && !paying.looked {
+            let mut paying = paying;
+            paying.looked = true;
+            held.budget.prompt_opened(self.now_ms());
+            let step = Pending::Pay(paying);
+            self.open.insert(
+                id,
+                Open {
+                    held,
+                    step,
+                    asked: None,
+                },
+            );
+            return vec![Out::Payment(FromPage::Sign(id))];
         }
         self.paying.remove(&id);
         vec![Out::Payment(FromPage::Sign(id))]
