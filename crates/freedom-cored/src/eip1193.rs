@@ -119,6 +119,15 @@
 //!   and from then on nothing here ends it. A payment that a rule answers has
 //!   the site's turn from the moment the rule is chosen, and no rule answers
 //!   while another has it.
+//! - **A vault account's payment on desktop** (design 0025, DSK-2), once
+//!   main's hello took `sends`: the same, with main in the app's place.
+//!   `world.paused` isn't read, since the site's turn and its held payments
+//!   are the core's to know. Main hears `{ result, payment_id }`, the row's
+//!   id for the Agent's receipt or `null`, and relays the hash alone. The
+//!   payment is signed only in the step of main's last recheck answered
+//!   `live`, so main's protection, which begins at the first approve it
+//!   relays or the first recheck it answers so, always comes first. A
+//!   device's send still answers `{ device }`: a Ledger's until DSK-4.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
@@ -245,8 +254,9 @@ pub struct Connects {
     next_tag: u64,
     /// A Safe send's reads' tags under SAFE-3's field (design 0016, C1).
     safe_tags: Tags,
-    /// Whose turn it is to pay for each site, in an app (D12): the first of
-    /// its requests has it, and the others wait.
+    /// Whose turn it is to pay for each site, in an app or on desktop under
+    /// design 0025's switch (D12): the first of its requests has it, and the
+    /// others wait.
     sites: BTreeMap<String, VecDeque<u64>>,
     /// The page requests whose payment [`crate::sends`] has.
     paying: BTreeSet<u64>,
@@ -310,7 +320,8 @@ struct SafeReads {
     evidence: Evidence,
 }
 
-/// A page's payment in an app, with nothing left to ask (design 0022).
+/// A page's payment the core sends, with nothing left to ask (design 0022;
+/// on desktop design 0025).
 struct Paying {
     payment: Payment,
     /// What [`crate::sends`] gets once the site's turn has come; `None` from
@@ -945,9 +956,9 @@ impl Connects {
         }
     }
 
-    /// Page request `id`'s payment, with nothing left to ask, in an app
-    /// (design 0022): behind the site's others, and then the account's
-    /// ([`crate::sends`]).
+    /// Page request `id`'s payment, with nothing left to ask, where the core
+    /// sends it ([`Vault::sends_itself`]; design 0022): behind the site's
+    /// others, and then the account's ([`crate::sends`]).
     fn pay(&mut self, id: u64, mut held: Held, payment: Payment, vault: &mut Vault) -> Vec<Out> {
         let page = match sends::Page::of(id, &held.context, &payment, held.approved_at, vault) {
             Ok(page) => page,

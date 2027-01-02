@@ -29,7 +29,9 @@
 //!   main presents (`intent-resend`, `intent-close`), bound to the payment
 //!   as the core's journal has it (Q33): a resend is of its latest
 //!   transaction only, as the reference's. And a payment is never given up:
-//!   `send.discard` isn't served, nor offered (Q32).
+//!   `send.discard` isn't served, nor offered (Q32). A page's payment from a
+//!   vault account comes here too (DSK-2), and main hears the history row's
+//!   id beside its hash.
 //! - Nothing here logs an address, a hash or a node's text.
 
 mod follow;
@@ -503,7 +505,7 @@ impl Sends {
                 if let Err(refusal) =
                     self.enter(id, &context, account, until, work, &mut hold, &mut outs)
                 {
-                    outs.push(answer(id, &context, Err(refusal)));
+                    outs.push(answer(id, &context, Err(refusal), hold.desktop));
                 }
             }
             FromPage::Sign(id) => match self.open.remove(&id) {
@@ -555,7 +557,7 @@ impl Sends {
             hold.approvals.burn(token);
         }
         self.leave(account, id);
-        self.acted(id, context, done.map(Some), outs);
+        self.acted(id, context, done.map(Some), hold.desktop, outs);
         self.run(account, hold, outs);
     }
 
@@ -606,7 +608,7 @@ impl Sends {
                 hold.approvals.burn(token);
             }
             self.leave(account, id);
-            self.acted(id, context, done, outs);
+            self.acted(id, context, done, hold.desktop, outs);
         }
     }
 
@@ -668,6 +670,7 @@ impl Sends {
         id: u64,
         context: Context,
         done: Result<Option<Handed>, Refusal>,
+        desktop: bool,
         outs: &mut Vec<Out>,
     ) {
         match done {
@@ -678,8 +681,8 @@ impl Sends {
                 let step = Step::Broadcast(sent);
                 self.open.insert(id, Open { context, step });
             }
-            Ok(None) => outs.push(answer(id, &context, Ok(json!({})))),
-            Err(refusal) => outs.push(answer(id, &context, Err(refusal))),
+            Ok(None) => outs.push(answer(id, &context, Ok(json!({})), desktop)),
+            Err(refusal) => outs.push(answer(id, &context, Err(refusal), desktop)),
         }
     }
 
@@ -782,7 +785,7 @@ impl Sends {
                 // A rule's payment marks the site's last use, once it may be
                 // out.
                 used = sent.ruled.filter(|_| ended.is_ok());
-                outs.push(answer(id, &context, ended));
+                outs.push(answer(id, &context, ended, hold.desktop));
             }
             step @ (Step::Turn { .. } | Step::Look { .. }) => {
                 self.open.insert(id, Open { context, step });
@@ -821,8 +824,8 @@ impl Sends {
         let Some(open) = self.open.remove(&id) else {
             return Vec::new();
         };
-        let mut outs = vec![answer(id, &open.context, Err(refusal))];
         let mut hold = vault.sends();
+        let mut outs = vec![answer(id, &open.context, Err(refusal), hold.desktop)];
         self.over(id, &open.step, &mut hold, &mut outs);
         self.follow(&mut hold, &mut outs);
         vault.after_send(&mut outs);
@@ -1493,8 +1496,11 @@ fn object_of(members: Vec<(&str, JsValue)>) -> JsValue {
 }
 
 /// The end of request `id`: a page's goes through its own request, and is a
-/// hash or the reference's words.
-fn answer(id: u64, context: &Context, result: Result<Value, Refusal>) -> Out {
+/// hash or the reference's words. On desktop (design 0025, "The page's") main
+/// hears the history row's id beside the hash, `null` where the row couldn't
+/// be written, and relays the hash alone: the page's answer never waits on
+/// the history.
+fn answer(id: u64, context: &Context, result: Result<Value, Refusal>, desktop: bool) -> Out {
     if context.page.is_none() {
         return match result {
             Ok(result) => reply(id, &result),
@@ -1502,7 +1508,13 @@ fn answer(id: u64, context: &Context, result: Result<Value, Refusal>) -> Out {
         };
     }
     let answer = match result {
-        Ok(result) => Answer::sent(result["hash"].as_str().unwrap_or_default()),
+        Ok(result) => {
+            let hash = result["hash"].as_str().unwrap_or_default();
+            match desktop {
+                true => Answer::sent_to_main(hash, result["payment_id"].as_i64()),
+                false => Answer::sent(hash),
+            }
+        }
         Err(refusal) => Answer::unsent(&refusal.text),
     };
     Out::Page(ToPage::Answer { id, answer })

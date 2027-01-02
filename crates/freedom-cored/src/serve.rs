@@ -3246,8 +3246,9 @@ impl Core {
                     }
                     _ => Flow::Continue,
                 },
-                // A page's payment in an app (design 0022): each side answers
-                // the other at once, in the same step of the loop.
+                // A page's payment the core sends (design 0022; on desktop
+                // design 0025): each side answers the other at once, in the
+                // same step of the loop.
                 Out::Payment(message) => {
                     let outs = self.sends.page(message, &mut self.vault);
                     self.dispatch(outs)

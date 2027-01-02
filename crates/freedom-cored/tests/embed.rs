@@ -76,6 +76,8 @@ fn alone() -> MutexGuard<'static, ()> {
 thread_local! {
     /// This test runs on desktop ([`on_desktop`]).
     static DESKTOP: Cell<bool> = const { Cell::new(false) };
+    /// Main's hello there leaves `sends` out ([`on_desktop_unswitched`]).
+    static UNSWITCHED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Set in the process [`in_child`] starts for a test on desktop.
@@ -94,6 +96,20 @@ fn desktop() -> bool {
 fn on_desktop(test: fn()) {
     DESKTOP.with(|desktop| desktop.set(true));
     test();
+}
+
+/// Runs `test` on desktop under a main that doesn't declare `sends` (design
+/// 0025, "The switch"): everything as before the design, the records moved
+/// all the same.
+#[cfg(feature = "testhooks")]
+fn on_desktop_unswitched(test: fn()) {
+    UNSWITCHED.with(|unswitched| unswitched.set(true));
+    on_desktop(test);
+}
+
+/// Whether main's desktop hello declares `sends`.
+fn declares_sends() -> bool {
+    !UNSWITCHED.with(Cell::get)
 }
 
 /// What desktop's main unlocks its vault with.
@@ -305,15 +321,15 @@ impl Shell {
         // Main's, as it will be from DSK-7: it sends every payment through
         // the core.
         if desktop() {
-            return self.begin(
-                "shell",
-                "core.hello",
-                json!({
-                    "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
-                    "frames": ["stream"], "grant_root": root, "grant_moved": self.grants,
-                    "store_moved": stores, "sends": true,
-                }),
-            );
+            let mut hello = json!({
+                "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                "frames": ["stream"], "grant_root": root, "grant_moved": self.grants,
+                "store_moved": stores,
+            });
+            if declares_sends() {
+                hello["sends"] = json!(true);
+            }
+            return self.begin("shell", "core.hello", hello);
         }
         self.begin(
             "shell",
@@ -337,14 +353,15 @@ impl Shell {
         let id = self.begin_hello();
         let reply = self.answer(id)?;
         assert!(reply["result"].is_object(), "{reply}");
-        // A desktop's core takes `sends` only with both records (design
-        // 0025, "The switch").
+        // A desktop's core takes `sends` only where main declares it, with
+        // both records (design 0025, "The switch").
         if desktop() {
             let records = ["intents", "payments"]
                 .iter()
                 .all(|store| self.moved.contains(store));
             let echoed = reply["result"].get("sends").cloned();
-            assert_eq!(echoed, records.then(|| json!(true)), "{reply}");
+            let takes = records && declares_sends();
+            assert_eq!(echoed, takes.then(|| json!(true)), "{reply}");
         }
         Some(reply)
     }
