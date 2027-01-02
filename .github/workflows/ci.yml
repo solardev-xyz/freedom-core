@@ -497,6 +497,16 @@ jobs:
           ref: 893566f6cdee14fcec8c959ac768ccb50d8176d3
           path: wallet-reference
           persist-credentials: false
+      # The desktop sends' own reference (sends-desktop.js,
+      # DESKTOP_SENDS_REFERENCE_COMMIT): design 0025's, whose tx-recorder.js
+      # writes the rows sends-desktop.json records. Its generator reads no
+      # package, so nothing is installed there.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: solardev-xyz/freedom-browser
+          ref: 066a2a42939e4dc746e35e76c0b61ff27778a657
+          path: desktop-sends-reference
+          persist-credentials: false
       # The vectors' meta records the Node version; it is part of the check.
       - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
         with:
@@ -530,6 +540,8 @@ jobs:
           node vectors/generator/wallet-seed.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
           node vectors/generator/wallet-paths.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
           node vectors/generator/account-list.js check --freedom-browser "$GITHUB_WORKSPACE/wallet-reference"
+      - name: Check the desktop sends' rows against their reference
+        run: node vectors/generator/sends-desktop.js check --freedom-browser "$GITHUB_WORKSPACE/desktop-sends-reference"
       - name: Check every vector against the reference
         env:
           FREEDOM_BROWSER_CHECKOUT: ${{ github.workspace }}/reference

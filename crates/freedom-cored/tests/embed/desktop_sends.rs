@@ -1,7 +1,9 @@
 //! Design 0025's switch (DSK-1): what `sends` in main's hello changes of a
 //! desktop core, and what it refuses main from then on. 0022's own tests run
 //! on desktop beside the app's (`sends::again_on_desktop`,
-//! `follow::again_on_desktop`).
+//! `follow::again_on_desktop`). And a desktop payment's history row
+//! (DSK-3): `send.start`'s `row` from main, the rest the core's, against the
+//! rows main's `tx-recorder.js` writes today (`vectors/sends-desktop.json`).
 
 use super::sends::{
     GWEI, Payer, accepts, coins, hash_of, journal, keys, params_of, refuses, unsent,
@@ -401,4 +403,301 @@ fn a_resend_is_of_the_latest_transaction_the_user_saw() {
         assert_eq!(json!(hash_of(&sent[tried])), latest);
         assert_eq!(payer.shell.close(), End::Closed);
     });
+}
+
+/// `vectors/sends-desktop.json`'s rows: each of desktop's callers' payment,
+/// and the history row main's `tx-recorder.js` writes for it today.
+pub(super) fn the_references_rows() -> Vec<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/sends-desktop.json");
+    let mut vectors: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    std::mem::take(vectors["rows"].as_array_mut().unwrap())
+}
+
+/// The members of a row's metadata that the core writes itself (design
+/// 0025, "The row"). The reference's others are main's display members.
+pub(super) const OWN: [&str; 5] = [
+    "intentId",
+    "outcome",
+    "safeAddress",
+    "safeTxHash",
+    "executor",
+];
+
+/// The Safe that the reference's executions and its deployment are of
+/// (`vectors/generator/sends-desktop.js`).
+pub(super) const SAFE: &str = "0x5a5A5a5a5A5a5a5a5a5A5a5A5A5a5a5A5A5A5A5A";
+
+/// A text in lowercase, if it is an address: the core checksums every one,
+/// where the reference wrote some as it was given them (design 0025, "The
+/// row", the third difference).
+fn lowered(value: &Value) -> Value {
+    match value.as_str() {
+        Some(text) if text.len() == 42 && text.starts_with("0x") => json!(text.to_lowercase()),
+        _ => value.clone(),
+    }
+}
+
+/// `ours` is `theirs`, a row of the reference's, in every member that says
+/// what the payment is, and has `metadata`. Its hash is the one the core
+/// sent, where the reference's scripted send answered another.
+pub(super) fn is_the_references(ours: &Value, theirs: &Value, metadata: &Value, place: &str) {
+    for name in [
+        "kind",
+        "chainId",
+        "fromAddress",
+        "toAddress",
+        "asset",
+        "amount",
+        "origin",
+    ] {
+        assert_eq!(
+            lowered(&ours[name]),
+            lowered(&theirs[name]),
+            "{place}: {name}"
+        );
+    }
+    for name in ["fromAddress", "toAddress", "asset"] {
+        if let Some(address) = ours[name].as_str() {
+            let parsed = fc_evm::parse_address(address).unwrap();
+            assert_eq!(
+                address,
+                fc_evm::checksum_address(&parsed),
+                "{place}: {name}"
+            );
+        }
+    }
+    assert_eq!(&ours["metadata"], metadata, "{place}");
+}
+
+/// The reference's row's metadata as the core writes it, for the payment
+/// `intent`: main's display members, or none of them where `display` is
+/// false, and never `erc20Method` (the fourth difference).
+pub(super) fn their_metadata(theirs: &Value, intent: &Value, display: bool) -> Value {
+    let mut metadata = theirs["metadata"].as_object().unwrap().clone();
+    metadata.retain(|name, _| name != "erc20Method" && (display || OWN.contains(&name.as_str())));
+    metadata.insert("intentId".to_owned(), intent.clone());
+    Value::Object(metadata)
+}
+
+/// What main's `send.start` says of a reference's payment (design 0025,
+/// "The paths"): its journal's kind and origin, and its row's display
+/// members.
+pub(super) fn row_of(case: &Value) -> Value {
+    let mut row = json!({ "kind": case["journal"]["kind"] });
+    if case["journal"]["origin"].is_string() {
+        row["origin"] = case["journal"]["origin"].clone();
+    }
+    let mut display = case["row"]["metadata"].as_object().unwrap().clone();
+    display.retain(|name, _| !OWN.contains(&name.as_str()));
+    if !display.is_empty() {
+        row["metadata"] = Value::Object(display);
+    }
+    row
+}
+
+/// A reference's payment as `sign.transaction` takes it, without a nonce.
+pub(super) fn transaction_of(case: &Value) -> Value {
+    let tx = &case["tx"];
+    let mut ours = coins(0);
+    ours["gas_limit"] = json!("90000");
+    for name in ["to", "value", "data"] {
+        ours[name] = tx[name].clone();
+    }
+    ours
+}
+
+/// The wallet's own sends, the agent's transfer and a domain step, as main
+/// asks for each from DSK-7 with its `row` (design 0025, "The paths"): the
+/// core's rows are those `tx-recorder.js` writes for them today, but for the
+/// design's differences ("The row"). Their journal lines carry the same kind
+/// and origin.
+#[test]
+fn the_references_rows_are_the_cores() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let mut payer = Payer::new(root.path());
+        let cases = the_references_rows();
+        let senders = ["wallet", "agent", "domain"];
+        let cases: Vec<&Value> = cases
+            .iter()
+            .filter(|case| senders.contains(&case["caller"].as_str().unwrap()))
+            .collect();
+        assert_eq!(cases.len(), 4);
+        for case in cases {
+            let place = case["id"].as_str().unwrap();
+            let tx = transaction_of(case);
+            let token = payer.confirms(0, &tx);
+            let params = json!({
+                "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+                "tx": tx, "token": token, "row": row_of(case),
+            });
+            let sent = payer.call("send.start", params);
+            let (intent, hash) = (&sent["result"]["intent_id"], &sent["result"]["hash"]);
+            assert_eq!(sent["result"]["outcome"], "sent", "{place}: {sent}");
+            let rows = payer.history();
+            let ours = &rows[0];
+            assert_eq!(&ours["txHash"], hash, "{place}");
+            let theirs = &case["row"];
+            is_the_references(ours, theirs, &their_metadata(theirs, intent, true), place);
+            let commit = payer
+                .journal()
+                .into_iter()
+                .rev()
+                .find(|line| line["type"] == "commit");
+            let context = &commit.unwrap()["context"];
+            for name in ["kind", "origin"] {
+                assert_eq!(context[name], case["journal"][name], "{place}: {name}");
+            }
+        }
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// `send.start`'s `row` is main's word for what the journal and the row
+/// don't read from the payment itself, within bounds (design 0025,
+/// "Methods and protocol"): a kind of two, an origin of at most 2048
+/// characters, and display members of at most 4 KiB that may not set the
+/// core's own. Anything else is refused before the account's turn, its
+/// token burnt, and nothing written or sent. A key is never main's to name.
+#[test]
+fn each_bound_of_a_row_is_refused() {
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let mut payer = Payer::new(root.path());
+        let start = |payer: &mut Payer, row: Option<Value>, more: Option<(&str, Value)>| {
+            let token = payer.confirms(0, &coins(5));
+            let mut params = json!({
+                "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+                "tx": coins(5), "token": token,
+            });
+            if let Some(row) = row {
+                params["row"] = row;
+            }
+            if let Some((name, value)) = more {
+                params[name] = value;
+            }
+            (payer.call("send.start", params.clone()), params)
+        };
+        let astral = "\u{1F510}".repeat(1025);
+        let mut refused = vec![
+            json!("wallet-send"),
+            json!(null),
+            json!({ "key": "safe-exec:100:0x11" }),
+            json!({ "kind": "wallet-send", "intentKey": "order-1" }),
+            json!({ "origin": "https://shop.example", "asset": null }),
+        ];
+        for kind in [
+            json!("safe-send"),
+            json!("safe-deploy"),
+            json!("x402"),
+            json!("Wallet-send"),
+            json!(""),
+            json!(5),
+            json!(null),
+        ] {
+            refused.push(json!({ "kind": kind }));
+        }
+        for origin in [
+            json!(""),
+            json!(5),
+            json!(null),
+            json!("a".repeat(2049)),
+            json!(astral),
+        ] {
+            refused.push(json!({ "origin": origin }));
+        }
+        for metadata in [json!([]), json!("source"), json!(null), json!(5)] {
+            refused.push(json!({ "metadata": metadata }));
+        }
+        for own in [
+            "intentId",
+            "outcome",
+            "finality",
+            "phoneCheck",
+            "safeAddress",
+            "safeTxHash",
+            "executor",
+            "symbol",
+            "decimals",
+        ] {
+            refused.push(json!({ "metadata": { "source": "agent", own: "main's" } }));
+        }
+        // 4097 bytes of JSON.
+        refused.push(json!({ "metadata": { "note": "x".repeat(4086) } }));
+        let mut tried = Vec::new();
+        for row in refused {
+            let (answer, params) = start(&mut payer, Some(row.clone()), None);
+            assert_eq!(code(&answer), "invalid_argument", "{row}: {answer}");
+            tried.push(params);
+        }
+        // Nor may `send.start` name a key, or ask for a look, until DSK-5.
+        for more in [
+            ("key", json!("safe-deploy:100:0x11")),
+            ("look", json!(true)),
+        ] {
+            let (answer, params) = start(&mut payer, None, Some(more));
+            assert_eq!(code(&answer), "invalid_argument", "{answer}");
+            tried.push(params);
+        }
+        // Each token was burnt, and nothing was written or sent.
+        for params in tried {
+            let mut params = params;
+            params.as_object_mut().unwrap().remove("row");
+            params.as_object_mut().unwrap().remove("key");
+            params.as_object_mut().unwrap().remove("look");
+            let burnt = payer.call("send.start", params);
+            assert_eq!(burnt["error"]["data"]["reason"], "unknown_token", "{burnt}");
+        }
+        assert!(payer.journal().is_empty());
+        assert!(payer.sent().is_empty());
+        assert!(payer.history().is_empty());
+        // The bounds themselves are taken: 2048 UTF-16 units, 4096 bytes.
+        let origin = format!("{}{}", "\u{e9}".repeat(2046), "\u{1F510}");
+        let metadata = json!({ "note": "x".repeat(4085) });
+        assert_eq!(metadata.to_string().len(), 4096);
+        let row = json!({ "kind": "dapp-send", "origin": origin, "metadata": metadata });
+        let (sent, _) = start(&mut payer, Some(row), None);
+        assert_eq!(sent["result"]["outcome"], "sent", "{sent}");
+        let commit = &payer.journal()[0];
+        assert_eq!(commit["context"]["origin"], json!(origin));
+        assert_eq!(commit["context"]["kind"], "dapp-send");
+        let rows = payer.history();
+        assert_eq!(rows[0]["origin"], json!(origin));
+        assert_eq!(rows[0]["kind"], "dapp-send");
+        assert_eq!(rows[0]["metadata"]["note"], metadata["note"]);
+        // An empty row is 0022's payment.
+        let (sent, _) = start(&mut payer, Some(json!({})), None);
+        assert_eq!(sent["result"]["outcome"], "sent", "{sent}");
+        let commit = payer
+            .journal()
+            .into_iter()
+            .rev()
+            .find(|line| line["type"] == "commit");
+        let context = &commit.unwrap()["context"];
+        assert_eq!(
+            (&context["kind"], &context["origin"]),
+            (&json!("wallet-send"), &Value::Null)
+        );
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// An app's payment has 0022's kind and no origin: `row` is desktop's alone,
+/// and unknown to an app's `send.start`.
+#[test]
+fn an_apps_payment_has_no_row() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut payer = Payer::new(root.path());
+    let token = payer.confirms(0, &coins(5));
+    let params = json!({
+        "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+        "tx": coins(5), "token": token, "row": { "kind": "wallet-send" },
+    });
+    let refused = payer.call("send.start", params);
+    assert_eq!(code(&refused), "invalid_argument", "{refused}");
+    assert!(payer.journal().is_empty());
+    assert_eq!(payer.shell.close(), End::Closed);
 }

@@ -7,7 +7,8 @@
 //! - [`nonce`]: which nonce a new payment gets.
 //! - [`fees`]: what a replacement at the same nonce has to pay.
 //! - [`failure`]: why a send failed, for the app, the journal and a page.
-//! - [`paid`]: what a transaction pays, and to whom, for the history.
+//! - [`paid`]: what a transaction pays, and to whom, for the history; and
+//!   what a Safe's execution pays, by the call it carries.
 //! - [`waiting`]: where a held payment stands and what may be done with it.
 //! - [`labels`]: whether the finalized chain has settled it.
 //! - [`tracker`]: when that is read, and what is kept between reads.

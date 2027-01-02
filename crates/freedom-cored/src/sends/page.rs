@@ -110,6 +110,7 @@ impl Page {
                     None => Yes::Rule,
                 },
                 asset: None,
+                row: Box::default(),
             },
         })
     }

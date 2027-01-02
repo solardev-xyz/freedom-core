@@ -1,0 +1,283 @@
+{
+  "meta": {
+    "freedomBrowserCommit": "066a2a42939e4dc746e35e76c0b61ff27778a657",
+    "generator": "vectors/generator/sends-desktop.js"
+  },
+  "rows": [
+    {
+      "id": "wallet-coins",
+      "caller": "wallet",
+      "tx": {
+        "to": "0xabababababababababababababababababababab",
+        "value": "5",
+        "data": "0x"
+      },
+      "journal": {
+        "key": null,
+        "kind": "wallet-send",
+        "origin": null,
+        "walletIndex": 0
+      },
+      "row": {
+        "kind": "wallet-send",
+        "chainId": 100,
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0xabababababababababababababababababababab",
+        "asset": null,
+        "amount": "5",
+        "origin": null,
+        "metadata": {
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    {
+      "id": "wallet-token",
+      "caller": "wallet",
+      "tx": {
+        "to": "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000abababababababababababababababababababab000000000000000000000000000000000000000000000000000000000016e360"
+      },
+      "journal": {
+        "key": null,
+        "kind": "wallet-send",
+        "origin": null,
+        "walletIndex": 0
+      },
+      "row": {
+        "kind": "wallet-send",
+        "chainId": 100,
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0xabababababababababababababababababababab",
+        "asset": "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD",
+        "amount": "1500000",
+        "origin": null,
+        "metadata": {
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    {
+      "id": "agent-token",
+      "caller": "agent",
+      "tx": {
+        "to": "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000abababababababababababababababababababab000000000000000000000000000000000000000000000000000000000003d090"
+      },
+      "journal": {
+        "key": null,
+        "kind": "wallet-send",
+        "origin": "freedom-agent",
+        "walletIndex": null
+      },
+      "row": {
+        "kind": "wallet-send",
+        "chainId": 100,
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0xabababababababababababababababababababab",
+        "asset": "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD",
+        "amount": "250000",
+        "origin": "freedom-agent",
+        "metadata": {
+          "source": "agent",
+          "assetSymbol": "USDC",
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    {
+      "id": "domain-step",
+      "caller": "domain",
+      "tx": {
+        "to": "0xe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+        "value": "3000000000000000",
+        "data": "0x74694a2b1111111111111111111111111111111111111111111111111111111111111111"
+      },
+      "journal": {
+        "key": null,
+        "kind": "dapp-send",
+        "origin": null,
+        "walletIndex": null
+      },
+      "row": {
+        "kind": "dapp-send",
+        "chainId": 100,
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0xe5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5",
+        "asset": null,
+        "amount": "3000000000000000",
+        "origin": null,
+        "metadata": {
+          "domainOperationId": "operation-1",
+          "domain": "example.eth",
+          "domainStep": "register",
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    {
+      "id": "page-token",
+      "caller": "page",
+      "tx": {
+        "to": "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000abababababababababababababababababababab0000000000000000000000000000000000000000000000000000000000000007"
+      },
+      "journal": {
+        "key": null,
+        "kind": "dapp-send",
+        "origin": "https://shop.example",
+        "walletIndex": 0
+      },
+      "row": {
+        "kind": "dapp-send",
+        "chainId": 100,
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0xabababababababababababababababababababab",
+        "asset": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "amount": "7",
+        "origin": "https://shop.example",
+        "metadata": {
+          "erc20Method": "transfer",
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    {
+      "id": "page-coins",
+      "caller": "page",
+      "tx": {
+        "to": "0xabababababababababababababababababababab",
+        "value": "9",
+        "data": "0x"
+      },
+      "journal": {
+        "key": null,
+        "kind": "dapp-send",
+        "origin": "https://shop.example",
+        "walletIndex": 0
+      },
+      "row": {
+        "kind": "dapp-send",
+        "chainId": 100,
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0xabababababababababababababababababababab",
+        "asset": null,
+        "amount": "9",
+        "origin": "https://shop.example",
+        "metadata": {
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    {
+      "id": "safe-execution-token",
+      "caller": "safe",
+      "call": {
+        "to": "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD",
+        "value": "0",
+        "data": "0xa9059cbb000000000000000000000000abababababababababababababababababababab00000000000000000000000000000000000000000000000000000000002625a0"
+      },
+      "journal": {
+        "key": "safe-exec:100:0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+        "kind": "safe-send",
+        "origin": null,
+        "walletIndex": null
+      },
+      "row": {
+        "kind": "safe-send",
+        "chainId": 100,
+        "fromAddress": "0x5a5A5a5a5A5a5a5a5a5A5a5A5A5a5a5A5A5A5A5A",
+        "toAddress": "0xabababababababababababababababababababab",
+        "asset": "0xCdCDCdCdcdcdcdCdcDcDCdcDcDCdCdcdCdcDCDcD",
+        "amount": "2500000",
+        "origin": null,
+        "metadata": {
+          "safeAddress": "0x5a5A5a5a5A5a5a5a5a5A5a5A5A5a5a5A5A5A5A5A",
+          "safeTxHash": "0xe1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "executor": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    {
+      "id": "safe-execution-site",
+      "caller": "safe",
+      "call": {
+        "to": "0xabababababababababababababababababababab",
+        "value": "42",
+        "data": "0x"
+      },
+      "journal": {
+        "key": "safe-exec:100:0xe2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+        "kind": "safe-send",
+        "origin": "https://shop.example",
+        "walletIndex": null
+      },
+      "row": {
+        "kind": "safe-send",
+        "chainId": 100,
+        "fromAddress": "0x5a5A5a5a5A5a5a5a5a5A5a5A5A5a5a5A5A5A5A5A",
+        "toAddress": "0xabababababababababababababababababababab",
+        "asset": null,
+        "amount": "42",
+        "origin": "https://shop.example",
+        "metadata": {
+          "safeAddress": "0x5a5A5a5a5A5a5a5a5a5A5a5A5A5a5a5A5A5A5A5A",
+          "safeTxHash": "0xe2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+          "executor": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    },
+    {
+      "id": "safe-deployment",
+      "caller": "safe",
+      "tx": {
+        "to": "0xfafafafafafafafafafafafafafafafafafafafa",
+        "value": "0",
+        "data": "0x1688f0b90000000000000000000000000000000000000000000000000000000000000000"
+      },
+      "journal": {
+        "key": "safe-deploy:100:0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
+        "kind": "safe-deploy",
+        "origin": null,
+        "walletIndex": null
+      },
+      "row": {
+        "kind": "safe-deploy",
+        "chainId": 100,
+        "fromAddress": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+        "toAddress": "0x5a5A5a5a5A5a5a5a5a5A5a5A5A5a5a5A5A5A5A5A",
+        "asset": null,
+        "amount": "0",
+        "origin": null,
+        "metadata": {
+          "safeAddress": "0x5a5A5a5a5A5a5a5a5a5A5a5A5A5a5a5A5A5A5A5A",
+          "executor": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+          "intentId": "payment-0",
+          "outcome": "sent"
+        },
+        "txHash": "0x2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    }
+  ]
+}

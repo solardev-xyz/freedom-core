@@ -24,14 +24,17 @@
 //!   the signature that request looks at the page one last time, and every
 //!   answer goes back through it ([`page`]).
 //! - **On desktop** (design 0025, DSK-1), once main's hello took `sends`:
-//!   the same, with main in the app's place, and two differences. What acts
-//!   is main's own, and a resend or a closing spends the user's token that
-//!   main presents (`intent-resend`, `intent-close`), bound to the payment
-//!   as the core's journal has it (Q33): a resend is of its latest
-//!   transaction only, as the reference's. And a payment is never given up:
-//!   `send.discard` isn't served, nor offered (Q32). A page's payment from a
-//!   vault account comes here too (DSK-2), and main hears the history row's
-//!   id beside its hash.
+//!   the same, with main in the app's place, and three differences. What
+//!   acts is main's own, and a resend or a closing spends the user's token
+//!   that main presents (`intent-resend`, `intent-close`), bound to the
+//!   payment as the core's journal has it (Q33): a resend is of its latest
+//!   transaction only, as the reference's. A payment is never given up:
+//!   `send.discard` isn't served, nor offered (Q32). And `send.start` takes
+//!   main's `row` (DSK-3): the journal's kind and origin, and display members
+//!   for the history row's first write. Everything else of the row is the
+//!   core's, from the journal ([`history`]). A page's payment from a vault
+//!   account comes here too (DSK-2), and main hears the history row's id
+//!   beside its hash.
 //! - Nothing here logs an address, a hash or a node's text.
 
 mod follow;
@@ -101,6 +104,32 @@ const BROADCAST_MS: u64 = 60_000;
 
 /// The longest symbol the history takes.
 const MAX_SYMBOL: usize = 64;
+
+/// The kinds main may name in a desktop's `send.start` (design 0025, "Methods
+/// and protocol"): a Safe's come from their keys.
+const ROW_KINDS: [&str; 2] = ["wallet-send", "dapp-send"];
+
+/// The longest origin a desktop's `send.start` names, in UTF-16 units, as the
+/// journal counts it.
+const MAX_ORIGIN: usize = 2048;
+
+/// The most that main's display members take in a history row, as JSON.
+const MAX_METADATA: usize = 4096;
+
+/// The members of a row's metadata that are the core's to write, or the
+/// phone's path's: main's display members may not set them. `symbol` and
+/// `decimals` come from `asset`.
+const OWN_MEMBERS: [&str; 9] = [
+    "intentId",
+    "outcome",
+    "finality",
+    "phoneCheck",
+    "safeAddress",
+    "safeTxHash",
+    "executor",
+    "symbol",
+    "decimals",
+];
 
 pub fn handles(method: &str) -> bool {
     METHODS.contains(&method)
@@ -230,6 +259,22 @@ pub struct Start {
     tx: Map<String, Value>,
     yes: Yes,
     asset: Option<Asset>,
+    /// What main says of a desktop's payment; an app's and a page's say
+    /// nothing.
+    row: Box<MainsRow>,
+}
+
+/// A desktop's `send.start`'s `row` (design 0025, "The row"): the journal's
+/// kind and origin, where 0022's aren't meant, and main's display members of
+/// the history row (the agent's `source` and `assetSymbol`, a domain step's
+/// `domainOperationId`, `domain` and `domainStep`), which go with its first
+/// write alone. The journal keeps no more, so a row written at a later start
+/// has none of them.
+#[derive(Default)]
+struct MainsRow {
+    kind: Option<&'static str>,
+    origin: Option<String>,
+    metadata: Map<String, Value>,
 }
 
 /// What lets a new payment be signed.
@@ -267,6 +312,8 @@ pub struct Sent {
     /// The hash of the bytes that went out.
     hash: String,
     asset: Option<Asset>,
+    /// Main's display members of its row ([`MainsRow`]).
+    display: Box<Map<String, Value>>,
     /// The site whose rule answered it.
     ruled: Option<String>,
 }
@@ -901,7 +948,12 @@ impl Sends {
 /// to give; everything else is checked now, so a request that can't be signed
 /// never takes a turn.
 fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody> {
-    let fields = object(params, &["account", "expect", "tx", "token"], &["asset"])?;
+    // An app's payment has 0022's kind and no origin: `row` is a desktop's.
+    let optional: &[&str] = match hold.desktop {
+        true => &["asset", "row"],
+        false => &["asset"],
+    };
+    let fields = object(params, &["account", "expect", "tx", "token"], optional)?;
     let index = fields["account"]
         .as_u64()
         .and_then(|index| u32::try_from(index).ok())
@@ -927,6 +979,13 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         tx: tx.clone(),
         yes: Yes::Wallet(Zeroizing::new(text(fields, "token")?.to_owned())),
         asset: fields.get("asset").map(asset).transpose()?,
+        row: Box::new(
+            fields
+                .get("row")
+                .map(mains_row)
+                .transpose()?
+                .unwrap_or_default(),
+        ),
     };
     hold.unlocked()?;
     Ok(((chain_id, fc_evm::to_hex(&sender)), start))
@@ -945,6 +1004,62 @@ fn asset(value: &Value) -> Result<Asset, ErrorBody> {
     Ok(Asset {
         symbol: symbol.to_owned(),
         decimals,
+    })
+}
+
+/// A desktop's `row { kind?, origin?, metadata? }`, within its bounds. Each
+/// member given is checked, and none is taken for another: a kind that isn't
+/// one of [`ROW_KINDS`], an origin that is empty or past [`MAX_ORIGIN`], and
+/// metadata that is no object, sets one of [`OWN_MEMBERS`] or is past
+/// [`MAX_METADATA`] are refused. The core can't tell a site's key from any
+/// other text, as with every key main attests (fc-approval's stores).
+fn mains_row(value: &Value) -> Result<MainsRow, ErrorBody> {
+    let fields = object(value, &[], &["kind", "origin", "metadata"])?;
+    let kind = match fields.get("kind") {
+        None => None,
+        Some(kind) => Some(
+            ROW_KINDS
+                .into_iter()
+                .find(|known| kind == known)
+                .ok_or_else(|| invalid("row.kind: expected wallet-send or dapp-send"))?,
+        ),
+    };
+    let origin = match fields.get("origin") {
+        None => None,
+        Some(origin) => {
+            let fits =
+                |origin: &&str| !origin.is_empty() && origin.encode_utf16().count() <= MAX_ORIGIN;
+            let origin = origin.as_str().filter(fits).ok_or_else(|| {
+                invalid("row.origin: expected a site's key or freedom-agent, of at most 2048 characters")
+            })?;
+            Some(origin.to_owned())
+        }
+    };
+    let metadata = match fields.get("metadata") {
+        None => Map::new(),
+        Some(metadata) => {
+            let members = metadata
+                .as_object()
+                .ok_or_else(|| invalid("row.metadata: expected an object"))?;
+            if let Some(own) = members
+                .keys()
+                .find(|name| OWN_MEMBERS.contains(&name.as_str()))
+            {
+                return Err(invalid(format!(
+                    "row.metadata: {} is the core's to write",
+                    fc_evm::shortened(own)
+                )));
+            }
+            if metadata.to_string().len() > MAX_METADATA {
+                return Err(invalid("row.metadata: larger than 4 KiB"));
+            }
+            members.clone()
+        }
+    };
+    Ok(MainsRow {
+        kind,
+        origin,
+        metadata,
     })
 }
 
@@ -1092,14 +1207,18 @@ impl Hold<'_> {
             );
         }
         let site = context.page.as_ref().map(|page| page.origin.as_str());
+        // A page's is its site's. A desktop's wallet send names its own, or
+        // has 0022's.
+        let kind = match site {
+            Some(_) => "dapp-send",
+            None => start.row.kind.unwrap_or("wallet-send"),
+        };
+        let origin = site.or(start.row.origin.as_deref());
         let mut from = vec![
-            (
-                "kind",
-                JsValue::string(site.map_or("wallet-send", |_| "dapp-send")),
-            ),
+            ("kind", JsValue::string(kind)),
             ("walletIndex", JsValue::Number(f64::from(start.index))),
         ];
-        from.extend(site.map(|site| ("origin", JsValue::string(site))));
+        from.extend(origin.map(|origin| ("origin", JsValue::string(origin))));
         let args = object_of(vec![
             ("chainId", JsValue::Number(*chain_id as f64)),
             ("sender", JsValue::string(sender.as_str())),
@@ -1111,6 +1230,7 @@ impl Hold<'_> {
         ]);
         let intent = self.commit(args, None)?;
         let mut handed = self.hand_over(&intent, None, start.asset.clone())?;
+        handed.sent.display = Box::new(start.row.metadata.clone());
         if let (Yes::Rule, Some(site)) = (&start.yes, site) {
             handed.sent.ruled = Some(site.to_owned());
         }
@@ -1254,6 +1374,7 @@ impl Hold<'_> {
                 handoff,
                 hash,
                 asset,
+                display: Box::default(),
                 ruled: None,
             },
             raw,
