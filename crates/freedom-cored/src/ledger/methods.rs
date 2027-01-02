@@ -46,6 +46,12 @@
 //!   them whatever it is ([`Finish::Safe`]): they hold the Safe until it
 //!   ends, and keep the signature only while the SafeTx or the session is
 //!   still the one checked.
+//! - **A Ledger's payment** (design 0025, "A Ledger's send"),
+//!   `send.start` or `send.replace` with a Ledger account, comes here from
+//!   the payments as [`Then::Send`], once main has prepared its stream and
+//!   the authorization is spent, and its end goes back to them whatever it
+//!   is ([`Finish::Send`]): they commit and hand over a checked signature in
+//!   that step, and pass the account's turn on otherwise.
 //! - **A device's failure** is `device_failed` with `data.ledger`, its
 //!   `LEDGER_*` code (0016's API); a request the lane or fc-ledger refuses
 //!   before its first APDU is `invalid_argument`. The parent's cancel ends
@@ -88,6 +94,11 @@ pub enum Then {
     /// A Safe's Ledger owner (S6): the Safe methods hold the request, and
     /// finish it however it ends ([`crate::vault::Vault::safe_ledger_ended`]).
     Safe,
+    /// A Ledger's payment (design 0025, "A Ledger's send"), its
+    /// authorization spent: the payments hold the request and the
+    /// account's turn, and finish it however it ends
+    /// ([`crate::sends::Sends::device_ended`]).
+    Send(Box<crate::signing::Pending>),
 }
 
 /// What the event loop does with an operation's end.
@@ -113,6 +124,10 @@ pub enum Finish {
     /// fc-ledger, or the parent's error, for the Safe methods to finish
     /// ([`crate::vault::Vault::safe_ledger_ended`]).
     Safe(u64, Result<Signed, ErrorBody>),
+    /// A Ledger's payment's operation, ended: its signature, checked by
+    /// fc-ledger, or the parent's error, a cancel's included, for the
+    /// payments to finish ([`crate::sends::Sends::device_ended`]).
+    Send(u64, Box<crate::signing::Pending>, Result<Signed, ErrorBody>),
 }
 
 /// Where the records discovery's check reads stand: none before
@@ -243,6 +258,8 @@ pub fn finish(ended: Ended<Then>) -> Finish {
         Then::X402(settling) => return Finish::X402(parent, settling, signed),
         // A Safe owner's too: the Safe methods release the Safe.
         Then::Safe => return Finish::Safe(parent, signed),
+        // A payment's too: the payments pass the account's turn on.
+        Then::Send(pending) => return Finish::Send(parent, pending, signed),
         then => then,
     };
     let signed = match signed {

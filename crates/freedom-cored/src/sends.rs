@@ -44,6 +44,17 @@
 //!   account that signs a payment again is found as main finds it today
 //!   (`replacementAccountOf`), and `send.list` carries main's members
 //!   ([`held`]).
+//! - **A Ledger's payment on desktop** (design 0025, "A Ledger's send";
+//!   DSK-4): `send.start` with `expect.kind: "ledger"`, and `send.replace`
+//!   of a payment a Ledger account signed. The account's turn and the nonce
+//!   as for a vault key; then main prepares the device's stream from what
+//!   it pinned (`shell.ledger_prepare { for, tx }`, the one byte it takes
+//!   from the core the nonce), within what is left of the count's 30 s;
+//!   then the signature is prepared with the key the core's own record
+//!   gives, its authorization spent, and goes to the device lane, the turn
+//!   held all the while. In the step of the device's checked signature the
+//!   commit and the handoff. Until then a cancel ends it with nothing
+//!   written, and the next send gets the same nonce.
 //! - Nothing here logs an address, a hash or a node's text.
 
 mod executor;
@@ -53,6 +64,8 @@ mod history;
 mod page;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 use fc_chain::machine::ReadOptions;
@@ -69,9 +82,13 @@ use fc_vault::state::VaultState;
 use serde_json::{Map, Value, json};
 use zeroize::Zeroizing;
 
+use crate::accounts::SignerKind;
 use crate::approvals::{Approvals, Clocks};
+use crate::ledger::reply::{self as ledger_reply, Fault, Prepared};
 use crate::phone::ChainRead;
+use crate::requests::{self, Dispatch, Owner, Requests};
 use crate::signing;
+use crate::transport::{self, Allowance};
 use crate::vault::{Out, SUSPEND_CHECK, Vault};
 pub use follow::Notes;
 use follow::Receipts;
@@ -141,6 +158,10 @@ const OWN_MEMBERS: [&str; 9] = [
     "decimals",
 ];
 
+/// The core's request to main for a Ledger's stream (design 0025, "A
+/// Ledger's send", 3).
+pub const PREPARE: &str = "shell.ledger_prepare";
+
 pub fn handles(method: &str) -> bool {
     METHODS.contains(&method)
 }
@@ -177,7 +198,6 @@ pub type Signer = (u32, crate::accounts::SignerKind);
 type Account = (u64, String);
 
 /// See the module documentation.
-#[derive(Default)]
 pub struct Sends {
     /// The requests under way, by their id.
     open: BTreeMap<u64, Open>,
@@ -190,6 +210,20 @@ pub struct Sends {
     receipts: Receipts,
     /// Something of [`follow`]'s waits for the app to come back.
     put_off: bool,
+    /// Where the core's requests to main go: `shell.ledger_prepare`.
+    main: Main,
+    /// Each `shell.ledger_prepare` out at main, and the request it is for.
+    asked: BTreeMap<u64, u64>,
+    /// The requests whose `shell.ledger_prepare` waits for room, in order.
+    queued: VecDeque<u64>,
+}
+
+/// The gate the core's requests to main go through, and the payments' share
+/// of the writer.
+struct Main {
+    requests: Arc<Requests>,
+    out: Sender<transport::Out>,
+    allowance: Arc<Allowance>,
 }
 
 /// Whose a chain read is.
@@ -230,8 +264,62 @@ enum Step {
     },
     /// Today's fees are being read, for a replacement of what pays these.
     Fees(Fees),
+    /// A Ledger's (design 0025, "A Ledger's send", 3): main is asked to
+    /// prepare the device's stream, until `until`; `asked`, its request,
+    /// once it is out.
+    Prepare {
+        account: Account,
+        ledger: Ledger,
+        until: Instant,
+        asked: Option<u64>,
+    },
+    /// A Ledger's, 4 and 5: its signature on the device lane, its
+    /// authorization spent.
+    Signing { account: Account, ledger: Ledger },
     /// Handed over: its broadcast is out.
     Broadcast(Sent),
+}
+
+/// A Ledger's signature under way (design 0025, "A Ledger's send").
+struct Ledger {
+    /// `sign.transaction`'s `tx`, its nonce in it: what main prepares, and
+    /// what the device signs.
+    tx: Value,
+    /// The Ledger record's index: the key is the core's own record's.
+    index: u32,
+    expect: Value,
+    signs: Signs,
+}
+
+/// What a Ledger signs.
+enum Signs {
+    /// A new payment, at `nonce`.
+    Start { start: Start, nonce: u64 },
+    /// The held payment `intent` again, at higher fees, under its
+    /// `intent-replace` token.
+    Replace {
+        intent: String,
+        token: Zeroizing<String>,
+    },
+}
+
+impl Ledger {
+    fn token(&self) -> Option<&str> {
+        match &self.signs {
+            Signs::Start { start, .. } => start.token(),
+            Signs::Replace { token, .. } => Some(token),
+        }
+    }
+}
+
+/// What a request does at its account's turn.
+enum Acted {
+    /// It hands this over, and its broadcast starts.
+    Handed(Handed),
+    /// It is done: nothing goes out.
+    Done,
+    /// A Ledger signs it: the turn is kept until the device has.
+    Device(Ledger),
 }
 
 /// What waits for an account's turn.
@@ -289,6 +377,9 @@ pub struct Start {
     /// What main says of a desktop's payment; an app's and a page's say
     /// nothing.
     row: Box<MainsRow>,
+    /// A Ledger account's (design 0025, "A Ledger's send"): signed on the
+    /// device, with the key the core's own record gives.
+    ledger: bool,
 }
 
 /// A desktop's `send.start`'s `row` (design 0025, "The row"): the journal's
@@ -393,8 +484,32 @@ impl From<ErrorBody> for Refusal {
 }
 
 impl Sends {
-    pub fn new() -> Self {
-        Sends::default()
+    /// `requests` and `out` are the gate and the writer the core's requests
+    /// to main go through; `wake` is called when a `shell.ledger_prepare`
+    /// that waited for room may go ([`Sends::pump`]).
+    pub fn new(
+        requests: Arc<Requests>,
+        out: Sender<transport::Out>,
+        wake: impl Fn() + Send + Clone + 'static,
+    ) -> Self {
+        let allowance = Allowance::new(MAX_UNDER_WAY, 4 << 20);
+        allowance.on_room(wake.clone());
+        requests.on_room(Owner::Sends, wake);
+        Sends {
+            open: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            reads: BTreeMap::new(),
+            next_tag: 0,
+            receipts: Receipts::default(),
+            put_off: false,
+            main: Main {
+                requests,
+                out,
+                allowance,
+            },
+            asked: BTreeMap::new(),
+            queued: VecDeque::new(),
+        }
     }
 
     /// A `send.*` request of `context`'s caller.
@@ -521,7 +636,10 @@ impl Sends {
                 let fees = held::parse_fees(&fields["fees"])?;
                 let token = Zeroizing::new(text(fields, "token")?.to_owned());
                 let intent = record.intent.clone();
-                hold.unlocked()?;
+                // A Ledger signs without the vault (design 0016, L4).
+                if hold.ledger_signer(&record).is_none() {
+                    hold.unlocked()?;
+                }
                 (
                     record.account(),
                     Work::Replace {
@@ -723,7 +841,18 @@ impl Sends {
                 self.open.insert(id, Open { context, step });
                 return;
             }
-            let done = self.act(&context, &work, hold);
+            let done = match self.act(&context, &work, hold) {
+                // A Ledger signs it (design 0025, "A Ledger's send"): the
+                // turn stays the request's, and the token goes with the
+                // signature, which spends it.
+                Ok(Acted::Device(ledger)) => {
+                    let window = crate::testhooks::send_look_ms(READ_MS);
+                    let until = Instant::now() + Duration::from_millis(window);
+                    self.prepare(id, context, account.clone(), ledger, until, hold, outs);
+                    return;
+                }
+                done => done.and_then(Acted::handed),
+            };
             if let Some(token) = work.token() {
                 hold.approvals.burn(token);
             }
@@ -732,14 +861,9 @@ impl Sends {
         }
     }
 
-    /// What `work`, but a new payment, does at its turn. What it hands over,
-    /// if it does.
-    fn act(
-        &self,
-        context: &Context,
-        work: &Work,
-        hold: &mut Hold<'_>,
-    ) -> Result<Option<Handed>, Refusal> {
+    /// What `work`, but a new payment, does at its turn: what it hands over,
+    /// if it does, or the signature a Ledger makes for it.
+    fn act(&self, context: &Context, work: &Work, hold: &mut Hold<'_>) -> Result<Acted, Refusal> {
         let broadcasting = self.broadcasting();
         match work {
             Work::Again {
@@ -751,7 +875,8 @@ impl Sends {
                 if let Some(token) = token {
                     hold.resend_spent(context, intent, hash.as_deref(), token)?;
                 }
-                hold.hand_over(intent, hash.as_deref(), None).map(Some)
+                hold.hand_over(intent, hash.as_deref(), None)
+                    .map(Acted::Handed)
             }
             Work::Replace {
                 intent,
@@ -759,13 +884,15 @@ impl Sends {
                 token,
             } => {
                 hold.offered(intent, &broadcasting, |may| may.replace)?;
-                hold.replace(context, intent, fees, token).map(Some)
+                hold.replace(context, intent, fees, token)
             }
-            Work::SpeedUp(speed_up) => speed_up.run(context, hold, &broadcasting).map(Some),
+            Work::SpeedUp(speed_up) => speed_up
+                .run(context, hold, &broadcasting)
+                .map(Acted::Handed),
             Work::Discard { intent } => {
                 hold.offered(intent, &broadcasting, |may| may.discard)?;
                 hold.discard(intent)?;
-                Ok(None)
+                Ok(Acted::Done)
             }
             Work::Close {
                 intent,
@@ -779,7 +906,7 @@ impl Sends {
                     *block,
                     token.as_deref().map(String::as_str),
                 )?;
-                Ok(None)
+                Ok(Acted::Done)
             }
             Work::Start(_) => Err(crate::vault::internal().into()),
         }
@@ -892,6 +1019,14 @@ impl Sends {
                     };
                     self.open.insert(id, Open { context, step });
                 }
+                // A Ledger's: main prepares the device's stream within what
+                // is left of the count's 30 s (design 0025, "Clocks").
+                Ok(pending) if start.ledger => {
+                    let window = crate::testhooks::send_look_ms(READ_MS);
+                    let until = since + Duration::from_millis(window);
+                    let (hold, outs) = (&mut hold, &mut outs);
+                    self.ledger_start(id, context, account, start, pending, until, hold, outs);
+                }
                 count => self.pays(id, context, &account, &start, count, &mut hold, &mut outs),
             },
             Step::Fees(old) => {
@@ -908,7 +1043,10 @@ impl Sends {
                 used = sent.ruled.filter(|_| ended.is_ok());
                 outs.push(answer(id, &context, ended, hold.desktop));
             }
-            step @ (Step::Turn { .. } | Step::Look { .. }) => {
+            step @ (Step::Turn { .. }
+            | Step::Look { .. }
+            | Step::Prepare { .. }
+            | Step::Signing { .. }) => {
                 self.open.insert(id, Open { context, step });
             }
         }
@@ -926,11 +1064,13 @@ impl Sends {
     }
 
     /// A cancel of request `id`: it ends if nothing of it is signed yet, and
-    /// goes on otherwise. A page's is its own request's to end.
+    /// goes on otherwise. A page's is its own request's to end. One on the
+    /// device lane is the lane's to end: the event loop cancels it there
+    /// first, and its end comes back through [`Sends::device_ended`].
     pub fn cancel(&mut self, id: u64, vault: &mut Vault) -> Vec<Out> {
         match self.open.get(&id) {
             Some(open) if open.context.page.is_none() => match open.step {
-                Step::Broadcast(_) => Vec::new(),
+                Step::Broadcast(_) | Step::Signing { .. } => Vec::new(),
                 _ => {
                     let error = ErrorBody::new(ErrorCode::Cancelled, "Cancelled");
                     self.end(id, error.into(), vault)
@@ -942,25 +1082,43 @@ impl Sends {
 
     /// Ends request `id`, of which nothing is signed, with `refusal`.
     fn end(&mut self, id: u64, refusal: Refusal, vault: &mut Vault) -> Vec<Out> {
-        let Some(open) = self.open.remove(&id) else {
-            return Vec::new();
-        };
+        let mut outs = Vec::new();
         let mut hold = vault.sends();
-        let mut outs = vec![answer(id, &open.context, Err(refusal), hold.desktop)];
-        self.over(id, &open.step, &mut hold, &mut outs);
+        self.end_with(id, refusal, &mut hold, &mut outs);
         self.follow(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
     }
 
+    fn end_with(&mut self, id: u64, refusal: Refusal, hold: &mut Hold<'_>, outs: &mut Vec<Out>) {
+        let Some(open) = self.open.remove(&id) else {
+            return;
+        };
+        outs.push(answer(id, &open.context, Err(refusal), hold.desktop));
+        self.over(id, &open.step, hold, outs);
+    }
+
     /// Request `id` ended at `step`, with nothing of it signed: its token is
-    /// burnt, and its turn passed on.
+    /// burnt, its request to main cancelled, and its turn passed on.
     fn over(&mut self, id: u64, step: &Step, hold: &mut Hold<'_>, outs: &mut Vec<Out>) {
         let (token, account) = match step {
             Step::Turn { account, work, .. } => (work.token(), Some(account)),
             Step::Count { account, start, .. } | Step::Look { account, start, .. } => {
                 (start.token(), Some(account))
             }
+            Step::Prepare {
+                account,
+                ledger,
+                asked,
+                ..
+            } => {
+                self.queued.retain(|queued| *queued != id);
+                if let Some(core) = asked {
+                    self.unask(*core, outs);
+                }
+                (ledger.token(), Some(account))
+            }
+            Step::Signing { account, ledger } => (ledger.token(), Some(account)),
             Step::Fees(_) | Step::Broadcast(_) => (None, None),
         };
         if let Some(token) = token {
@@ -982,11 +1140,15 @@ impl Sends {
         let turn = turn.map(|until| left(until).min(SUSPEND_CHECK));
         // This one needn't be so exact: `host.lifecycle` wakes the loop.
         let look = self.follow_due(vault).map(left);
-        [turn, look]
+        let turn_or_look = [turn, look]
             .into_iter()
             .flatten()
             .min()
-            .map(|left| Instant::now() + left)
+            .map(|left| Instant::now() + left);
+        [turn_or_look, self.preparing().map(|(_, until)| until).min()]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     /// Ends those that have waited for their turn long enough, and looks at
@@ -1002,6 +1164,16 @@ impl Sends {
         for id in due {
             outs.extend(self.end(id, waiting(), vault));
         }
+        // A Ledger's preparation main didn't answer in time: its request is
+        // cancelled, and nothing is signed (design 0025, "Methods").
+        let late: Vec<u64> = self
+            .preparing()
+            .filter(|(_, until)| *until <= Instant::now())
+            .map(|(id, _)| id)
+            .collect();
+        for id in late {
+            outs.extend(self.end(id, unprepared(), vault));
+        }
         if self.follow_due(vault).is_some_and(|due| due <= now) {
             let mut hold = vault.sends();
             self.follow(&mut hold, &mut outs);
@@ -1016,6 +1188,307 @@ impl Sends {
             _ => None,
         })
     }
+
+    /// The Ledger sends main is asked to prepare, and until when.
+    fn preparing(&self) -> impl Iterator<Item = (u64, Instant)> {
+        self.open.iter().filter_map(|(id, open)| match open.step {
+            Step::Prepare { until, .. } => Some((*id, until)),
+            _ => None,
+        })
+    }
+
+    /// A Ledger's new payment at its account's count `pending` (design 0025,
+    /// "A Ledger's send", 1 to 3): its nonce, then main is asked to prepare
+    /// the device's stream, by `until`.
+    #[allow(clippy::too_many_arguments)]
+    fn ledger_start(
+        &mut self,
+        id: u64,
+        context: Context,
+        account: Account,
+        start: Start,
+        pending: u64,
+        until: Instant,
+        hold: &mut Hold<'_>,
+        outs: &mut Vec<Out>,
+    ) {
+        // A Safe step's key, as a vault key's one step looks at it: the
+        // executor is a vault account (0016), so a Ledger's send never has
+        // one to find.
+        let fresh = start.key().map(|key| hold.fresh_under(key, &account));
+        let nonce = match fresh.transpose().map_err(Refusal::from) {
+            Ok(_) => hold.nonce(&account, pending),
+            Err(refusal) => Err(refusal),
+        };
+        let nonce = match nonce {
+            Ok(nonce) => nonce,
+            Err(refusal) => {
+                return self.pays(id, context, &account, &start, Err(refusal), hold, outs);
+            }
+        };
+        let ledger = Ledger {
+            tx: at_nonce(&start.tx, nonce),
+            index: start.index,
+            expect: start.expect.clone(),
+            signs: Signs::Start { start, nonce },
+        };
+        self.prepare(id, context, account, ledger, until, hold, outs);
+    }
+
+    /// Asks main to prepare request `id`'s device stream (design 0025, "A
+    /// Ledger's send", 3): `shell.ledger_prepare { for, tx }`, `tx` the
+    /// transaction with its nonce, by `until`. The account's turn stays the
+    /// request's.
+    #[allow(clippy::too_many_arguments)]
+    fn prepare(
+        &mut self,
+        id: u64,
+        context: Context,
+        account: Account,
+        ledger: Ledger,
+        until: Instant,
+        hold: &mut Hold<'_>,
+        outs: &mut Vec<Out>,
+    ) {
+        let step = Step::Prepare {
+            account,
+            ledger,
+            until,
+            asked: None,
+        };
+        self.open.insert(id, Open { context, step });
+        self.queued.push_back(id);
+        self.send_prepares(hold, outs);
+    }
+
+    /// Room came back at main or in the writer: the `shell.ledger_prepare`s
+    /// that waited for it go, in order.
+    pub fn pump(&mut self, vault: &mut Vault) -> Vec<Out> {
+        let mut outs = Vec::new();
+        let mut hold = vault.sends();
+        self.send_prepares(&mut hold, &mut outs);
+        self.follow(&mut hold, &mut outs);
+        vault.after_send(&mut outs);
+        outs
+    }
+
+    fn send_prepares(&mut self, hold: &mut Hold<'_>, outs: &mut Vec<Out>) {
+        let mut kept = VecDeque::new();
+        while let Some(id) = self.queued.pop_front() {
+            let Some(Open {
+                step:
+                    Step::Prepare {
+                        ledger,
+                        until,
+                        asked: None,
+                        ..
+                    },
+                ..
+            }) = self.open.get(&id)
+            else {
+                continue;
+            };
+            let until = *until;
+            let params = format!(r#"{{"for":{id},"tx":{}}}"#, ledger.tx);
+            let main = &self.main;
+            let sent = main.requests.send_with(
+                Owner::Sends,
+                &main.allowance,
+                &main.out,
+                || requests::request_frame(PREPARE, params.as_bytes(), None),
+                || match Instant::now() < until {
+                    true => requests::Start::Anytime,
+                    false => requests::Start::Late,
+                },
+                requests::Expect {
+                    reply_bound: Some(ledger_reply::REPLY_BOUND),
+                    streams: false,
+                },
+            );
+            match sent {
+                Dispatch::Sent(core) => {
+                    self.asked.insert(core, id);
+                    if let Some(Open {
+                        step: Step::Prepare { asked, .. },
+                        ..
+                    }) = self.open.get_mut(&id)
+                    {
+                        *asked = Some(core);
+                    }
+                }
+                Dispatch::Full | Dispatch::NoRoom => {
+                    kept.push_back(id);
+                    kept.extend(self.queued.drain(..));
+                    break;
+                }
+                // Over one frame, past its time, or the core exiting: nothing
+                // of it is signed.
+                Dispatch::TooLarge | Dispatch::Late | Dispatch::Closed | Dispatch::WriterGone => {
+                    self.end_with(id, unprepared(), hold, outs);
+                }
+            }
+        }
+        self.queued = kept;
+    }
+
+    /// The core's `shell.ledger_prepare` `core` is no longer wanted: it is
+    /// cancelled at main, whose answer is read when it comes, and dropped.
+    fn unask(&mut self, core: u64, outs: &mut Vec<Out>) {
+        self.asked.remove(&core);
+        self.main.requests.cancelled(core, Instant::now());
+        let cancel = format!(r#"{{"type":"cancel","id":{core}}}"#);
+        outs.push(Out::Send(Zeroizing::new(cancel.into_bytes())));
+    }
+
+    /// Main answered the core's `shell.ledger_prepare` `core`: `outcome`, the
+    /// text of its result or its error. Admitted, the signature is prepared
+    /// and goes to the device lane; refused, the send ends with nothing
+    /// signed. A reply that isn't one of its forms is a protocol error,
+    /// whoever it is for, and so is `cancelled` for one the core didn't
+    /// cancel.
+    pub fn prepared(
+        &mut self,
+        core: u64,
+        outcome: Result<&str, &str>,
+        vault: &mut Vault,
+    ) -> Result<Vec<Out>, Fault> {
+        let read = ledger_reply::read_prepared(outcome)?;
+        let Some(id) = self.asked.remove(&core) else {
+            // Its request has ended, and the core cancelled it.
+            return Ok(Vec::new());
+        };
+        if read == Prepared::Cancelled {
+            return Err(Fault::Error);
+        }
+        let Some(Open {
+            step: Step::Prepare { asked, .. },
+            ..
+        }) = self.open.get_mut(&id)
+        else {
+            return Ok(Vec::new());
+        };
+        *asked = None;
+        let mut outs = Vec::new();
+        let mut hold = vault.sends();
+        match read {
+            Prepared::Admitted => {
+                if let Some(Open {
+                    context,
+                    step:
+                        Step::Prepare {
+                            account, ledger, ..
+                        },
+                }) = self.open.remove(&id)
+                {
+                    self.sign_on_device(id, context, account, ledger, &mut hold, &mut outs);
+                }
+            }
+            Prepared::Refused(rule) => {
+                crate::log::warn(
+                    "main refused a Ledger payment's preparation, so nothing is signed",
+                    json!({ "rule": rule.as_str() }),
+                );
+                self.end_with(id, unprepared(), &mut hold, &mut outs);
+            }
+            // Refused above.
+            Prepared::Cancelled => {}
+        }
+        self.follow(&mut hold, &mut outs);
+        vault.after_send(&mut outs);
+        Ok(outs)
+    }
+
+    /// Request `id`'s stream is prepared at main (design 0025, "A Ledger's
+    /// send", 4): the signature is prepared with the key the core's own
+    /// record gives, its authorization spent, and its operation goes to the
+    /// device lane, the account's turn held. Nothing is written.
+    fn sign_on_device(
+        &mut self,
+        id: u64,
+        context: Context,
+        account: Account,
+        ledger: Ledger,
+        hold: &mut Hold<'_>,
+        outs: &mut Vec<Out>,
+    ) {
+        match hold.prepare_ledger(&context, &ledger) {
+            Ok(device) => {
+                outs.push(Out::SendLedger(id, Box::new(device)));
+                let step = Step::Signing { account, ledger };
+                self.open.insert(id, Open { context, step });
+            }
+            Err(refusal) => {
+                if let Some(token) = ledger.token() {
+                    hold.approvals.burn(token);
+                }
+                self.leave(&account, id);
+                outs.push(answer(id, &context, Err(refusal), hold.desktop));
+                self.run(&account, hold, outs);
+            }
+        }
+    }
+
+    /// Request `id`'s Ledger operation ended (design 0025, "A Ledger's
+    /// send", 5 to 8): a checked signature is finished, written down and
+    /// handed over in this step, and its broadcast starts. Anything else, a
+    /// cancel, a failure on the device or the lane's own end, ends the
+    /// request with nothing written: the turn passes on, and the next send
+    /// gets the same nonce.
+    pub fn device_ended(
+        &mut self,
+        id: u64,
+        pending: signing::Pending,
+        ended: Result<fc_ledger::Signed, ErrorBody>,
+        vault: &mut Vault,
+    ) -> Vec<Out> {
+        let mut outs = Vec::new();
+        let Some(Open {
+            context,
+            step: Step::Signing { account, ledger },
+        }) = self.open.remove(&id)
+        else {
+            // A request on the lane ends only here.
+            return outs;
+        };
+        let broadcasting = self.broadcasting();
+        let mut hold = vault.sends();
+        let done = ended.map_err(Refusal::from).and_then(|signed| {
+            crate::testhooks::send_signed();
+            let clocks = hold.clocks;
+            let result = signing::finish(&mut *hold.approvals, clocks, pending, signed)?;
+            let signed: Signed =
+                serde_json::from_str(result.get()).map_err(|_| crate::vault::internal())?;
+            hold.signed_on_device(&context, &account, &ledger, signed, &broadcasting)
+        });
+        if let Some(token) = ledger.token() {
+            hold.approvals.burn(token);
+        }
+        self.leave(&account, id);
+        self.acted(id, context, done.map(Some), hold.desktop, &mut outs);
+        self.run(&account, &mut hold, &mut outs);
+        self.follow(&mut hold, &mut outs);
+        vault.after_send(&mut outs);
+        outs
+    }
+}
+
+impl Acted {
+    /// What goes to the broadcaster, if anything. A Ledger's signature is
+    /// made before this.
+    fn handed(self) -> Result<Option<Handed>, Refusal> {
+        match self {
+            Acted::Handed(handed) => Ok(Some(handed)),
+            Acted::Done => Ok(None),
+            Acted::Device(_) => Err(crate::vault::internal().into()),
+        }
+    }
+}
+
+/// `device_failed` with `LEDGER_UNKNOWN` (design 0025, "Methods"): main
+/// refused a Ledger's preparation, or didn't answer it in time, so nothing is
+/// signed. The same code as main's refusal of an APDU.
+fn unprepared() -> Refusal {
+    crate::ledger::methods::device_failed(fc_ledger::LedgerCode::Unknown).into()
 }
 
 /// `send.start`'s params, and the account that pays. The nonce is the core's
@@ -1033,7 +1506,11 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         .and_then(|index| u32::try_from(index).ok())
         .filter(|index| *index <= fc_approval::MAX_ACCOUNT)
         .ok_or_else(|| invalid("account: expected an account's index"))?;
-    let sender = crate::accounts::Expect::parse(&fields["expect"])?.address;
+    let expect = crate::accounts::Expect::parse(&fields["expect"])?;
+    let sender = expect.address;
+    // A Ledger's on desktop (design 0025, DSK-4). An app has no device, and
+    // its `expect` is a vault account's, which signing checks.
+    let ledger = hold.desktop && expect.kind == SignerKind::Ledger;
     let tx = fields["tx"]
         .as_object()
         .ok_or_else(|| invalid("tx: expected an object"))?;
@@ -1076,8 +1553,12 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         yes,
         asset: fields.get("asset").map(asset).transpose()?,
         row: Box::new(row),
+        ledger,
     };
-    hold.unlocked()?;
+    // A Ledger signs without the vault (design 0016, L4).
+    if !ledger {
+        hold.unlocked()?;
+    }
     Ok(((chain_id, fc_evm::to_hex(&sender)), start))
 }
 
@@ -1386,17 +1867,13 @@ impl Hold<'_> {
         start: &Start,
         pending: u64,
     ) -> Result<Handed, Refusal> {
-        let (chain_id, sender) = account;
         // Always a new payment: one held under a Safe step's key is sent
         // again only from its own prompt or board (design 0025). Looked at
         // once more in the step of the commit.
         if let Some(key) = start.key() {
             self.fresh_under(key, account)?;
         }
-        let (intents, _) = self.intents.own_state(self.clocks.wall_ms)?;
-        let held = intents.held_nonces(*chain_id as f64, sender);
-        let nonce = nonce::next(pending, held.into_iter().map(|nonce| nonce as u64))
-            .ok_or_else(|| unsent(Reason::Nonce))?;
+        let nonce = self.nonce(account, pending)?;
         let authorization = self.authorization(context, start)?;
         let signed = self.sign(
             context,
@@ -1405,6 +1882,30 @@ impl Hold<'_> {
             &authorization,
             &start.expect,
         )?;
+        self.committed(context, account, start, nonce, signed)
+    }
+
+    /// A new payment's nonce, from the account's count `pending` and the
+    /// nonces the journal holds for it.
+    fn nonce(&mut self, account: &Account, pending: u64) -> Result<u64, Refusal> {
+        let (chain_id, sender) = account;
+        let (intents, _) = self.intents.own_state(self.clocks.wall_ms)?;
+        let held = intents.held_nonces(*chain_id as f64, sender);
+        nonce::next(pending, held.into_iter().map(|nonce| nonce as u64))
+            .ok_or_else(|| unsent(Reason::Nonce))
+    }
+
+    /// A new payment's signature at `nonce`, written down and handed over in
+    /// this step.
+    fn committed(
+        &mut self,
+        context: &Context,
+        account: &Account,
+        start: &Start,
+        nonce: u64,
+        signed: Signed,
+    ) -> Result<Handed, Refusal> {
+        let (chain_id, sender) = account;
         if signed.rule["added"] == false {
             let reason = &signed.rule["reason"];
             crate::log::warn(
@@ -1485,23 +1986,37 @@ impl Hold<'_> {
     /// The same payment at the same nonce, with higher fees: signed under the
     /// `intent-replace` token, written down and handed over. On desktop its
     /// account is the one that signs for its sender now, as main finds it
-    /// ([`Hold::signer_of`]); in an app, the one that signed it.
+    /// ([`Hold::signer_of`]), and a Ledger's goes to the device first
+    /// (design 0025, "A Ledger's send"); in an app, the one that signed it.
     fn replace(
         &mut self,
         context: &Context,
         intent: &str,
         fees: &Fees,
         token: &str,
-    ) -> Result<Handed, Refusal> {
+    ) -> Result<Acted, Refusal> {
         let record = self.record(intent)?;
         let payment = record.payment()?;
         if fees::check(&payment.fees, fees).is_err() {
             return Err(self.held_unsent(Reason::Fees, intent));
         }
+        if let Some(index) = self.ledger_signer(&record) {
+            let tx = record.transaction(payment, fees);
+            return Ok(Acted::Device(Ledger {
+                tx,
+                index,
+                expect: json!({ "address": record.sender, "kind": "ledger" }),
+                signs: Signs::Replace {
+                    intent: intent.to_owned(),
+                    token: Zeroizing::new(token.to_owned()),
+                },
+            }));
+        }
         let index = self.signer_index(&record).ok_or_else(not_offered)?;
         let authorization = json!({ "token": token, "intent": { "id": intent } });
         let tx = record.transaction(payment, fees);
         self.resign(context, &record, index, tx, &authorization)
+            .map(Acted::Handed)
     }
 
     /// `tx`, a replacement of the held payment `record` at its nonce,
@@ -1518,6 +2033,17 @@ impl Hold<'_> {
         let intent = record.intent.as_str();
         let expect = json!({ "address": record.sender, "kind": "vault" });
         let signed = self.sign(context, index, tx, authorization, &expect)?;
+        self.replaced(intent, record, signed)
+    }
+
+    /// A replacement of the held payment `intent`, as the journal has it in
+    /// `record`, signed: written down and handed over in this step.
+    fn replaced(
+        &mut self,
+        intent: &str,
+        record: &Record,
+        signed: Signed,
+    ) -> Result<Handed, Refusal> {
         let args = object_of(vec![
             ("intentId", JsValue::string(intent)),
             ("chainId", JsValue::Number(record.chain_id as f64)),
@@ -1529,6 +2055,85 @@ impl Hold<'_> {
         ]);
         self.commit(args, Some(intent))?;
         self.hand_over(intent, None, None)
+    }
+
+    /// The Ledger account that signs `record` again, where one does: on
+    /// desktop, where the account main finds for its sender
+    /// ([`Hold::signer_of`]) is a Ledger's (design 0025, "A Ledger's send").
+    fn ledger_signer(&mut self, record: &Record) -> Option<u32> {
+        if !self.desktop {
+            return None;
+        }
+        let (index, kind) = self.signer_of(record)?;
+        (kind == SignerKind::Ledger).then_some(index)
+    }
+
+    /// A Ledger's signature, prepared (design 0025, "A Ledger's send", 4):
+    /// `sign.transaction` with the key the core's own record gives, `{
+    /// kind: "ledger", index, path, address }`, its public work done, the
+    /// expected signer checked and its authorization spent. The operation
+    /// for the device lane, or why nothing is signed.
+    fn prepare_ledger(
+        &mut self,
+        context: &Context,
+        ledger: &Ledger,
+    ) -> Result<signing::Device, Refusal> {
+        // A record that no longer names this Ledger is signing's to refuse,
+        // with its expected signer's answer.
+        let key = match self.approvals.ledger_account(ledger.index) {
+            Ok(record) => json!({
+                "kind": "ledger", "index": ledger.index,
+                "path": record.path.to_string(),
+                "address": fc_evm::checksum_address(&record.address),
+            }),
+            Err(_) => json!({ "kind": "ledger", "index": ledger.index }),
+        };
+        let authorization = match &ledger.signs {
+            Signs::Start { start, .. } => self.authorization(context, start)?,
+            Signs::Replace { intent, token } => {
+                json!({ "token": **token, "intent": { "id": intent } })
+            }
+        };
+        let params = json!({
+            "key": key, "tx": ledger.tx, "authorization": authorization, "expect": ledger.expect,
+        });
+        let params = Zeroizing::new(params.to_string());
+        let mut checks = signing::Checks {
+            approvals: self.approvals,
+            context,
+            clocks: self.clocks,
+        };
+        match signing::prepare(self.state, &mut checks, "sign.transaction", Some(&params)) {
+            signing::Prepared::Device(device) => Ok(*device),
+            signing::Prepared::Now(Err(error)) => Err(error.into()),
+            // A Ledger key is never signed in this turn.
+            signing::Prepared::Now(Ok(_)) => Err(crate::vault::internal().into()),
+        }
+    }
+
+    /// A Ledger's checked signature (design 0025, "A Ledger's send", 8):
+    /// written down and handed over in this step. A replacement is checked
+    /// again first, since the chain may have said more of its payment while
+    /// the device signed: nothing of the account's own changed, its turn
+    /// held.
+    fn signed_on_device(
+        &mut self,
+        context: &Context,
+        account: &Account,
+        ledger: &Ledger,
+        signed: Signed,
+        broadcasting: &[String],
+    ) -> Result<Handed, Refusal> {
+        match &ledger.signs {
+            Signs::Start { start, nonce } => {
+                self.committed(context, account, start, *nonce, signed)
+            }
+            Signs::Replace { intent, .. } => {
+                self.offered(intent, broadcasting, |may| may.replace)?;
+                let record = self.record(intent)?;
+                self.replaced(intent, &record, signed)
+            }
+        }
     }
 
     fn sign(

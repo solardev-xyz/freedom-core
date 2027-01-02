@@ -111,6 +111,7 @@ impl Page {
                 },
                 asset: None,
                 row: Box::default(),
+                ledger: false,
             },
         })
     }

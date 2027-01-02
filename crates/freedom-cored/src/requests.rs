@@ -81,6 +81,11 @@ pub enum Owner {
     /// its response's envelope), and its reply read strictly
     /// ([`crate::ledger::reply::read`]). Nothing streams.
     Ledger,
+    /// The payments' `shell.ledger_prepare`s (design 0025, "A Ledger's
+    /// send"), from the event loop: one for each Ledger send, sent with
+    /// the same bound as a `shell.ledger_apdu`, and its reply read as
+    /// strictly ([`crate::ledger::reply::read_prepared`]). Nothing streams.
+    Sends,
 }
 
 /// What the gate registers for a request beside its owner (design 0015,

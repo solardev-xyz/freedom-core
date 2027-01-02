@@ -182,6 +182,11 @@ pub enum Out {
     /// the pending SafeTx or the session's SafeMessage, for the device lane:
     /// [`Vault::safe_ledger_ended`] answers it however it ends.
     SafeLedger(u64, Box<fc_ledger::Operation>),
+    /// Request `id`'s Ledger payment (design 0025, "A Ledger's send"), its
+    /// stream prepared at main and its authorization spent, for the device
+    /// lane: [`crate::sends::Sends::device_ended`] finishes it however it
+    /// ends.
+    SendLedger(u64, Box<crate::signing::Device>),
     /// A page's payment the core sends (design 0022, "Pages"; on desktop
     /// design 0025, DSK-2): from its request to the payments, and back.
     Payment(crate::sends::FromPage),

@@ -37,6 +37,9 @@ pub struct Payer {
     pub seen: Vec<(String, Value)>,
     /// The engine's events.
     pub events: Vec<String>,
+    /// The engine's cancels of its requests to the app, which no test but a
+    /// Ledger's answers.
+    pub cancels: Vec<Value>,
     /// What Colibri was asked. It always fails.
     pub colibri: Vec<String>,
     /// What the node says of blocks and receipts. None: it has none.
@@ -118,6 +121,7 @@ impl Payer {
             asks: None,
             seen: Vec::new(),
             events: Vec::new(),
+            cancels: Vec::new(),
             colibri: Vec::new(),
             #[cfg(feature = "testhooks")]
             chain: None,
@@ -168,6 +172,8 @@ impl Payer {
                         Some(asks) => asks.push_back(message),
                         None => panic!("{message}"),
                     },
+                    // The core's cancel of one of its requests to main.
+                    Some("cancel") => self.cancels.push(message),
                     Some("event") => {
                         self.events
                             .push(message["event"].as_str().unwrap().to_owned());

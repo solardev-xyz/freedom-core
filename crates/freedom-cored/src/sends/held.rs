@@ -379,20 +379,26 @@ impl Hold<'_> {
         })
     }
 
-    /// Whether the wallet has an account that signs `record` again from the
-    /// vault: on desktop the one [`Hold::signer_of`] finds; in an app the
-    /// one that signed it, where an address it can't derive while it is
-    /// locked is taken to be the same.
+    /// Whether the wallet has an account that signs `record` again: on
+    /// desktop the one [`Hold::signer_of`] finds, a vault account or a
+    /// Ledger (design 0025, "A Ledger's send"); in an app the vault account
+    /// that signed it, where an address it can't derive while it is locked
+    /// is taken to be the same.
     fn signable(&mut self, record: &Record) -> bool {
         if self.desktop {
-            return self.signer_index(record).is_some();
+            return self.signer_of(record).is_some();
         }
         let signer = record.index.and_then(|index| {
             let records = self.approvals.account_records()?;
             records.signer(Some(self.state), index).ok()
         });
         signer.is_some_and(|signer| {
-            signer.kind == SignerKind::Vault
+            let signs = match signer.kind {
+                SignerKind::Vault => true,
+                SignerKind::Ledger => self.desktop,
+                SignerKind::Phone | SignerKind::Safe => false,
+            };
+            signs
                 && signer
                     .address
                     .is_none_or(|address| to_hex(&address) == record.sender)

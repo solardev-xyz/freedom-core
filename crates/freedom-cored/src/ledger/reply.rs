@@ -290,6 +290,48 @@ struct RefusalData {
     rule: String,
 }
 
+/// Main's reply to a `shell.ledger_prepare` (design 0025, "A Ledger's
+/// send"), read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prepared {
+    /// `{}`: main built the request's stream, and admits its APDUs by it.
+    Admitted,
+    /// `invalid_argument` with `data: { rule }`: main refused the exchange
+    /// (`parent`: the request isn't open in this start of the core;
+    /// `payload`: the transaction isn't the one main pinned, or its nonce
+    /// isn't one main takes; `count`: a second exchange). Nothing is
+    /// signed.
+    Refused(Rule),
+    /// `cancelled`: the answer to the core's cancel.
+    Cancelled,
+}
+
+/// Main's reply to a `shell.ledger_prepare`: the text of its `result`
+/// (`Ok`) or of its `error` (`Err`). The result is exactly `{}`; the error
+/// one of `shell.ledger_apdu`'s two. Anything else is a protocol error,
+/// as for the lane's replies.
+pub fn read_prepared(outcome: Result<&str, &str>) -> Result<Prepared, Fault> {
+    match outcome {
+        Ok(result) => {
+            // Exactly an empty object: no member, nothing but whitespace.
+            let members: serde_json::Map<String, serde_json::Value> =
+                match result.trim_start().starts_with('{') {
+                    true => serde_json::from_str(result).map_err(|_| Fault::Form)?,
+                    false => return Err(Fault::Form),
+                };
+            match members.is_empty() {
+                true => Ok(Prepared::Admitted),
+                false => Err(Fault::Form),
+            }
+        }
+        Err(error) => match read_error(error)? {
+            Answered::Refused(rule) => Ok(Prepared::Refused(rule)),
+            Answered::Cancelled => Ok(Prepared::Cancelled),
+            Answered::Answer { .. } | Answered::Failed(_) => Err(Fault::Error),
+        },
+    }
+}
+
 fn read_error(text: &str) -> Result<Answered, Fault> {
     let raw: &RawValue = serde_json::from_str(text).map_err(|_| Fault::Error)?;
     let error = ErrorBody::from_raw(raw).map_err(|_| Fault::Error)?;
@@ -683,6 +725,66 @@ mod tests {
         for other in others {
             let (len, read) = through_the_wire(other, Asked::FirstDefinition);
             assert!(read.is_ok() && len < REPLY_BOUND, "{len} {read:?}");
+        }
+    }
+
+    /// `shell.ledger_prepare`'s reply (design 0025): `{}`, a refusal with a
+    /// grammar's rule, or `cancelled`; anything else is a protocol error.
+    #[test]
+    fn a_preparation_reads_as_strictly() {
+        for text in ["{}", " { } ", "{\n}"] {
+            assert_eq!(read_prepared(Ok(text)), Ok(Prepared::Admitted), "{text}");
+        }
+        for text in [
+            r#"{"ok":true}"#,
+            r#"{"nonce":"7"}"#,
+            "[]",
+            "null",
+            "true",
+            r#""{}""#,
+            "{",
+            r#"{"answer":"9000"}"#,
+            r#"{"failed":"disconnected"}"#,
+        ] {
+            assert_eq!(read_prepared(Ok(text)), Err(Fault::Form), "{text}");
+        }
+        for rule in Rule::ALL {
+            let text = format!(
+                r#"{{"code":"invalid_argument","message":"Invalid argument","data":{{"rule":"{}"}}}}"#,
+                rule.as_str()
+            );
+            assert_eq!(read_prepared(Err(&text)), Ok(Prepared::Refused(rule)));
+        }
+        assert_eq!(
+            read_prepared(Err(r#"{"code":"cancelled","message":"Cancelled"}"#)),
+            Ok(Prepared::Cancelled)
+        );
+        for text in [
+            r#"{"code":"invalid_argument","message":"Invalid argument"}"#,
+            r#"{"code":"invalid_argument","message":"Invalid argument","data":{"rule":"nonce"}}"#,
+            r#"{"code":"device_failed","message":"x","data":{"ledger":"LEDGER_BUSY"}}"#,
+            r#"{"code":"deadline","message":"Deadline"}"#,
+        ] {
+            assert_eq!(read_prepared(Err(text)), Err(Fault::Error), "{text}");
+        }
+        // Each reply fits the bound it is sent with.
+        let mut replies = vec![
+            Ok(serde_json::json!({})),
+            Err(ErrorBody::new(ErrorCode::Cancelled, "Cancelled")),
+        ];
+        replies.extend(Rule::ALL.map(|rule| {
+            Err(
+                ErrorBody::new(ErrorCode::InvalidArgument, "Invalid argument")
+                    .with_data(serde_json::json!({ "rule": rule.as_str() })),
+            )
+        }));
+        for reply in replies {
+            let mut frame = Vec::new();
+            match &reply {
+                Ok(value) => message::write_result(&mut frame, MAX_ID, value).unwrap(),
+                Err(error) => message::write_error(&mut frame, MAX_ID, error).unwrap(),
+            }
+            assert!(frame.len() < REPLY_BOUND, "{reply:?}");
         }
     }
 

@@ -174,7 +174,13 @@ pub enum Deadline {
     Device,
     /// A payment an app's engine sends (design 0022): 4 minutes. Its turns
     /// take 2 at most, what comes before its signature half a one, and its
-    /// broadcast one.
+    /// broadcast one. On desktop (design 0025) a vault account's is the
+    /// same; a Ledger account's `send.start` and `send.replace` have the
+    /// device's times besides, the lane's (at most 5 minutes in its queue
+    /// and 5 at the APDU the user confirms, as [`Deadline::Device`]), and
+    /// main's hang watchdog follows 0025's rule for them ("Methods and
+    /// protocol"): held by a prompt, renewed by the core's progress, the
+    /// one `shell.ledger_prepare` and each `shell.ledger_apdu` among it.
     Send,
 }
 
