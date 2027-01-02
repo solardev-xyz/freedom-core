@@ -32,27 +32,38 @@ pub fn chains() -> Value {
 }
 
 /// A wallet whose time the test makes.
-struct Days {
-    payer: Payer,
+pub struct Days {
+    pub payer: Payer,
     at: u64,
 }
 
 /// Runs the test `name` in its own process, whose clocks stand still. None in
 /// this one.
 fn begin(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir, Days)> {
-    let (alone, root) = child(name)?;
+    begin_as(&format!("follow::{name}"))
+}
+
+/// [`begin`] for a test of another module, by its path in this binary: a
+/// Ledger's payments (design 0025, DSK-4).
+pub fn begin_as(path: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir, Days)> {
+    let (alone, root) = child_as(path)?;
     let days = Days::on(Payer::new(root.path()), 0);
     Some((alone, root, days))
 }
 
 /// [`begin`], with no wallet started yet.
 fn child(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir)> {
+    child_as(&format!("follow::{name}"))
+}
+
+/// [`child`], by the test's path in this binary.
+fn child_as(path: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempDir)> {
     let alone = alone();
     let (root, ..) = dirs();
     let [vault, wall] = ["vault", "wall"].map(|clock| root.path().join(clock));
     tell(&[vault.clone(), wall.clone()], 0);
     let env = [(VAULT, vault.as_os_str()), (WALL, wall.as_os_str())];
-    if !in_child(&format!("follow::{name}"), &env) {
+    if !in_child(path, &env) {
         return None;
     }
     Some((alone, root))
@@ -91,19 +102,19 @@ impl Days {
     }
 
     /// Lets `ms` pass.
-    fn time(&mut self, ms: u64) {
+    pub fn time(&mut self, ms: u64) {
         self.at += ms;
         let clocks = [VAULT, WALL].map(|clock| std::env::var_os(clock).unwrap().into());
         tell(&clocks, self.at);
     }
 
     /// Lets `ms` pass, and wakes the engine as its timer would.
-    fn pass(&mut self, ms: u64) {
+    pub fn pass(&mut self, ms: u64) {
         self.time(ms);
         self.wake();
     }
 
-    fn wake(&mut self) {
+    pub fn wake(&mut self) {
         let status = self.payer.call("vault.status", json!({}));
         assert!(status["result"].is_object(), "{status}");
         // Nothing to set: the thread that asks the nodes says so itself, once
@@ -113,7 +124,7 @@ impl Days {
     }
 
     /// Waits for `done`, with the node answering meanwhile.
-    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Payer) -> bool) {
+    pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Payer) -> bool) {
         let end = Instant::now() + READ_TIMEOUT;
         while !done(&mut self.payer) {
             let list = self.payer.held_payments();
@@ -124,7 +135,7 @@ impl Days {
     }
 
     /// Waits until the engine asks for nothing any more.
-    fn quiet(&mut self) {
+    pub fn quiet(&mut self) {
         let mut seen = usize::MAX;
         while seen != self.payer.seen.len() {
             seen = self.payer.seen.len();
@@ -147,7 +158,7 @@ impl Days {
     }
 
     /// The chain up to `head`, final up to `finalized`, with `txs`.
-    fn chain(&mut self, head: u64, finalized: u64, txs: Value) {
+    pub fn chain(&mut self, head: u64, finalized: u64, txs: Value) {
         self.chain_with(json!({ "head": head, "finalized": finalized, "txs": txs }));
     }
 
@@ -191,7 +202,7 @@ impl Days {
             .count()
     }
 
-    fn ends(self) {
+    pub fn ends(self) {
         assert_eq!(self.payer.shell.close(), End::Closed);
     }
 }

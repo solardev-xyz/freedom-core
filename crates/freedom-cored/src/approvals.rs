@@ -301,6 +301,12 @@ fn not_authorized(reason: &str, message: impl Into<String>) -> ErrorBody {
     ErrorBody::new(ErrorCode::NotAuthorized, message.into()).with_data(json!({ "reason": reason }))
 }
 
+/// A token that died before its spend, as the spend refuses it: `not_authorized`
+/// with `data.reason: "expired"`.
+pub(crate) fn token_expired() -> ErrorBody {
+    refusal(Refusal::Expired)
+}
+
 fn refusal(refusal: Refusal) -> ErrorBody {
     let reason = match &refusal {
         Refusal::NoToken => "no_token",
@@ -2224,6 +2230,12 @@ impl Approvals {
             Some((Kind::ExecutorSend, Some(key))) => Ok(key.clone()),
             Some(_) => Err(refusal(Refusal::Mismatch)),
         }
+    }
+
+    /// When the outstanding token `token` dies, on the vault's clock, if it
+    /// is outstanding (design 0025, "Clocks"). Nothing is spent.
+    pub(crate) fn token_expiry(&self, token: &str) -> Option<u64> {
+        self.tokens.expires_at(token)
     }
 
     /// The signer a presented token expects, read without spending it

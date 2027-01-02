@@ -558,8 +558,30 @@ pub fn send_committed() {
 #[cfg(not(feature = "testhooks"))]
 pub fn send_committed() {}
 
+/// Between a Ledger's checked signature and its commit (design 0025, "A
+/// Ledger's send", 6 to 8): the first one waits, with the file
+/// `FREEDOM_CORED_TEST_SEND_SIGNED` names made, until the core is killed
+/// (at most 120 s).
+#[cfg(feature = "testhooks")]
+pub fn send_signed() {
+    let Some(marker) = std::env::var_os("FREEDOM_CORED_TEST_SEND_SIGNED") else {
+        return;
+    };
+    if std::path::Path::new(&marker).exists() {
+        return;
+    }
+    let _ = std::fs::write(&marker, b"");
+    let mut release = marker;
+    release.push(".release");
+    hold(&release, || false);
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn send_signed() {}
+
 /// How long a page's payment may take from its turns to its signature (design
-/// 0022).
+/// 0022), and a Ledger's from its count to main's preparation of its stream
+/// (design 0025, "Clocks"): the same 30 s.
 #[cfg(feature = "testhooks")]
 pub fn send_look_ms(left: u64) -> u64 {
     millis("FREEDOM_CORED_TEST_SEND_LOOK_MS").unwrap_or(left)
@@ -1455,6 +1477,7 @@ const CORE_HOOK_FILES: &[&str] = &[
     "FREEDOM_CORED_TEST_PRIVATE_HOLD",
     "FREEDOM_CORED_TEST_GRANT_WRITE_HOLD",
     "FREEDOM_CORED_TEST_SEND_COMMITTED",
+    "FREEDOM_CORED_TEST_SEND_SIGNED",
 ];
 
 /// What a confined `serve`, `hold-lock` or `recover` adds to its grant so

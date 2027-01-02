@@ -351,6 +351,14 @@ impl Tokens {
         }
     }
 
+    /// When an outstanding token dies, on the vault's clock, without
+    /// spending it: a caller that holds one while it waits ends the wait
+    /// then (design 0025, "Clocks"). None for a token that isn't
+    /// outstanding.
+    pub fn expires_at(&self, token: &str) -> Option<u64> {
+        Some(self.entries[self.presented(token)?].expires_at_ms)
+    }
+
     /// The signer an outstanding token binds ([`Tokens::bind_signer`]),
     /// without spending it: the spender compares it with the account it
     /// would sign or pay as before the spend.
@@ -705,11 +713,18 @@ mod tests {
         let valid = store.issue(&send, start, &mut source).unwrap();
         let expired = store.issue(&send, start, &mut source).unwrap();
         assert_eq!(valid.expires_at_ms, start + 120_000);
+        // Read without spending: outstanding tokens only.
+        assert_eq!(
+            store.expires_at(&valid.token.to_text()),
+            Some(start + 120_000)
+        );
+        assert_eq!(store.expires_at("not a token"), None);
         assert!(
             store
                 .spend(&valid.token.to_text(), &send, start + 119_999)
                 .is_ok()
         );
+        assert_eq!(store.expires_at(&valid.token.to_text()), None);
         assert_eq!(
             store
                 .spend(&expired.token.to_text(), &send, start + 120_000)

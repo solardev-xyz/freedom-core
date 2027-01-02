@@ -22,9 +22,17 @@ mod copies;
 #[cfg(feature = "testhooks")]
 #[path = "embed/desktop_sends.rs"]
 mod desktop_sends;
+/// fc-ledger's scripted device and its vector loaders, for a Ledger's
+/// payments (design 0025, DSK-4).
+#[cfg(feature = "testhooks")]
+#[path = "../../fc-ledger/tests/common/mod.rs"]
+mod device;
 #[cfg(feature = "testhooks")]
 #[path = "embed/follow.rs"]
 mod follow;
+#[cfg(feature = "testhooks")]
+#[path = "embed/ledger_sends.rs"]
+mod ledger_sends;
 #[path = "embed/nodes.rs"]
 mod nodes;
 #[path = "embed/old_app.rs"]

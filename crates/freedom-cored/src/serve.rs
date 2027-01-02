@@ -213,6 +213,9 @@ pub enum Event {
     /// A `shell.ledger_apdu`, or a cancel of one, that waited for room may
     /// go (design 0016, the device lane).
     LedgerRoom,
+    /// A Ledger payment's `shell.ledger_prepare` that waited for room may go
+    /// (design 0025, "A Ledger's send").
+    SendsRoom,
     /// The chain thread answered one of the core's own reads (design
     /// 0012, "Phone jobs"): its tag, the reply's payload, and whether it
     /// failed at or after the deadline it was given, by the chain thread's
@@ -742,6 +745,14 @@ pub fn run(options: &Options, host: Host) -> Exit {
             let _ = room.send(Event::LedgerRoom);
         })
     };
+    // The payments (designs 0022 and 0025): a Ledger send's
+    // `shell.ledger_prepare` goes to main from this loop, through the gate.
+    let sends = {
+        let room = events_tx.clone();
+        Sends::new(Arc::clone(&requests), writer.queue.clone(), move || {
+            let _ = room.send(Event::SendsRoom);
+        })
+    };
     let mut core = Core {
         host: served,
         snapshot_ready: false,
@@ -790,7 +801,7 @@ pub fn run(options: &Options, host: Host) -> Exit {
         naming,
         chain,
         connects,
-        sends: Sends::new(),
+        sends,
         #[cfg(feature = "testhooks")]
         private_payments: private_payments::Owner::new(events_tx.clone()),
         ledger,
@@ -1010,9 +1021,14 @@ pub fn run(options: &Options, host: Host) -> Exit {
                     }
                 }
                 // No other owner registers a route: a Ledger's replies
-                // never stream (design 0016).
+                // never stream (design 0016), nor a preparation's (0025).
                 Route::Owner(
-                    Owner::Naming | Owner::Chain | Owner::KeyStore | Owner::Eip1193 | Owner::Ledger,
+                    Owner::Naming
+                    | Owner::Chain
+                    | Owner::KeyStore
+                    | Owner::Eip1193
+                    | Owner::Ledger
+                    | Owner::Sends,
                 ) => {
                     break Exit::Internal;
                 }
@@ -1032,6 +1048,12 @@ pub fn run(options: &Options, host: Host) -> Exit {
             Ok(Event::LedgerRoom) => {
                 let ended = core.ledger.tick(Instant::now());
                 if let Flow::Exit(exit) = core.ledger_ended(ended) {
+                    break exit;
+                }
+            }
+            Ok(Event::SendsRoom) => {
+                let outs = core.sends.pump(&mut core.vault);
+                if let Flow::Exit(exit) = core.dispatch(outs) {
                     break exit;
                 }
             }
@@ -2228,6 +2250,33 @@ impl Core {
                 }
             };
         }
+        // A Ledger payment's preparation is read as strictly (design 0025):
+        // a reply that isn't one of its forms ends the connection.
+        if owner == Owner::Sends {
+            let span = match &outcome {
+                Ok(span) | Err(span) => span.clone(),
+            };
+            let Some(text) = message
+                .get(span)
+                .and_then(|bytes| std::str::from_utf8(bytes).ok())
+            else {
+                return Flow::Exit(Exit::Internal);
+            };
+            let outcome = match outcome {
+                Ok(_) => Ok(text),
+                Err(_) => Err(text),
+            };
+            return match self.sends.prepared(id, outcome, &mut self.vault) {
+                Ok(outs) => self.dispatch(outs),
+                Err(fault) => {
+                    log::error(
+                        "protocol error",
+                        serde_json::json!({ "category": fault.category() }),
+                    );
+                    Flow::Exit(Exit::Protocol)
+                }
+            };
+        }
         let sent = match (owner, outcome) {
             // Naming copies its result out of the message, and reads its
             // error whole.
@@ -2305,7 +2354,7 @@ impl Core {
                 )
             }),
             // Answered above.
-            (Owner::Ledger, _) => true,
+            (Owner::Ledger | Owner::Sends, _) => true,
             // The dweb thread reads its piece's reply where it lies, as the
             // chain thread does.
             (Owner::Dweb, outcome) => self.dweb.as_ref().is_some_and(|thread| {
@@ -2849,6 +2898,12 @@ impl Core {
                     let outs = self.vault.safe_ledger_ended(id, ended);
                     self.dispatch(outs)
                 }
+                Finish::Send(id, pending, ended) => {
+                    let outs = self
+                        .sends
+                        .device_ended(id, *pending, ended, &mut self.vault);
+                    self.dispatch(outs)
+                }
             };
             if let Flow::Exit(exit) = flow {
                 return Flow::Exit(exit);
@@ -3219,6 +3274,20 @@ impl Core {
                     let ended =
                         self.ledger
                             .submit(id, *operation, Then::Safe, Turn::Wait, Instant::now());
+                    self.ledger_ended(ended)
+                }
+                // A Ledger's payment (design 0025): its signature, prepared
+                // at main and authorized, waits its turn on the device lane,
+                // the account's turn held meanwhile.
+                Out::SendLedger(id, device) => {
+                    let crate::signing::Device { operation, pending } = *device;
+                    let ended = self.ledger.submit(
+                        id,
+                        operation,
+                        Then::Send(Box::new(pending)),
+                        Turn::Wait,
+                        Instant::now(),
+                    );
                     self.ledger_ended(ended)
                 }
                 // A user's Swarm grant change (design 0015, D17), after the
