@@ -81,6 +81,7 @@ enum Step {
 
 pub(crate) struct Owner {
     events: Sender<Event>,
+    session: Option<(Epoch, Id)>,
     prompt: Option<Offer>,
     active: Option<Flight>,
 }
@@ -88,7 +89,6 @@ pub(crate) struct Owner {
 struct Flight {
     id: u64,
     epoch: Epoch,
-    session: Id,
     phase: Phase,
     stopped: Option<Error>,
 }
@@ -151,6 +151,7 @@ impl Owner {
     pub fn new(events: Sender<Event>) -> Self {
         Self {
             events,
+            session: None,
             prompt: None,
             active: None,
         }
@@ -160,12 +161,21 @@ impl Owner {
     /// both the offer and its unpredictable review session cease to exist.
     pub fn tick(&mut self, vault: &Vault) {
         if self
-            .prompt
-            .as_ref()
-            .is_some_and(|p| Some(p.epoch) != vault.epoch())
+            .session
+            .is_some_and(|(e, _)| Some(e) != vault.state.epoch())
         {
+            self.session = None;
             self.prompt = None;
         }
+    }
+
+    // Sample the current unlock independently of the prompt and the worker.
+    fn current(&self, vault: &Vault, epoch: Epoch) -> Result<Current> {
+        let (_, session) = self
+            .session
+            .filter(|(e, _)| *e == epoch)
+            .ok_or(Error::Revoked)?;
+        vault.payment_time(epoch, session)
     }
 
     pub fn cancel(&mut self, id: u64) {
@@ -194,12 +204,13 @@ impl Owner {
         let prompt = self.prompt.take();
         let action: Action =
             serde_json::from_str(params.ok_or(Error::Invalid)?).map_err(|_| Error::Invalid)?;
-        let session = if matches!(action, Action::Decide { .. }) {
-            prompt.as_ref().ok_or(Error::Invalid)?.start.session
-        } else {
-            random()?
-        };
-        vault.payment_time(epoch, session)?;
+        if matches!(action, Action::Decide { .. }) && prompt.is_none() {
+            return Err(Error::Invalid);
+        }
+        if self.session.is_none() {
+            self.session = Some((epoch, random()?));
+        }
+        self.current(vault, epoch)?;
         let events = self.events.clone();
         spawn(move || {
             let read =
@@ -209,7 +220,6 @@ impl Owner {
         self.active = Some(Flight {
             id,
             epoch,
-            session,
             phase: Phase::Read(action, prompt),
             stopped: None,
         });
@@ -220,12 +230,12 @@ impl Owner {
     /// claim. Once granted, only storage may finish across a lock. A
     /// channel dropped on cancellation or engine exit refuses the commit.
     fn claim(&mut self, vault: &Vault, permit: Sender<()>) {
-        let Some(op) = &mut self.active else { return };
+        let Some(op) = &self.active else { return };
         if op.stopped.is_some() {
             return;
         }
-        let result = vault
-            .payment_time(op.epoch, op.session)
+        let result = self
+            .current(vault, op.epoch)
             .and_then(|now| match &op.phase {
                 Phase::Write(Purpose::Dispatch(staged)) => {
                     staged.check_commit(&now).map_err(Error::from)
@@ -234,7 +244,11 @@ impl Owner {
                 _ => Err(Error::Invalid),
             });
         match result {
-            Err(error) => op.stopped = Some(error),
+            Err(error) => {
+                if let Some(active) = &mut self.active {
+                    active.stopped = Some(error);
+                }
+            }
             Ok(()) => {
                 let _ = permit.send(());
             }
@@ -260,11 +274,11 @@ impl Owner {
     }
 
     fn advance(&mut self, vault: &Vault, mut op: Flight, step: Step) -> Result<Option<Value>> {
-        vault.payment_time(op.epoch, op.session)?;
+        self.current(vault, op.epoch)?;
         match (op.phase, step) {
             (Phase::Read(action, prompt), Step::Read(read)) => {
                 let (store, record) = read?;
-                match self.prepare(vault, op.epoch, op.session, action, prompt, record)? {
+                match self.prepare(vault, op.epoch, action, prompt, record)? {
                     Work::Reply(answer) => Ok(Some(answer)),
                     Work::Publish(candidate, purpose) => {
                         op.phase = Phase::Write(purpose);
@@ -296,7 +310,7 @@ impl Owner {
                     .map_err(|_| Error::Storage)?;
                 let book =
                     Plans::open(binding.scope, bytes.as_bytes()).map_err(|_| Error::Storage)?;
-                let now = vault.payment_time(op.epoch, op.session)?;
+                let now = self.current(vault, op.epoch)?;
                 match purpose {
                     Purpose::Enroll | Purpose::Settle => fixture::history(&book).map(Some),
                     Purpose::Dispatch(staged) => staged
@@ -312,7 +326,6 @@ impl Owner {
         &mut self,
         vault: &Vault,
         epoch: Epoch,
-        session: Id,
         action: Action,
         prompt: Option<Offer>,
         record: Option<Record>,
@@ -350,11 +363,11 @@ impl Owner {
             .open_payments(epoch, &binding, &record.sealed)
             .map_err(|_| Error::Storage)?;
         let mut book = Plans::open(binding.scope, bytes.as_bytes()).map_err(|_| Error::Storage)?;
-        let now = vault.payment_time(epoch, session)?;
+        let now = self.current(vault, epoch)?;
         let (purpose, sealed) = match action {
             Action::Enroll { .. } => return Err(Error::Invalid),
             Action::Review { amount } => {
-                let (offer, answer) = Offer::present(&book, record.head, epoch.get(), now, amount)?;
+                let (offer, answer) = Offer::present(&book, record.head, now, amount)?;
                 self.prompt = Some(offer);
                 return Ok(Work::Reply(answer));
             }

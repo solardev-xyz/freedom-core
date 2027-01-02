@@ -40,8 +40,7 @@ pub(super) enum Action {
 /// or an encoded plan. The fixture can reconstruct every byte from these.
 pub(super) struct Offer {
     head: super::disk::Head,
-    pub epoch: u64,
-    pub start: Current,
+    start: Current,
     amount: u64,
     ticket: String,
     nonce: Id,
@@ -101,7 +100,6 @@ impl Offer {
     pub fn present(
         book: &Plans<'_>,
         head: super::disk::Head,
-        epoch: u64,
         start: Current,
         amount: u64,
     ) -> Result<(Self, Value)> {
@@ -121,7 +119,6 @@ impl Offer {
             Self {
                 head,
                 nonce,
-                epoch,
                 start,
                 amount,
                 ticket,

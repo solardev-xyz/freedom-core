@@ -205,6 +205,26 @@ fn expiry_at_claim() {
 }
 
 #[test]
+fn expiry_after_commit() {
+    pause("expiry_after_commit", "confirm", "timeout");
+}
+
+#[test]
+fn wall_expiry_after_commit() {
+    pause("wall_expiry_after_commit", "confirm", "wall");
+}
+
+#[test]
+fn wall_expiry_at_claim() {
+    pause("wall_expiry_at_claim", "claim", "wall");
+}
+
+#[test]
+fn cancellation_before_commit() {
+    pause("cancellation_before_commit", "claim", "cancelled");
+}
+
+#[test]
 fn cancellation_after_commit() {
     pause("cancellation_after_commit", "confirm", "cancelled");
 }
@@ -218,12 +238,14 @@ fn pause(name: &str, phase: &str, expected: &str) {
     let (dir, ..) = dirs();
     let marker = dir.path().join("pause");
     let ticks = dir.path().join("ticks");
+    let wall = dir.path().join("wall");
     if !in_child(
         &format!("private_payments::{name}"),
         &[
             (HOOK, OsStr::new("1")),
             ("FREEDOM_CORED_TEST_PRIVATE_HOLD", marker.as_os_str()),
             ("FREEDOM_CORED_TEST_APPROVAL_CLOCK", ticks.as_os_str()),
+            ("FREEDOM_CORED_TEST_WALL_CLOCK", wall.as_os_str()),
         ],
     ) {
         return;
@@ -231,6 +253,8 @@ fn pause(name: &str, phase: &str, expected: &str) {
     let marker =
         std::path::PathBuf::from(std::env::var_os("FREEDOM_CORED_TEST_PRIVATE_HOLD").unwrap());
     let ticks = std::env::var_os("FREEDOM_CORED_TEST_APPROVAL_CLOCK").unwrap();
+    let wall = std::env::var_os("FREEDOM_CORED_TEST_WALL_CLOCK").unwrap();
+    set_clock(&wall, 1_700_000_000_000);
     set_clock(&ticks, 1000);
     let (root, ..) = dirs();
     let mut wallet = setup(root.path());
@@ -263,15 +287,16 @@ fn pause(name: &str, phase: &str, expected: &str) {
             wallet.send(&json!({"type":"cancel", "id":pending}));
             assert_eq!(wallet.status()["unlocked"], true);
         }
-        "timeout" => set_clock(&ticks, 120_999),
+        "timeout" => set_clock(&ticks, if phase == "confirm" { 121_000 } else { 120_999 }),
+        "wall" => set_clock(&wall, 1_700_000_180_000),
         _ => unreachable!(),
     }
     fs::write(marker.with_extension("release"), b"go").unwrap();
     let answer = wallet.answer(pending).unwrap();
-    let code_expected = if expected == "suspended" {
-        "vault_locked"
-    } else {
-        expected
+    let code_expected = match expected {
+        "suspended" => "vault_locked",
+        "wall" => "timeout",
+        _ => expected,
     };
     assert_eq!(code(&answer), code_expected, "{answer}");
     let status = history(&mut wallet);
