@@ -1107,10 +1107,14 @@ impl Sends {
             };
             // Its token died while it waited (design 0025, "Clocks"): it
             // ends as the spend would refuse it, and asks nothing. But a
-            // discard reads `may` first at its turn, whatever the token
-            // (Q32), and its spend refuses a dead one; while it waits, it
-            // ends at its token's death as any ([`Sends::tick`]).
-            let reads_may_first = matches!(work, Work::Discard { .. });
+            // resend, a closing and a discard read `may` first at their
+            // turn, whatever the token (Q33, Q32): the spend of main's
+            // token, which comes after it, refuses a dead one. While one
+            // waits, it ends at its token's death as any ([`Sends::tick`]).
+            let reads_may_first = matches!(
+                work,
+                Work::Again { .. } | Work::Close { .. } | Work::Discard { .. }
+            );
             if !reads_may_first
                 && self
                     .expiries

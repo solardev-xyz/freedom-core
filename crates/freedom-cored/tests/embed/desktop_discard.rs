@@ -2,7 +2,8 @@
 //! main's, with the user's `intent-discard` token, bound as an
 //! `intent-close` is, to the payment and every hash it has, in the journal's
 //! order. The core spends it under the account's turn once `may` offers
-//! `discard`, then voids the payment under 0005's conditions. 0022's own
+//! `discard`, then voids the payment under 0005's conditions. A resend's
+//! and a closing's tokens are read in the same order. 0022's own
 //! discard cases run on desktop too (`sends::again_on_desktop`), each with
 //! the token main asks for.
 
@@ -446,6 +447,51 @@ fn a_discards_token_that_dies() {
         // The user's, alive, gives it up.
         let token = users(&mut payer, &offered);
         assert_eq!(discard(&mut payer, &offered, &token)["result"], json!({}));
+        assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+/// A resend's token dies while the payment goes out once more (Codex's
+/// review of #801, A2's order for `send.again`): at its turn the resend
+/// reads `may` first, so it is `SEND_NOT_OFFERED` then, as any token would
+/// be, not `expired`, and burnt. Once the resend is offered again, the
+/// spend refuses a dead token as `expired`.
+#[test]
+fn a_resends_token_that_dies() {
+    const CLOCK: &str = "FREEDOM_CORED_TEST_APPROVAL_CLOCK";
+    on_desktop(|| {
+        let _alone = alone();
+        let (root, ..) = dirs();
+        let clock = root.path().join("clock");
+        set_clock(&clock, 1_000_000);
+        let env = [(CLOCK, clock.as_os_str())];
+        if !in_child("desktop_discard::a_resends_token_that_dies", &env) {
+            return;
+        }
+        let clock = std::env::var(CLOCK).unwrap();
+        let mut payer = Payer::new(root.path());
+        payer.broadcasts = VecDeque::from([unsent()]);
+        let first = payer.sends(&coins(5));
+        let intent = first["error"]["data"]["intent_id"].clone();
+        let asked = json!({ "intent_id": intent });
+        let dying = [(); 2].map(|()| payer.mains_token("send.again", asked.clone()));
+        payer.holds("eth_sendRawTransaction");
+        let going = payer.begin("send.again", asked.clone());
+        payer.holding(1);
+        set_clock(&clock, 1_120_000);
+        let late = payer.call("send.again", dying[0].clone());
+        not_offered(&late);
+        payer.lets_go();
+        let went = payer.answer(going);
+        assert_eq!(went["error"]["data"]["outcome"], "not_sent", "{went}");
+        let held = payer.held_payments();
+        assert_eq!(held[0]["may"], json!(["again", "discard"]), "{held:?}");
+        refused_as(&payer.call("send.again", dying[0].clone()), "unknown_token");
+        refused_as(&payer.call("send.again", dying[1].clone()), "expired");
+        // The user's, alive, sends it again.
+        payer.broadcasts = VecDeque::from([accepts()]);
+        let again = payer.call("send.again", asked);
+        assert_eq!(again["result"]["outcome"], "sent", "{again}");
         assert_eq!(payer.shell.close(), End::Closed);
     });
 }
