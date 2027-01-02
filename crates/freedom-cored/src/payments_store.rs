@@ -14,6 +14,7 @@
 //! ([`Store::checked`]), so it opens nothing and imports nothing.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use fc_json::JsValue;
 use fc_protocol::error::{ErrorBody, ErrorCode};
@@ -165,7 +166,17 @@ pub struct Store {
     /// `x402-receipts.json` are. `None`: every method answers `not_moved`.
     roots: Option<Roots>,
     open: Option<Payments>,
+    /// The history answered busy (another program holds its lock) to one of
+    /// the core's own writes: until then each of them fails at once, with
+    /// no wait, and the wait doubles at each busy answer (Codex's E1 and E2
+    /// on #802). So whatever the requests, at most one write a wait waits
+    /// on the loop, and for no longer than the busy timeout.
+    busy: Option<(Instant, Duration)>,
 }
+
+/// The first wait after the history answered busy, and the longest.
+const BUSY_FIRST: Duration = Duration::from_secs(1);
+const BUSY_MAX: Duration = Duration::from_secs(60);
 
 /// Where [`Store`]'s files are.
 struct Roots {
@@ -358,12 +369,75 @@ impl Store {
                 Sweep::Unseen => Some(JsValue::Null),
             },
         );
-        let payments = Store::opened(roots, &mut self.open, || now)?;
-        // As a write of the core's own through [`Store::request`].
-        let room = fc_protocol::frame::MAX_PAYLOAD;
-        payments.set_row_room(room.saturating_sub(r#"{"payment":}"#.len()));
-        let written = payments.sighting(&id, seen_at.as_ref(), still, now)?;
-        Ok(!matches!(written, JsValue::Null))
+        self.gate()?;
+        let written = Store::opened(roots, &mut self.open, || now).and_then(|payments| {
+            // As a write of the core's own through [`Store::request`].
+            let room = fc_protocol::frame::MAX_PAYLOAD;
+            payments.set_row_room(room.saturating_sub(r#"{"payment":}"#.len()));
+            Ok(payments.sighting(&id, seen_at.as_ref(), still, now)?)
+        });
+        self.noted(&written);
+        Ok(!matches!(written?, JsValue::Null))
+    }
+
+    /// A `payments.*` request, main's or one of the core's own payments'
+    /// (design 0022): as [`Store::request`], but a write fails at once while
+    /// the history is busy, and a busy answer starts the wait
+    /// ([`Store::busy_until`]). Reads go as they do: a writer's lock doesn't
+    /// hold them.
+    pub fn gated_request(
+        &mut self,
+        method: &str,
+        raw: Option<&str>,
+        now_ms: u64,
+        reply_room: usize,
+    ) -> Result<Box<RawValue>, ErrorBody> {
+        let writes = !matches!(
+            method,
+            "payments.pending"
+                | "payments.get_recent"
+                | "payments.get_by_id"
+                | "payments.get_count"
+        );
+        if !writes {
+            return self.request(method, raw, now_ms, reply_room);
+        }
+        self.gate()?;
+        let written = self.request(method, raw, now_ms, reply_room);
+        self.noted(&written);
+        written
+    }
+
+    /// Until when the core's own writes fail at once: the history answered
+    /// busy, and the wait since hasn't run out.
+    pub fn busy_until(&self) -> Option<Instant> {
+        self.busy
+            .map(|(until, _)| until)
+            .filter(|until| *until > Instant::now())
+    }
+
+    /// One of the core's own writes may go now: not while the history is
+    /// busy, when it fails at once as busy, with nothing touched.
+    fn gate(&self) -> Result<(), ErrorBody> {
+        match self.busy_until() {
+            Some(_) => Err(storage("busy")),
+            None => Ok(()),
+        }
+    }
+
+    /// What one of the core's own writes found: a busy history starts, or
+    /// doubles, the wait; a write that went ends it.
+    fn noted<T>(&mut self, written: &Result<T, ErrorBody>) {
+        match written {
+            Ok(_) => self.busy = None,
+            Err(error) if is_busy(error) => {
+                let wait = self
+                    .busy
+                    .map_or(BUSY_FIRST, |(_, wait)| (wait * 2).min(BUSY_MAX));
+                self.busy = Some((Instant::now() + wait, wait));
+            }
+            Err(_) => {}
+        }
     }
 
     /// The database for one of the core's own writes, or reads, at `now_ms`:
@@ -388,8 +462,12 @@ impl Store {
     /// rows"), `entry` as `payments.append` takes it, written at `now_ms`:
     /// the record written, as the store reads it.
     pub fn append_own(&mut self, entry: &JsValue, now_ms: u64) -> Result<JsValue, ErrorBody> {
-        let (payments, now) = self.own(now_ms)?;
-        Ok(payments.append_own(entry, now)?)
+        self.gate()?;
+        let written = self
+            .own(now_ms)
+            .and_then(|(payments, now)| Ok(payments.append_own(entry, now)?));
+        self.noted(&written);
+        written
     }
 
     /// The core's own write of the row `id` ([`Payments::rewrite`]):
@@ -405,8 +483,12 @@ impl Store {
     ) -> Result<Option<JsValue>, ErrorBody> {
         #[expect(clippy::cast_precision_loss, reason = "a row's id, a JS number")]
         let id = JsValue::Number(id as f64);
-        let (payments, now) = self.own(now_ms)?;
-        match payments.rewrite(&id, change, now)? {
+        self.gate()?;
+        let written = self
+            .own(now_ms)
+            .and_then(|(payments, now)| Ok(payments.rewrite(&id, change, now)?));
+        self.noted(&written);
+        match written? {
             JsValue::Null => Ok(None),
             written => Ok(Some(written)),
         }
@@ -421,8 +503,12 @@ impl Store {
         first: bool,
         now_ms: u64,
     ) -> Result<Vec<JsValue>, ErrorBody> {
-        let (payments, now) = self.own(now_ms)?;
-        Ok(payments.rewrite_found(found, change, first, now)?)
+        self.gate()?;
+        let written = self
+            .own(now_ms)
+            .and_then(|(payments, now)| Ok(payments.rewrite_found(found, change, first, now)?));
+        self.noted(&written);
+        written
     }
 
     /// The records `found` answers, for the core's own reads.
@@ -938,6 +1024,16 @@ fn storage(kind: &str) -> ErrorBody {
         "The payment history could not be read or written",
     )
     .with_data(serde_json::json!({ "store": "payments", "kind": kind }))
+}
+
+/// Whether `error` is the history answering busy, or failing at once while
+/// it is ([`Store::busy_until`]).
+pub fn is_busy(error: &ErrorBody) -> bool {
+    error.code == ErrorCode::Storage
+        && error
+            .data
+            .as_ref()
+            .is_some_and(|data| data["kind"] == "busy")
 }
 
 fn sqlite_kind(e: &rusqlite::Error) -> &'static str {

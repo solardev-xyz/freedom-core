@@ -2494,9 +2494,11 @@ mod rows {
         no_phone_events(&world);
     }
 
-    /// A row the history can't take (another program holds the file): the
-    /// reply names none, and an `unverified` answer is told as `unknown`,
-    /// since no row would show its check. A verified one keeps its outcome.
+    /// A row the history can't take at once (another program holds the
+    /// file): the reply names none, and an `unverified` answer is told as
+    /// `unknown`, since no row names its check then; a verified one keeps its
+    /// outcome (0025's fallback). The rows are kept in order and written
+    /// once the history is free (Codex's E2 on #802).
     #[test]
     fn a_row_that_cant_be_written_is_told() {
         let root = tempfile::tempdir().unwrap();
@@ -2524,7 +2526,13 @@ mod rows {
             json!({ "outcome": "verified", "hash": hash(3), "payment_id": null })
         );
         held.execute_batch("ROLLBACK").unwrap();
-        assert_eq!(history(&mut world).len(), 1);
+        let verified = waits_for(&mut world, 2, "pending");
+        assert_eq!(verified["txHash"], hash(3));
+        let rows = history(&mut world);
+        assert_eq!(
+            (&rows[1]["txHash"], &rows[1]["status"]),
+            (&json!(hash(2)), &json!("unverified"))
+        );
     }
 
     /// `phone.job`'s `row` is held to `send.start`'s bounds, before anything
@@ -3476,5 +3484,58 @@ mod rows {
         for index in 0..jobs.len() {
             waits_for(&mut world, index, "pending");
         }
+    }
+
+    /// Codex's E2 on #802: with another program holding the history, 36
+    /// answers read at once as not yet visible don't each wait on the loop
+    /// for their rows: `vault.status` asked behind them answers well within
+    /// its watchdog, each answer names no row (0025's fallback, `unknown`),
+    /// and every row is written once the history is free.
+    #[test]
+    fn answers_at_once_under_a_held_history_hold_up_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        assert!(history(&mut world).is_empty());
+        let jobs: Vec<String> = (0..36).map(|_| world.page_payment(tx())).collect();
+        let held = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        world.hold = true;
+        let ids: Vec<u64> = jobs
+            .iter()
+            .enumerate()
+            .map(|(n, job)| {
+                let hash = format!("0x{:064x}", n + 1);
+                world.send(
+                    &chrome(),
+                    "phone.result",
+                    json!({ "job": job, "sender": TARGET, "result": hash }),
+                )
+            })
+            .collect();
+        world.wait(|world| world.held.len() == 36);
+        for read in std::mem::take(&mut world.held) {
+            world.answer_read(&read, None);
+        }
+        world.hold = false;
+        let asked = Instant::now();
+        let status = world.send(&chrome(), "vault.status", json!({}));
+        world.wait(|world| world.responses.contains_key(&status));
+        let took = asked.elapsed();
+        assert!(took < Duration::from_secs(3), "{took:?}");
+        world.wait(|world| ids.iter().all(|id| world.responses.contains_key(id)));
+        for id in &ids {
+            let answer = &world.responses[id]["result"];
+            assert_eq!(answer["payment_id"], Value::Null, "{answer}");
+            assert_eq!(answer["outcome"], "unknown", "{answer}");
+        }
+        held.execute_batch("ROLLBACK").unwrap();
+        let until = Instant::now() + Duration::from_secs(30);
+        while history(&mut world).len() < 36 {
+            assert!(Instant::now() < until);
+            world.idle(Duration::from_millis(100));
+        }
+        let rows = history(&mut world);
+        assert!(rows.iter().all(|row| row["status"] == "unverified"));
     }
 }

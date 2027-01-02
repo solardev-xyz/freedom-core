@@ -175,6 +175,10 @@ const NO_RECEIPT_REASONS: [&str; 4] = [
     "completed without response headers",
 ];
 
+/// The most reports kept while the history is busy (*inferred*): one for
+/// each row four times over the open reservations.
+const MAX_KEPT_REPORTS: usize = 4 * MAX_RESERVATIONS;
+
 /// The longest `request_error` a report carries, in UTF-16 units
 /// (*inferred*, design 0025): the request's error text, as Chromium names
 /// it.
@@ -364,6 +368,64 @@ pub(super) struct X402State {
     rows: bool,
     /// The reservations out with a Ledger's operation on the device lane.
     on_lane: usize,
+    /// Main's reports the history was too busy to take (Codex's E1 on
+    /// #802), each of a row that awaited its receipt as it came: written
+    /// once the history is free. Lost with the core, which leaves the row
+    /// `no-receipt` with its marker, as no report does.
+    reports: Vec<Report>,
+}
+
+/// A report of the seller's answer, for its row.
+#[derive(Debug, Clone)]
+struct Report {
+    row: i64,
+    status: &'static str,
+    tx_hash: Option<String>,
+    cleanup: Option<&'static str>,
+    request_error: Option<String>,
+}
+
+impl Report {
+    /// The patch that finishes `record`, if it is an x402 row that still
+    /// awaits its receipt: the status, the hash, the cleanup's reason and
+    /// error, the marker taken off, the rest kept as the store holds it.
+    fn patch(&self, record: &JsValue) -> Option<JsValue> {
+        let metadata = record.get("metadata")?;
+        let waits = record.get("kind").and_then(JsValue::as_str) == Some("x402")
+            && metadata.get("awaitingReceipt") == Some(&JsValue::Bool(true));
+        if !waits {
+            return None;
+        }
+        let mut metadata = metadata.clone();
+        if let JsValue::Object(members) = &mut metadata {
+            members.retain(|(name, _)| name != "awaitingReceipt");
+        }
+        if let Some(cleanup) = self.cleanup {
+            metadata.set("cleanupReason", JsValue::string(cleanup));
+        }
+        if let Some(text) = &self.request_error {
+            metadata.set("requestError", JsValue::string(text.as_str()));
+        }
+        let mut patch = JsValue::Object(Vec::new());
+        patch.set("status", JsValue::string(self.status));
+        if let Some(hash) = &self.tx_hash {
+            patch.set("txHash", JsValue::string(hash.as_str()));
+        }
+        patch.set("metadata", metadata);
+        Some(patch)
+    }
+
+    /// Written: whether it finished its row (none that awaits is left as
+    /// it is); the store's refusal where it couldn't write.
+    fn write(&self, own: &mut Own<'_>) -> Result<bool, ErrorBody> {
+        let written = own
+            .store
+            .rewrite_own(self.row, |record| self.patch(record), own.wall_ms)?;
+        if written.is_some() {
+            own.noted.changed = true;
+        }
+        Ok(written.is_some())
+    }
 }
 
 impl std::fmt::Debug for X402State {
@@ -699,6 +761,7 @@ fn ledger_operation(
 /// changes.
 fn x402_report(
     own: Own<'_>,
+    reports: &mut Vec<Report>,
     fields: &serde_json::Map<String, Value>,
     id: u64,
 ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
@@ -760,49 +823,54 @@ fn x402_report(
             "receipt.request_error: with request failed, and only with it",
         ));
     }
-    let (status, cleanup) = match status {
+    let (status, cleanup): (&'static str, Option<&'static str>) = match status {
         "unattached" => ("failed", Some("not attached")),
-        status => (status, reason),
+        "settled" => ("settled", None),
+        "failed" => ("failed", None),
+        _ => (
+            "no-receipt",
+            reason.and_then(|reason| NO_RECEIPT_REASONS.iter().copied().find(|r| *r == reason)),
+        ),
     };
-    // The row as the store holds it (`fc_json`): whatever else its
-    // metadata has is kept as it is.
-    let finished = own.store.rewrite_own(
+    let report = Report {
         row,
-        |record| {
-            let metadata = record.get("metadata")?;
-            let waits = record.get("kind").and_then(JsValue::as_str) == Some("x402")
-                && metadata.get("awaitingReceipt") == Some(&JsValue::Bool(true));
-            if !waits {
-                return None;
-            }
-            let mut metadata = metadata.clone();
-            if let JsValue::Object(members) = &mut metadata {
-                members.retain(|(name, _)| name != "awaitingReceipt");
-            }
-            if let Some(cleanup) = cleanup {
-                metadata.set("cleanupReason", JsValue::string(cleanup));
-            }
-            if let Some(text) = request_error {
-                metadata.set("requestError", JsValue::string(text));
-            }
-            let mut patch = JsValue::Object(Vec::new());
-            patch.set("status", JsValue::string(status));
-            if let Some(hash) = &tx_hash {
-                patch.set("txHash", JsValue::string(hash.as_str()));
-            }
-            patch.set("metadata", metadata);
-            Some(patch)
-        },
-        own.wall_ms,
-    )?;
-    match finished {
-        Some(_) => {
-            own.noted.changed = true;
-            json_reply(id, &json!({}))
-        }
-        None => Err(invalid(
+        status,
+        tx_hash,
+        cleanup,
+        request_error: request_error.map(str::to_owned),
+    };
+    let mut own = own;
+    if reports.iter().any(|kept| kept.row == row) {
+        return Err(invalid("payment_id: its report is in already"));
+    }
+    match report.write(&mut own) {
+        Ok(true) => json_reply(id, &json!({})),
+        Ok(false) => Err(invalid(
             "payment_id: no x402 payment that awaits its receipt",
         )),
+        // The history is busy (Codex's E1 on #802): a report of a row that
+        // awaits its receipt, as a read finds it, is kept and written once
+        // it is free; nothing waits on the loop meanwhile.
+        Err(error) if crate::payments_store::is_busy(&error) => {
+            #[expect(clippy::cast_precision_loss, reason = "a row's id, a JS number")]
+            let found = fc_wallet_state::payments::by_id(&JsValue::Number(row as f64))
+                .map_err(|_| crate::vault::internal())?;
+            let rows = own.store.found_own(&found, own.wall_ms)?;
+            if !rows
+                .first()
+                .is_some_and(|record| report.patch(record).is_some())
+            {
+                return Err(invalid(
+                    "payment_id: no x402 payment that awaits its receipt",
+                ));
+            }
+            if reports.len() >= MAX_KEPT_REPORTS {
+                return Err(error);
+            }
+            reports.push(report);
+            json_reply(id, &json!({}))
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -849,6 +917,32 @@ type TokenPaid = (Option<(Held, bool)>, Option<Value>, bool, bool);
 const CAPS_UNREAD: &str = "The x402 caps could not be read";
 
 impl Approvals {
+    /// Whether main's reports wait for a busy history (Codex's E1 on #802).
+    pub fn x402_reports_waiting(&self) -> bool {
+        !self.x402.reports.is_empty()
+    }
+
+    /// Main's reports kept for a busy history, written while it is free: a
+    /// busy answer stops, and the rest wait; one whose row no longer awaits
+    /// its receipt, or that the history refuses otherwise, goes.
+    pub fn x402_write_reports(&mut self, mut own: Own<'_>) {
+        while let Some(report) = self.x402.reports.first() {
+            match report.write(&mut own) {
+                Err(error) if crate::payments_store::is_busy(&error) => return,
+                Err(error) => {
+                    crate::log::error(
+                        "an x402 payment's report couldn't be written: left out",
+                        json!({ "code": error.code }),
+                    );
+                    self.x402.reports.remove(0);
+                }
+                Ok(_) => {
+                    self.x402.reports.remove(0);
+                }
+            }
+        }
+    }
+
     /// Whether the core writes the x402 payments' rows, as the hello said
     /// (design 0025, Q35): a desktop core that sends the payments.
     pub fn set_x402_rows(&mut self, rows: bool) {
@@ -1530,7 +1624,7 @@ impl Approvals {
             if !self.grants.moved(StoreKind::X402) {
                 return Err(not_moved(StoreKind::X402));
             }
-            return x402_report(own, fields, id).map(X402Reply::Now);
+            return x402_report(own, &mut self.x402.reports, fields, id).map(X402Reply::Now);
         }
         let fields = object(
             params,

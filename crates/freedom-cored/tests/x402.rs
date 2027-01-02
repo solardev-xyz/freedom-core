@@ -2422,4 +2422,171 @@ mod rows {
                 .all(|row| row["metadata"].get("awaitingReceipt").is_none())
         );
     }
+
+    /// Reads until each of `ids` is answered, events set aside: the
+    /// answers by id, and when `timed` was answered, from `since`.
+    fn answers(
+        core: &mut Core,
+        ids: &[u64],
+        timed: u64,
+        since: std::time::Instant,
+    ) -> (std::collections::BTreeMap<u64, Value>, std::time::Duration) {
+        let mut found = std::collections::BTreeMap::new();
+        let mut took = std::time::Duration::ZERO;
+        while ids.iter().any(|id| !found.contains_key(id)) {
+            let message = core.recv();
+            if message["type"] == "event" {
+                core.events.push(message);
+                continue;
+            }
+            let id = message["id"].as_u64().unwrap();
+            if id == timed {
+                took = since.elapsed();
+            }
+            found.insert(id, message);
+        }
+        (found, took)
+    }
+
+    /// Codex's E1 on #802: with another program holding the history, 36
+    /// `sent` at once are each refused at once (`storage`) with their charge
+    /// given back, but for the one that found it busy: no request waits on
+    /// the loop behind another, and `vault.status` asked behind them answers
+    /// well within its watchdog. 36 of the user's clearings behind them fail
+    /// at once too, as busy. After a restart the cap matches the rows: none
+    /// spent, none written.
+    #[test]
+    fn sends_at_once_under_a_held_history_hold_up_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let (mut core, mut id) = start(root.path(), &[]);
+        let reqs = requirements(vec![entry(USDC, "1")]);
+        let reservations: Vec<String> = (0..36)
+            .map(|n| {
+                let tab = detection(n + 1, &format!("{SELLER}/a"));
+                let paid = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+                result(&paid)["reservation"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert!(history(&mut core, &mut id).is_empty());
+        assert_eq!(spent(&core), "36");
+        let held =
+            rusqlite::Connection::open(core.grant_root.join("payment-history.sqlite")).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut ids = Vec::new();
+        for reservation in &reservations {
+            id += 1;
+            core.send(&json!({
+                "type": "request", "id": id, "method": "x402.settle", "context": shell(),
+                "params": { "reservation": reservation, "outcome": "sent" },
+            }));
+            ids.push(id);
+        }
+        for _ in 0..36 {
+            id += 1;
+            core.send(&json!({
+                "type": "request", "id": id, "method": "payments.clear", "params": {},
+                "context": { "caller": "chrome" },
+            }));
+            ids.push(id);
+        }
+        id += 1;
+        let status = id;
+        let asked = std::time::Instant::now();
+        core.send(&json!({
+            "type": "request", "id": status, "method": "vault.status", "params": {},
+            "context": { "caller": "chrome" },
+        }));
+        ids.push(status);
+        let (found, took) = answers(&mut core, &ids, status, asked);
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        for sent in &ids[..36] {
+            let refused_sent = &found[sent];
+            refused(refused_sent, "storage", None);
+            assert_eq!(
+                refused_sent["error"]["data"]["refunded"], true,
+                "{refused_sent}"
+            );
+        }
+        for clear in &ids[36..72] {
+            let refused_clear = &found[clear];
+            refused(refused_clear, "storage", None);
+            assert_eq!(
+                refused_clear["error"]["data"]["kind"], "busy",
+                "{refused_clear}"
+            );
+        }
+        assert_eq!(spent(&core), "0");
+        held.execute_batch("ROLLBACK").unwrap();
+        drop(core);
+        let (mut core, mut id) = start(root.path(), &[]);
+        assert_eq!(spent(&core), "0");
+        assert!(history(&mut core, &mut id).is_empty());
+        assert_eq!(
+            result(&sent_by_cap(&mut core, &mut id, 100, &reqs))["payment_id"],
+            1
+        );
+        assert_eq!(spent(&core), "1");
+    }
+
+    /// Codex's E1 on #802: 36 reports at once while another program holds
+    /// the history are each taken at once, `vault.status` behind them
+    /// answering well within its watchdog; they finish their rows once the
+    /// history is free.
+    #[test]
+    fn reports_at_once_under_a_held_history_land_later() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let (mut core, mut id) = start(root.path(), &[]);
+        let reqs = requirements(vec![entry(USDC, "1")]);
+        for n in 0..36 {
+            assert_eq!(
+                result(&sent_by_cap(&mut core, &mut id, n + 1, &reqs))["payment_id"],
+                n + 1
+            );
+        }
+        let held =
+            rusqlite::Connection::open(core.grant_root.join("payment-history.sqlite")).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut ids = Vec::new();
+        for row in 1..=36 {
+            id += 1;
+            core.send(&json!({
+                "type": "request", "id": id, "method": "x402.settle", "context": shell(),
+                "params": { "payment_id": row, "receipt": { "status": "settled", "tx_hash": HASH } },
+            }));
+            ids.push(id);
+        }
+        id += 1;
+        let status = id;
+        let asked = std::time::Instant::now();
+        core.send(&json!({
+            "type": "request", "id": status, "method": "vault.status", "params": {},
+            "context": { "caller": "chrome" },
+        }));
+        ids.push(status);
+        let (found, took) = answers(&mut core, &ids, status, asked);
+        assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+        for report in &ids[..36] {
+            assert_eq!(result(&found[report]), &json!({}), "{}", found[report]);
+        }
+        // A second report of a row whose report is in is refused.
+        let again = report(&mut core, &mut id, &json!(1), json!({ "status": "failed" }));
+        refused(&again, "invalid_argument", None);
+        held.execute_batch("ROLLBACK").unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let rows = history(&mut core, &mut id);
+            if rows.iter().all(|row| row["status"] == "settled") {
+                assert!(
+                    rows.iter()
+                        .all(|row| row["metadata"].get("awaitingReceipt").is_none())
+                );
+                assert!(rows.iter().all(|row| row["txHash"] == HASH));
+                break;
+            }
+            assert!(std::time::Instant::now() < until, "{rows:?}");
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
 }

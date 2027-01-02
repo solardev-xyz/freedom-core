@@ -3006,12 +3006,13 @@ impl Vault {
             // from the database, opened at the first after the name.
             // Design 0025 (Q35): once the core sends the payments, main's
             // writes are withdrawn from the method table, and only its reads
-            // and the user's clearing come here.
+            // and the user's clearing come here. A write fails at once while
+            // the history is busy, as the core's own do (Codex's E1 on #802).
             _ if crate::payments_store::METHODS.contains(&method) => {
                 let wall_ms = self.clocks().wall_ms;
                 let room = reply_room(id);
                 self.payments
-                    .request(method, raw, wall_ms, room)
+                    .gated_request(method, raw, wall_ms, room)
                     .map(|result| json_result(id, &result))
             }
             // x402's payments (X402-1): the caps, the token and the
@@ -3277,6 +3278,18 @@ impl Vault {
         });
         out.extend(self.phone.tick(instant, clocks, own));
         out.extend(self.phone.take_events().into_iter().map(Out::Send));
+        // Main's x402 reports kept for a busy history (Codex's E1 on #802).
+        if self.sends
+            && self.approvals.x402_reports_waiting()
+            && self.payments.busy_until().is_none()
+        {
+            let own = crate::payments_store::Own {
+                store: &mut self.payments,
+                noted: &mut self.history_noted,
+                wall_ms: clocks.wall_ms,
+            };
+            self.approvals.x402_write_reports(own);
+        }
         out
     }
 
@@ -3296,6 +3309,13 @@ impl Vault {
         // The queue is in admission order, so its front expires first.
         let queued = self.queue.front().map(|p| p.deadline);
         let phone = self.phone.next_wakeup();
+        // Main's x402 reports, once the history is free again.
+        let reports = self.approvals.x402_reports_waiting().then(|| {
+            self.payments
+                .busy_until()
+                .unwrap_or_else(|| Instant::now() + Duration::from_secs(1))
+        });
+        let phone = [phone, reports].into_iter().flatten().min();
         let safes = self.safes.next_wakeup();
         let bee = self
             .bee_jobs

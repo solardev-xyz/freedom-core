@@ -1044,7 +1044,8 @@ fn a_row_lost_with_its_core_is_written_at_the_next_start() {
 /// Desktop's first row of a payment can fail, the history held by another
 /// connection past its wait: main's display members wait for the row the
 /// core writes next in this start, a sweep's or a settlement's (design
-/// 0025, "The row"). Desktop's alone ([`again_on_desktop`]).
+/// 0025, "The row"), once the history's busy wait has run out. Desktop's
+/// alone ([`again_on_desktop`]).
 fn mains_display_outlives_a_row_that_failed() {
     let name = "again_on_desktop::mains_display_outlives_a_row_that_failed";
     let Some((_alone, root, mut days)) = begin(name) else {
@@ -1071,6 +1072,9 @@ fn mains_display_outlives_a_row_that_failed() {
         history.execute_batch("ROLLBACK").unwrap();
         assert_eq!(sent["result"]["outcome"], "sent", "{sent}");
         assert_eq!(sent["result"]["payment_id"], Value::Null, "{sent}");
+        // The history's writes fail at once for a second after it answered
+        // busy (Codex's E1 on #802): the next payment's row waits that out.
+        std::thread::sleep(Duration::from_millis(1_100));
         sent
     };
     let shows = |row: &Value| {

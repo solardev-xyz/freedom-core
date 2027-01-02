@@ -199,6 +199,22 @@ enum Mode {
     Rows,
 }
 
+/// An answer's row the history was too busy to take, and what follows
+/// once it is written.
+struct Unwritten {
+    entry: Value,
+    follow: Follow,
+}
+
+/// What follows an answer's row once written.
+enum Follow {
+    /// Verified: its receipt is read, as a sent payment's.
+    Receipt,
+    /// Unverified: its deadline is kept, from its answer.
+    Deadline(u64),
+    Nothing,
+}
+
 /// How a record's check ended.
 enum Checked {
     Verified { rule: Option<Value> },
@@ -292,10 +308,10 @@ pub struct Phone {
     lost: Option<u64>,
     /// When the decided records' rows, and a loss's, are written next.
     retry: Option<Instant>,
-    /// The history answered that it is busy: not written again before
-    /// then, and the wait, doubled at each failure from the first recheck's
-    /// (Codex's C7 on #802).
-    busy: Option<(Instant, u64)>,
+    /// Answers' rows the history was too busy to take (Codex's E2 on
+    /// #802), in order: written before anything else once it is free, at
+    /// most one for each slot. The reply named none (0025's fallback).
+    unwritten: Vec<Unwritten>,
     /// The file was found damaged before the hello said who writes the
     /// rows: it is read again once it has.
     damaged_unsaid: bool,
@@ -481,7 +497,7 @@ impl Phone {
             mode: Mode::Unsaid,
             lost: None,
             retry: None,
-            busy: None,
+            unwritten: Vec::new(),
             damaged_unsaid: false,
             deadline: None,
             resumed: false,
@@ -530,21 +546,64 @@ impl Phone {
         Instant::now() + Duration::from_millis(wait)
     }
 
-    /// Whether the history may be written at `now`: not while it is busy.
-    fn history_free(&self, now: Instant) -> bool {
-        self.busy.is_none_or(|(until, _)| until <= now)
+    /// After a write the history didn't take: the next try once the store
+    /// says the history isn't busy, and no sooner than the first recheck's
+    /// wait (Codex's C7, E1 and E2 on #802).
+    fn retry_later(&mut self, own: &Own<'_>) {
+        let later = Instant::now() + Duration::from_millis(self.first_recheck_ms);
+        let at = own
+            .store
+            .busy_until()
+            .map_or(later, |until| until.max(later));
+        self.retry = Some(at);
     }
 
-    /// The history couldn't take a write: none goes again for a while,
-    /// doubled at each failure, counted from now.
-    fn history_failed(&mut self) {
-        let first = self.first_recheck_ms;
-        let wait = self.busy.map_or(first, |(_, wait)| {
-            wait.saturating_mul(2).min(self.deadline_wait_cap())
-        });
-        let until = Instant::now() + Duration::from_millis(wait);
-        self.busy = Some((until, wait));
-        self.retry = Some(self.retry.map_or(until, |next| next.max(until)));
+    /// An answer's row (design 0025, "A phone's row"): written now, its id;
+    /// or, where the history is busy, kept in order and written once it is
+    /// free, the reply naming none (0025's fallback). Rows kept before it go
+    /// first. One the history can't take for another reason is logged and
+    /// left out, as before.
+    fn write_answer_row(
+        &mut self,
+        own: &mut Own<'_>,
+        entry: Value,
+        follow: Follow,
+        wall_ms: u64,
+    ) -> Option<i64> {
+        if self.unwritten.is_empty() {
+            match write_row(own, &entry) {
+                Ok(written) => {
+                    self.followed(own, &written, &follow, wall_ms);
+                    return written.get("id").and_then(crate::payments_store::whole);
+                }
+                Err(error) if !crate::payments_store::is_busy(&error) => return None,
+                Err(_) => {}
+            }
+        }
+        if self.unwritten.len() < phone::MAX_SLOTS {
+            self.unwritten.push(Unwritten { entry, follow });
+        } else {
+            crate::log::error(
+                "a phone payment's row can't be kept for a busy history: left out",
+                json!({}),
+            );
+        }
+        self.retry_later(own);
+        None
+    }
+
+    /// What follows an answer's row once written: its receipt read, or its
+    /// deadline kept.
+    fn followed(&mut self, own: &mut Own<'_>, written: &JsValue, follow: &Follow, wall_ms: u64) {
+        match follow {
+            Follow::Receipt => own.noted.pending.extend(PendingRow::of(written)),
+            Follow::Deadline(answered_at) => {
+                let due = answered_at.saturating_add(ROW_DEADLINE_MS);
+                let at = self.deadline_at(due, wall_ms);
+                self.deadline = Some(self.deadline.map_or(at, |next| next.min(at)));
+            }
+            Follow::Nothing => {}
+        }
     }
 
     /// Record `job`'s check decided as `decided` (design 0025): on its
@@ -580,16 +639,17 @@ impl Phone {
     fn finish_decision(&mut self, job: &JobId, decided: &Decided, own: Option<&mut Own<'_>>) {
         let now = Instant::now();
         match own {
-            Some(own) if self.history_free(now) => {
+            // Its answer's row, or another's kept earlier, first.
+            Some(own) if self.unwritten.is_empty() && own.store.busy_until().is_none() => {
                 if end_row(own, job, decided) {
-                    self.busy = None;
                     self.jobs.drop_record(job);
                     self.save();
                 } else {
-                    self.history_failed();
+                    self.retry_later(own);
                 }
             }
-            _ => self.retry = Some(self.retry.map_or(now, |next| next.min(now))),
+            Some(own) => self.retry_later(own),
+            None => self.retry = Some(self.retry.map_or(now, |next| next.min(now))),
         }
     }
 
@@ -597,11 +657,29 @@ impl Phone {
     /// decided, while the history is free: a failure stops the pass, and the
     /// history isn't written again for a while (Codex's C7 on #802). A
     /// loss's rows are ended only while the records read (Codex's C5).
-    fn write_decided(&mut self, own: &mut Own<'_>, now: Instant) {
+    fn write_decided(&mut self, own: &mut Own<'_>) {
         self.retry = None;
-        if !self.history_free(now) {
-            self.retry = self.busy.map(|(until, _)| until);
+        if own.store.busy_until().is_some() {
+            self.retry_later(own);
             return;
+        }
+        // The answers' rows kept for a busy history first, in order: a
+        // check's end finds its row.
+        while let Some(unwritten) = self.unwritten.first() {
+            match write_row(own, &unwritten.entry) {
+                Ok(written) => {
+                    let Unwritten { follow, .. } = self.unwritten.remove(0);
+                    self.followed(own, &written, &follow, own.wall_ms);
+                }
+                Err(error) if crate::payments_store::is_busy(&error) => {
+                    self.retry_later(own);
+                    return;
+                }
+                // Left out, as a row the history can't take.
+                Err(_) => {
+                    self.unwritten.remove(0);
+                }
+            }
         }
         let decided: Vec<(JobId, Decided)> = self
             .jobs
@@ -635,9 +713,8 @@ impl Phone {
             }
             self.save();
         }
-        match failed {
-            true => self.history_failed(),
-            false => self.busy = None,
+        if failed {
+            self.retry_later(own);
         }
     }
 
@@ -1445,16 +1522,15 @@ impl Phone {
             _ => None,
         };
         // The row, where the core writes it and the job named one.
-        let written = |status: Option<&str>, check: Option<Value>, own: &mut Own<'_>| {
-            let entry = row_entry(
+        let entry = |status: Option<&str>, check: Option<Value>| {
+            Some(row_entry(
                 row.as_ref()?,
                 payment?,
                 &taken.address,
                 &hash_text,
                 status,
                 check,
-            );
-            write_row(own, &entry)
+            ))
         };
         if let Lookup::Visible(tx) = lookup {
             let waiting = self.jobs.take_rule(&taken.id);
@@ -1473,11 +1549,12 @@ impl Phone {
                 result["rule"] = write_rule(approvals, waiting, clocks);
             }
             if self.rows() {
-                let id = own.and_then(|own| {
-                    let written = written(None, None, own)?;
-                    own.noted.pending.extend(PendingRow::of(&written));
-                    written.get("id").and_then(crate::payments_store::whole)
-                });
+                let id = match (own, entry(None, None)) {
+                    (Some(own), Some(entry)) => {
+                        self.write_answer_row(own, entry, Follow::Receipt, clocks.wall_ms)
+                    }
+                    _ => None,
+                };
                 result["payment_id"] = json!(id);
             }
             return Ok(result);
@@ -1528,21 +1605,20 @@ impl Phone {
                     }),
                 ),
             };
-            let written = own.and_then(|own| written(Some(status), Some(check), own));
-            let id = written
-                .as_ref()
-                .and_then(|written| written.get("id"))
-                .and_then(crate::payments_store::whole);
-            match id {
-                Some(_) if saved == Saved::Durable => {
-                    let due = answered_at.saturating_add(ROW_DEADLINE_MS);
-                    let at = self.deadline_at(due, clocks.wall_ms);
-                    self.deadline = Some(self.deadline.map_or(at, |next| next.min(at)));
+            let follow = match saved {
+                Saved::Durable => Follow::Deadline(answered_at),
+                Saved::NotDurable => Follow::Nothing,
+            };
+            let id = match (own, entry(Some(status), Some(check))) {
+                (Some(own), Some(entry)) => {
+                    self.write_answer_row(own, entry, follow, clocks.wall_ms)
                 }
-                Some(_) => {}
-                // No row would show its check: its outcome is unknown at
-                // once (`writeSendRow`).
-                None => result["outcome"] = json!("unknown"),
+                _ => None,
+            };
+            // No row names its check now: its outcome is unknown at once
+            // (`writeSendRow`), one kept for a busy history included.
+            if id.is_none() {
+                result["outcome"] = json!("unknown");
             }
             result["payment_id"] = json!(id);
         }
@@ -1677,12 +1753,12 @@ impl Phone {
             // The decided rows' ends and a loss's, and the deadlines, while
             // the history is free.
             if self.retry.is_some_and(|at| at <= now) {
-                self.write_decided(own, now);
+                self.write_decided(own);
             }
             if self.deadline.is_some_and(|at| at <= now) {
-                self.deadline = match self.history_free(now) {
-                    true => self.read_deadlines(own),
-                    false => self.busy.map(|(until, _)| until),
+                self.deadline = match own.store.busy_until() {
+                    None => self.read_deadlines(own),
+                    Some(until) => Some(until),
                 };
             }
         }
@@ -1821,8 +1897,10 @@ impl Phone {
                             // build's rows included; the history not
                             // written meanwhile (Codex's C7 on #802).
                             self.resumed &= !resuming;
-                            self.history_failed();
-                            return self.busy.map(|(until, _)| until).or(Some(retry));
+                            return own
+                                .store
+                                .busy_until()
+                                .map_or(Some(retry), |until| Some(until.max(retry)));
                         }
                     }
                 }
@@ -1922,20 +2000,15 @@ fn row_entry(
 
 /// Writes `entry`, one of the core's own rows: the record written, or none,
 /// logged, where it can't be.
-fn write_row(own: &mut Own<'_>, entry: &Value) -> Option<JsValue> {
+fn write_row(own: &mut Own<'_>, entry: &Value) -> Result<JsValue, ErrorBody> {
     let written = fc_json::parse(&entry.to_string())
         .map_err(|_| crate::vault::internal())
         .and_then(|entry| own.store.append_own(&entry, own.wall_ms));
-    match written {
-        Ok(written) => {
-            own.noted.changed = true;
-            Some(written)
-        }
-        Err(error) => {
-            history_error("a phone payment's row couldn't be written", &error);
-            None
-        }
+    match &written {
+        Ok(_) => own.noted.changed = true,
+        Err(error) => history_error("a phone payment's row couldn't be written", error),
     }
+    written
 }
 
 fn history_error(message: &str, error: &ErrorBody) {
