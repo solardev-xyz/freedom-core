@@ -111,8 +111,7 @@
 //!   staged vault or metadata file, is renamed. It stands for a same-user process winning a race.
 //! - `FREEDOM_CORED_TEST_GRANT_WRITE_FAIL` names a file: while it holds
 //!   `<store>:<step>` lines (`dapp`, `swarm`, `radicle`, `x402`, `phone`
-//!   for `phone-payments.json`, `phone_checks` for `phone-checks.json`
-//!   (design 0025), `vault_meta` for `vault-meta.json`,
+//!   for `phone-payments.json`, `vault_meta` for `vault-meta.json`,
 //!   `leaving_node` for `leaving-node.json` (design 0020),
 //!   `safe_pending` for `safe-pending.json`, `swarm_feeds` for
 //!   `swarm-feeds.json` and `swarm_manifests` for

@@ -75,14 +75,17 @@
 //!   the start and kept at each `unverified` row written; at the start, an
 //!   `unverified` row with no job, an earlier build's, ends `unknown`. No
 //!   `phone.checked` or `phone.lost` goes to main then.
-//! - **Decided once** (Codex's round 2 on #802): what a check finds (the
-//!   transaction verified, another one, the record's day over) and a damaged
-//!   file's loss are decided once, and kept in `phone-checks.json`, beside
-//!   the records, before the history is written. Where the history can't
-//!   take the row's end, only that write is tried again, with what was
-//!   decided and when: no read again, no rule granted after the day, no
-//!   outcome changed. The record stays until its row is ended, holding its
-//!   slot; a restart reads the decisions back and goes on writing them.
+//! - **Decided once** (Codex's rounds 2 and 3 on #802): what a check finds
+//!   (the transaction verified, another one, the record's day over, judged
+//!   by the wall clock as its read comes back) is decided once, on its
+//!   record in `phone-payments.json`, and only once that save is durable is
+//!   a rule granted or the history written; a save that fails decided
+//!   nothing, and the check comes again. Where the history can't take the
+//!   row's end, only that write is tried again, with what was decided and
+//!   when, backing off while the history is busy. A damaged records file's
+//!   loss is written, with when it was found, into the fresh file that takes
+//!   its place (its bytes kept aside first), and its rows are ended only
+//!   while the records read: a row of a job the records hold isn't one.
 //!
 //! Everything runs inline on the event loop, as the approval methods do.
 
@@ -91,8 +94,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use fc_approval::phone::{
-    self, Authorized, Binds, ErrorAnswer, Fields, JobId, Mapped, Observed, OpenRefusal, Payment,
-    PhoneJobs, Record, Refusal, Taken, WaitingRule,
+    self, Authorized, Binds, Decided, ErrorAnswer, Fields, JobId, Mapped, Observed, OpenRefusal,
+    Payment, PhoneJobs, Record, Refusal, Taken, WaitingRule,
 };
 use fc_approval::standing::AccountKind;
 use fc_chain::machine::ReadOptions;
@@ -102,7 +105,7 @@ use fc_protocol::error::{ErrorBody, ErrorCode};
 use fc_protocol::message::{Context, PageContext};
 use fc_store::file::{self, Read as FileRead};
 use fc_store::fsx::{self, Done};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use std::path::Path;
@@ -126,17 +129,6 @@ pub const FILE_NAME: &str = "phone-payments.json";
 
 /// The test hooks' name for the file's writes.
 const STORE: &str = "phone";
-
-/// The checks decided and not yet in the history (design 0025), in
-/// `grant_root` beside [`FILE_NAME`].
-pub const CHECKS_FILE: &str = "phone-checks.json";
-
-/// The test hooks' name for [`CHECKS_FILE`]'s writes.
-const CHECKS_STORE: &str = "phone_checks";
-
-/// The most of [`CHECKS_FILE`] read: at most a decision for each of the
-/// 256 slots, each a few hundred bytes.
-const MAX_CHECKS_BYTES: usize = 1 << 20;
 
 /// The kind a Safe owner's job records (design 0016, "Phone owners"): its
 /// authority is the Safe's step, the proposal mark or the message session,
@@ -212,53 +204,6 @@ enum Checked {
     Verified { rule: Option<Value> },
     Mismatch { reason: &'static str, seen: Value },
     Unknown,
-}
-
-/// A check decided, whose row the history hasn't taken yet: its job, its
-/// end (`verified`, `mismatch` with the reason and the transaction seen, or
-/// `unknown`), and when it was decided, the row's `checkedAt`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Decision {
-    job: String,
-    state: String,
-    #[serde(rename = "checkedAt")]
-    checked_at: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    code: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    observed: Option<Value>,
-}
-
-impl Decision {
-    fn of(job: &JobId, checked: &Checked, checked_at: u64) -> Self {
-        let (state, code, observed) = match checked {
-            Checked::Verified { .. } => ("verified", None, None),
-            Checked::Mismatch { reason, seen } => {
-                ("mismatch", Some((*reason).to_owned()), Some(seen.clone()))
-            }
-            Checked::Unknown => ("unknown", None, None),
-        };
-        Decision {
-            job: job.text(),
-            state: state.to_owned(),
-            checked_at,
-            code,
-            observed,
-        }
-    }
-}
-
-/// [`CHECKS_FILE`]: the decisions, and a damaged records file's loss not
-/// yet in the history, with when it was found.
-#[derive(Debug, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ChecksFile {
-    version: u64,
-    #[serde(default)]
-    lost: Option<u64>,
-    #[serde(default)]
-    checks: Vec<Decision>,
 }
 
 /// The wall clock, as the vault reads it (the test hooks' included).
@@ -341,18 +286,19 @@ pub struct Phone {
     /// its records are rechecked without a payment's job to read it.
     reread: Option<(Instant, u64)>,
     mode: Mode,
-    /// The file was found damaged, and the rows it leaves unchecked aren't
-    /// ended yet (design 0025): where `phone.lost` would have gone. When it
-    /// was found (the rows' `checkedAt`), and when they are ended next: a
-    /// write that fails is tried again. Kept in [`CHECKS_FILE`].
-    lost: Option<(u64, Instant)>,
-    /// [`CHECKS_FILE`], once the hello names the root.
-    checks_path: Option<PathBuf>,
-    /// The checks decided whose rows the history hasn't taken yet, kept in
-    /// [`CHECKS_FILE`].
-    decided: Vec<Decision>,
-    /// When their rows' ends are written next.
+    /// A damaged records file's loss whose rows aren't ended yet (design
+    /// 0025), where `phone.lost` would have gone: when it was found, the
+    /// rows' `checkedAt`. Kept in the records file, beside the records.
+    lost: Option<u64>,
+    /// When the decided records' rows, and a loss's, are written next.
     retry: Option<Instant>,
+    /// The history answered that it is busy: not written again before
+    /// then, and the wait, doubled at each failure from the first recheck's
+    /// (Codex's C7 on #802).
+    busy: Option<(Instant, u64)>,
+    /// The file was found damaged before the hello said who writes the
+    /// rows: it is read again once it has.
+    damaged_unsaid: bool,
     /// When the history's `unverified` rows are read next, for the earliest
     /// one's deadline ([`ROW_DEADLINE_MS`]); none while none waits.
     deadline: Option<Instant>,
@@ -534,9 +480,9 @@ impl Phone {
             reread: None,
             mode: Mode::Unsaid,
             lost: None,
-            checks_path: None,
-            decided: Vec::new(),
             retry: None,
+            busy: None,
+            damaged_unsaid: false,
             deadline: None,
             resumed: false,
         }
@@ -551,14 +497,18 @@ impl Phone {
             true => Mode::Rows,
             false => Mode::Events,
         };
+        let now = Instant::now();
         if rows {
-            self.deadline = Some(Instant::now());
-            // Kept before the history is written.
-            if self.lost.is_some() {
-                self.save_checks();
-            }
+            self.deadline = Some(now);
+            self.retry = Some(now);
         } else if self.lost.take().is_some() {
+            // A loss a run that wrote the rows left: main ends them now.
             self.events.push(event_payload("phone.lost", &json!({})));
+            self.save();
+        }
+        // A damaged file found before this: dealt with as this run does.
+        if std::mem::take(&mut self.damaged_unsaid) {
+            self.load(file::read_file, now);
         }
     }
 
@@ -580,136 +530,115 @@ impl Phone {
         Instant::now() + Duration::from_millis(wait)
     }
 
-    /// The file's records are lost (renamed aside as damaged): main hears
-    /// `phone.lost`, or the core ends the rows waiting on them.
-    fn records_lost(&mut self) {
-        match self.mode {
-            Mode::Events => self.events.push(event_payload("phone.lost", &json!({}))),
-            Mode::Unsaid => self.lost = Some((wall_now(), Instant::now())),
-            Mode::Rows => {
-                self.lost = Some((wall_now(), Instant::now()));
-                self.save_checks();
-            }
-        }
+    /// Whether the history may be written at `now`: not while it is busy.
+    fn history_free(&self, now: Instant) -> bool {
+        self.busy.is_none_or(|(until, _)| until <= now)
     }
 
-    /// [`CHECKS_FILE`] read: the decisions whose rows wait, and a loss. A
-    /// file that doesn't read as one is renamed aside, and nothing in it
-    /// kept: those rows end at their deadline.
-    fn load_checks(&mut self, root: &Path) {
-        let path = root.join(CHECKS_FILE);
-        self.checks_path = Some(path.clone());
-        if let Err(e) = fsx::remove_temps(root, CHECKS_FILE) {
-            crate::log::warn(
-                "cannot remove the phone checks' temp files",
-                json!({ "kind": e.kind().to_string() }),
-            );
-        }
-        let read = match file::read_file(&path, MAX_CHECKS_BYTES) {
-            FileRead::Missing => return,
-            FileRead::Bytes(bytes) => serde_json::from_slice::<ChecksFile>(&bytes)
-                .ok()
-                .filter(|checks| checks.version == 1),
-            FileRead::Unreadable | FileRead::Failed(_) => None,
-        };
-        let Some(checks) = read else {
-            let renamed = file::set_aside(root, CHECKS_FILE);
-            crate::log::warn(
-                "the phone checks' file can't be read: renamed aside",
-                json!({ "renamed": renamed.is_ok() }),
-            );
-            return;
-        };
-        let now = Instant::now();
-        self.lost = checks.lost.map(|at| (at, now));
-        self.decided = checks
-            .checks
-            .into_iter()
-            .filter(|decision| JobId::parse(&decision.job).is_some())
-            .take(phone::MAX_SLOTS)
-            .collect();
-        if !self.decided.is_empty() {
-            self.retry = Some(now);
-        }
+    /// The history couldn't take a write: none goes again for a while,
+    /// doubled at each failure, counted from now.
+    fn history_failed(&mut self) {
+        let first = self.first_recheck_ms;
+        let wait = self.busy.map_or(first, |(_, wait)| {
+            wait.saturating_mul(2).min(self.deadline_wait_cap())
+        });
+        let until = Instant::now() + Duration::from_millis(wait);
+        self.busy = Some((until, wait));
+        self.retry = Some(self.retry.map_or(until, |next| next.max(until)));
     }
 
-    /// Writes [`CHECKS_FILE`] whole. Whether it is durable.
-    fn save_checks(&self) -> bool {
-        let Some(path) = &self.checks_path else {
+    /// Record `job`'s check decided as `decided` (design 0025): on its
+    /// record, saved. Whether that is durable: a save that fails decided
+    /// nothing, the record is as it was, and its check comes again. Only
+    /// then is a rule granted or the history written.
+    fn record_decision(&mut self, job: &JobId, decided: &Decided) -> bool {
+        let record = self.jobs.records().iter().find(|r| r.job == *job).cloned();
+        let Some(mut record) = record else {
             return false;
         };
-        let checks = ChecksFile {
-            version: 1,
-            lost: self.lost.map(|(at, _)| at),
-            checks: self.decided.clone(),
-        };
-        let Ok(text) = serde_json::to_vec(&checks) else {
+        record.decided = Some(decided.clone());
+        // Within the records' bound, as a read holds it (Codex's C6).
+        if phone::record_len(&record) > phone::MAX_RECORD_BYTES {
+            crate::log::error(
+                "a phone check's record would be too large: undecided",
+                json!({}),
+            );
             return false;
-        };
-        match file::write_file(path, &text, &GrantWrite(CHECKS_STORE)) {
-            Ok(Done::Durable) => true,
-            Ok(Done::NotDurable) => {
-                crate::log::warn("the phone checks' file isn't flushed", json!({}));
-                false
-            }
-            Err(e) => {
-                crate::log::error(
-                    "the phone checks' write failed",
-                    json!({ "kind": e.kind().to_string() }),
-                );
-                false
-            }
         }
-    }
-
-    /// Record `job`'s check decided (design 0025): kept in [`CHECKS_FILE`]
-    /// first, then its row ended. A row the history couldn't take waits for
-    /// its end alone, with what was decided now; the record stays until
-    /// then, and its check never comes again.
-    fn decide(&mut self, job: &JobId, decision: Decision, own: Option<&mut Own<'_>>) {
+        self.jobs.set_decided(job, Some(decided.clone()));
+        if self.save() != Saved::Durable {
+            self.jobs.set_decided(job, None);
+            return false;
+        }
         self.waiting.retain(|w| w.job != *job);
-        self.decided.retain(|kept| kept.job != decision.job);
-        self.decided.push(decision.clone());
-        self.save_checks();
-        if own.is_some_and(|own| end_row(own, &decision)) {
-            self.decided.retain(|kept| kept.job != decision.job);
-            self.save_checks();
-            self.jobs.drop_record(job);
-            self.save();
-        } else {
-            let retry = Instant::now() + Duration::from_millis(self.first_recheck_ms);
-            self.retry = Some(self.retry.map_or(retry, |next| next.min(retry)));
+        true
+    }
+
+    /// Record `job`'s decided check into its row, unless the history is
+    /// busy; a row the history couldn't take waits for its end alone, and
+    /// the record stays until then.
+    fn finish_decision(&mut self, job: &JobId, decided: &Decided, own: Option<&mut Own<'_>>) {
+        let now = Instant::now();
+        match own {
+            Some(own) if self.history_free(now) => {
+                if end_row(own, job, decided) {
+                    self.busy = None;
+                    self.jobs.drop_record(job);
+                    self.save();
+                } else {
+                    self.history_failed();
+                }
+            }
+            _ => self.retry = Some(self.retry.map_or(now, |next| next.min(now))),
         }
     }
 
-    /// The decided rows' ends written again, with what was decided; those
-    /// the history takes are done, with their records.
+    /// The decided records' rows, and a loss's, written again with what was
+    /// decided, while the history is free: a failure stops the pass, and the
+    /// history isn't written again for a while (Codex's C7 on #802). A
+    /// loss's rows are ended only while the records read (Codex's C5).
     fn write_decided(&mut self, own: &mut Own<'_>, now: Instant) {
-        let done: Vec<String> = self
-            .decided
+        self.retry = None;
+        if !self.history_free(now) {
+            self.retry = self.busy.map(|(until, _)| until);
+            return;
+        }
+        let decided: Vec<(JobId, Decided)> = self
+            .jobs
+            .records()
             .iter()
-            .filter(|decision| end_row(own, decision))
-            .map(|decision| decision.job.clone())
+            .filter_map(|record| Some((record.job, record.decided.clone()?)))
             .collect();
-        if !done.is_empty() {
-            self.decided
-                .retain(|decision| !done.contains(&decision.job));
-            self.save_checks();
-            for job in done.iter().filter_map(|job| JobId::parse(job)) {
-                self.jobs.drop_record(&job);
+        let mut done = Vec::new();
+        let mut failed = false;
+        for (job, decided) in &decided {
+            if !end_row(own, job, decided) {
+                failed = true;
+                break;
+            }
+            done.push(*job);
+        }
+        let mut lost_ended = false;
+        if !failed && let Some(at) = self.lost.filter(|_| !self.unread) {
+            let held: Vec<String> = self.jobs.records().iter().map(|r| r.job.text()).collect();
+            match end_lost_rows(own, &held, at) {
+                true => {
+                    self.lost = None;
+                    lost_ended = true;
+                }
+                false => failed = true,
+            }
+        }
+        if !done.is_empty() || lost_ended {
+            for job in &done {
+                self.jobs.drop_record(job);
             }
             self.save();
         }
-        self.retry =
-            (!self.decided.is_empty()).then(|| now + Duration::from_millis(self.first_recheck_ms));
-    }
-
-    /// The jobs whose rows a loss leaves: those whose record the core holds
-    /// (a payment answered after the loss) or whose check is decided.
-    fn held_jobs(&self) -> Vec<String> {
-        let records = self.jobs.records().iter().map(|record| record.job.text());
-        let decided = self.decided.iter().map(|decision| decision.job.clone());
-        records.chain(decided).collect()
+        match failed {
+            true => self.history_failed(),
+            false => self.busy = None,
+        }
     }
 
     pub fn handles(method: &str) -> bool {
@@ -828,9 +757,6 @@ impl Phone {
     /// ticks before it handles anything after the hello, and
     /// [`Phone::tick`] ends a record past its day `unknown` before any read.
     pub fn configure(&mut self, root: PathBuf) {
-        // The decisions first: the records' load may find a loss, which is
-        // kept beside them.
-        self.load_checks(&root);
         let path = root.join(FILE_NAME);
         self.path = Some(path);
         if let Err(e) = fsx::remove_temps(&root, FILE_NAME) {
@@ -851,15 +777,16 @@ impl Phone {
     /// The file read by `read` at `now` and its records taken: whether it
     /// read; its records come due at `now`, so the tick that read it sends
     /// their rechecks. A read the OS fails leaves the file as it is and the
-    /// records unread, read again a wait after `now`.
+    /// records unread, read again a wait after `now`. A missing file is no
+    /// records, and a damaged one is dealt with as [`Phone::damaged`] says.
     fn load(&mut self, read: fn(&Path, usize) -> FileRead, now: Instant) -> bool {
         let Some(path) = self.path.clone() else {
             return true;
         };
-        let records = match read(&path, phone::MAX_FILE_BYTES) {
-            FileRead::Missing => Ok(Vec::new()),
-            FileRead::Bytes(bytes) => phone::read_file(&bytes).map_err(|_| ()),
-            FileRead::Unreadable => Err(()),
+        let file = match read(&path, phone::MAX_FILE_BYTES) {
+            FileRead::Missing => Ok(phone::RecordsFile::default()),
+            FileRead::Bytes(bytes) => phone::read_file_with(&bytes).map_err(|_| Some(bytes)),
+            FileRead::Unreadable => Err(None),
             // The file may be whole: no `phone.lost`, and nothing writes
             // it while its records are unread.
             FileRead::Failed(kind) => {
@@ -869,44 +796,31 @@ impl Phone {
                         json!({ "kind": kind.to_string() }),
                     );
                 }
-                self.unread = true;
-                let wait = self.reread.map_or(self.first_recheck_ms, |(_, wait)| {
-                    phone::next_recheck_in(0, Some(wait), 0, self.first_recheck_ms)
-                });
-                self.reread = Some((now + Duration::from_millis(wait), wait));
-                return false;
+                return self.unread_until_later(now);
             }
+        };
+        let file = match file {
+            Ok(file) => file,
+            Err(bytes) => match self.damaged(&path, bytes.as_deref()) {
+                Some(file) => file,
+                None => return self.unread_until_later(now),
+            },
         };
         self.unread = false;
         self.reread = None;
-        let records = match records {
-            Ok(records) => records,
-            Err(()) => {
-                let renamed = path
-                    .parent()
-                    .map_or(Err(std::io::ErrorKind::NotFound.into()), |root| {
-                        file::set_aside(root, FILE_NAME)
-                    });
-                crate::log::warn(
-                    "the phone payments' file can't be read: renamed aside, its payments unknown",
-                    json!({ "renamed": renamed.is_ok() }),
-                );
-                self.records_lost();
-                Vec::new()
-            }
-        };
-        self.jobs.load(records);
+        if file.lost.is_some() && self.mode == Mode::Events {
+            // A loss a run that wrote the rows left: main ends them.
+            self.events.push(event_payload("phone.lost", &json!({})));
+        } else {
+            self.lost = file.lost;
+        }
+        self.jobs.load(file.records);
         // A record whose check is decided waits for its row's end alone.
-        let decided = &self.decided;
         self.waiting = self
             .jobs
             .records()
             .iter()
-            .filter(|record| {
-                !decided
-                    .iter()
-                    .any(|decision| decision.job == record.job.text())
-            })
+            .filter(|record| record.decided.is_none())
             .map(|record| Waiting {
                 job: record.job,
                 due: now,
@@ -914,7 +828,85 @@ impl Phone {
                 reading: false,
             })
             .collect();
+        if self.lost.is_some() || self.jobs.records().iter().any(|r| r.decided.is_some()) {
+            self.retry = Some(now);
+        }
         true
+    }
+
+    /// The records left unread, read again a wait after `now`: `false`.
+    fn unread_until_later(&mut self, now: Instant) -> bool {
+        self.unread = true;
+        let wait = self.reread.map_or(self.first_recheck_ms, |(_, wait)| {
+            phone::next_recheck_in(0, Some(wait), 0, self.first_recheck_ms)
+        });
+        self.reread = Some((now + Duration::from_millis(wait), wait));
+        false
+    }
+
+    /// A damaged records file, `bytes` where it had them (none for an entry
+    /// that isn't a regular file the user owns): the file that takes its
+    /// place, or none while it can't (the damaged one left where it is).
+    /// - While main writes the rows, as before: renamed aside, and
+    ///   `phone.lost` sent.
+    /// - Before the hello said, nothing yet: it is read again once it has.
+    /// - Where the core writes them (design 0025; Codex's C2 on #802): its
+    ///   bytes kept aside first, then a fresh file written over it, with the
+    ///   loss and when it was found, so no rename loses the loss. A damaged
+    ///   entry with no bytes to keep is renamed aside first, and the fresh
+    ///   file written then. Either write failing leaves the damage where it
+    ///   is, read again later.
+    fn damaged(&mut self, path: &Path, bytes: Option<&[u8]>) -> Option<phone::RecordsFile> {
+        let root = path.parent()?;
+        match self.mode {
+            Mode::Unsaid => {
+                self.damaged_unsaid = true;
+                None
+            }
+            Mode::Events => {
+                let renamed = file::set_aside(root, FILE_NAME);
+                crate::log::warn(
+                    "the phone payments' file can't be read: renamed aside, its payments unknown",
+                    json!({ "renamed": renamed.is_ok() }),
+                );
+                self.events.push(event_payload("phone.lost", &json!({})));
+                Some(phone::RecordsFile::default())
+            }
+            Mode::Rows => {
+                let kept = match bytes {
+                    Some(bytes) => keep_aside(root, bytes),
+                    None => file::set_aside(root, FILE_NAME).is_ok(),
+                };
+                if !kept {
+                    crate::log::error(
+                        "the phone payments' damaged file can't be kept aside: left as it is",
+                        json!({}),
+                    );
+                    return None;
+                }
+                let fresh = phone::RecordsFile {
+                    records: Vec::new(),
+                    lost: Some(wall_now()),
+                };
+                let text = phone::file_text_with(&fresh.records, fresh.lost);
+                match file::write_file(path, &text, &GrantWrite(STORE)) {
+                    Ok(Done::Durable) => {
+                        crate::log::warn(
+                            "the phone payments' file can't be read: kept aside, its payments unknown",
+                            json!({}),
+                        );
+                        Some(fresh)
+                    }
+                    _ => {
+                        crate::log::error(
+                            "the phone payments' loss couldn't be written: the damaged file stays",
+                            json!({}),
+                        );
+                        None
+                    }
+                }
+            }
+        }
     }
 
     /// Writes every record, the unsaved ones included.
@@ -927,7 +919,7 @@ impl Phone {
             crate::log::error("the phone payments' file is unread: not written", json!({}));
             return Saved::NotDurable;
         }
-        let text = phone::file_text(self.jobs.records());
+        let text = phone::file_text_with(self.jobs.records(), self.lost);
         match file::write_file(&path, &text, &GrantWrite(STORE)) {
             Ok(Done::Durable) => Saved::Durable,
             Ok(Done::NotDurable) => {
@@ -1501,6 +1493,7 @@ impl Phone {
             kind: taken.authorized.kind.to_owned(),
             site: taken.authorized.site.clone(),
             answered_at,
+            decided: None,
         };
         self.jobs.record(record);
         let saved = self.save();
@@ -1583,35 +1576,60 @@ impl Phone {
         };
         match lookup {
             Lookup::Visible(tx) => {
-                // Taken once: a restart, which verifies an unsaved drop
-                // again, holds no rule, and neither does a check that comes
-                // again.
-                let waiting = self.jobs.take_rule(&job);
-                let seen = Observed::of(&tx);
-                let checked = match phone::difference(&seen, &record.fields) {
-                    None => Checked::Verified {
-                        rule: waiting.map(|waiting| write_rule(approvals, waiting, clocks)),
-                    },
-                    Some(difference) => Checked::Mismatch {
-                        reason: difference.reason(),
-                        seen: seen.to_json(),
-                    },
-                };
-                // Decided once, where the core writes the rows: the record
-                // goes only once its row is ended, and only that end is
-                // written again (Codex's A1, B1 and B2 on #802).
-                if self.rows() {
-                    if let Checked::Verified { rule: Some(rule) } = &checked {
-                        log_rule(rule);
+                // The record's day, by the clock as the read comes back: one
+                // over is `unknown`, and no rule is granted for it,
+                // whatever the read says (Codex's C1 on #802).
+                let at = clocks.wall_ms;
+                let decided = if phone::within_window(record.answered_at, at) {
+                    let seen = Observed::of(&tx);
+                    match phone::difference(&seen, &record.fields) {
+                        None => Decided::Verified { at },
+                        Some(difference) => Decided::Mismatch {
+                            at,
+                            difference,
+                            seen,
+                        },
                     }
-                    let decision = Decision::of(&job, &checked, clocks.wall_ms);
-                    self.decide(&job, decision, own);
                 } else {
+                    let _ = self.jobs.take_rule(&job);
+                    Decided::Unknown { at }
+                };
+                if !self.rows() {
+                    let checked = match &decided {
+                        // Taken once: a restart holds no rule.
+                        Decided::Verified { .. } => Checked::Verified {
+                            rule: self
+                                .jobs
+                                .take_rule(&job)
+                                .map(|waiting| write_rule(approvals, waiting, clocks)),
+                        },
+                        Decided::Mismatch {
+                            difference, seen, ..
+                        } => Checked::Mismatch {
+                            reason: difference.reason(),
+                            seen: seen.to_json(),
+                        },
+                        Decided::Unknown { .. } => Checked::Unknown,
+                    };
                     self.waiting.retain(|w| w.job != job);
                     self.jobs.drop_record(&job);
                     self.save();
                     self.checked(&job, checked);
+                    return;
                 }
+                // Decided once, where the core writes the rows: saved on
+                // the record first, then the rule, then the history (Codex's
+                // A1, B1, B2 and C2 on #802). A save that fails decided
+                // nothing: the check comes again.
+                if !self.record_decision(&job, &decided) {
+                    self.again(&job, record.answered_at, clocks.wall_ms);
+                    return;
+                }
+                let waiting = self.jobs.take_rule(&job);
+                if let (Decided::Verified { .. }, Some(waiting)) = (&decided, waiting) {
+                    log_rule(&write_rule(approvals, waiting, clocks));
+                }
+                self.finish_decision(&job, &decided, own);
             }
             Lookup::NotVisible => self.again(&job, record.answered_at, clocks.wall_ms),
         }
@@ -1641,25 +1659,16 @@ impl Phone {
             self.records_read(now);
         }
         if let (true, Some(own)) = (self.rows(), own.as_mut()) {
-            // A damaged file's rows, until they are ended (Codex's A2 on
-            // #802): the rows of later payments, whose records the core
-            // holds, aren't among them.
-            if let Some((at, due)) = self.lost
-                && due <= now
-            {
-                let held = self.held_jobs();
-                if end_lost_rows(own, &held, at) {
-                    self.lost = None;
-                    self.save_checks();
-                } else {
-                    self.lost = Some((at, now + Duration::from_millis(self.first_recheck_ms)));
-                }
-            }
+            // The decided rows' ends and a loss's, and the deadlines, while
+            // the history is free.
             if self.retry.is_some_and(|at| at <= now) {
                 self.write_decided(own, now);
             }
             if self.deadline.is_some_and(|at| at <= now) {
-                self.deadline = self.read_deadlines(own);
+                self.deadline = match self.history_free(now) {
+                    true => self.read_deadlines(own),
+                    false => self.busy.map(|(until, _)| until),
+                };
             }
         }
         let mut out = Vec::new();
@@ -1700,8 +1709,13 @@ impl Phone {
                     // Its day is over: no rule is granted for it from now
                     // on, whatever a later read finds (Codex's B1 on #802).
                     let _ = self.jobs.take_rule(job);
-                    let decision = Decision::of(job, &Checked::Unknown, clocks.wall_ms);
-                    self.decide(job, decision, own.as_mut());
+                    let decided = Decided::Unknown { at: clocks.wall_ms };
+                    if self.record_decision(job, &decided) {
+                        self.finish_decision(job, &decided, own.as_mut());
+                    } else if let Some(waiting) = self.waiting.iter_mut().find(|w| w.job == *job) {
+                        // Nothing decided: its end comes again.
+                        waiting.due = now + Duration::from_millis(self.first_recheck_ms);
+                    }
                     continue;
                 }
                 self.waiting.retain(|w| w.job != *job);
@@ -1742,10 +1756,11 @@ impl Phone {
             reason = "the wall clock and a day and 10 minutes, JS numbers"
         )]
         let (now, margin) = (wall as f64, ROW_DEADLINE_MS as f64);
-        let decided: Vec<&str> = self.decided.iter().map(|d| d.job.as_str()).collect();
+        let held: Vec<String> = self.jobs.records().iter().map(|r| r.job.text()).collect();
         for row in &rows {
-            // A decided check's end is its decision's.
-            if waiting_job(row).is_some_and(|job| decided.contains(&job)) {
+            // A row whose record the core holds ends as its record does: at
+            // its day, or as its check decided.
+            if waiting_job(row).is_some_and(|job| held.iter().any(|held| held == job)) {
                 continue;
             }
             let due = match (waiting_job(row), answered_at(row)) {
@@ -1788,9 +1803,11 @@ impl Phone {
                         Err(error) => {
                             history_error("a phone payment's row couldn't be ended", &error);
                             // Read again whole after the wait, an earlier
-                            // build's rows included.
+                            // build's rows included; the history not
+                            // written meanwhile (Codex's C7 on #802).
                             self.resumed &= !resuming;
-                            return Some(retry);
+                            self.history_failed();
+                            return self.busy.map(|(until, _)| until).or(Some(retry));
                         }
                     }
                 }
@@ -1806,7 +1823,7 @@ impl Phone {
             return Some(Instant::now());
         }
         let reread = self.reread.map(|(due, _)| due);
-        let deadline = [self.deadline, self.lost.map(|(_, due)| due), self.retry]
+        let deadline = [self.deadline, self.retry]
             .into_iter()
             .flatten()
             .min()
@@ -1988,27 +2005,25 @@ fn log_rule(rule: &Value) {
     }
 }
 
-/// Ends the row waiting on the decision's job as its check decided, at the
-/// time it decided, in one transaction and only while it still waits on it
+/// Ends the row waiting on `job` as its check decided, at the time it
+/// decided, in one transaction and only while it still waits on it
 /// (`tx-recorder.js` `endJobCheck`). One found `pending` is followed for
 /// its receipt from then on. Whether that is done: the row ended, or none
 /// waits on the job; a write that fails is not.
-fn end_row(own: &mut Own<'_>, decision: &Decision) -> bool {
+fn end_row(own: &mut Own<'_>, job: &JobId, decided: &Decided) -> bool {
     let mut extra = Vec::new();
-    if let Some(code) = &decision.code {
-        extra.push(("code", JsValue::string(code.as_str())));
-    }
-    if let Some(observed) = &decision.observed {
-        let Ok(observed) = fc_json::parse(&observed.to_string()) else {
+    if let Decided::Mismatch {
+        difference, seen, ..
+    } = decided
+    {
+        let Ok(observed) = fc_json::parse(&seen.to_json().to_string()) else {
             return false;
         };
+        extra.push(("code", JsValue::string(difference.reason())));
         extra.push(("observed", observed));
     }
-    let (state, text, at) = (
-        decision.state.as_str(),
-        decision.job.as_str(),
-        decision.checked_at,
-    );
+    let job = job.text();
+    let (state, text, at) = (decided.state(), job.as_str(), decided.at());
     let found = fc_wallet_state::payments::of_phone_job(text);
     let ended = own.store.rewrite_found_own(
         &found,
@@ -2044,9 +2059,10 @@ fn end_row(own: &mut Own<'_>, decision: &Decision) -> bool {
 }
 
 /// The file's records are lost, as found at `at`: every `unverified` row
-/// ends `unknown`, with `lost: true` (`tx-recorder.js` `phoneLost`), in one
-/// transaction, but a row whose job `held` names (a later payment's, whose
-/// record the core holds, or a check decided). Whether that is done.
+/// made by then ends `unknown`, with `lost: true` (`tx-recorder.js`
+/// `phoneLost`), in one transaction, but a row whose job `held` names (the
+/// records hold it: a later payment's, or a check decided). Whether that is
+/// done.
 fn end_lost_rows(own: &mut Own<'_>, held: &[String], at: u64) -> bool {
     let wall = at;
     let lost = vec![("lost", JsValue::Bool(true))];
@@ -2059,7 +2075,10 @@ fn end_lost_rows(own: &mut Own<'_>, held: &[String], at: u64) -> bool {
     let ended = own.store.rewrite_found_own(
         &fc_wallet_state::payments::unverified(),
         |row| {
-            let ends = status_of(row) == Some("unverified") && !later(row);
+            #[expect(clippy::cast_precision_loss, reason = "the wall clock, a JS number")]
+            let by_then =
+                matches!(row.get("createdAt"), Some(JsValue::Number(made)) if *made <= at as f64);
+            let ends = status_of(row) == Some("unverified") && by_then && !later(row);
             ends.then(|| check_ended(row, "unknown", lost.clone(), wall))
         },
         false,
@@ -2075,6 +2094,23 @@ fn end_lost_rows(own: &mut Own<'_>, held: &[String], at: u64) -> bool {
             false
         }
     }
+}
+
+/// Keeps a damaged records file's bytes aside, under the first free name
+/// `file::set_aside_names` gives (or the last, which the next replaces):
+/// whether they are, durably.
+fn keep_aside(root: &Path, bytes: &[u8]) -> bool {
+    let names: Vec<String> = file::set_aside_names(FILE_NAME).collect();
+    let free = names
+        .iter()
+        .find(|name| std::fs::symlink_metadata(root.join(name.as_str())).is_err());
+    let Some(name) = free.or(names.last()) else {
+        return false;
+    };
+    matches!(
+        file::write_file(&root.join(name.as_str()), bytes, &GrantWrite(STORE)),
+        Ok(Done::Durable)
+    )
 }
 
 fn open_refusal(refusal: OpenRefusal) -> ErrorBody {
@@ -2156,6 +2192,7 @@ mod tests {
             kind: "dapp-send".into(),
             site: Some("https://a.example".into()),
             answered_at: wall_ms(),
+            decided: None,
         }
     }
 

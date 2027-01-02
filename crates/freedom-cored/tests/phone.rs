@@ -1333,6 +1333,7 @@ fn records(count: usize, answered_at: u64) -> Vec<Record> {
                 kind: "dapp-send".into(),
                 site: Some(SITE.into()),
                 answered_at,
+                decided: None,
             }
         })
         .collect()
@@ -2960,22 +2961,20 @@ mod rows {
         no_phone_events(&world);
     }
 
-    /// The checks decided and not yet in the history, as `phone-checks.json`
-    /// holds them: each job and its end.
+    /// The checks decided and not yet in the history, as the records file
+    /// holds them on their records: each job and its end.
     fn decided(world: &World) -> Vec<(String, String)> {
-        let file = world.core.grant_root.join("phone-checks.json");
-        let Ok(text) = std::fs::read_to_string(file) else {
+        let Ok(bytes) = std::fs::read(world.file()) else {
             return Vec::new();
         };
-        let Ok(checks) = serde_json::from_str::<Value>(&text) else {
+        let Ok(file) = fc_approval::phone::read_file_with(&bytes) else {
             return Vec::new();
         };
-        let checks = checks["checks"].as_array().cloned().unwrap_or_default();
-        checks
+        file.records
             .iter()
-            .map(|check| {
-                let text = |name: &str| check[name].as_str().unwrap().to_owned();
-                (text("job"), text("state"))
+            .filter_map(|record| {
+                let decided = record.decided.as_ref()?;
+                Some((record.job.text(), decided.state().to_owned()))
             })
             .collect()
     }
@@ -3065,10 +3064,10 @@ mod rows {
         held.execute_batch("BEGIN IMMEDIATE").unwrap();
         hooks.set_wall(WALL + 2_000);
         let world = World::spawn_as(root.path(), hooks, &[], true);
-        let checks = world.core.grant_root.join("phone-checks.json");
+        let records = world.file();
         let until = Instant::now() + Duration::from_secs(30);
         let kept = |text: String| text.contains(r#""lost":1700000002000"#);
-        while !std::fs::read_to_string(&checks).is_ok_and(kept) {
+        while !std::fs::read_to_string(&records).is_ok_and(kept) {
             assert!(Instant::now() < until, "the loss is never kept");
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -3194,5 +3193,208 @@ mod rows {
             .unwrap();
         assert!(metadata.contains(r#""note":"\ud800""#), "{metadata}");
         drop(world);
+    }
+
+    /// Holds the core's next read of `hash`, and takes it.
+    fn held_read(world: &mut World, hash: &str) -> Value {
+        world.hold = true;
+        let find = |world: &World| {
+            world.held.iter().position(|read| {
+                let body: Value =
+                    serde_json::from_str(read["params"]["body"].as_str().unwrap()).unwrap();
+                body["params"][0] == hash
+            })
+        };
+        world.wait(|world| find(world).is_some());
+        let index = find(world).unwrap();
+        let read = world.held.remove(index);
+        world.hold = false;
+        for other in std::mem::take(&mut world.held) {
+            world.answer_read(&other, None);
+        }
+        read
+    }
+
+    /// Codex's C1 on #802: a recheck's read that comes back once the
+    /// record's day is over, by the clock then (100 ms before its answer, or
+    /// a day after it), decides `unknown`, and grants no "Always allow",
+    /// though it shows the payment.
+    #[test]
+    fn a_read_back_after_the_day_decides_unknown() {
+        let root = tempfile::tempdir().unwrap();
+        let mut f = Flagged {
+            world: World::spawn_as(root.path(), Hooks::new(root.path()), &["dapp"], true),
+            selectors: 0,
+        };
+        f.connect();
+        for (n, at) in [(1u8, WALL - 100), (2, WALL + DAY)] {
+            let (job, data) = f.job();
+            f.unverified(&job, &hash(n));
+            let read = held_read(&mut f.world, &hash(n));
+            f.world.hooks.set_wall(at);
+            f.world.answer_read(&read, Some(seen("0x5", &data)));
+            let ended = waits_for(&mut f.world, usize::from(n) - 1, "unknown");
+            assert_eq!(ended["metadata"]["phoneCheck"]["checkedAt"], at, "{n}");
+            assert!(!f.has_rule(&data), "{n}");
+            f.world.hooks.set_wall(WALL);
+        }
+        no_phone_events(&f.world);
+    }
+
+    /// Codex's C2 on #802: a decision whose save fails decided nothing: no
+    /// row is touched, and the check comes again, in this run or after a
+    /// restart, finding what the chain shows. A damaged file whose loss
+    /// can't be written stays where it is, and is dealt with once it can.
+    #[test]
+    fn a_decision_the_records_cant_keep_is_none() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let job = world.page_payment(tx());
+        world.result(&job, TARGET, hash(1).into());
+        world.hooks.fail("phone:rename");
+        let mut other = seen_tx();
+        other["to"] = OTHER.into();
+        world.txs.insert(hash(1), other);
+        world.reads_of(&hash(1), 3);
+        assert!(decided(&world).is_empty());
+        assert_eq!(history(&mut world)[0]["status"], "unverified");
+        // After a restart, the check comes again.
+        let World {
+            core, hooks, txs, ..
+        } = world;
+        drop(core);
+        hooks.fail("");
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        world.txs = txs;
+        waits_for(&mut world, 0, "wrong-transaction");
+        // A damaged file, whose loss can't be written: it stays.
+        let next = world.page_payment(tx());
+        world.result(&next, TARGET, hash(2).into());
+        let World { core, hooks, .. } = world;
+        drop(core);
+        let records = root.path().join("userData").join(FILE);
+        std::fs::write(&records, "not json").unwrap();
+        hooks.fail("phone:rename");
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        world.idle(Duration::from_millis(300));
+        assert_eq!(std::fs::read_to_string(&records).unwrap(), "not json");
+        assert_eq!(history(&mut world)[1]["status"], "unverified");
+        world.hooks.fail("");
+        let lost = waits_for(&mut world, 1, "unknown");
+        assert_eq!(lost["metadata"]["phoneCheck"]["lost"], true);
+        let aside = root
+            .path()
+            .join("userData")
+            .join(format!("{FILE}.unreadable"));
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "not json");
+        no_phone_events(&world);
+    }
+
+    /// Codex's C3 and C5 on #802: a records file the OS won't read is left
+    /// as it is, never renamed, and no loss's rows are ended meanwhile;
+    /// once it reads, its loss ends its rows, but the row of a job it holds
+    /// (a later payment's).
+    #[test]
+    fn a_loss_waits_for_its_records_to_read() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        assert!(history(&mut world).is_empty());
+        let World { core, hooks, .. } = world;
+        drop(core);
+        let later = records(1, WALL).remove(0);
+        let text = fc_approval::phone::file_text_with(std::slice::from_ref(&later), Some(WALL - 1));
+        let records_file = root.path().join("userData").join(FILE);
+        std::fs::write(&records_file, &text).unwrap();
+        let history_file =
+            rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+                .unwrap();
+        // Both rows made before the loss was found: the later payment's
+        // is left for the job its record holds.
+        for (job, created) in [("00".repeat(16), WALL - 5), (later.job.text(), WALL - 2)] {
+            let metadata = json!({ "phoneCheck": { "state": "unverified", "job": job, "answeredAt": created } });
+            history_file
+                .execute(
+                    "INSERT INTO payments (kind, chain_id, tx_hash, amount, status, created_at, metadata)
+                     VALUES ('dapp-send', 100, ?1, '5', 'unverified', ?2, ?3)",
+                    rusqlite::params![hash(7), created as i64, metadata.to_string()],
+                )
+                .unwrap();
+        }
+        drop(history_file);
+        let Some(held) = unreadable(&records_file) else {
+            return;
+        };
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        world.idle(Duration::from_millis(500));
+        assert_eq!(std::fs::read(&records_file).unwrap_or_default().len(), 0);
+        let names: Vec<String> = std::fs::read_dir(root.path().join("userData"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|name| name.contains("unreadable")),
+            "{names:?}"
+        );
+        drop(held);
+        let lost = waits_for(&mut world, 0, "unknown");
+        assert_eq!(lost["metadata"]["phoneCheck"]["lost"], true);
+        assert_eq!(history(&mut world)[1]["status"], "unverified");
+        assert_eq!(
+            std::fs::read(&records_file).unwrap(),
+            fc_approval::phone::file_text(&[later])
+        );
+        no_phone_events(&world);
+    }
+
+    /// `file` unreadable to the OS for this user until the guard drops;
+    /// none where the test can't make it so (run as root, say).
+    fn unreadable(file: &Path) -> Option<impl Drop> {
+        use std::os::unix::fs::PermissionsExt as _;
+        struct Held(PathBuf);
+        impl Drop for Held {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let held = Held(file.to_owned());
+        std::fs::read(file).is_err().then_some(held)
+    }
+
+    /// Codex's C7 on #802: while the history is busy, the core stops
+    /// writing it for a while, so a dozen checks decided at once hold up
+    /// nothing else: `vault.status` answers at once meanwhile, and each row
+    /// ends once the history is free.
+    #[test]
+    fn a_busy_history_holds_up_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let jobs: Vec<String> = (1..=12u8)
+            .map(|n| {
+                let job = world.page_payment(tx());
+                world.result(&job, TARGET, hash(n).into());
+                job
+            })
+            .collect();
+        let held = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        for n in 1..=12u8 {
+            world.txs.insert(hash(n), seen_tx());
+        }
+        let until = Instant::now() + Duration::from_secs(3);
+        let mut slowest = Duration::ZERO;
+        while Instant::now() < until {
+            let asked = Instant::now();
+            let status = world.call(&chrome(), "vault.status", json!({}));
+            assert!(status["result"].is_object(), "{status}");
+            slowest = slowest.max(asked.elapsed());
+        }
+        assert!(slowest < Duration::from_millis(1_500), "{slowest:?}");
+        world.wait(|world| decided(world).len() == jobs.len());
+        held.execute_batch("ROLLBACK").unwrap();
+        for index in 0..jobs.len() {
+            waits_for(&mut world, index, "pending");
+        }
     }
 }
