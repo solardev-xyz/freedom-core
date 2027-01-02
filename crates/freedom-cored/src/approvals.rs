@@ -2167,12 +2167,17 @@ impl Approvals {
     /// compared. The core's own fee check came first. `signer`, the
     /// executor's address its fee and balance were quoted for, is bound to
     /// the token: `sign.transaction` signs it only with a key of that
-    /// address, so no other key pays (design 0016, "The executor").
+    /// address, so no other key pays (design 0016, "The executor"). `key`,
+    /// the Safe step's intent key (`safe-exec:<chain>:<safeTxHash>` or
+    /// `safe-deploy:<chain>:<address>`), is bound to it too: a desktop's
+    /// `send.start` journals the payment it pays under that key, which no
+    /// caller names (design 0025, "A Safe's executor").
     pub fn executor_token(
         &mut self,
         account: u64,
         tx: &Value,
         signer: [u8; 20],
+        key: String,
         clocks: Clocks,
     ) -> Result<Zeroizing<String>, ErrorBody> {
         let account = json!(account);
@@ -2188,7 +2193,36 @@ impl Approvals {
             .issue_as(Minter::Shell, &request, clocks.vault_ms, &mut OsRng)
             .map_err(approval_error)?;
         self.tokens.bind_signer(&issued.token, signer);
+        self.tokens.bind_key(&issued.token, key);
         Ok(issued.token.to_text())
+    }
+
+    /// The intent key an outstanding `executor-send` token binds
+    /// ([`Approvals::executor_token`]), read without spending it: `None`
+    /// for a token of another kind, one the core minted no key for, or one
+    /// that isn't outstanding. The spend that follows compares everything
+    /// else.
+    pub fn executor_key(&self, token: &str) -> Option<String> {
+        match self.tokens.keyed(token)? {
+            (Kind::ExecutorSend, Some(key)) => Some(key.to_owned()),
+            _ => None,
+        }
+    }
+
+    /// [`Approvals::executor_key`] for a request that takes nothing but an
+    /// `executor-send` a Safe step minted (a deployment's speed-up, design
+    /// 0025): one not outstanding is refused as a spend would refuse it
+    /// (`no_token`, `unknown_token`), and one of another kind, or minted
+    /// with no key, `mismatch`. Nothing is spent: the caller burns it.
+    pub fn executor_key_of(&self, token: &str) -> Result<String, ErrorBody> {
+        if token.is_empty() {
+            return Err(refusal(Refusal::NoToken));
+        }
+        match self.tokens.keyed(token) {
+            None => Err(refusal(Refusal::UnknownToken)),
+            Some((Kind::ExecutorSend, Some(key))) => Ok(key.to_owned()),
+            Some(_) => Err(refusal(Refusal::Mismatch)),
+        }
     }
 
     /// The signer a presented token expects, read without spending it

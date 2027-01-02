@@ -267,6 +267,25 @@ fn check_load(name: &str, records: &[JsValue], load: &JsValue, limits: Limits) {
             .map(|v| field(&v, "intentId").clone())
             .unwrap_or(JsValue::Null);
         assert_eq!(&ours, field(entry, "id"), "{name}: byKey({key:?})");
+        // Its summary names the same intent, with its latest hash
+        // (freedom-core design 0025, "A Safe's executor").
+        if let Some(key) = key {
+            let summary = store.held_by_key(key.as_str());
+            let named = summary.as_ref().map(|v| field(v, "intentId").clone());
+            assert_eq!(
+                &named.unwrap_or(JsValue::Null),
+                field(entry, "id"),
+                "{name}"
+            );
+            if let Some(summary) = summary {
+                let view = store.get(field(&summary, "intentId").as_str().unwrap());
+                assert_eq!(
+                    field(&summary, "hash"),
+                    field(&view.unwrap(), "hash"),
+                    "{name}"
+                );
+            }
+        }
     }
     for entry in items(field(load, "held_nonces")) {
         let sender = field(entry, "sender").as_str().unwrap();

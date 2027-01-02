@@ -1702,6 +1702,7 @@ impl Vault {
             front,
             desktop: self.host == Host::Process,
             displays: &mut self.displays,
+            resolved: std::collections::BTreeMap::new(),
             notes: crate::sends::Notes::default(),
         }
     }

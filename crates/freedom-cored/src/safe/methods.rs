@@ -1141,8 +1141,19 @@ impl Safes {
     /// executor it was priced for, the Safe's earlier one burnt. The payer
     /// must still be the Safe's executor, and its key must have the quoted
     /// address now ([`executor_checked`]); the token binds that address, so
-    /// no other key pays (design 0016, "The executor").
-    fn send_reply(&mut self, id: u64, safe: &Safe, payer: Payer, tx: &Value, ctx: &mut Ctx) -> Out {
+    /// no other key pays (design 0016, "The executor"). It binds the step's
+    /// intent key too ([`intent_key`]): the execution of the SafeTx `hash`,
+    /// or with none the Safe's deployment, which a desktop's `send.start`
+    /// journals its payment under (design 0025, "A Safe's executor").
+    fn send_reply(
+        &mut self,
+        id: u64,
+        safe: &Safe,
+        hash: Option<[u8; 32]>,
+        payer: Payer,
+        tx: &Value,
+        ctx: &mut Ctx,
+    ) -> Out {
         if safe.executor.as_ref().map(Executor::payer) != Some(payer) {
             return failed(id, &crate::accounts::signer_changed(payer.index));
         }
@@ -1150,9 +1161,10 @@ impl Safes {
             return failed(id, &error);
         }
         let account = payer.index;
+        let key = intent_key(&safe.address, hash.as_ref());
         let token = match ctx
             .approvals
-            .executor_token(account, tx, payer.address, ctx.clocks)
+            .executor_token(account, tx, payer.address, key, ctx.clocks)
         {
             Ok(token) => token,
             Err(error) => return failed(id, &error),
@@ -2122,7 +2134,14 @@ impl Safes {
         if op.kind == (Kind::Execute { fee_ack: true })
             && let Some(tx) = self.offered(&op.safe, Some(entry.hash), executor.payer(), &data)
         {
-            return vec![self.send_reply(id, &op.safe, executor.payer(), &tx, ctx)];
+            return vec![self.send_reply(
+                id,
+                &op.safe,
+                Some(entry.hash),
+                executor.payer(),
+                &tx,
+                ctx,
+            )];
         }
         let call = Priced::call(&executor.address, &op.safe.address, &data);
         op.work = Work::Exec {
@@ -2399,7 +2418,7 @@ impl Safes {
             .page_fee_check(&tx.to_string(), Some(false), ctx.clocks);
         let verdict: Value = serde_json::from_str(&verdict).unwrap_or(Value::Null);
         if verdict.get("autoApprove") == Some(&Value::Bool(true)) {
-            return self.send_reply(id, safe, payer, &tx, ctx);
+            return self.send_reply(id, safe, hash, payer, &tx, ctx);
         }
         crate::log::info(
             "a Safe executor's fee needs the user's confirmation",
@@ -2466,7 +2485,7 @@ impl Safes {
             "a Safe executor's fee confirmed: its offer prepared",
             json!({}),
         );
-        vec![self.send_reply(id, &op.safe, executor.payer(), &tx, ctx)]
+        vec![self.send_reply(id, &op.safe, None, executor.payer(), &tx, ctx)]
     }
 
     /// The offer `fee_ack` confirms: the one the Safe `safe`'s executor
@@ -2551,6 +2570,20 @@ impl Safes {
             .retain(|_, (request, part)| *request != id || *part == Some(Part::Reference));
         self.marks.retain(|request| *request != id);
         self.writes.retain(|request| *request != id);
+    }
+}
+
+/// The intent key of a Safe step's send (design 0025, "A Safe's executor"),
+/// as main writes it today (`safe/core-sends.js` `execIntentKey`,
+/// `safe/core-accounts.js` `deployIntentKey`): the execution of the SafeTx
+/// `hash`, `safe-exec:<chain>:<safeTxHash>`, or with none the Safe's
+/// deployment, `safe-deploy:<chain>:<address>`, each on Gnosis, the only
+/// chain a Safe sends on, in decimal, the hash and the address in
+/// lowercase hex.
+pub fn intent_key(safe: &[u8; 20], hash: Option<&[u8; 32]>) -> String {
+    match hash {
+        Some(hash) => format!("safe-exec:{CHAIN_ID}:{}", to_hex(hash)),
+        None => format!("safe-deploy:{CHAIN_ID}:{}", to_hex(safe)),
     }
 }
 

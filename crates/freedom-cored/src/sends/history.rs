@@ -377,6 +377,16 @@ impl Operation {
     }
 }
 
+/// The Safe a deployment's key names, read as [`Operation::of`] reads it:
+/// none for a payment of another operation, or a key in another form or of
+/// another chain.
+pub(super) fn deployed(record: &Record) -> Option<[u8; 20]> {
+    match Operation::of(record) {
+        Operation::Deployment(safe) => safe,
+        _ => None,
+    }
+}
+
 /// What a key's `<chain>:<name>` names, where the chain is `chain_id`.
 fn named(rest: &str, chain_id: u64) -> Option<&str> {
     let (chain, name) = rest.split_once(':')?;

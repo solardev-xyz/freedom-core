@@ -641,7 +641,8 @@ fn each_bound_of_a_row_is_refused() {
             assert_eq!(code(&answer), "invalid_argument", "{row}: {answer}");
             tried.push(params);
         }
-        // Nor may `send.start` name a key, or ask for a look, until DSK-5.
+        // Nor may `send.start` name a key, which is never main's (a Safe
+        // step's token binds it), or ask for a look, until DSK-5b.
         for more in [
             ("key", json!("safe-deploy:100:0x11")),
             ("look", json!(true)),

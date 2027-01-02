@@ -18,6 +18,8 @@ const CLOCKS: Clocks = Clocks {
 const SAFE: &str = "0x4444444444444444444444444444444444444444";
 const TO: &str = "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913";
 const HANDLE: &str = "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1";
+/// The intent key an `executor-send` is minted with (design 0025).
+const KEY: &str = "safe-deploy:100:0x4444444444444444444444444444444444444444";
 
 fn reply(payload: &[u8]) -> Value {
     serde_json::from_slice(payload).unwrap()
@@ -293,8 +295,11 @@ fn a_deployment_under_shell_needs_its_executor_send_token() {
     // The core's own token for the deployment spends once, with its
     // binding: one for another send is a mismatch.
     let minted = approvals
-        .executor_token(0, &deployment()["tx"], [0x11; 20], CLOCKS)
+        .executor_token(0, &deployment()["tx"], [0x11; 20], KEY.to_owned(), CLOCKS)
         .unwrap();
+    // Its intent key is read without spending it (design 0025), and goes
+    // with the spend.
+    assert_eq!(approvals.executor_key(&minted), Some(KEY.to_owned()));
     let authorization = json!({ "token": minted.as_str(), "kind": "executor-send" });
     assert!(
         approvals
@@ -306,8 +311,15 @@ fn a_deployment_under_shell_needs_its_executor_send_token() {
             .authorize(&shell(), &authorization, signed(), CLOCKS)
             .is_ok()
     );
+    assert_eq!(approvals.executor_key(&minted), None);
     let other_token = approvals
-        .executor_token(0, &wallet_send(TO, "0x")["tx"], [0x11; 20], CLOCKS)
+        .executor_token(
+            0,
+            &wallet_send(TO, "0x")["tx"],
+            [0x11; 20],
+            KEY.to_owned(),
+            CLOCKS,
+        )
         .unwrap();
     let authorization = json!({ "token": other_token.as_str(), "kind": "executor-send" });
     let refused = approvals
