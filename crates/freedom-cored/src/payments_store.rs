@@ -144,13 +144,43 @@ impl Store {
         .with_data(serde_json::json!({ "store": "payments" })))
     }
 
-    /// A `payments.*` request: its result, as JSON text.
+    /// A `payments.*` request of the core's own: its result, as JSON text.
     pub fn request(
         &mut self,
         method: &str,
         raw: Option<&str>,
         now_ms: u64,
         reply_room: usize,
+    ) -> Result<Box<RawValue>, ErrorBody> {
+        self.request_as(method, raw, now_ms, reply_room, false)
+    }
+
+    /// A `payments.*` request of main's. While the core sends the payments
+    /// (`sends`, design 0025, Q35) the rows of intents are the core's own:
+    /// a write that would name an intent is refused `forbidden` once its
+    /// reference checks pass and before the database is opened, and one to a
+    /// row that names an intent inside the write's own transaction
+    /// ([`Payments::set_intents_guarded`]). An open or a read that fails
+    /// fails the request, and nothing is written. Phone, x402 and older rows
+    /// name none, and go on as before.
+    pub fn mains_request(
+        &mut self,
+        method: &str,
+        raw: Option<&str>,
+        now_ms: u64,
+        reply_room: usize,
+        sends: bool,
+    ) -> Result<Box<RawValue>, ErrorBody> {
+        self.request_as(method, raw, now_ms, reply_room, sends)
+    }
+
+    fn request_as(
+        &mut self,
+        method: &str,
+        raw: Option<&str>,
+        now_ms: u64,
+        reply_room: usize,
+        guarded: bool,
     ) -> Result<Box<RawValue>, ErrorBody> {
         if !METHODS.contains(&method) {
             return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method"));
@@ -174,10 +204,15 @@ impl Store {
         )]
         let now = now_ms as f64;
         Store::checked(method, arg)?;
+        // What the request itself gives is refused before anything opens.
+        if guarded && Store::would_name_an_intent(method, arg) {
+            return Err(Error::OfAnIntent.into());
+        }
         let payments = Store::opened(roots, &mut self.open, || now)?;
         // A write answers its record as `{"payment":…}`: the record may
         // take the reply's room less that wrapper, or the write rolls back.
         payments.set_row_room(reply_room.saturating_sub(r#"{"payment":}"#.len()));
+        payments.set_intents_guarded(guarded);
         let answer = |key: &str, value: &JsValue| format!("{{\"{key}\":{}}}", value.stringify());
         let text = match method {
             "payments.append" => answer("payment", &payments.append(arg("entry"), now)?),
@@ -274,6 +309,17 @@ impl Store {
             _ => {}
         }
         Ok(())
+    }
+
+    /// Whether `method`'s own params would name an intent in the row it
+    /// writes: an `append`'s entry, an `update`'s patch (design 0025, Q35).
+    fn would_name_an_intent<'a>(method: &str, arg: impl Fn(&str) -> &'a JsValue) -> bool {
+        let given = match method {
+            "payments.append" => arg("entry"),
+            "payments.update" => arg("patch"),
+            _ => return false,
+        };
+        crate::payments::names_intent(given.get("metadata"))
     }
 
     /// The database, opened at the first request after the name, with
@@ -790,6 +836,10 @@ impl From<Error> for ErrorBody {
                 ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
                     .with_data(serde_json::json!({ "reason": "reply_too_large" }))
             }
+            Error::OfAnIntent => ErrorBody::new(
+                ErrorCode::Forbidden,
+                "the core writes the rows of the payments it sends",
+            ),
         }
     }
 }

@@ -1040,6 +1040,9 @@ pub struct Vault {
     remote: fc_eip1193::remote::Sessions,
     /// The app is in front: `host.lifecycle`'s last word.
     front: bool,
+    /// Design 0025's switch, taken at a desktop hello: the core sends every
+    /// payment desktop sends for the user, and main writes none of it.
+    sends: bool,
     /// Bee's keystore password (design 0013, 5.4c): the Bee locks, the
     /// hand-off directory once the hello names the Freedom root, and the
     /// secrets file.
@@ -1575,6 +1578,7 @@ impl Vault {
             tracker: fc_sends::tracker::Tracker::default(),
             remote: fc_eip1193::remote::Sessions::default(),
             front: true,
+            sends: false,
             bee: crate::bee::Bee {
                 locks: crate::bee::Locks::new(),
                 handoffs: None,
@@ -1682,6 +1686,7 @@ impl Vault {
     /// What a payment's one step needs of the vault, now (design 0022).
     pub fn sends(&mut self) -> crate::sends::Hold<'_> {
         let clocks = self.clocks();
+        let front = self.in_front();
         crate::sends::Hold {
             state: &self.state,
             approvals: &mut self.approvals,
@@ -1689,19 +1694,37 @@ impl Vault {
             payments: &mut self.payments,
             tracker: &mut self.tracker,
             clocks,
-            front: self.front,
+            front,
+            desktop: self.host == Host::Process,
             notes: crate::sends::Notes::default(),
         }
     }
 
     /// Whether the core sends the payments itself (design 0022): in an app.
+    /// A page's payment is still main's to send on desktop, under design
+    /// 0025's switch too, until its step (DSK-2).
     pub fn sends_itself(&self) -> bool {
         self.host == Host::App
     }
 
-    /// Whether the app is in front, as it last said.
+    /// Design 0025's switch (DSK-1): main's desktop hello declared `sends`,
+    /// and the core took it.
+    pub fn configure_sends(&mut self, sends: bool) {
+        self.sends = sends && self.host == Host::Process;
+    }
+
+    /// Whether a desktop core took main's `sends` (design 0025): 0022's
+    /// `send.*` are served, and the journal's writes, `sign.transaction` and
+    /// main's writes of the rows of intents aren't.
+    pub fn desktop_sends(&self) -> bool {
+        self.sends
+    }
+
+    /// Whether the app is in front, as it last said. A desktop is always:
+    /// its wallet runs all the time (design 0025), whatever a
+    /// `host.lifecycle` said.
     pub fn in_front(&self) -> bool {
-        self.front
+        self.front || self.host != Host::App
     }
 
     /// When the held payments are looked at next, by the vault's clock.
@@ -2937,10 +2960,13 @@ impl Vault {
             }
             // Design 0013, "Payment history" (PRF-5g-2): answered at once
             // from the database, opened at the first after the name.
+            // Design 0025 (Q35): main's writes of the rows of intents are
+            // refused once the core sends the payments.
             _ if crate::payments_store::METHODS.contains(&method) => {
                 let wall_ms = self.clocks().wall_ms;
+                let room = reply_room(id);
                 self.payments
-                    .request(method, raw, wall_ms, reply_room(id))
+                    .mains_request(method, raw, wall_ms, room, self.sends)
                     .map(|result| json_result(id, &result))
             }
             // x402's payments (X402-1): the caps, the token and the

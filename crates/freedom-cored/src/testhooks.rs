@@ -304,6 +304,11 @@
 //! - `FREEDOM_CORED_TEST_PRIVATE_HOLD` names a file containing claim or
 //!   confirm. The test payment worker marks its arrival with .held and
 //!   waits for .release before asking to commit or reporting the readback.
+//! - `FREEDOM_CORED_TEST_SEND_COMMITTED` names a file: the first payment
+//!   whose commit is synced creates it, and the loop waits there, before the
+//!   handoff is written, for at most 120 s, so a test kills the core between
+//!   the two writes of design 0022's step 5 (design 0025, DSK-1). Once the
+//!   file is there, nothing waits.
 //! - `FREEDOM_CORED_TEST_METHODS` enables the `test.*` methods
 //!   (`testmethods`), which make responses of any size. Builds without the
 //!   feature don't compile them, nor this hook.
@@ -434,6 +439,9 @@
 //! - `FREEDOM_CORED_TEST_WALK_BUDGET_ZERO`: the relaunched `serve`'s ACL
 //!   walk stops before it writes anything, unfinished, so its broker serves
 //!   this start on step 1 (fc-service's `Options::walk_budget`; Windows).
+//! - Not a variable: a desktop core takes main's `sends` (design 0025, "The
+//!   switch") only in a build with the feature, until DSK-6
+//!   ([`takes_sends`]).
 
 use std::time::Duration;
 
@@ -529,6 +537,26 @@ pub fn eip1193_read_ms(left: u64) -> u64 {
     millis("FREEDOM_CORED_TEST_EIP1193_READ_EARLY_MS")
         .map_or(left, |early| left.saturating_sub(early).max(1))
 }
+
+/// Between a payment's commit and its handoff (design 0022, step 5): the
+/// first one waits, with the file `FREEDOM_CORED_TEST_SEND_COMMITTED` names
+/// made, until the core is killed (at most 120 s).
+#[cfg(feature = "testhooks")]
+pub fn send_committed() {
+    let Some(marker) = std::env::var_os("FREEDOM_CORED_TEST_SEND_COMMITTED") else {
+        return;
+    };
+    if std::path::Path::new(&marker).exists() {
+        return;
+    }
+    let _ = std::fs::write(&marker, b"");
+    let mut release = marker;
+    release.push(".release");
+    hold(&release, || false);
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub fn send_committed() {}
 
 /// How long a page's payment may take from its turns to its signature (design
 /// 0022).
@@ -1245,6 +1273,19 @@ pub fn mains_word() -> bool {
     false
 }
 
+/// Whether a desktop core takes main's `sends` (design 0025, "The switch"):
+/// only in a build with the test hooks, until DSK-6 is released, so that no
+/// release with part of the design tells main that it covers every send.
+#[cfg(feature = "testhooks")]
+pub const fn takes_sends() -> bool {
+    true
+}
+
+#[cfg(not(feature = "testhooks"))]
+pub const fn takes_sends() -> bool {
+    false
+}
+
 #[cfg(feature = "testhooks")]
 pub fn test_methods() -> bool {
     std::env::var_os("FREEDOM_CORED_TEST_METHODS").is_some()
@@ -1413,6 +1454,7 @@ const CORE_HOOK_FILES: &[&str] = &[
     "FREEDOM_CORED_TEST_SWARM_LOAD_HOLD",
     "FREEDOM_CORED_TEST_PRIVATE_HOLD",
     "FREEDOM_CORED_TEST_GRANT_WRITE_HOLD",
+    "FREEDOM_CORED_TEST_SEND_COMMITTED",
 ];
 
 /// What a confined `serve`, `hold-lock` or `recover` adds to its grant so

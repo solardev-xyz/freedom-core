@@ -480,11 +480,12 @@ const CAPABILITIES: &[&str] = &[
 ];
 
 /// [`CAPABILITIES`], less the methods only the other host's core serves
-/// (design 0019).
-fn capabilities(host: methods::Host) -> impl Iterator<Item = &'static &'static str> {
-    CAPABILITIES
-        .iter()
-        .filter(move |name| methods::method(name).is_some_and(|row| row.served.on(host)))
+/// (design 0019), and as design 0025's `sends` changes them on desktop once
+/// taken.
+fn capabilities(host: methods::Host, sends: bool) -> impl Iterator<Item = &'static &'static str> {
+    CAPABILITIES.iter().filter(move |name| {
+        methods::method(name).is_some_and(|row| row.callers_on(host, sends).is_some())
+    })
 }
 
 /// The features in `core.hello`'s capabilities, after the methods (design
@@ -1528,6 +1529,17 @@ struct HelloParams {
     /// path. Answered with `safe3: true` when taken.
     #[serde(default)]
     safe3: bool,
+    /// Design 0025's switch ("The switch"): `true` once main sends every
+    /// payment through the core. A desktop core takes it only where
+    /// `store_moved`'s echo names `intents` and `payments`, and until DSK-6
+    /// only in a build with the test hooks; it then serves 0022's `send.*`
+    /// (but `send.discard`), refuses the journal's writes, `sign.transaction`
+    /// and main's writes of the rows of intents, and follows the payments
+    /// from the hello on. Absent means `false`: everything as before. An
+    /// app's core sends its payments anyway, and ignores it. Answered with
+    /// `sends: true` when taken.
+    #[serde(default)]
+    sends: bool,
 }
 
 /// The names `store_moved` may give (design 0013): all known from the
@@ -1726,6 +1738,10 @@ struct HelloResult<'a> {
     /// The hello's `safe3`, taken (design 0016, C1); left out without it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     safe3: bool,
+    /// The hello's `sends`, taken (design 0025, "The switch"); left out
+    /// without it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sends: bool,
     /// How much of the old app's data is taken over (design 0021); an app's
     /// alone.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1761,14 +1777,18 @@ fn loggable(method: &str) -> &'static str {
 /// `Err` is the refusal: a method the table doesn't list is unknown; one it
 /// lists, but not for this caller, is forbidden. The core speaks only
 /// protocol 2, at which the table serves every row.
-/// A core that `host` runs serves only that host's rows (design 0019).
+/// A core that `host` runs serves only that host's rows (design 0019), and
+/// a desktop core that took main's `sends` serves them as design 0025
+/// changes them (`methods::admit_with`).
 fn admitted(
     method: &str,
     caller: CallerKind,
     host: methods::Host,
+    sends: bool,
     test_methods: bool,
 ) -> Result<(), ErrorBody> {
-    match methods::admit(method, caller, fc_protocol::PROTOCOL_VERSION_STREAMS, host) {
+    let protocol = fc_protocol::PROTOCOL_VERSION_STREAMS;
+    match methods::admit_with(method, caller, protocol, host, sends) {
         Admission::Allowed(_) => Ok(()),
         Admission::Forbidden => {
             if method == "approval.issue"
@@ -2318,7 +2338,8 @@ impl Core {
         let test_methods = self.test.is_some();
         #[cfg(not(feature = "testhooks"))]
         let test_methods = false;
-        if let Err(refusal) = admitted(method, context.caller, self.host, test_methods) {
+        let sends = self.vault.desktop_sends();
+        if let Err(refusal) = admitted(method, context.caller, self.host, sends, test_methods) {
             return self.error(id, refusal);
         }
         if self.awaits_old_app() && methods::method(method).is_some_and(|row| !row.early) {
@@ -3043,12 +3064,21 @@ impl Core {
         }
         self.link.enable_streams();
         self.vault.set_auto_lock_ms(params.auto_lock_ms);
+        // An app's core sends its payments once it has their records; a
+        // desktop's once main's hello also took design 0025's switch, which
+        // only a build with the test hooks takes until DSK-6.
+        let has = |store| self.stores_echo.contains(&store);
+        let records = has("intents") && has("payments");
+        let sends = params.sends
+            && self.host == methods::Host::Process
+            && crate::testhooks::takes_sends()
+            && records;
+        self.vault.configure_sends(sends);
         if let Some(app) = app {
             self.vault.set_app_nodes(app.swarm_dir);
-            let has = |store| self.stores_echo.contains(&store);
-            if has("intents") && has("payments") {
-                self.sends.begin(&mut self.vault);
-            }
+        }
+        if records && (self.host == methods::Host::App || sends) {
+            self.sends.begin(&mut self.vault);
         }
         spawn_adoption(
             params.node_roots.map(NodeRoots::valid).unwrap_or_default(),
@@ -3082,11 +3112,15 @@ impl Core {
             &HelloResult {
                 protocol: fc_protocol::PROTOCOL_VERSION_STREAMS,
                 core_version: env!("CARGO_PKG_VERSION"),
-                capabilities: capabilities(self.host).chain(FEATURES).copied().collect(),
+                capabilities: capabilities(self.host, self.vault.desktop_sends())
+                    .chain(FEATURES)
+                    .copied()
+                    .collect(),
                 node_recovery: &self.node_recovery,
                 store_moved: &self.stores_echo,
                 confinement: &self.confinement,
                 safe3: self.vault.safe3(),
+                sends: self.vault.desktop_sends(),
                 old_app: self.old_app,
             },
         );

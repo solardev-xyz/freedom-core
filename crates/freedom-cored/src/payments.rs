@@ -39,6 +39,9 @@ pub enum Error {
     /// The record a write answers wouldn't fit its reply: the write is
     /// rolled back (#697).
     TooLarge,
+    /// Main's write names an intent, or touches a row that names one, while
+    /// the core sends the payments (design 0025, Q35): nothing is written.
+    OfAnIntent,
 }
 
 impl fmt::Display for Error {
@@ -47,6 +50,7 @@ impl fmt::Display for Error {
             Error::Thrown(thrown) => write!(f, "{thrown}"),
             Error::Sqlite(e) => write!(f, "{e}"),
             Error::TooLarge => f.write_str("the record is too large to answer"),
+            Error::OfAnIntent => f.write_str("the core writes the rows of the payments it sends"),
         }
     }
 }
@@ -160,12 +164,34 @@ fn update_in(
     by_id(tx, id)
 }
 
+/// Whether a row's `metadata`, or the one a write gives, names an intent
+/// (design 0025, Q35): an `intentId` that is neither absent nor `null`. A
+/// metadata text that isn't JSON names none, as the core's own lookups read
+/// it (`json_valid`).
+pub fn names_intent(metadata: Option<&JsValue>) -> bool {
+    let intent = metadata.and_then(|metadata| metadata.get("intentId"));
+    intent.is_some_and(|intent| !matches!(intent, JsValue::Null | JsValue::Undefined))
+}
+
+/// Refuses a write of main's to `existing`, the row as the write's own
+/// transaction reads it, when it names an intent.
+fn of_an_intent(existing: Option<&Row>) -> Result<(), Error> {
+    let record = existing.map(codec::record);
+    match names_intent(record.as_ref().and_then(|record| record.get("metadata"))) {
+        true => Err(Error::OfAnIntent),
+        false => Ok(()),
+    }
+}
+
 /// One `payment-history.sqlite`, through its one connection.
 pub struct Payments {
     conn: Connection,
     /// The most a record a write answers may take once serialized: the
     /// room its request's reply has ([`Payments::set_row_room`]).
     row_room: usize,
+    /// Whether the next write is main's while the core sends the payments
+    /// (design 0025, Q35; [`Payments::set_intents_guarded`]).
+    intents_guarded: bool,
 }
 
 impl Payments {
@@ -173,12 +199,22 @@ impl Payments {
         Payments {
             conn,
             row_room: usize::MAX,
+            intents_guarded: false,
         }
     }
 
     /// The room the next write's answered record has.
     pub fn set_row_room(&mut self, room: usize) {
         self.row_room = room;
+    }
+
+    /// Whether the next write is main's while the core sends the payments
+    /// (design 0025, Q35). Then a write that would name an intent is refused
+    /// before any statement runs, and one to a row that names an intent
+    /// inside its own transaction, by the row it reads there: a read that
+    /// fails fails the write, and nothing is written. Set for every request.
+    pub fn set_intents_guarded(&mut self, guarded: bool) {
+        self.intents_guarded = guarded;
     }
 
     /// [`Payments::write`] for a write that answers the record it wrote:
@@ -213,6 +249,9 @@ impl Payments {
     /// `append(entry)`: the record inserted.
     pub fn append(&mut self, entry: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         let statement = codec::append(entry, now_ms)?;
+        if self.intents_guarded && names_intent(entry.get("metadata")) {
+            return Err(Error::OfAnIntent);
+        }
         self.write_row(|tx| {
             run(tx, &statement)?;
             #[expect(
@@ -227,7 +266,16 @@ impl Payments {
     /// `update(id, patch)`.
     pub fn update(&mut self, id: &JsValue, patch: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         codec::update(id, patch, now_ms)?;
-        self.write_row(|tx| update_in(tx, id, patch, now_ms))
+        let guarded = self.intents_guarded;
+        if guarded && names_intent(patch.get("metadata")) {
+            return Err(Error::OfAnIntent);
+        }
+        self.write_row(|tx| {
+            if guarded {
+                of_an_intent(row_by_id(tx, id)?.as_ref())?;
+            }
+            update_in(tx, id, patch, now_ms)
+        })
     }
 
     /// `markConfirmed(id, receipt)`.
@@ -256,8 +304,12 @@ impl Payments {
     /// transaction.
     pub fn mark_dropped(&mut self, id: &JsValue, now_ms: f64) -> Result<JsValue, Error> {
         codec::by_id(id)?;
+        let guarded = self.intents_guarded;
         self.write_row(|tx| {
             let existing = row_by_id(tx, id)?;
+            if guarded {
+                of_an_intent(existing.as_ref())?;
+            }
             match codec::dropped_patch(existing.as_ref()) {
                 Some(patch) => update_in(tx, id, &patch, now_ms),
                 None => Ok(JsValue::Null),
@@ -276,8 +328,12 @@ impl Payments {
         now_ms: f64,
     ) -> Result<JsValue, Error> {
         codec::by_id(id)?;
+        let guarded = self.intents_guarded;
         self.write(|tx| {
             let current = row_by_id(tx, id)?;
+            if guarded {
+                of_an_intent(current.as_ref())?;
+            }
             match codec::dropped_seen_patch(current.as_ref(), seen_at) {
                 Some(patch) => update_in(tx, id, &patch, now_ms),
                 None => Ok(JsValue::Null),
