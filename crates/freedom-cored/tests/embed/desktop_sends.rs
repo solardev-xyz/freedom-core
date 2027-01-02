@@ -774,6 +774,35 @@ fn every_token_presented_is_burnt() {
                 );
             }
         }
+        // A `token` of any other value, before the string one or after it,
+        // each under the other name: refused, and the string burnt.
+        for other in ["null", "true", "7", r#"["k"]"#, r#"{"token":"k"}"#] {
+            for first in [true, false] {
+                let token = payer.confirms(0, &coins(5));
+                let names = match first {
+                    true => ["token", "\\u0074oken"],
+                    false => ["\\u0074oken", "token"],
+                };
+                let mut tokens = [
+                    format!(r#""{}":{other}"#, names[0]),
+                    format!(r#""{}":"{token}""#, names[1]),
+                ];
+                if !first {
+                    tokens.reverse();
+                }
+                let refused = starts_as_text(&mut payer, &tokens, "");
+                assert_eq!(code(&refused), "invalid_argument", "{tokens:?}: {refused}");
+                let params = json!({
+                    "account": 0, "expect": { "address": WALLET, "kind": "vault" },
+                    "tx": coins(5), "token": token,
+                });
+                let burnt = payer.call("send.start", params);
+                assert_eq!(
+                    burnt["error"]["data"]["reason"], "unknown_token",
+                    "{tokens:?}: {burnt}"
+                );
+            }
+        }
         assert!(payer.journal().is_empty());
         assert!(payer.sent().is_empty());
         // One token, and another named so in the row's metadata: sent.

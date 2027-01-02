@@ -373,10 +373,12 @@ impl Sends {
         // A token is burnt at its first presentation, however the request
         // ends: every one at the top of the params, as they came, whether or
         // not they parse, and whichever of them a parser keeps.
-        let tokens = presented(raw.unwrap_or_default());
+        let Presented { tokens, named } = presented(raw.unwrap_or_default());
         let result = match fc_evm::parse_json(raw.unwrap_or("{}")) {
             Err(_) => Err(invalid("Invalid parameters")),
-            Ok(_) if tokens.len() > 1 => Err(invalid("token: given more than once")),
+            // Whatever either is: a parser keeps one, and the other was
+            // presented all the same.
+            Ok(_) if named > 1 => Err(invalid("token: given more than once")),
             Ok(params) => match method {
                 "send.list" => held::list(&mut hold, &params, &self.broadcasting())
                     .map(|page| outs.push(reply(id, &page))),
@@ -1074,43 +1076,53 @@ fn mains_row(value: &Value) -> Result<MainsRow, ErrorBody> {
     })
 }
 
+/// The `token` members at the top of a request's params.
+#[derive(Default)]
+struct Presented {
+    /// Each whose value is a string, whichever of them a parser would keep.
+    tokens: Vec<Zeroizing<String>>,
+    /// How many are named `token`, whatever their values.
+    named: usize,
+}
+
 /// The `token` members at the top of a request's params, `raw`, read without
 /// parsing anything else: params that don't parse whole (nested deeper than
-/// they may be, say) still presented their token. Every one found is given,
-/// whichever of them a parser would keep; one that isn't a string is none.
-fn presented(raw: &str) -> Vec<Zeroizing<String>> {
+/// they may be, say) still presented their token. A name is read as JSON
+/// reads it, escapes and all.
+fn presented(raw: &str) -> Presented {
     let bytes = raw.as_bytes();
-    let mut tokens = Vec::new();
+    let mut found = Presented::default();
     let mut at = spaces(bytes, 0);
     if bytes.get(at) != Some(&b'{') {
-        return tokens;
+        return found;
     }
     at += 1;
     loop {
         at = spaces(bytes, at);
         let Some(end) = string_end(bytes, at) else {
-            return tokens;
+            return found;
         };
         let name = raw
             .get(at..end)
             .and_then(|name| serde_json::from_str::<String>(name).ok());
         at = spaces(bytes, end);
         if bytes.get(at) != Some(&b':') {
-            return tokens;
+            return found;
         }
         at = spaces(bytes, at + 1);
         let Some(end) = value_end(bytes, at) else {
-            return tokens;
+            return found;
         };
         if name.as_deref() == Some("token") {
+            found.named += 1;
             let token = raw
                 .get(at..end)
                 .and_then(|token| serde_json::from_str::<String>(token).ok());
-            tokens.extend(token.map(Zeroizing::new));
+            found.tokens.extend(token.map(Zeroizing::new));
         }
         at = spaces(bytes, end);
         if bytes.get(at) != Some(&b',') {
-            return tokens;
+            return found;
         }
         at += 1;
     }
@@ -1800,35 +1812,43 @@ mod tests {
     #[test]
     fn a_presented_token_is_found_without_parsing() {
         let deep = format!("{}\"x\"{}", "[".repeat(300), "]".repeat(300));
-        for (raw, tokens) in [
-            (r#"{"token":"a","account":0}"#.to_owned(), vec!["a"]),
+        let mut cases = vec![
+            (r#"{"token":"a","account":0}"#.to_owned(), vec!["a"], 1),
             (
                 format!(r#"{{"row":{{"metadata":{deep}}},"token":"b"}}"#),
                 vec!["b"],
+                1,
             ),
             (
                 format!(r#"{{ "token" : "c" , "row" : {deep} }}"#),
                 vec!["c"],
+                1,
             ),
-            (r#"{"\u0074oken":"d\u0021"}"#.to_owned(), vec!["d!"]),
+            (r#"{"token":"d!"}"#.to_owned(), vec!["d!"], 1),
             (
                 r#"{"row":{"note":"}\"],{","token":"x"},"token":"e"}"#.to_owned(),
                 vec!["e"],
+                1,
             ),
-            (r#"{"token":"f","token":"g"}"#.to_owned(), vec!["f", "g"]),
-            (r#"{"token":5,"tx":{}}"#.to_owned(), vec![]),
-            (r#"{"token":"h","row":[[["#.to_owned(), vec!["h"]),
-            (r#"{"token":"i"#.to_owned(), vec![]),
-            (r#"{"token""#.to_owned(), vec![]),
-            (r#"["token","j"]"#.to_owned(), vec![]),
-            (String::new(), vec![]),
-            ("\\".to_owned(), vec![]),
-        ] {
-            let found: Vec<String> = presented(&raw)
-                .iter()
-                .map(|token| token.to_string())
-                .collect();
-            assert_eq!(found, tokens, "{raw}");
+            (r#"{"token":"f","token":"g"}"#.to_owned(), vec!["f", "g"], 2),
+            (r#"{"token":5,"tx":{}}"#.to_owned(), vec![], 1),
+            (r#"{"token":"h","row":[[["#.to_owned(), vec!["h"], 1),
+            (r#"{"token":"i"#.to_owned(), vec![], 0),
+            (r#"{"token""#.to_owned(), vec![], 0),
+            (r#"["token","j"]"#.to_owned(), vec![], 0),
+            (String::new(), vec![], 0),
+            ("\\".to_owned(), vec![], 0),
+        ];
+        // A name is a name whatever its value, in either order.
+        for other in ["null", "true", "7", "[\"k\"]", "{\"token\":\"k\"}"] {
+            cases.push((format!(r#"{{"token":{other},"token":"k"}}"#), vec!["k"], 2));
+            cases.push((format!(r#"{{"token":"k","token":{other}}}"#), vec!["k"], 2));
+        }
+        for (raw, tokens, named) in cases {
+            let found = presented(&raw);
+            let strings: Vec<String> = found.tokens.iter().map(|token| token.to_string()).collect();
+            assert_eq!(strings, tokens, "{raw}");
+            assert_eq!(found.named, named, "{raw}");
         }
     }
 
