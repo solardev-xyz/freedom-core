@@ -78,6 +78,8 @@ use crate::secrets::Secrets;
 use crate::sends::{self, Sends};
 use crate::swarm::thread as swarm;
 use crate::transport::{self, Allowance, Credits, Link, Pending, Pipe, Route, StreamKey, Watchdog};
+#[cfg(feature = "testhooks")]
+use crate::vault::private_payments;
 use crate::vault::{FileSnapshot, Finished, NodeRecovery, Out, Vault};
 use crate::worker::Worker;
 use crate::{builtins, chain, gate, hardening, journal, log, naming, old_app};
@@ -181,6 +183,8 @@ pub enum Event {
     Snapshot(FileSnapshot, NodeRecovery),
     /// A vault worker job finished.
     JobDone(u64, Finished),
+    #[cfg(feature = "testhooks")]
+    PrivatePayment(Box<private_payments::Completion>),
     /// The Bee thread finished request `id`'s hand-off (design 0013, 5.4c):
     /// its reply, if it has one.
     BeeDone(u64, Option<Zeroizing<Vec<u8>>>),
@@ -786,6 +790,8 @@ pub fn run(options: &Options, host: Host) -> Exit {
         chain,
         connects,
         sends: Sends::new(),
+        #[cfg(feature = "testhooks")]
+        private_payments: private_payments::Owner::new(events_tx.clone()),
         ledger,
         dweb: None,
         dweb_start: Some(DwebStart {
@@ -856,6 +862,8 @@ pub fn run(options: &Options, host: Host) -> Exit {
         // a busy queue must not postpone either, nor a writer without room.
         if core.hello_done {
             let mut outs = core.vault.tick();
+            #[cfg(feature = "testhooks")]
+            core.private_payments.tick(&core.vault);
             outs.extend(core.connects.tick(&core.vault));
             outs.extend(core.sends.tick(&mut core.vault));
             if let Flow::Exit(exit) = core.dispatch(outs) {
@@ -931,6 +939,21 @@ pub fn run(options: &Options, host: Host) -> Exit {
                     && let Flow::Exit(exit) = core.hello_reply(id)
                 {
                     break exit;
+                }
+            }
+            #[cfg(feature = "testhooks")]
+            Ok(Event::PrivatePayment(step)) => {
+                if let Some((id, epoch, result)) = core.private_payments.step(&core.vault, *step) {
+                    let flow = match result {
+                        Err(error) => core.error(id, error.body()),
+                        Ok(value) => match crate::vault::json_result(id, &value) {
+                            Some(payload) => core.send_under(&payload, id, epoch),
+                            None => Flow::Exit(Exit::Internal),
+                        },
+                    };
+                    if let Flow::Exit(exit) = flow {
+                        break exit;
+                    }
                 }
             }
             Ok(Event::JobDone(job, output)) => {
@@ -1404,6 +1427,8 @@ struct Core {
     connects: Connects,
     /// An app's payments on their way (design 0022).
     sends: Sends,
+    #[cfg(feature = "testhooks")]
+    private_payments: private_payments::Owner,
     /// The device lane (design 0016): the Ledger operations of `ledger.*`
     /// and of `sign.*` with a Ledger key, and their `shell.ledger_apdu`s.
     ledger: Lane<Then>,
@@ -1759,6 +1784,10 @@ fn admitted(
         }
         Admission::Unknown => {
             #[cfg(feature = "testhooks")]
+            if test_methods && method == "test.private_payment" && caller == CallerKind::Chrome {
+                return Ok(());
+            }
+            #[cfg(feature = "testhooks")]
             if test_methods
                 && (testmethods::handles(method) || swarm::TEST_METHODS.contains(&method))
                 && caller != CallerKind::Page
@@ -2083,6 +2112,8 @@ impl Core {
                 if let Flow::Exit(exit) = self.ledger_ended(ended) {
                     return Flow::Exit(exit);
                 }
+                #[cfg(feature = "testhooks")]
+                self.private_payments.cancel(id);
                 let mut outs = self.vault.cancel(id);
                 outs.extend(self.connects.cancel(id));
                 outs.extend(self.sends.cancel(id, &mut self.vault));
@@ -2475,6 +2506,19 @@ impl Core {
                     Flow::Continue
                 } else {
                     Flow::Exit(Exit::Internal)
+                }
+            }
+            #[cfg(feature = "testhooks")]
+            "test.private_payment" if self.test.is_some() => {
+                match self.private_payments.begin(
+                    &self.vault,
+                    self.gate.clone(),
+                    self.grant_root_arg.clone(),
+                    id,
+                    params,
+                ) {
+                    Ok(()) => Flow::Continue,
+                    Err(error) => self.error(id, error.body()),
                 }
             }
             #[cfg(feature = "testhooks")]

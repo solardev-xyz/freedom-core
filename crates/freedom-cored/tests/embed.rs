@@ -28,6 +28,9 @@ mod old_sites;
 mod old_wallet;
 #[path = "embed/page_sends.rs"]
 mod page_sends;
+#[cfg(feature = "testhooks")]
+#[path = "embed/private_payments.rs"]
+mod private_payments;
 #[path = "embed/remote.rs"]
 mod remote;
 #[path = "embed/sends.rs"]
@@ -536,6 +539,17 @@ impl KeyStore for Memory {
         self.keep(&items);
         Ok(())
     }
+}
+
+#[test]
+fn no_private_fixture_without_the_test_switch() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut shell = Shell::open(root.path());
+    shell.hello();
+    let response = shell.chrome("test.private_payment", json!({"action":"enroll"}));
+    assert_eq!(code(&response), "unknown_method");
+    assert_eq!(shell.close(), End::Closed);
 }
 
 /// The engine makes its calls to the key store itself: the app gets no
