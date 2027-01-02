@@ -1788,6 +1788,18 @@ impl Intents {
             .map(view)
     }
 
+    /// [`Intents::by_key`] as its [`summary`]: the last held intent whose
+    /// context has `key`, bounded whatever its transactions hold
+    /// (freedom-core design 0025, "A Safe's executor": a Safe step's
+    /// payment held under its key, however often it was replaced).
+    pub fn held_by_key(&self, key: &str) -> Option<JsValue> {
+        let key = JsString::from(key);
+        self.held_intents()
+            .filter(|i| i.context.as_ref().and_then(|c| c.key.as_ref()) == Some(&key))
+            .last()
+            .map(summary)
+    }
+
     /// `held()`: by chain, sender and nonce.
     pub fn held(&self) -> Vec<JsValue> {
         let mut held: Vec<&Intent> = self.held_intents().collect();

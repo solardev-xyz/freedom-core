@@ -231,11 +231,13 @@ impl Harness {
 }
 
 /// The entry as the reference writes it: without its clock reading, and
-/// without the core's proposal mark, which [`mark_of`] checks.
+/// without the core's marks, its proposal's, which [`mark_of`] checks, and
+/// its source's (design 0025, "A Safe's executor").
 pub(super) fn without_clock(mut entry: Value) -> Value {
     let members = entry.as_object_mut().unwrap();
     members.shift_remove("createdAt");
     members.shift_remove(entry::PROPOSAL);
+    members.shift_remove(entry::SOURCE);
     entry
 }
 
@@ -290,10 +292,11 @@ fn propose_writes_the_entry_the_reference_writes() {
             .try_into()
             .unwrap();
         assert_eq!(entry[entry::PROPOSAL], mark_of(index, &hash), "{id}");
-        assert_eq!(
-            entry.as_object().unwrap().keys().next_back().unwrap(),
-            entry::PROPOSAL
-        );
+        // And who proposed it, last: the wallet, under `shell` (design 0025,
+        // "A Safe's executor").
+        assert_eq!(entry[entry::SOURCE], "wallet", "{id}");
+        let keys: Vec<&String> = entry.as_object().unwrap().keys().collect();
+        assert_eq!(keys[keys.len() - 2..], [entry::PROPOSAL, entry::SOURCE]);
         // The board's state, as `getSafeSendState` gives it.
         let reference = &start["state"];
         for key in [

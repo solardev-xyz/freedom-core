@@ -1397,6 +1397,65 @@ impl Records {
         Ok(Signer { kind, address })
     }
 
+    /// The account that signs again a held payment of `address`, as
+    /// `accounts.resolve { address, prefer_index }` answers it
+    /// (`intent-ipc.js` `replacementAccountOf`; design 0025, "Held payments
+    /// on desktop"): the payment's recorded index `prefer` while the account
+    /// there signs for the address, else the one account that does, an
+    /// account removed and added again at another index included. Its
+    /// index and kind, only for an `ok` answer whose account signs, or only
+    /// the lock stops it, as `signingRefusal` lets it: none where the core
+    /// can't name one (two records claim it, the vault is locked and a
+    /// record only it could give an address to may be it, a record signing
+    /// refuses, or a snapshot it can't read), and none where no record holds
+    /// the address.
+    pub fn resolve_signer(
+        &self,
+        state: &VaultState,
+        address: &[u8; 20],
+        prefer: Option<u32>,
+    ) -> Option<(u32, SignerKind)> {
+        let Records::Read(meta) = self else {
+            return None;
+        };
+        let address = fc_wallet_state::normalize_address(&fc_evm::to_hex(address))?;
+        let answer = resolve(meta, state, &Query::Address { address, prefer });
+        if answer.get("status").and_then(JsValue::as_str) != Some("ok") {
+            return None;
+        }
+        let account = answer.get("account")?;
+        let signs = matches!(account.get("can_sign"), Some(JsValue::Bool(true)))
+            || account.get("reason").and_then(JsValue::as_str) == Some("locked");
+        let index = match account.get("index") {
+            Some(JsValue::Number(index)) => account_index(*index)?,
+            _ => return None,
+        };
+        let kind = SignerKind::of(account.get("kind")?.as_str()?)?;
+        signs.then_some((index, kind))
+    }
+
+    /// The wallet index of the one Safe whose record holds `address`, at an
+    /// index no other record names (`intent-ipc.js` `safeActivationOf` and
+    /// `takeSafeStep`; design 0025, "Held payments on desktop"). None where
+    /// no Safe does, two records claim it, or the snapshot can't be read.
+    pub fn safe_at(&self, address: &[u8; 20]) -> Option<u32> {
+        let Records::Read(meta) = self else {
+            return None;
+        };
+        let wanted = checksum_address(address);
+        let records = meta.records();
+        let mut safes = records.iter().filter(|record| {
+            kind_of(record) == "safe" && stored_address(Some(record)).as_deref() == Some(&wanted)
+        });
+        let (Some(safe), None) = (safes.next(), safes.next()) else {
+            return None;
+        };
+        let index = index_of(safe)?;
+        (records_at(meta, index) == 1)
+            .then(|| account_index(index))
+            .flatten()
+    }
+
     /// The wallet list and active index a page request's world reads once
     /// `vault_meta` is moved (G20b), as main would send them:
     /// `getDerivedWallets()`, which is `accounts.list` read only (the

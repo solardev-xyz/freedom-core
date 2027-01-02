@@ -35,8 +35,18 @@
 //!   core's, from the journal ([`history`]). A page's payment from a vault
 //!   account comes here too (DSK-2), and main hears the history row's id
 //!   beside its hash.
+//! - **A Safe's executor on desktop** (design 0025, DSK-5a): a `send.start`
+//!   presenting the `executor-send` token a Safe step minted is always a new
+//!   payment, journaled under the step's intent key, which the token binds
+//!   and no caller names; one held under the key is refused
+//!   (`INTENT_HELD`), nothing signed. A deployment's speed-up is its own
+//!   replacement, under a new `safe.deploy`'s token ([`executor`]). The
+//!   account that signs a payment again is found as main finds it today
+//!   (`replacementAccountOf`), and `send.list` carries main's members
+//!   ([`held`]).
 //! - Nothing here logs an address, a hash or a node's text.
 
+mod executor;
 mod follow;
 mod held;
 mod history;
@@ -153,8 +163,15 @@ pub struct Hold<'a> {
     /// them, whichever step makes it, and they go with it, or with the
     /// payment's end. At most as many as the journal holds.
     pub displays: &'a mut BTreeMap<String, Map<String, Value>>,
+    /// The accounts [`Hold::signer_of`] found for a sender and its recorded
+    /// index in this step: the records and the vault don't change within
+    /// one, and each look derives every vault account's address.
+    pub resolved: BTreeMap<(String, Option<u32>), Option<Signer>>,
     pub notes: Notes,
 }
+
+/// The account that signs a held payment again: its index and kind.
+pub type Signer = (u32, crate::accounts::SignerKind);
 
 /// Whose turn it is about: a chain and an address, in lowercase.
 type Account = (u64, String);
@@ -231,6 +248,10 @@ enum Work {
         fees: Fees,
         token: Zeroizing<String>,
     },
+    /// Desktop's: a Safe deployment's speed-up, a new `safe.deploy`'s send
+    /// signed at the held deployment's nonce under its token (design 0025,
+    /// "A Safe's executor").
+    SpeedUp(executor::SpeedUp),
     Discard {
         intent: String,
     },
@@ -248,6 +269,7 @@ impl Work {
         match self {
             Work::Start(start) => start.token(),
             Work::Replace { token, .. } => Some(token),
+            Work::SpeedUp(speed_up) => Some(speed_up.token()),
             Work::Again { token, .. } | Work::Close { token, .. } => {
                 token.as_deref().map(String::as_str)
             }
@@ -286,6 +308,14 @@ struct MainsRow {
 enum Yes {
     /// The wallet's own: its `wallet-send` token.
     Wallet(Zeroizing<String>),
+    /// A Safe step's executor on desktop (design 0025, "A Safe's
+    /// executor"): the `executor-send` token `safe.execute` or
+    /// `safe.deploy` minted, and the step's intent key, which the token
+    /// binds.
+    Executor {
+        token: Zeroizing<String>,
+        key: String,
+    },
     /// A page's: the user's yes, good until then by the vault's clock.
     Page { approved: Approved, until: u64 },
     /// A page's, which its site's rule answers.
@@ -304,8 +334,16 @@ struct Approved {
 impl Start {
     fn token(&self) -> Option<&str> {
         match &self.yes {
-            Yes::Wallet(token) => Some(token),
+            Yes::Wallet(token) | Yes::Executor { token, .. } => Some(token),
             Yes::Page { .. } | Yes::Rule => None,
+        }
+    }
+
+    /// The intent key a Safe step's payment is journaled under.
+    fn key(&self) -> Option<&str> {
+        match &self.yes {
+            Yes::Executor { key, .. } => Some(key),
+            _ => None,
         }
     }
 }
@@ -444,6 +482,13 @@ impl Sends {
         let (account, work) = match method {
             "send.start" => {
                 let (account, start) = start(params, hold)?;
+                // A Safe step's key is looked at as the request arrives,
+                // before any turn or read, as `sendUnderKey` looks under the
+                // key's lock before the account's: a settlement meanwhile
+                // frees no key it found held (design 0025).
+                if let Some(key) = start.key() {
+                    hold.fresh_under(key, &account)?;
+                }
                 (account, Work::Start(start))
             }
             "send.again" => {
@@ -463,6 +508,12 @@ impl Sends {
                         token,
                     },
                 )
+            }
+            // A Safe deployment's speed-up names its transaction, a new
+            // `safe.deploy`'s (design 0025, "A Safe's executor").
+            "send.replace" if hold.desktop && params.get("tx").is_some() => {
+                let speed_up = executor::SpeedUp::of(params, hold)?;
+                (speed_up.account(), Work::SpeedUp(speed_up))
             }
             "send.replace" => {
                 let fields = object(params, &["intent_id", "fees", "token"], &[])?;
@@ -649,6 +700,18 @@ impl Sends {
                 return;
             };
             if let Work::Start(start) = work {
+                // And again at its turn, before its count: a payment
+                // another request committed under the key meanwhile refuses
+                // it, whatever the count would say.
+                let fresh = start.key().map(|key| hold.fresh_under(key, account));
+                if let Some(Err(error)) = fresh {
+                    if let Some(token) = start.token() {
+                        hold.approvals.burn(token);
+                    }
+                    self.leave(account, id);
+                    self.acted(id, context, Err(error.into()), hold.desktop, outs);
+                    continue;
+                }
                 let params = json!([account.1, "pending"]).to_string();
                 let method = "eth_getTransactionCount";
                 outs.push(self.read(id, account.0, method, params, READ_MS));
@@ -698,6 +761,7 @@ impl Sends {
                 hold.offered(intent, &broadcasting, |may| may.replace)?;
                 hold.replace(context, intent, fees, token).map(Some)
             }
+            Work::SpeedUp(speed_up) => speed_up.run(context, hold, &broadcasting).map(Some),
             Work::Discard { intent } => {
                 hold.offered(intent, &broadcasting, |may| may.discard)?;
                 hold.discard(intent)?;
@@ -983,19 +1047,35 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         .to_u64()
         .filter(|chain_id| *chain_id <= fc_approval::MAX_CHAIN_ID)
         .ok_or_else(|| invalid("tx.chain_id: too large"))?;
+    let token = Zeroizing::new(text(fields, "token")?.to_owned());
+    let row = fields
+        .get("row")
+        .map(mains_row)
+        .transpose()?
+        .unwrap_or_default();
+    // A Safe step's `executor-send`, on desktop: its payment goes under the
+    // step's key, which its token binds (design 0025, "A Safe's executor").
+    let key = hold
+        .desktop
+        .then(|| hold.approvals.executor_key(&token))
+        .flatten();
+    let yes = match key {
+        Some(key) => {
+            executor::admits(&key, &row)?;
+            Yes::Executor {
+                token,
+                key: key.key,
+            }
+        }
+        None => Yes::Wallet(token),
+    };
     let start = Start {
         index,
         expect: fields["expect"].clone(),
         tx: tx.clone(),
-        yes: Yes::Wallet(Zeroizing::new(text(fields, "token")?.to_owned())),
+        yes,
         asset: fields.get("asset").map(asset).transpose()?,
-        row: Box::new(
-            fields
-                .get("row")
-                .map(mains_row)
-                .transpose()?
-                .unwrap_or_default(),
-        ),
+        row: Box::new(row),
     };
     hold.unlocked()?;
     Ok(((chain_id, fc_evm::to_hex(&sender)), start))
@@ -1307,6 +1387,12 @@ impl Hold<'_> {
         pending: u64,
     ) -> Result<Handed, Refusal> {
         let (chain_id, sender) = account;
+        // Always a new payment: one held under a Safe step's key is sent
+        // again only from its own prompt or board (design 0025). Looked at
+        // once more in the step of the commit.
+        if let Some(key) = start.key() {
+            self.fresh_under(key, account)?;
+        }
         let (intents, _) = self.intents.own_state(self.clocks.wall_ms)?;
         let held = intents.held_nonces(*chain_id as f64, sender);
         let nonce = nonce::next(pending, held.into_iter().map(|nonce| nonce as u64))
@@ -1327,11 +1413,12 @@ impl Hold<'_> {
             );
         }
         let site = context.page.as_ref().map(|page| page.origin.as_str());
-        // A page's is its site's. A desktop's wallet send names its own, or
-        // has 0022's.
-        let kind = match site {
-            Some(_) => "dapp-send",
-            None => start.row.kind.unwrap_or("wallet-send"),
+        // A page's is its site's, and a Safe step's its key's. A desktop's
+        // wallet send names its own, or has 0022's.
+        let kind = match (site, start.key()) {
+            (Some(_), _) => "dapp-send",
+            (None, Some(key)) => executor::kind_of(key).ok_or_else(crate::vault::internal)?,
+            (None, None) => start.row.kind.unwrap_or("wallet-send"),
         };
         let origin = site.or(start.row.origin.as_deref());
         let mut from = vec![
@@ -1339,6 +1426,7 @@ impl Hold<'_> {
             ("walletIndex", JsValue::Number(f64::from(start.index))),
         ];
         from.extend(origin.map(|origin| ("origin", JsValue::string(origin))));
+        from.extend(start.key().map(|key| ("key", JsValue::string(key))));
         let args = object_of(vec![
             ("chainId", JsValue::Number(*chain_id as f64)),
             ("sender", JsValue::string(sender.as_str())),
@@ -1367,6 +1455,9 @@ impl Hold<'_> {
     fn authorization(&mut self, context: &Context, start: &Start) -> Result<Value, Refusal> {
         let (approved, until) = match &start.yes {
             Yes::Wallet(token) => return Ok(json!({ "token": **token, "kind": "wallet-send" })),
+            Yes::Executor { token, .. } => {
+                return Ok(json!({ "token": **token, "kind": "executor-send" }));
+            }
             // Its turn is the payment's own.
             Yes::Rule => return Ok(json!({ "standing": { "paused": false } })),
             Yes::Page { approved, until } => (approved, *until),
@@ -1392,7 +1483,9 @@ impl Hold<'_> {
     }
 
     /// The same payment at the same nonce, with higher fees: signed under the
-    /// `intent-replace` token, written down and handed over.
+    /// `intent-replace` token, written down and handed over. On desktop its
+    /// account is the one that signs for its sender now, as main finds it
+    /// ([`Hold::signer_of`]); in an app, the one that signed it.
     fn replace(
         &mut self,
         context: &Context,
@@ -1405,16 +1498,26 @@ impl Hold<'_> {
         if fees::check(&payment.fees, fees).is_err() {
             return Err(self.held_unsent(Reason::Fees, intent));
         }
-        let index = record.index.ok_or_else(not_offered)?;
+        let index = self.signer_index(&record).ok_or_else(not_offered)?;
         let authorization = json!({ "token": token, "intent": { "id": intent } });
+        let tx = record.transaction(payment, fees);
+        self.resign(context, &record, index, tx, &authorization)
+    }
+
+    /// `tx`, a replacement of the held payment `record` at its nonce,
+    /// signed by account `index` of its sender under `authorization`,
+    /// written down and handed over.
+    fn resign(
+        &mut self,
+        context: &Context,
+        record: &Record,
+        index: u32,
+        tx: Value,
+        authorization: &Value,
+    ) -> Result<Handed, Refusal> {
+        let intent = record.intent.as_str();
         let expect = json!({ "address": record.sender, "kind": "vault" });
-        let signed = self.sign(
-            context,
-            index,
-            record.transaction(payment, fees),
-            &authorization,
-            &expect,
-        )?;
+        let signed = self.sign(context, index, tx, authorization, &expect)?;
         let args = object_of(vec![
             ("intentId", JsValue::string(intent)),
             ("chainId", JsValue::Number(record.chain_id as f64)),

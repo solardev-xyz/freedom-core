@@ -1,5 +1,14 @@
 //! The held payments, as the app sees them (design 0022, "Held payments"),
 //! read from the journal, with what the tracker and the history know of them.
+//!
+//! On desktop (design 0025, "Held payments on desktop"; DSK-5a) the account
+//! that signs a payment again is the one main finds today
+//! (`intent-ipc.js` `replacementAccountOf`): the account that signs for its
+//! sender, its recorded index preferred, and none for a Safe's deployment.
+//! `send.list` carries main's members beside 0022's: a refused try's
+//! `reason_class` (the try that says where it stands, 0022's
+//! `earlier-refusal`), the journal key's kind (`key_kind`) and the Safe it
+//! is of (`safe`).
 
 use std::collections::BTreeSet;
 
@@ -13,7 +22,7 @@ use fc_sends::waiting::{self, Held, May, Standing, Unconfirmed};
 use fc_wallet_state::intents::HeldKey;
 use serde_json::{Value, json};
 
-use super::{Account, Hold, invalid, not_offered, object, text};
+use super::{Account, Hold, executor, invalid, not_offered, object, text};
 use crate::accounts::SignerKind;
 
 /// `send.list`'s page, when the request names no `limit`, and the most it may
@@ -234,8 +243,32 @@ impl Hold<'_> {
         which: impl Fn(&May) -> bool,
     ) -> Result<(), ErrorBody> {
         let record = self.record(intent)?;
+        let signable = self.signable(&record);
+        self.offered_as(&record, signable, broadcasting, which)
+    }
+
+    /// [`Hold::offered`], as if an account of the wallet signed `intent`
+    /// again: a Safe's deployment, whose speed-up its executor signs under
+    /// a new `safe.deploy`'s token (design 0025, "A Safe's executor").
+    pub fn offered_signed(
+        &mut self,
+        intent: &str,
+        broadcasting: &[String],
+        which: impl Fn(&May) -> bool,
+    ) -> Result<(), ErrorBody> {
+        let record = self.record(intent)?;
+        self.offered_as(&record, true, broadcasting, which)
+    }
+
+    fn offered_as(
+        &mut self,
+        record: &Record,
+        signable: bool,
+        broadcasting: &[String],
+        which: impl Fn(&May) -> bool,
+    ) -> Result<(), ErrorBody> {
         let look = self.look(broadcasting);
-        let (standing, _) = self.stands(&look, &record)?;
+        let (standing, _) = self.stands_as(&look, record, signable)?;
         if which(&standing.may) {
             Ok(())
         } else {
@@ -275,8 +308,19 @@ impl Hold<'_> {
         look: &Look<'_>,
         record: &Record,
     ) -> Result<(Standing, Option<CouldntConfirm>), ErrorBody> {
-        let intent = record.intent.as_str();
         let signable = self.signable(record);
+        self.stands_as(look, record, signable)
+    }
+
+    /// [`Hold::stands`], `signable` saying whether an account of the wallet
+    /// signs it again.
+    fn stands_as(
+        &mut self,
+        look: &Look<'_>,
+        record: &Record,
+        signable: bool,
+    ) -> Result<(Standing, Option<CouldntConfirm>), ErrorBody> {
+        let intent = record.intent.as_str();
         let (intents, run) = self.intents.own_state(self.clocks.wall_ms)?;
         let run = run.to_string();
         let summary = intents.summary(intent).ok_or_else(crate::vault::internal)?;
@@ -335,9 +379,14 @@ impl Hold<'_> {
         })
     }
 
-    /// Whether the wallet still has the account that signed `record`: an
-    /// address it can't derive while it is locked is taken to be the same.
-    fn signable(&self, record: &Record) -> bool {
+    /// Whether the wallet has an account that signs `record` again from the
+    /// vault: on desktop the one [`Hold::signer_of`] finds; in an app the
+    /// one that signed it, where an address it can't derive while it is
+    /// locked is taken to be the same.
+    fn signable(&mut self, record: &Record) -> bool {
+        if self.desktop {
+            return self.signer_index(record).is_some();
+        }
         let signer = record.index.and_then(|index| {
             let records = self.approvals.account_records()?;
             records.signer(Some(self.state), index).ok()
@@ -348,6 +397,77 @@ impl Hold<'_> {
                     .address
                     .is_none_or(|address| to_hex(&address) == record.sender)
         })
+    }
+
+    /// The vault account that signs `record` again: on desktop the one
+    /// [`Hold::signer_of`] finds, if it is the vault's; in an app the one
+    /// that signed it.
+    pub fn signer_index(&mut self, record: &Record) -> Option<u32> {
+        if !self.desktop {
+            return record.index;
+        }
+        let (index, kind) = self.signer_of(record)?;
+        (kind == SignerKind::Vault).then_some(index)
+    }
+
+    /// The account that signs a held payment again on desktop, as main finds
+    /// it today (`intent-ipc.js` `replacementAccountOf`; design 0025, "Held
+    /// payments on desktop"): the account the core resolves for its sender,
+    /// its recorded index preferred (`accounts.resolve { address,
+    /// prefer_index }`), which finds one for the older payments main
+    /// journaled without an index (the agent's, a domain step's, a Safe
+    /// execution's) and for an account added again at another index. A vault
+    /// account or a Ledger; none for a phone or a Safe, where the core can't
+    /// name one, and for a Safe's deployment, whose speed-up is its
+    /// activation's.
+    pub fn signer_of(&mut self, record: &Record) -> Option<(u32, SignerKind)> {
+        if executor::key_kind(record.key.as_deref()) == Some("safe-deploy") {
+            return None;
+        }
+        let asked = (record.sender.clone(), record.index);
+        if let Some(found) = self.resolved.get(&asked) {
+            return *found;
+        }
+        let found = parse_address(&record.sender).ok().and_then(|sender| {
+            let records = self.approvals.account_records()?;
+            let (index, kind) = records.resolve_signer(self.state, &sender, record.index)?;
+            matches!(kind, SignerKind::Vault | SignerKind::Ledger).then_some((index, kind))
+        });
+        self.resolved.insert(asked, found);
+        found
+    }
+
+    /// The Safe a held payment is of (design 0025, "Held payments on
+    /// desktop"), where one record holds it: a deployment's, the Safe its
+    /// key names; an execution's, the Safe its transaction calls.
+    fn safe_of(&self, record: &Record) -> Option<u32> {
+        let safe = match executor::key_kind(record.key.as_deref())? {
+            "safe-deploy" => super::history::deployed(record)?,
+            _ => record.payment.as_ref()?.to?,
+        };
+        self.approvals.account_records()?.safe_at(&safe)
+    }
+
+    /// The reason class of `intent`'s last try, where a node refused it: the
+    /// try that says where it stands ([`waiting::telling`]).
+    fn refused_class(&mut self, intent: &str) -> Option<String> {
+        let (intents, _) = self.intents.own_state(self.clocks.wall_ms).ok()?;
+        let ends = intents.handoff_ends(intent);
+        let handoffs: Vec<waiting::Handoff> = ends
+            .iter()
+            .map(|end| waiting::Handoff {
+                outcome: end.map(|(outcome, _)| match outcome {
+                    "sent" => waiting::Outcome::Sent,
+                    "rejected" => waiting::Outcome::Rejected,
+                    "not_sent" => waiting::Outcome::NotSent,
+                    _ => waiting::Outcome::Uncertain,
+                }),
+                class: end.and_then(|(_, class)| class),
+            })
+            .collect();
+        let last = waiting::telling(&handoffs)?;
+        let refused = last.outcome == Some(waiting::Outcome::Rejected);
+        refused.then(|| last.class.map(str::to_owned)).flatten()
     }
 }
 
@@ -393,7 +513,15 @@ pub fn list(
     let mut payments = Vec::with_capacity(records.len());
     for (record, summary) in &records {
         let (standing, couldnt_confirm) = hold.stands(&look, record)?;
-        payments.push(shown(record, summary, &standing, couldnt_confirm.as_ref()));
+        let mut payment = shown(record, summary, &standing, couldnt_confirm.as_ref());
+        if hold.desktop {
+            let signer = hold.signer_of(record).map(|(index, _)| index);
+            payment["account"] = json!(signer);
+            payment["reason_class"] = json!(hold.refused_class(&record.intent));
+            payment["key_kind"] = json!(executor::key_kind(record.key.as_deref()));
+            payment["safe"] = json!(hold.safe_of(record));
+        }
+        payments.push(payment);
     }
     Ok(json!({ "payments": payments, "next": next }))
 }

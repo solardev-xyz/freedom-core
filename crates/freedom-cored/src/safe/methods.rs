@@ -845,10 +845,12 @@ enum Work {
     None,
     /// The call to build the SafeTx for.
     Prepare(Call),
-    /// The SafeTx its token confirmed, and the caller's display data.
+    /// The SafeTx its token confirmed, the caller's display data, and the
+    /// page's key where a page proposed it.
     Propose {
         prepared: Box<Prepared>,
         display: Option<JsValue>,
+        site: Option<String>,
     },
     /// The pending SafeTx to execute, by its hash, as the codec read it
     /// before the reads.
@@ -1141,8 +1143,24 @@ impl Safes {
     /// executor it was priced for, the Safe's earlier one burnt. The payer
     /// must still be the Safe's executor, and its key must have the quoted
     /// address now ([`executor_checked`]); the token binds that address, so
-    /// no other key pays (design 0016, "The executor").
-    fn send_reply(&mut self, id: u64, safe: &Safe, payer: Payer, tx: &Value, ctx: &mut Ctx) -> Out {
+    /// no other key pays (design 0016, "The executor"). It binds the step's
+    /// intent key too ([`intent_key`]): the execution of the SafeTx `hash`,
+    /// or with none the Safe's deployment, which a desktop's `send.start`
+    /// journals its payment under, and who proposed its SafeTx (`source`,
+    /// [`entry::Entry::source`]; the wallet for a deployment): until a
+    /// desktop `send.start` takes a site's look, it pays only the wallet's
+    /// (design 0025, "A Safe's executor").
+    #[allow(clippy::too_many_arguments)]
+    fn send_reply(
+        &mut self,
+        id: u64,
+        safe: &Safe,
+        hash: Option<[u8; 32]>,
+        source: fc_approval::Source,
+        payer: Payer,
+        tx: &Value,
+        ctx: &mut Ctx,
+    ) -> Out {
         if safe.executor.as_ref().map(Executor::payer) != Some(payer) {
             return failed(id, &crate::accounts::signer_changed(payer.index));
         }
@@ -1150,9 +1168,13 @@ impl Safes {
             return failed(id, &error);
         }
         let account = payer.index;
+        let key = fc_approval::Keyed {
+            key: intent_key(&safe.address, hash.as_ref()),
+            source,
+        };
         let token = match ctx
             .approvals
-            .executor_token(account, tx, payer.address, ctx.clocks)
+            .executor_token(account, tx, payer.address, key, ctx.clocks)
         {
             Ok(token) => token,
             Err(error) => return failed(id, &error),
@@ -1399,6 +1421,7 @@ impl Safes {
                 let work = Work::Propose {
                     prepared: Box::new(prepared),
                     display,
+                    site: context.page.as_ref().map(|page| page.origin.clone()),
                 };
                 return Ok(self.check(id, Kind::Propose, safe, work, ctx.now));
             }
@@ -2045,9 +2068,17 @@ impl Safes {
             // the Safe's. One below it is `safe_nonce_behind`; one the Safe
             // has passed can never execute, so it isn't stored: it was
             // replaced (`SAFE_DISCARDED`).
-            Work::Propose { prepared, display } => match prepared.tx.nonce_state(&nonce) {
+            Work::Propose {
+                prepared,
+                display,
+                site,
+            } => match prepared.tx.nonce_state(&nonce) {
                 fc_safe::NonceState::Ready => {
-                    op.work = Work::Propose { prepared, display };
+                    op.work = Work::Propose {
+                        prepared,
+                        display,
+                        site,
+                    };
                     op.step = Step::Write;
                     self.ops.insert(id, op);
                     self.writes.push(id);
@@ -2122,7 +2153,8 @@ impl Safes {
         if op.kind == (Kind::Execute { fee_ack: true })
             && let Some(tx) = self.offered(&op.safe, Some(entry.hash), executor.payer(), &data)
         {
-            return vec![self.send_reply(id, &op.safe, executor.payer(), &tx, ctx)];
+            let (hash, source) = (Some(entry.hash), entry.source);
+            return vec![self.send_reply(id, &op.safe, hash, source, executor.payer(), &tx, ctx)];
         }
         let call = Priced::call(&executor.address, &op.safe.address, &data);
         op.work = Work::Exec {
@@ -2202,8 +2234,13 @@ impl Safes {
             return Vec::new();
         };
         match op.work {
-            Work::Propose { prepared, display } => {
-                match proposed(&op.safe, &prepared, display.as_ref(), state, ctx) {
+            Work::Propose {
+                prepared,
+                display,
+                site,
+            } => {
+                let shown = display.as_ref();
+                match proposed(&op.safe, &prepared, shown, site.as_deref(), state, ctx) {
                     Ok(state) => vec![js_reply(id, &state)],
                     Err(error) => vec![failed(id, &error)],
                 }
@@ -2327,7 +2364,16 @@ impl Safes {
                 let deployment = op.safe.setup.deployment(&op.safe.salt);
                 let tx = priced.tx(&deployment.to, &deployment.data);
                 let (payer, data) = (executor.payer(), &deployment.data);
-                self.judge(id, &op.safe, None, payer, data, tx, priced.cost, ctx)
+                self.judge(
+                    id,
+                    &op.safe,
+                    (None, fc_approval::Source::Wallet),
+                    payer,
+                    data,
+                    tx,
+                    priced.cost,
+                    ctx,
+                )
             }
             Kind::Deployed { .. }
             | Kind::Prepare
@@ -2361,8 +2407,8 @@ impl Safes {
         priced: &Priced,
         ctx: &mut Ctx,
     ) -> Out {
-        let safe = match still(&op.safe, hash, ctx) {
-            Ok((safe, _)) => safe,
+        let (safe, source) = match still(&op.safe, hash, ctx) {
+            Ok((safe, entry)) => (safe, entry.source),
             Err(error) => return failed(id, &error),
         };
         let Some(executor) = safe.executor.clone() else {
@@ -2372,7 +2418,16 @@ impl Safes {
             return failed(id, &crate::accounts::signer_changed(payer.index));
         }
         let tx = priced.tx(&safe.address, data);
-        self.judge(id, &safe, Some(*hash), payer, data, tx, priced.cost, ctx)
+        self.judge(
+            id,
+            &safe,
+            (Some(*hash), source),
+            payer,
+            data,
+            tx,
+            priced.cost,
+            ctx,
+        )
     }
 
     /// The executor's send `tx` for the Safe `safe`, judged by the fee
@@ -2380,14 +2435,15 @@ impl Safes {
     /// approves on its own (`autoApprove`: comparable, not above, not one
     /// endpoint's evidence) gets `{ send }` with its token; any other is
     /// offered, `{ fee_check }` with the verdict, nothing minted, and kept
-    /// for `fee_ack` to confirm (`hash`: the SafeTx it executes; `data`
-    /// what it sends; `cost` what `tx` costs at most).
+    /// for `fee_ack` to confirm (`hash`: the SafeTx it executes, and
+    /// who proposed it; `data` what it sends; `cost` what `tx` costs
+    /// at most).
     #[allow(clippy::too_many_arguments)]
     fn judge(
         &mut self,
         id: u64,
         safe: &Safe,
-        hash: Option<[u8; 32]>,
+        (hash, source): (Option<[u8; 32]>, fc_approval::Source),
         payer: Payer,
         data: &[u8],
         tx: Value,
@@ -2399,7 +2455,7 @@ impl Safes {
             .page_fee_check(&tx.to_string(), Some(false), ctx.clocks);
         let verdict: Value = serde_json::from_str(&verdict).unwrap_or(Value::Null);
         if verdict.get("autoApprove") == Some(&Value::Bool(true)) {
-            return self.send_reply(id, safe, payer, &tx, ctx);
+            return self.send_reply(id, safe, hash, source, payer, &tx, ctx);
         }
         crate::log::info(
             "a Safe executor's fee needs the user's confirmation",
@@ -2466,7 +2522,15 @@ impl Safes {
             "a Safe executor's fee confirmed: its offer prepared",
             json!({}),
         );
-        vec![self.send_reply(id, &op.safe, executor.payer(), &tx, ctx)]
+        vec![self.send_reply(
+            id,
+            &op.safe,
+            None,
+            fc_approval::Source::Wallet,
+            executor.payer(),
+            &tx,
+            ctx,
+        )]
     }
 
     /// The offer `fee_ack` confirms: the one the Safe `safe`'s executor
@@ -2551,6 +2615,20 @@ impl Safes {
             .retain(|_, (request, part)| *request != id || *part == Some(Part::Reference));
         self.marks.retain(|request| *request != id);
         self.writes.retain(|request| *request != id);
+    }
+}
+
+/// The intent key of a Safe step's send (design 0025, "A Safe's executor"),
+/// as main writes it today (`safe/core-sends.js` `execIntentKey`,
+/// `safe/core-accounts.js` `deployIntentKey`): the execution of the SafeTx
+/// `hash`, `safe-exec:<chain>:<safeTxHash>`, or with none the Safe's
+/// deployment, `safe-deploy:<chain>:<address>`, each on Gnosis, the only
+/// chain a Safe sends on, in decimal, the hash and the address in
+/// lowercase hex.
+pub fn intent_key(safe: &[u8; 20], hash: Option<&[u8; 32]>) -> String {
+    match hash {
+        Some(hash) => format!("safe-exec:{CHAIN_ID}:{}", to_hex(hash)),
+        None => format!("safe-deploy:{CHAIN_ID}:{}", to_hex(safe)),
     }
 }
 
@@ -2876,6 +2954,7 @@ fn proposed(
     checked: &Safe,
     prepared: &Prepared,
     display: Option<&JsValue>,
+    site: Option<&str>,
     state: &VaultState,
     ctx: &mut Ctx,
 ) -> Result<JsValue, ErrorBody> {
@@ -2912,6 +2991,11 @@ fn proposed(
     // The core's mark: the spent `safe-send` authorized this SafeTx, for
     // `safe.sign_owner` to sign it later (design 0016, "Owner signatures").
     entry::mark(&mut written, &safe.address, &prepared.hash);
+    // Who proposed it: the page's site, whatever `display` main gave, or
+    // the wallet. Until desktop sends a site's SafeTx with its look, a
+    // `send.start` pays only the wallet's (design 0025, "A Safe's
+    // executor").
+    entry::mark_source(&mut written, site);
     let durable = ctx
         .pending
         .set_where(safe.index, written.clone(), |current| match current {

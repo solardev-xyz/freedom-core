@@ -514,3 +514,128 @@ fn main_keeps_the_mark_only_for_the_same_safe_and_safe_tx() {
         assert_eq!(set(&entry, Some(&current)), entry);
     }
 }
+
+/// Who proposed an entry's SafeTx (design 0025, "A Safe's executor"): the
+/// wallet only by the core's mark of its own proposal, with no site named;
+/// a site by the core's mark of a page's, or the reference's
+/// `display.site`, any value but `null`; unrecorded otherwise, as every
+/// entry written before the mark is. Main's set can't give the mark, and
+/// keeps it only with the proposal mark, for the same Safe and SafeTx.
+#[test]
+fn who_proposed_an_entry_is_recorded() {
+    use fc_approval::Source;
+    let (pending, setup, safe) = start();
+    let owners = setup.owners();
+    let source = |entry: &Value| read(&js(entry), &safe, owners).unwrap().source;
+    assert_eq!(source(&pending), Source::Unrecorded, "the reference's");
+    for (what, value, named) in [
+        ("a site", json!("https://app.example"), Source::Site),
+        ("withdrawn", json!(null), Source::Unrecorded),
+        ("anything else", json!(5), Source::Site),
+    ] {
+        let entry = changed_by(&pending, |entry| entry["display"]["site"] = value);
+        assert_eq!(source(&entry), named, "{what}");
+    }
+    let hash: [u8; 32] = parse_bytes(pending["safeTxHash"].as_str().unwrap(), "")
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let marked = |site: Option<&str>| {
+        let mut entry = js(&pending);
+        mark(&mut entry, &safe, &hash);
+        mark_source(&mut entry, site);
+        entry
+    };
+    let wallet: Value = serde_json::from_str(&marked(None).stringify()).unwrap();
+    assert_eq!(wallet[SOURCE], "wallet");
+    assert_eq!(source(&wallet), Source::Wallet);
+    let displayed = changed_by(&wallet, |entry| {
+        entry["display"]["site"] = json!("https://a.example")
+    });
+    assert_eq!(source(&displayed), Source::Site);
+    let unmarked = changed_by(&wallet, |entry| {
+        entry.as_object_mut().unwrap().shift_remove(PROPOSAL);
+    });
+    assert_eq!(source(&unmarked), Source::Unrecorded, "no proposal mark");
+    let current = marked(Some("https://app.example"));
+    let site: Value = serde_json::from_str(&current.stringify()).unwrap();
+    assert_eq!(site[SOURCE], json!({ "site": "https://app.example" }));
+    assert_eq!(source(&site), Source::Site);
+    let set = |entry: &Value, current: Option<&JsValue>| -> Value {
+        serde_json::from_str(&from_main(js(entry), current).stringify()).unwrap()
+    };
+    // Main can't mark one, nor move the mark to another entry.
+    let sent = changed_by(&pending, |entry| entry[SOURCE] = json!("wallet"));
+    assert_eq!(set(&sent, None), pending);
+    assert_eq!(set(&sent, Some(&js(&pending))), pending);
+    // Main's signature more keeps it, after the proposal mark.
+    let other = checksum_address(&[0x77; 20]);
+    let signed = changed_by(&pending, |entry| {
+        entry["signatures"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "signer": other, "data": "0x00" }))
+    });
+    let written = set(&signed, Some(&current));
+    assert_eq!(written[SOURCE], json!({ "site": "https://app.example" }));
+    let keys: Vec<&String> = written.as_object().unwrap().keys().collect();
+    assert_eq!(keys[keys.len() - 2..], [PROPOSAL, SOURCE]);
+    assert_eq!(source(&written), Source::Site);
+    // Another SafeTx is another entry: nothing of the mark.
+    let elsewhere = changed_by(&pending, |entry| {
+        entry["safeTxHash"] = json!(to_hex(&[0x11; 32]))
+    });
+    assert_eq!(set(&elsewhere, Some(&current)).get(SOURCE), None);
+}
+
+/// A site the reference's `display.site` names stays in the same SafeTx's
+/// entry whatever `display` main's set sends (none, another, its site
+/// `null`, not an object): no write of main's takes a SafeTx from its
+/// site. Another SafeTx's entry isn't the site's.
+#[test]
+fn main_keeps_a_displayed_site_for_the_same_safe_tx() {
+    use fc_approval::Source;
+    let (pending, setup, safe) = start();
+    let owners = setup.owners();
+    let site = json!("https://app.example");
+    let current = changed_by(&pending, |entry| entry["display"]["site"] = site.clone());
+    let set = |entry: &Value| -> Value {
+        serde_json::from_str(&from_main(js(entry), Some(&js(&current))).stringify()).unwrap()
+    };
+    for (what, entry) in [
+        ("as it is", current.clone()),
+        (
+            "no display",
+            changed_by(&pending, |entry| {
+                entry.as_object_mut().unwrap().shift_remove("display");
+            }),
+        ),
+        ("the display without it", pending.clone()),
+        (
+            "withdrawn by main",
+            changed_by(&pending, |entry| entry["display"]["site"] = json!(null)),
+        ),
+        (
+            "another site",
+            changed_by(&pending, |entry| {
+                entry["display"]["site"] = json!("https://b.example")
+            }),
+        ),
+        (
+            "a display of text",
+            changed_by(&pending, |entry| entry["display"] = json!("x")),
+        ),
+    ] {
+        let written = set(&entry);
+        assert_eq!(written["display"]["site"], site, "{what}");
+        let read = read(&js(&written), &safe, owners).unwrap();
+        assert_eq!(read.source, Source::Site, "{what}");
+    }
+    // The rest of main's display stays as sent.
+    let written = set(&pending);
+    assert_eq!(written["display"]["amount"], pending["display"]["amount"]);
+    let elsewhere = changed_by(&pending, |entry| {
+        entry["safeTxHash"] = json!(to_hex(&[0x11; 32]))
+    });
+    assert_eq!(set(&elsewhere)["display"].get("site"), None);
+}

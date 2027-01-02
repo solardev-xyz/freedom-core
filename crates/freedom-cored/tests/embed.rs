@@ -42,6 +42,9 @@ mod page_sends;
 mod private_payments;
 #[path = "embed/remote.rs"]
 mod remote;
+#[cfg(feature = "testhooks")]
+#[path = "embed/safe_sends.rs"]
+mod safe_sends;
 #[path = "embed/sends.rs"]
 mod sends;
 
@@ -160,6 +163,9 @@ struct Shell {
     /// the permission files.
     moved: Vec<&'static str>,
     grants: Vec<&'static str>,
+    /// Main's Safe runs on the core: its desktop hello declares SAFE-3's
+    /// `safe3` (design 0016, C1).
+    safe3: bool,
 }
 
 /// `freedom-cored serve` over a test's profile, as main runs it.
@@ -217,6 +223,7 @@ impl Shell {
             old_app: false,
             moved: Vec::new(),
             grants: vec!["dapp"],
+            safe3: false,
         }
     }
 
@@ -334,6 +341,9 @@ impl Shell {
             });
             if declares_sends() {
                 hello["sends"] = json!(true);
+            }
+            if self.safe3 {
+                hello["safe3"] = json!(true);
             }
             return self.begin("shell", "core.hello", hello);
         }

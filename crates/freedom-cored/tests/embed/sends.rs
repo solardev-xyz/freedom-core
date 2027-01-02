@@ -42,8 +42,15 @@ pub struct Payer {
     /// What the node says of blocks and receipts. None: it has none.
     #[cfg(feature = "testhooks")]
     pub chain: Option<chain::Chain>,
+    /// What the node answers the reads no other member does, where it
+    /// answers them: a Safe's, say. The method and its params, and the
+    /// result.
+    pub reads: Option<Reads>,
     pub done: BTreeMap<u64, Value>,
 }
+
+/// A node's answers to reads ([`Payer::reads`]).
+pub type Reads = Box<dyn Fn(&str, &Value) -> Option<Value>>;
 
 /// The node took it: it answers its hash.
 pub fn accepts() -> Value {
@@ -85,9 +92,17 @@ impl Payer {
 
     /// An engine on what is at `root`.
     pub fn over(root: &Path) -> Payer {
+        Payer::over_with(root, &[], false)
+    }
+
+    /// [`Payer::over`], its hello handing over the stores `more` too, and
+    /// declaring SAFE-3's `safe3` where `safe3` is true.
+    pub fn over_with(root: &Path, more: &[&'static str], safe3: bool) -> Payer {
         let mut shell = Shell::over(root, KEYS.stores());
         shell.moved = vec!["intents", "payments"];
+        shell.moved.extend(more);
         shell.grants = vec!["dapp"];
+        shell.safe3 = safe3;
         shell.hello();
         let set = shell.call("shell", "chain.configure", chains());
         assert!(set["result"].is_object(), "{set}");
@@ -106,6 +121,7 @@ impl Payer {
             colibri: Vec::new(),
             #[cfg(feature = "testhooks")]
             chain: None,
+            reads: None,
             done: BTreeMap::new(),
         }
     }
@@ -191,6 +207,13 @@ impl Payer {
         #[cfg(feature = "testhooks")]
         if let Some(answer) = self.of_the_chain(request) {
             return self.node(request, &answer);
+        }
+        let read = self.reads.as_ref().and_then(|reads| {
+            let params = params_of(request);
+            reads(&method_of(request), &params)
+        });
+        if let Some(result) = read {
+            return self.node(request, &json!({ "result": result }));
         }
         let answer = match method_of(request).as_str() {
             "eth_getTransactionCount" => json!({ "result": self.count }),

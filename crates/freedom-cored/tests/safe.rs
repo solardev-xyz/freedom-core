@@ -666,6 +666,10 @@ fn a_safe_tx_is_prepared_proposed_and_reloaded() {
             "safeTxHash": pending["safeTxHash"],
         }))
     );
+    // And who proposed it, last: the wallet (design 0025, "A Safe's
+    // executor").
+    let source = entry.as_object_mut().unwrap().shift_remove("coreSource");
+    assert_eq!(source, Some(json!("wallet")));
     assert_eq!(entry, *pending);
     // A restart reads it back, the vault locked.
     drop(core);
@@ -834,6 +838,12 @@ fn a_proposed_safe_tx_is_executed_through_the_prepared_send() {
     );
     let (reply, _) = served_for(&mut core, 9, &owners);
     assert_eq!(reply["result"]["collected"], 1, "{reply}");
+    // The wallet's own proposal says so (design 0025, "A Safe's executor").
+    let file: Value = serde_json::from_str(
+        &std::fs::read_to_string(core.grant_root.join("safe-pending.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file[index.to_string()]["coreSource"], "wallet");
     // Executed: the eight again, the nonce last, then the quote.
     send(
         &mut core,
