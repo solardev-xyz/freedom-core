@@ -2004,6 +2004,70 @@ mod desktop_alone {
         });
     }
 
+    /// A phone's or a Safe's send never opens the journal (design 0025, "The
+    /// page's"): a damaged one stays as it is, byte for byte, neither set
+    /// aside nor compacted, through each device's prompt and its `{ device }`,
+    /// before the first sweep. The first payment the core sends itself reads
+    /// it, and sets it aside as any load does.
+    #[test]
+    fn a_devices_send_leaves_the_journal_alone() {
+        const SAFE: &str = "0x1111111111111111111111111111111111111111";
+        on_desktop(|| {
+            let _alone = alone();
+            let (root, ..) = dirs();
+            let mut web = Web::new(root.path(), &json!({}));
+            let mut index = |method: &str, params: Value| {
+                let added = web.payer.shell.call("shell", method, params);
+                let index = added["result"]["wallet"]["index"].as_u64();
+                u32::try_from(index.unwrap_or_else(|| panic!("{added}"))).unwrap()
+            };
+            let phone = index("accounts.add_remote", json!({ "address": PHONE }));
+            let safe = index(
+                "accounts.add_safe",
+                json!({ "address": SAFE, "owners": [0, 1], "threshold": 1, "salt_nonce": "0" }),
+            );
+            assert_eq!(web.payer.shell.close(), End::Closed);
+            let vault = "https://vault.example";
+            let grants = json!({
+                SITE: grant(SITE, phone, 100), OTHER: grant(OTHER, safe, 100),
+                vault: grant(vault, 0, 100),
+            });
+            let dir = root.path().join("userData");
+            let file = dir.join("wallet-intents.jsonl");
+            let damaged = b"this line is no record\n".to_vec();
+            std::fs::write(&file, &damaged).unwrap();
+            let journals = || -> Vec<String> {
+                let mut names: Vec<String> = std::fs::read_dir(&dir)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.starts_with("wallet-intents"))
+                    .collect();
+                names.sort();
+                names
+            };
+            let before = journals();
+            let untouched = |what: &str| {
+                assert_eq!(std::fs::read(&file).unwrap(), damaged, "{what}");
+                assert_eq!(journals(), before, "{what}");
+            };
+            let mut web = Web::again(root.path(), &grants, 2);
+            web.payer.opens();
+            for (site, kind) in [(SITE, "remote"), (OTHER, "safe")] {
+                let id = web.asks(site, &call(1));
+                let prompt = web.prompted();
+                untouched(kind);
+                web.yes(&prompt, &json!({}));
+                let answer = web.payer.answer(id);
+                assert_eq!(answer["result"]["device"]["type"], kind, "{answer}");
+                untouched(kind);
+            }
+            let hash = web.pays(vault, &call(1));
+            assert_ne!(journals(), before);
+            assert_eq!(web.payer.held_payments()[0]["hash"], hash);
+            web.ends();
+        });
+    }
+
     /// The chain becomes far cheaper while the user reads: the fee is then
     /// above the check's threshold at the approve.
     fn cheaper(web: &mut Web) {

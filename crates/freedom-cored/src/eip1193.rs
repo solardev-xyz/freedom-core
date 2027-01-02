@@ -905,10 +905,6 @@ impl Connects {
                 if let Some((wallets, active)) = vault.own_wallets() {
                     send.replace_wallets(wallets, active);
                 }
-                if vault.sends_itself() {
-                    let busy = self.sites.contains_key(&held.key);
-                    send.replace_paused(busy || vault.sends().waits_for(&held.key));
-                }
                 let prepared = send.prepare(
                     held.context.agent,
                     |key| vault.dapp_entry(key),
@@ -928,7 +924,16 @@ impl Connects {
                     {
                         vec![error(id, refused)]
                     }
-                    Ok(prepare) => {
+                    Ok(mut prepare) => {
+                        // D12's pause is the core's where it sends the payment
+                        // itself: the site's turn and its held payments, read
+                        // once the signer is known, so that a device's send,
+                        // which no rule answers, never opens the journal. A
+                        // journal that can't be read counts as a held payment.
+                        if vault.sends_itself() && prepare.device().is_none() {
+                            let busy = self.sites.contains_key(&held.key);
+                            prepare.replace_paused(busy || vault.sends().waits_for(&held.key));
+                        }
                         let agent = held.context.agent;
                         let chosen = prepare.rule_query(agent).is_some_and(|query| {
                             vault.eip1193_send_rule(agent, &query) == send::RuleNow::Covered
