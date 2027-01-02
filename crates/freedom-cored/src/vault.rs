@@ -191,6 +191,10 @@ pub enum Out {
     /// design 0025, DSK-2): from its request to the payments, and back.
     Payment(crate::sends::FromPage),
     Page(crate::sends::ToPage),
+    /// A site's turn for a `send.*` request of main's (design 0025, "A
+    /// Safe's executor"; DSK-5b): from the payments to the page requests,
+    /// which keep each site's turn, and back.
+    SiteTurn(crate::sends::SiteTurn),
 }
 
 /// Where a backup copy is: its id, and the place.
@@ -1707,6 +1711,7 @@ impl Vault {
             front,
             desktop: self.host == Host::Process,
             displays: &mut self.displays,
+            safe_pending: &self.safe_pending,
             resolved: std::collections::BTreeMap::new(),
             notes: crate::sends::Notes::default(),
         }

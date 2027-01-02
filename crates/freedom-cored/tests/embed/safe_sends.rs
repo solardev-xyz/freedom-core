@@ -9,6 +9,10 @@
 //! `vectors/safe.json`'s `one-of-two` flow: a Safe of abandon-12's accounts
 //! 0 and 1, 1 of 2.
 
+// A site's SafeTx, and a held execution from its board (DSK-5b).
+#[path = "safe_sends_board.rs"]
+mod board;
+
 use super::desktop_sends::{OWN, is_the_references, the_references_rows};
 use super::sends::{
     GWEI, Payer, Reads, SECOND, accepts, coins, decoded, hash_of, refuses, sender_of, unsent,
@@ -673,8 +677,11 @@ fn mains_journal(root: &Path, payments: &[(Value, Vec<Value>)]) -> Vec<Value> {
                 .unwrap()
                 .sign(&key)
                 .unwrap();
+            let chain = tx["chain_id"]
+                .as_str()
+                .map_or(100, |id| id.parse::<u64>().unwrap());
             let mut commit = json!({
-                "run": run, "chain_id": 100, "sender": WALLET,
+                "run": run, "chain_id": chain, "sender": WALLET,
                 "nonce": tx["nonce"].as_str().unwrap().parse::<u64>().unwrap(),
                 "hash": fc_evm::to_hex(&signed.hash), "raw": fc_evm::to_hex(&signed.raw),
             });
@@ -904,8 +911,8 @@ fn a_held_key_refuses_a_start_as_it_arrives() {
     });
 }
 
-/// Until a desktop `send.start` takes a site's look (DSK-5b) it pays only
-/// a SafeTx the wallet proposed, as its entry records it:
+/// Without the site's look (DSK-5b) a desktop `send.start` pays only a
+/// SafeTx the wallet proposed, as its entry records it:
 /// - a site's, whether the reference's board names its site
 ///   (`display.site`) or the core marked a page's proposal (`coreSource`),
 ///   is `SAFE_SITE_LOOK`;

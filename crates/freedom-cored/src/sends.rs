@@ -55,6 +55,23 @@
 //!   held all the while. In the step of the device's checked signature the
 //!   commit and the handoff. Until then a cancel ends it with nothing
 //!   written, and the next send gets the same nonce.
+//! - **A site's SafeTx on desktop** (design 0025, DSK-5b): its execution
+//!   takes the site's turn, which the page requests keep
+//!   ([`crate::eip1193::Connects::visit`]), before the account's, and asks
+//!   main to run the site's guard under both (`shell.send_look { request
+//!   }` → `{ go }`): a first execution's (`send.start` with `look` and the
+//!   site as `row.origin`) before its signature, within the 30 s of its
+//!   count; a held one's from its board (`send.again { intent_id, hash,
+//!   safe_step }`, the one resend without a token) within 30 s of both
+//!   turns, for the site the journal names, which every check is made
+//!   against once more in the step of main's `go`. A guard that says no
+//!   ends it `not_authorized` (`site_withdrawn`), nothing signed or handed
+//!   over; a late or unreadable answer ends it unsent. `send.withdraw_origin`
+//!   takes a site's SafeTx from its site ([`executor`]).
+//! - **The core's requests to main** go through one gate: a Ledger's
+//!   `shell.ledger_prepare` and a site's `shell.send_look`, each the step
+//!   of its request ([`Step::Prepare`], [`Step::Guard`]), in one queue and
+//!   one map of what is out ([`Sends::answered`]).
 //! - Nothing here logs an address, a hash or a node's text.
 
 mod executor;
@@ -63,7 +80,7 @@ mod held;
 mod history;
 mod page;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -105,6 +122,7 @@ pub const METHODS: &[&str] = &[
     "send.close",
     "send.fees",
     "send.list",
+    "send.withdraw_origin",
 ];
 
 /// The bit that marks a send's own chain reads' tags: below a page send's
@@ -162,6 +180,10 @@ const OWN_MEMBERS: [&str; 9] = [
 /// Ledger's send", 3).
 pub const PREPARE: &str = "shell.ledger_prepare";
 
+/// The core's request to main for a site's guard (design 0025, "A Safe's
+/// executor"; DSK-5b).
+pub const LOOK: &str = "shell.send_look";
+
 pub fn handles(method: &str) -> bool {
     METHODS.contains(&method)
 }
@@ -184,6 +206,10 @@ pub struct Hold<'a> {
     /// them, whichever step makes it, and they go with it, or with the
     /// payment's end. At most as many as the journal holds.
     pub displays: &'a mut BTreeMap<String, Map<String, Value>>,
+    /// The pending Safe transactions, which a held execution's retry from
+    /// its board is checked against (design 0025, DSK-5b), and whose entry
+    /// `send.withdraw_origin` takes from its site.
+    pub safe_pending: &'a crate::safe_pending::SafePending,
     /// The accounts [`Hold::signer_of`] found for a sender and its recorded
     /// index in this step: the records and the vault don't change within
     /// one, and each look derives every vault account's address.
@@ -210,16 +236,53 @@ pub struct Sends {
     receipts: Receipts,
     /// Something of [`follow`]'s waits for the app to come back.
     put_off: bool,
-    /// Where the core's requests to main go: `shell.ledger_prepare`.
+    /// Where the core's requests to main go: `shell.ledger_prepare` and
+    /// `shell.send_look`.
     main: Main,
-    /// Each `shell.ledger_prepare` out at main, and the request it is for.
-    asked: BTreeMap<u64, u64>,
-    /// The requests whose `shell.ledger_prepare` waits for room, in order.
+    /// Each request out at main: the request it is for (none once that has
+    /// ended and the core cancelled it, until main's answer comes, as every
+    /// request's does, 0001), and which of the two it is, so that its
+    /// answer is read by its own rule.
+    asked: BTreeMap<u64, (Option<u64>, ToMain)>,
+    /// The requests whose request to main waits for room, in order: a
+    /// [`Step::Prepare`]'s or a [`Step::Guard`]'s.
     queued: VecDeque<u64>,
     /// When each request's presented token dies, by the vault's clock: until
     /// its authorization is spent, the request ends then, whatever it waits
     /// for (design 0025, "Clocks").
     expiries: BTreeMap<u64, u64>,
+    /// The requests that wait for a site's turn or have it, at the page
+    /// requests' ([`SiteTurn`]).
+    sited: BTreeSet<u64>,
+    /// Those of them that have left it since the page requests last heard.
+    left: Vec<u64>,
+}
+
+/// Which of the core's requests to main one is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToMain {
+    /// `shell.ledger_prepare`, whose reply is read strictly: one in no
+    /// form of its own ends the connection.
+    Prepare,
+    /// `shell.send_look`, whose reply its send reads for itself: one it
+    /// can't read ends the send unsent.
+    Look,
+}
+
+/// A site's turn for a `send.*` request of main's, the execution of a
+/// site's SafeTx (design 0025, "A Safe's executor"; DSK-5b), between the
+/// payments and the page requests, which keep each site's turn
+/// ([`crate::eip1193::Connects::visit`]). Each is answered in the same step
+/// of the loop.
+pub enum SiteTurn {
+    /// To the page requests: request `id` waits for `site`'s turn.
+    Take { id: u64, site: String },
+    /// To the page requests: request `id` has left it.
+    Leave(u64),
+    /// To the payments: request `id` has the site's turn.
+    Given(u64),
+    /// To the payments: too many wait for the site's turn.
+    Busy(u64),
 }
 
 /// The gate the core's requests to main go through, and the payments' share
@@ -250,6 +313,13 @@ struct Open {
 }
 
 enum Step {
+    /// A site's SafeTx's execution (design 0025, DSK-5b): behind others of
+    /// its site, until this time by the vault's clock; then its account's.
+    Site {
+        account: Account,
+        until: u64,
+        work: Work,
+    },
     /// Behind others of its account, until this time by the vault's clock.
     Turn {
         account: Account,
@@ -282,8 +352,34 @@ enum Step {
     /// A Ledger's, 4 and 5: its signature on the device lane, its
     /// authorization spent.
     Signing { account: Account, ledger: Ledger },
+    /// A site's SafeTx's execution (design 0025, DSK-5b), both turns its:
+    /// main is asked to run the site's guard until `until`; `asked`, its
+    /// request, once it is out.
+    Guard {
+        account: Account,
+        guarded: Guarded,
+        until: Instant,
+        asked: Option<u64>,
+    },
     /// Handed over: its broadcast is out.
     Broadcast(Sent),
+}
+
+/// What waits for a site's guard.
+enum Guarded {
+    /// A first execution, at the account's count.
+    Start { start: Box<Start>, pending: u64 },
+    /// A held execution, sent again from its board.
+    Retry(executor::Retry),
+}
+
+impl Guarded {
+    fn token(&self) -> Option<&str> {
+        match self {
+            Guarded::Start { start, .. } => start.token(),
+            Guarded::Retry(_) => None,
+        }
+    }
 }
 
 /// A Ledger's signature under way (design 0025, "A Ledger's send").
@@ -346,6 +442,9 @@ enum Work {
     /// signed at the held deployment's nonce under its token (design 0025,
     /// "A Safe's executor").
     SpeedUp(executor::SpeedUp),
+    /// Desktop's: a held execution sent again from its board, without a
+    /// token (design 0025, "A Safe's executor"; DSK-5b).
+    Retry(executor::Retry),
     Discard {
         intent: String,
     },
@@ -367,7 +466,7 @@ impl Work {
             Work::Again { token, .. } | Work::Close { token, .. } => {
                 token.as_deref().map(String::as_str)
             }
-            Work::Discard { .. } => None,
+            Work::Discard { .. } | Work::Retry(_) => None,
         }
     }
 }
@@ -386,6 +485,10 @@ pub struct Start {
     /// A Ledger account's (design 0025, "A Ledger's send"): signed on the
     /// device, with the key the core's own record gives.
     ledger: bool,
+    /// A site's SafeTx's first execution on desktop (design 0025, DSK-5b):
+    /// it takes the site's turn, `row.origin`, and main runs the site's
+    /// guard before the signature.
+    look: bool,
 }
 
 /// A desktop's `send.start`'s `row` (design 0025, "The row"): the journal's
@@ -492,7 +595,7 @@ impl From<ErrorBody> for Refusal {
 impl Sends {
     /// `requests` and `out` are the gate and the writer the core's requests
     /// to main go through; `wake` is called when a `shell.ledger_prepare`
-    /// that waited for room may go ([`Sends::pump`]).
+    /// or a `shell.send_look` that waited for room may go ([`Sends::pump`]).
     pub fn new(
         requests: Arc<Requests>,
         out: Sender<transport::Out>,
@@ -516,6 +619,8 @@ impl Sends {
             asked: BTreeMap::new(),
             queued: VecDeque::new(),
             expiries: BTreeMap::new(),
+            sited: BTreeSet::new(),
+            left: Vec::new(),
         }
     }
 
@@ -543,6 +648,9 @@ impl Sends {
                 "send.list" => held::list(&mut hold, &params, &self.broadcasting())
                     .map(|page| outs.push(reply(id, &page))),
                 "send.fees" => self.fees(id, context, &params, &mut hold, &mut outs),
+                // Answered at once (design 0025, DSK-5b).
+                "send.withdraw_origin" => executor::withdraw_origin(&mut hold, &params)
+                    .map(|answer| outs.push(reply(id, &answer))),
                 _ => self.queue(id, method, context, &params, &mut hold, &mut outs),
             },
         };
@@ -552,9 +660,18 @@ impl Sends {
             }
             outs.push(refuse(id, &error));
         }
-        self.follow(&mut hold, &mut outs);
+        self.after(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
+    }
+
+    /// After each step: the page requests hear which requests left a
+    /// site's turn, and [`follow`]'s work.
+    fn after(&mut self, hold: &mut Hold<'_>, outs: &mut Vec<Out>) {
+        for id in std::mem::take(&mut self.left) {
+            outs.push(Out::SiteTurn(SiteTurn::Leave(id)));
+        }
+        self.follow(hold, outs);
     }
 
     /// `send.fees { intent_id }`: what a replacement has to pay, once today's
@@ -601,7 +718,7 @@ impl Sends {
         outs: &mut Vec<Out>,
     ) -> Result<(), ErrorBody> {
         hold.moved()?;
-        let (account, work) = match method {
+        let (account, site, work) = match method {
             "send.start" => {
                 let (account, start) = start(params, hold)?;
                 // A Safe step's key is looked at as the request arrives,
@@ -611,7 +728,16 @@ impl Sends {
                 if let Some(key) = start.key() {
                     hold.fresh_under(key, &account)?;
                 }
-                (account, Work::Start(start))
+                // A site's SafeTx takes its site's turn first (DSK-5b).
+                let site = start.row.origin.clone().filter(|_| start.look);
+                (account, site, Work::Start(start))
+            }
+            // A held execution sent again from its board, without a token
+            // (design 0025, "A Safe's executor"; DSK-5b): under the site's
+            // turn the journal names now, then the account's.
+            "send.again" if hold.desktop && params.get("safe_step").is_some() => {
+                let (record, retry) = executor::Retry::of(params, hold)?;
+                (record.account(), record.origin, Work::Retry(retry))
             }
             "send.again" => {
                 let fields = object(params, &hold.token_named(&["intent_id"]), &["hash"])?;
@@ -624,6 +750,7 @@ impl Sends {
                 let intent = record.intent.clone();
                 (
                     record.account(),
+                    None,
                     Work::Again {
                         intent,
                         hash,
@@ -635,7 +762,7 @@ impl Sends {
             // `safe.deploy`'s (design 0025, "A Safe's executor").
             "send.replace" if hold.desktop && params.get("tx").is_some() => {
                 let speed_up = executor::SpeedUp::of(params, hold)?;
-                (speed_up.account(), Work::SpeedUp(speed_up))
+                (speed_up.account(), None, Work::SpeedUp(speed_up))
             }
             "send.replace" => {
                 let fields = object(params, &["intent_id", "fees", "token"], &[])?;
@@ -649,6 +776,7 @@ impl Sends {
                 }
                 (
                     record.account(),
+                    None,
                     Work::Replace {
                         intent,
                         fees,
@@ -661,7 +789,7 @@ impl Sends {
                 let fields = object(params, &["intent_id"], &[])?;
                 let record = hold.record(text(fields, "intent_id")?)?;
                 let intent = record.intent.clone();
-                (record.account(), Work::Discard { intent })
+                (record.account(), None, Work::Discard { intent })
             }
             "send.close" => {
                 let named = hold.token_named(&["intent_id", "block"]);
@@ -674,6 +802,7 @@ impl Sends {
                 let intent = record.intent.clone();
                 (
                     record.account(),
+                    None,
                     Work::Close {
                         intent,
                         block,
@@ -684,8 +813,93 @@ impl Sends {
             _ => return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method")),
         };
         let until = hold.clocks.vault_ms.saturating_add(TURN_MS);
-        self.enter(id, context, account, until, work, hold, outs)
-            .map_err(|refusal| *refusal.error)
+        match site {
+            Some(site) => self.visit(id, context, (account, site), until, work, hold, outs),
+            None => self
+                .enter(id, context, account, until, work, hold, outs)
+                .map_err(|refusal| *refusal.error),
+        }
+    }
+
+    /// Puts request `id`, a site's SafeTx's execution (design 0025,
+    /// DSK-5b), behind the others of its site, whose turn the page requests
+    /// keep; then, once it has it ([`Sends::site_given`]), behind the
+    /// others of its account. Its token's clock runs from now, as it does
+    /// behind the account's others ("Clocks").
+    #[allow(clippy::too_many_arguments)]
+    fn visit(
+        &mut self,
+        id: u64,
+        context: &Context,
+        (account, site): (Account, String),
+        until: u64,
+        work: Work,
+        hold: &mut Hold<'_>,
+        outs: &mut Vec<Out>,
+    ) -> Result<(), ErrorBody> {
+        self.room()?;
+        let expiry = work
+            .token()
+            .and_then(|token| hold.approvals.token_expiry(token));
+        if let Some(at) = expiry {
+            self.expiries.insert(id, at);
+        }
+        let step = Step::Site {
+            account,
+            until,
+            work,
+        };
+        let context = context.clone();
+        self.open.insert(id, Open { context, step });
+        self.sited.insert(id);
+        outs.push(Out::SiteTurn(SiteTurn::Take { id, site }));
+        Ok(())
+    }
+
+    /// Whether request `id` has its site's turn now (`given`), or too many
+    /// wait for it. One that has ended meanwhile has left it.
+    pub fn site_given(&mut self, id: u64, given: bool, vault: &mut Vault) -> Vec<Out> {
+        let mut outs = Vec::new();
+        let mut hold = vault.sends();
+        match self.open.remove(&id) {
+            Some(Open {
+                context,
+                step:
+                    Step::Site {
+                        account,
+                        until,
+                        work,
+                    },
+            }) => {
+                let token = work.token().map(|token| Zeroizing::new(token.to_owned()));
+                let entered = match given {
+                    true => self.enter(id, &context, account, until, work, &mut hold, &mut outs),
+                    false => Err(site_waiting()),
+                };
+                if let Err(refusal) = entered {
+                    if let Some(token) = &token {
+                        hold.approvals.burn(token);
+                    }
+                    self.expiries.remove(&id);
+                    self.unsite(id);
+                    outs.push(answer(id, &context, Err(refusal), hold.desktop));
+                }
+            }
+            Some(open) => {
+                self.open.insert(id, open);
+            }
+            None => {}
+        }
+        self.after(&mut hold, &mut outs);
+        vault.after_send(&mut outs);
+        outs
+    }
+
+    /// Request `id` leaves its site's turn, if it waited for one or had it.
+    fn unsite(&mut self, id: u64) {
+        if self.sited.remove(&id) {
+            self.left.push(id);
+        }
     }
 
     /// Puts `work` behind the others of its account.
@@ -773,7 +987,7 @@ impl Sends {
                 }
             }
         }
-        self.follow(&mut hold, &mut outs);
+        self.after(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
     }
@@ -869,6 +1083,33 @@ impl Sends {
                 self.open.insert(id, Open { context, step });
                 return;
             }
+            // A held execution from its board (design 0025, DSK-5b): checked
+            // under both turns; where the journal names a site, main runs
+            // its guard within 30 s of them, the turns kept meanwhile.
+            if let Work::Retry(retry) = work {
+                // The look's 30 s count from here, the checks among them.
+                let window = crate::testhooks::send_look_ms(READ_MS);
+                let until = Instant::now() + Duration::from_millis(window);
+                let broadcasting = self.broadcasting();
+                match hold.board_checked(&retry, &broadcasting) {
+                    Ok(record) if record.origin.is_some() => {
+                        let guarded = Guarded::Retry(retry);
+                        self.guard(id, context, account.clone(), guarded, until, hold, outs);
+                        return;
+                    }
+                    checked => {
+                        let done = checked
+                            .map_err(Refusal::from)
+                            .and_then(|record| {
+                                hold.hand_over(&record.intent, Some(&record.hash), None)
+                            })
+                            .map(Some);
+                        self.leave(account, id);
+                        self.acted(id, context, done, hold.desktop, outs);
+                        continue;
+                    }
+                }
+            }
             let done = match self.act(&context, &work, hold) {
                 // A Ledger signs it (design 0025, "A Ledger's send"): the
                 // turn stays the request's, and the token goes with the
@@ -917,6 +1158,8 @@ impl Sends {
             Work::SpeedUp(speed_up) => speed_up
                 .run(context, hold, &broadcasting)
                 .map(|handed| Acted::Handed(Box::new(handed))),
+            // At its turn ([`Sends::run`]).
+            Work::Retry(_) => Err(crate::vault::internal().into()),
             Work::Discard { intent } => {
                 hold.offered(intent, &broadcasting, |may| may.discard)?;
                 hold.discard(intent)?;
@@ -973,6 +1216,8 @@ impl Sends {
             .collect()
     }
 
+    /// Request `id` leaves its account's turn, and its site's if it has
+    /// one: it has handed its payment over, or it has ended.
     fn leave(&mut self, account: &Account, id: u64) {
         if let Some(turn) = self.turns.get_mut(account) {
             turn.retain(|other| *other != id);
@@ -980,6 +1225,7 @@ impl Sends {
                 self.turns.remove(account);
             }
         }
+        self.unsite(id);
     }
 
     fn read(
@@ -1036,6 +1282,18 @@ impl Sends {
                 start,
                 since,
             } => match counted(account.0, payload) {
+                // A site's SafeTx's first execution (design 0025, DSK-5b):
+                // main runs the site's guard within what is left of the
+                // count's 30 s.
+                Ok(pending) if start.look => {
+                    let window = crate::testhooks::send_look_ms(READ_MS);
+                    let until = since + Duration::from_millis(window);
+                    let guarded = Guarded::Start {
+                        start: Box::new(start),
+                        pending,
+                    };
+                    self.guard(id, context, account, guarded, until, &mut hold, &mut outs);
+                }
                 Ok(pending) if context.page.is_some() => {
                     let spent = u64::try_from(since.elapsed().as_millis()).unwrap_or(READ_MS);
                     let left_ms = crate::testhooks::send_look_ms(READ_MS).saturating_sub(spent);
@@ -1071,14 +1329,16 @@ impl Sends {
                 used = sent.ruled.filter(|_| ended.is_ok());
                 outs.push(answer(id, &context, ended, hold.desktop));
             }
-            step @ (Step::Turn { .. }
+            step @ (Step::Site { .. }
+            | Step::Turn { .. }
             | Step::Look { .. }
             | Step::Prepare { .. }
-            | Step::Signing { .. }) => {
+            | Step::Signing { .. }
+            | Step::Guard { .. }) => {
                 self.open.insert(id, Open { context, step });
             }
         }
-        self.follow(&mut hold, &mut outs);
+        self.after(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         if let Some(site) = used {
             outs.extend(vault.eip1193_touch(&site, None));
@@ -1113,7 +1373,7 @@ impl Sends {
         let mut outs = Vec::new();
         let mut hold = vault.sends();
         self.end_with(id, refusal, &mut hold, &mut outs);
-        self.follow(&mut hold, &mut outs);
+        self.after(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
     }
@@ -1127,9 +1387,13 @@ impl Sends {
     }
 
     /// Request `id` ended at `step`, with nothing of it signed: its token is
-    /// burnt, its request to main cancelled, and its turn passed on.
+    /// burnt, its request to main cancelled, and its turns passed on.
     fn over(&mut self, id: u64, step: &Step, hold: &mut Hold<'_>, outs: &mut Vec<Out>) {
         let (token, account) = match step {
+            Step::Site { work, .. } => {
+                self.unsite(id);
+                (work.token(), None)
+            }
             Step::Turn { account, work, .. } => (work.token(), Some(account)),
             Step::Count { account, start, .. } | Step::Look { account, start, .. } => {
                 (start.token(), Some(account))
@@ -1147,6 +1411,18 @@ impl Sends {
                 (ledger.token(), Some(account))
             }
             Step::Signing { account, ledger } => (ledger.token(), Some(account)),
+            Step::Guard {
+                account,
+                guarded,
+                asked,
+                ..
+            } => {
+                self.queued.retain(|queued| *queued != id);
+                if let Some(core) = asked {
+                    self.unask(*core, outs);
+                }
+                (guarded.token(), Some(account))
+            }
             Step::Fees(_) | Step::Broadcast(_) => (None, None),
         };
         if let Some(token) = token {
@@ -1174,7 +1450,7 @@ impl Sends {
             .flatten()
             .min()
             .map(|left| Instant::now() + left);
-        [turn_or_look, self.preparing().map(|(_, until)| until).min()]
+        [turn_or_look, self.asking().map(|(_, until)| until).min()]
             .into_iter()
             .flatten()
             .min()
@@ -1197,9 +1473,14 @@ impl Sends {
             .map(|(id, until)| (id, self.expiries.get(&id).is_some_and(|at| *at < until)))
             .collect();
         for (id, died) in due {
-            let refusal = match died {
-                true => crate::approvals::token_expired().into(),
-                false => waiting(),
+            let at_site = matches!(
+                self.open.get(&id).map(|open| &open.step),
+                Some(Step::Site { .. })
+            );
+            let refusal = match (died, at_site) {
+                (true, _) => crate::approvals::token_expired().into(),
+                (false, true) => site_waiting(),
+                (false, false) => waiting(),
             };
             outs.extend(self.end(id, refusal, vault));
         }
@@ -1215,19 +1496,23 @@ impl Sends {
             let expired = crate::approvals::token_expired().into();
             outs.extend(self.end(id, expired, vault));
         }
-        // A Ledger's preparation main didn't answer in time: its request is
-        // cancelled, and nothing is signed (design 0025, "Methods").
+        // A Ledger's preparation, or a site's guard, main didn't answer in
+        // time: its request is cancelled, and nothing is signed or handed
+        // over (design 0025, "Methods and protocol").
         let late: Vec<u64> = self
-            .preparing()
+            .asking()
             .filter(|(_, until)| *until <= Instant::now())
             .map(|(id, _)| id)
             .collect();
         for id in late {
-            outs.extend(self.end(id, unprepared(), vault));
+            let mut hold = vault.sends();
+            let refusal = self.unanswered(id, &mut hold);
+            drop(hold);
+            outs.extend(self.end(id, refusal, vault));
         }
         if self.follow_due(vault).is_some_and(|due| due <= now) {
             let mut hold = vault.sends();
-            self.follow(&mut hold, &mut outs);
+            self.after(&mut hold, &mut outs);
             vault.after_send(&mut outs);
         }
         outs
@@ -1235,7 +1520,7 @@ impl Sends {
 
     fn waiting(&self) -> impl Iterator<Item = (u64, u64)> {
         self.open.iter().filter_map(|(id, open)| match open.step {
-            Step::Turn { until, .. } => Some((*id, until)),
+            Step::Site { until, .. } | Step::Turn { until, .. } => Some((*id, until)),
             _ => None,
         })
     }
@@ -1248,12 +1533,33 @@ impl Sends {
             .map(|(id, at)| (*id, *at))
     }
 
-    /// The Ledger sends main is asked to prepare, and until when.
-    fn preparing(&self) -> impl Iterator<Item = (u64, Instant)> {
+    /// The sends whose request to main is asked for, and until when: a
+    /// Ledger's preparation, or a site's guard.
+    fn asking(&self) -> impl Iterator<Item = (u64, Instant)> {
         self.open.iter().filter_map(|(id, open)| match open.step {
-            Step::Prepare { until, .. } => Some((*id, until)),
+            Step::Prepare { until, .. } | Step::Guard { until, .. } => Some((*id, until)),
             _ => None,
         })
+    }
+
+    /// What request `id`, whose request to main wasn't answered in time or
+    /// couldn't go, is answered, nothing signed or handed over: a Ledger's
+    /// `unprepared`; a site's guard's `send_failed`, not sent (with the
+    /// held payment's id for a retry).
+    fn unanswered(&self, id: u64, hold: &mut Hold<'_>) -> Refusal {
+        match self.open.get(&id).map(|open| &open.step) {
+            Some(Step::Guard { guarded, .. }) => {
+                crate::log::warn(
+                    "a site's guard didn't answer in a form the core reads, so nothing is sent",
+                    json!({}),
+                );
+                match guarded {
+                    Guarded::Retry(retry) => hold.held_unsent(Reason::Other, retry.intent()),
+                    Guarded::Start { .. } => unsent(Reason::Other),
+                }
+            }
+            _ => unprepared(),
+        }
     }
 
     /// A Ledger's new payment at its account's count `pending` (design 0025,
@@ -1320,60 +1626,70 @@ impl Sends {
         };
         self.open.insert(id, Open { context, step });
         self.queued.push_back(id);
-        self.send_prepares(hold, outs);
+        self.send_asks(hold, outs);
     }
 
-    /// Room came back at main or in the writer: the `shell.ledger_prepare`s
+    /// Room came back at main or in the writer: the core's requests to main
     /// that waited for it go, in order.
     pub fn pump(&mut self, vault: &mut Vault) -> Vec<Out> {
         let mut outs = Vec::new();
         let mut hold = vault.sends();
-        self.send_prepares(&mut hold, &mut outs);
-        self.follow(&mut hold, &mut outs);
+        self.send_asks(&mut hold, &mut outs);
+        self.after(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
     }
 
-    fn send_prepares(&mut self, hold: &mut Hold<'_>, outs: &mut Vec<Out>) {
+    /// The queued requests' requests to main, in order: a Ledger's
+    /// `shell.ledger_prepare { for, tx }`, with its reply's bound, and a
+    /// site's `shell.send_look { request }`.
+    fn send_asks(&mut self, hold: &mut Hold<'_>, outs: &mut Vec<Out>) {
         let mut kept = VecDeque::new();
         while let Some(id) = self.queued.pop_front() {
-            let Some(Open {
-                step:
-                    Step::Prepare {
-                        ledger,
-                        until,
-                        asked: None,
-                        ..
+            let (kind, method, params, until, expect) = match self.open.get(&id).map(|o| &o.step) {
+                Some(Step::Prepare {
+                    ledger,
+                    until,
+                    asked: None,
+                    ..
+                }) => (
+                    ToMain::Prepare,
+                    PREPARE,
+                    format!(r#"{{"for":{id},"tx":{}}}"#, ledger.tx),
+                    *until,
+                    requests::Expect {
+                        reply_bound: Some(ledger_reply::REPLY_BOUND),
+                        streams: false,
                     },
-                ..
-            }) = self.open.get(&id)
-            else {
-                continue;
+                ),
+                Some(Step::Guard {
+                    until, asked: None, ..
+                }) => (
+                    ToMain::Look,
+                    LOOK,
+                    format!(r#"{{"request":{id}}}"#),
+                    *until,
+                    requests::Expect::default(),
+                ),
+                _ => continue,
             };
-            let until = *until;
-            let params = format!(r#"{{"for":{id},"tx":{}}}"#, ledger.tx);
             let main = &self.main;
             let sent = main.requests.send_with(
                 Owner::Sends,
                 &main.allowance,
                 &main.out,
-                || requests::request_frame(PREPARE, params.as_bytes(), None),
+                || requests::request_frame(method, params.as_bytes(), None),
                 || match Instant::now() < until {
                     true => requests::Start::Anytime,
                     false => requests::Start::Late,
                 },
-                requests::Expect {
-                    reply_bound: Some(ledger_reply::REPLY_BOUND),
-                    streams: false,
-                },
+                expect,
             );
             match sent {
                 Dispatch::Sent(core) => {
-                    self.asked.insert(core, id);
-                    if let Some(Open {
-                        step: Step::Prepare { asked, .. },
-                        ..
-                    }) = self.open.get_mut(&id)
+                    self.asked.insert(core, (Some(id), kind));
+                    if let Some(Step::Prepare { asked, .. } | Step::Guard { asked, .. }) =
+                        self.open.get_mut(&id).map(|open| &mut open.step)
                     {
                         *asked = Some(core);
                     }
@@ -1384,22 +1700,43 @@ impl Sends {
                     break;
                 }
                 // Over one frame, past its time, or the core exiting: nothing
-                // of it is signed.
+                // of it is signed or handed over.
                 Dispatch::TooLarge | Dispatch::Late | Dispatch::Closed | Dispatch::WriterGone => {
-                    self.end_with(id, unprepared(), hold, outs);
+                    let refusal = self.unanswered(id, hold);
+                    self.end_with(id, refusal, hold, outs);
                 }
             }
         }
         self.queued = kept;
     }
 
-    /// The core's `shell.ledger_prepare` `core` is no longer wanted: it is
-    /// cancelled at main, whose answer is read when it comes, and dropped.
+    /// The core's request to main `core` is no longer wanted: it is
+    /// cancelled at main, whose answer is read by its own rule when it
+    /// comes, and dropped.
     fn unask(&mut self, core: u64, outs: &mut Vec<Out>) {
-        self.asked.remove(&core);
+        if let Some((request, _)) = self.asked.get_mut(&core) {
+            *request = None;
+        }
         self.main.requests.cancelled(core, Instant::now());
         let cancel = format!(r#"{{"type":"cancel","id":{core}}}"#);
         outs.push(Out::Send(Zeroizing::new(cancel.into_bytes())));
+    }
+
+    /// Main answered the core's request `core`: `outcome`, the text of its
+    /// result or its error. A site's look's answer goes to its send, which
+    /// reads it for itself ([`Sends::looked`]); a Ledger's preparation's is
+    /// read strictly ([`Sends::prepared`]), and one in no form of its own
+    /// is a protocol error.
+    pub fn answered(
+        &mut self,
+        core: u64,
+        outcome: Result<&str, &str>,
+        vault: &mut Vault,
+    ) -> Result<Vec<Out>, Fault> {
+        match self.asked.get(&core) {
+            Some((_, ToMain::Look)) => Ok(self.looked(core, outcome, vault)),
+            _ => self.prepared(core, outcome, vault),
+        }
     }
 
     /// Main answered the core's `shell.ledger_prepare` `core`: `outcome`, the
@@ -1408,14 +1745,14 @@ impl Sends {
     /// signed. A reply that isn't one of its forms is a protocol error,
     /// whoever it is for, and so is `cancelled` for one the core didn't
     /// cancel.
-    pub fn prepared(
+    fn prepared(
         &mut self,
         core: u64,
         outcome: Result<&str, &str>,
         vault: &mut Vault,
     ) -> Result<Vec<Out>, Fault> {
         let read = ledger_reply::read_prepared(outcome)?;
-        let Some(id) = self.asked.remove(&core) else {
+        let Some((Some(id), _)) = self.asked.remove(&core) else {
             // Its request has ended, and the core cancelled it.
             return Ok(Vec::new());
         };
@@ -1455,7 +1792,7 @@ impl Sends {
             // Refused above.
             Prepared::Cancelled => {}
         }
-        self.follow(&mut hold, &mut outs);
+        self.after(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         Ok(outs)
     }
@@ -1528,9 +1865,125 @@ impl Sends {
         self.leave(&account, id);
         self.acted(id, context, done.map(Some), hold.desktop, &mut outs);
         self.run(&account, &mut hold, &mut outs);
-        self.follow(&mut hold, &mut outs);
+        self.after(&mut hold, &mut outs);
         vault.after_send(&mut outs);
         outs
+    }
+
+    /// Asks main to run the site's guard for request `id` (design 0025, "A
+    /// Safe's executor"; DSK-5b): `shell.send_look { request }`, by
+    /// `until`. Both turns stay the request's.
+    #[allow(clippy::too_many_arguments)]
+    fn guard(
+        &mut self,
+        id: u64,
+        context: Context,
+        account: Account,
+        guarded: Guarded,
+        until: Instant,
+        hold: &mut Hold<'_>,
+        outs: &mut Vec<Out>,
+    ) {
+        let step = Step::Guard {
+            account,
+            guarded,
+            until,
+            asked: None,
+        };
+        self.open.insert(id, Open { context, step });
+        self.queued.push_back(id);
+        self.send_asks(hold, outs);
+    }
+
+    /// Main answered the core's `shell.send_look` `core` (design 0025, "A
+    /// Safe's executor"; DSK-5b): `outcome`, the text of its result or its
+    /// error. `{ go: true }`: a first execution is signed, written down and
+    /// handed over in this step, a held one handed over once every check of
+    /// its retry holds again; `{ go: false }`, the site's guard said no or
+    /// main has none: `not_authorized` with `data.reason:
+    /// "site_withdrawn"`; anything else ends it unsent. Nothing is signed or
+    /// handed over but on `go: true`. An answer for a request that has
+    /// ended is dropped.
+    fn looked(&mut self, core: u64, outcome: Result<&str, &str>, vault: &mut Vault) -> Vec<Out> {
+        let Some((Some(id), _)) = self.asked.remove(&core) else {
+            return Vec::new();
+        };
+        let go = outcome
+            .ok()
+            .and_then(|text| serde_json::from_str::<Look>(text).ok())
+            .map(|look| look.go);
+        let mut outs = Vec::new();
+        let mut hold = vault.sends();
+        let refusal = match go {
+            Some(true) => None,
+            Some(false) => Some(site_withdrawn()),
+            None => Some(self.unanswered(id, &mut hold)),
+        };
+        match self.open.remove(&id) {
+            Some(Open {
+                context,
+                step:
+                    Step::Guard {
+                        account,
+                        guarded,
+                        until,
+                        ..
+                    },
+            }) => match refusal {
+                None => self.guarded(id, context, &account, guarded, &mut hold, &mut outs),
+                // Answered: nothing of it to cancel at main.
+                Some(refusal) => {
+                    let step = Step::Guard {
+                        account,
+                        guarded,
+                        until,
+                        asked: None,
+                    };
+                    self.open.insert(id, Open { context, step });
+                    self.end_with(id, refusal, &mut hold, &mut outs);
+                }
+            },
+            Some(open) => {
+                self.open.insert(id, open);
+            }
+            None => {}
+        }
+        self.after(&mut hold, &mut outs);
+        vault.after_send(&mut outs);
+        outs
+    }
+
+    /// Request `id`'s site's guard said go: in this step, a first execution
+    /// signed, written down and handed over (its key looked at once more,
+    /// as at every commit); a held one handed over once every check of its
+    /// retry holds again, since a withdrawal, a discard, a supersession or
+    /// a change of owners needs no account's turn (design 0025, "A Safe's
+    /// executor"). Then the account's next has its turn.
+    fn guarded(
+        &mut self,
+        id: u64,
+        context: Context,
+        account: &Account,
+        guarded: Guarded,
+        hold: &mut Hold<'_>,
+        outs: &mut Vec<Out>,
+    ) {
+        match guarded {
+            Guarded::Start { start, pending } => {
+                self.pays(id, context, account, &start, Ok(pending), hold, outs);
+            }
+            Guarded::Retry(retry) => {
+                let broadcasting = self.broadcasting();
+                let done = hold
+                    .board_checked(&retry, &broadcasting)
+                    .map_err(Refusal::from)
+                    .and_then(|record| hold.hand_over(&record.intent, Some(&record.hash), None))
+                    .map(Some);
+                self.leave(account, id);
+                self.acted(id, context, done, hold.desktop, outs);
+                self.run(account, hold, outs);
+            }
+        }
     }
 }
 
@@ -1552,7 +2005,14 @@ impl Acted {
 fn unspent(open: &Open) -> bool {
     matches!(
         open.step,
-        Step::Turn { .. } | Step::Count { .. } | Step::Prepare { .. }
+        Step::Site { .. }
+            | Step::Turn { .. }
+            | Step::Count { .. }
+            | Step::Prepare { .. }
+            | Step::Guard {
+                guarded: Guarded::Start { .. },
+                ..
+            }
     )
 }
 
@@ -1567,9 +2027,10 @@ fn unprepared() -> Refusal {
 /// to give; everything else is checked now, so a request that can't be signed
 /// never takes a turn.
 fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody> {
-    // An app's payment has 0022's kind and no origin: `row` is a desktop's.
+    // An app's payment has 0022's kind and no origin: `row` is a desktop's,
+    // and so is `look`, a site's SafeTx's (design 0025, DSK-5b).
     let optional: &[&str] = match hold.desktop {
-        true => &["asset", "row"],
+        true => &["asset", "row", "look"],
         false => &["asset"],
     };
     let fields = object(params, &["account", "expect", "tx", "token"], optional)?;
@@ -1602,6 +2063,12 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         .map(mains_row)
         .transpose()?
         .unwrap_or_default();
+    let look = match fields.get("look") {
+        None => false,
+        Some(look) => look
+            .as_bool()
+            .ok_or_else(|| invalid("look: expected true or false"))?,
+    };
     // A Safe step's `executor-send`, on desktop: its payment goes under the
     // step's key, which its token binds (design 0025, "A Safe's executor").
     let key = hold
@@ -1610,11 +2077,16 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         .flatten();
     let yes = match key {
         Some(key) => {
-            executor::admits(&key, &row)?;
+            executor::admits(&key, &row, look)?;
             Yes::Executor {
                 token,
                 key: key.key,
             }
+        }
+        None if look => {
+            return Err(invalid(
+                "look: only a Safe step's execution of a site's transaction asks it",
+            ));
         }
         None => Yes::Wallet(token),
     };
@@ -1626,6 +2098,7 @@ fn start(params: &Value, hold: &Hold<'_>) -> Result<(Account, Start), ErrorBody>
         asset: fields.get("asset").map(asset).transpose()?,
         row: Box::new(row),
         ledger,
+        look,
     };
     // A Ledger signs without the vault (design 0016, L4).
     if !ledger {
@@ -1820,6 +2293,38 @@ fn at_nonce(tx: &Map<String, Value>, nonce: u64) -> Value {
     let mut tx = tx.clone();
     tx.insert("nonce".to_owned(), json!(nonce.to_string()));
     Value::Object(tx)
+}
+
+/// Main's answer to `shell.send_look`: an object whose one member is a
+/// boolean `go`, read whole. Another member, `go` twice (which a `Value`
+/// would collapse to its last, as a derived struct takes an array), or `go`
+/// of another type is no answer.
+struct Look {
+    go: bool,
+}
+
+impl<'de> serde::Deserialize<'de> for Look {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Members;
+        impl<'de> serde::de::Visitor<'de> for Members {
+            type Value = Look;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object whose one member is a boolean go")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Look, A::Error> {
+                let mut go = None;
+                while let Some(name) = map.next_key::<String>()? {
+                    if name != "go" || go.is_some() {
+                        return Err(serde::de::Error::custom("not one boolean go"));
+                    }
+                    go = Some(map.next_value::<bool>()?);
+                }
+                go.map(|go| Look { go })
+                    .ok_or_else(|| serde::de::Error::custom("no go"))
+            }
+        }
+        deserializer.deserialize_map(Members)
+    }
 }
 
 /// What a signature gives.
@@ -2473,6 +2978,32 @@ fn unwritten(error: &ErrorBody) -> Reason {
     }
 }
 
+/// Too many wait for a site's turn, or one waited for it too long (design
+/// 0025, DSK-5b).
+fn site_waiting() -> Refusal {
+    Refusal {
+        error: Box::new(ErrorBody::new(
+            ErrorCode::SendWaiting,
+            "Another payment for this site is being sent",
+        )),
+        text: "Another payment for this site is waiting for approval. Try again once it is done."
+            .to_owned(),
+    }
+}
+
+/// A site's guard said no, or main has none for it (design 0025, "A Safe's
+/// executor"): nothing was signed or handed over. Main tells it apart from
+/// an expired token's `expired`, and takes the SafeTx from its site
+/// (`send.withdraw_origin`).
+fn site_withdrawn() -> Refusal {
+    ErrorBody::new(
+        ErrorCode::NotAuthorized,
+        "The site that asked for this transaction no longer holds it. Nothing was sent.",
+    )
+    .with_data(json!({ "reason": "site_withdrawn" }))
+    .into()
+}
+
 fn waiting() -> Refusal {
     Refusal {
         error: Box::new(ErrorBody::new(
@@ -2643,6 +3174,32 @@ mod tests {
             let strings: Vec<String> = found.tokens.iter().map(|token| token.to_string()).collect();
             assert_eq!(strings, tokens, "{raw}");
             assert_eq!(found.named, named, "{raw}");
+        }
+    }
+
+    /// Main's answer to a site's guard is an object whose one member is a
+    /// boolean `go`: `go` twice, in either order, another member, or
+    /// another type is no answer (Codex's review of #798, A4).
+    #[test]
+    fn a_look_is_read_whole() {
+        let read = |text: &str| serde_json::from_str::<Look>(text).ok().map(|look| look.go);
+        assert_eq!(read(r#"{"go":true}"#), Some(true));
+        assert_eq!(read(r#"{ "go" : false }"#), Some(false));
+        for text in [
+            r#"{"go":false,"go":true}"#,
+            r#"{"go":true,"go":false}"#,
+            r#"{"go":true,"go":true}"#,
+            r#"{"go":true,"more":1}"#,
+            r#"{"go":"yes"}"#,
+            r#"{"go":1}"#,
+            r#"{"go":null}"#,
+            r#"{}"#,
+            r#"[true]"#,
+            r#"true"#,
+            r#"{"go":true"#,
+            r#"{"go":true,"g\u006f":false}"#,
+        ] {
+            assert_eq!(read(text), None, "{text}");
         }
     }
 

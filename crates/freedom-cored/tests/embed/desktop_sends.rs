@@ -10,14 +10,16 @@ use super::sends::{
 };
 use super::*;
 
-/// 0022's methods but `send.discard`, which a desktop never serves (Q32).
-const SENDS: [&str; 6] = [
+/// 0022's methods but `send.discard`, which a desktop never serves (Q32),
+/// and desktop's own `send.withdraw_origin` (DSK-5b).
+const SENDS: [&str; 7] = [
     "send.start",
     "send.again",
     "send.replace",
     "send.close",
     "send.fees",
     "send.list",
+    "send.withdraw_origin",
 ];
 
 /// What the core does itself once it sends the payments: the journal's
@@ -119,7 +121,13 @@ fn what_the_switch_refuses_main() {
                 assert_eq!(code(&refused), "unknown_method", "{caller} {method}");
             }
         }
-        for method in ["send.start", "send.again", "send.replace", "send.close"] {
+        for method in [
+            "send.start",
+            "send.again",
+            "send.replace",
+            "send.close",
+            "send.withdraw_origin",
+        ] {
             let refused = payer.shell.call("chrome", method, json!({}));
             assert_eq!(code(&refused), "forbidden", "{method}");
         }
