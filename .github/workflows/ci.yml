@@ -499,8 +499,8 @@ jobs:
           persist-credentials: false
       # The desktop sends' own reference (sends-desktop.js,
       # DESKTOP_SENDS_REFERENCE_COMMIT): design 0025's, whose tx-recorder.js
-      # writes the rows sends-desktop.json records. Its generator reads no
-      # package, so nothing is installed there.
+      # and x402/intercept.js write the rows sends-desktop.json records. Its
+      # generator reads no package, so nothing is installed there.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: solardev-xyz/freedom-browser

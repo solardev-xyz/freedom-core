@@ -167,6 +167,18 @@ const UNENDED_SQL: &str = "
           AND json_extract(metadata, '$.finality') IS NULL END
       ORDER BY created_at DESC, id DESC
     ";
+// Design 0025, "A phone's row": the rows that may wait on a phone's job,
+// an `unverified` one first, then the newest, as `tx-recorder.js`
+// `rowOfJob` looks among them.
+const OF_PHONE_JOB_SQL: &str = "
+      SELECT * FROM payments
+      WHERE status IN ('unverified', 'unknown') AND CASE WHEN json_valid(metadata)
+        THEN json_extract(metadata, '$.phoneCheck.job') = ? END
+      ORDER BY status = 'unknown', created_at DESC, id DESC
+    ";
+const UNVERIFIED_SQL: &str = "
+      SELECT * FROM payments WHERE status = 'unverified' ORDER BY created_at ASC, id ASC
+    ";
 const LEGACY_ROWS_SQL: &str =
     "SELECT * FROM payments WHERE kind = ? ORDER BY created_at DESC LIMIT ? OFFSET ?";
 
@@ -766,6 +778,26 @@ pub fn of_intents(intent: Option<&str>) -> Statement {
             sql: UNENDED_SQL.to_owned(),
             params: Vec::new(),
         },
+    }
+}
+
+/// The rows whose `metadata.phoneCheck.job` is `job` and that may still
+/// wait on it (design 0025, "A phone's row"): `unverified` or `unknown`,
+/// each `unverified` one first, then the newest, as `tx-recorder.js`
+/// `rowOfJob` reads them. The caller tells which still waits.
+pub fn of_phone_job(job: &str) -> Statement {
+    Statement {
+        sql: OF_PHONE_JOB_SQL.to_owned(),
+        params: vec![Bind::Text(job.to_owned())],
+    }
+}
+
+/// Every `unverified` row, the oldest first: a phone's payments waiting for
+/// their check (design 0025, "A phone's row").
+pub fn unverified() -> Statement {
+    Statement {
+        sql: UNVERIFIED_SQL.to_owned(),
+        params: Vec::new(),
     }
 }
 

@@ -108,6 +108,26 @@
 //!   anything else is `forbidden`, and nothing is written.
 //! - Each answers `not_moved` until `x402` is in `grant_moved`, and changes
 //!   nothing: main still writes the file.
+//! - **The row** (design 0025, "x402's row"; DSK-6c): on a desktop core
+//!   that sends the payments (`sends`), the core writes an x402 payment's
+//!   history row, and main none. `x402.authorize` keeps with the
+//!   reservation what the row says, all of it the core's own: the paid
+//!   URL, its origin, the chain, asset and amount the entry is paid in (a
+//!   V1 entry's included), its `payTo`, the authorization's `from` and
+//!   nonce. It refuses a new payment (`busy`) while 64 reservations are
+//!   open, those out on the device lane counted, before any token is spent
+//!   or cap charged, and none is dropped to make room. In the step that
+//!   takes `{ reservation, outcome: "sent" }` the row is written
+//!   `no-receipt` with `metadata.awaitingReceipt`, and `sent` answers its
+//!   `payment_id`; a row that can't be written refuses `sent` (`storage`),
+//!   the reservation spent and its charge given back as `withheld` gives it
+//!   (`refunded` says whether it was). `x402.settle { payment_id, receipt
+//!   }` is main's report of the seller's answer, `{ status: "settled",
+//!   tx_hash }`, `{ status: "failed", tx_hash? }`, `{ status: "no-receipt",
+//!   reason?, request_error? }` or `{ status: "unattached" }`: it finishes
+//!   an x402 row that still awaits its receipt, in one transaction, and
+//!   takes the marker off; any other row is `invalid_argument`, nothing
+//!   changed.
 //!
 //! Each change sends one `approval.changed { store: "x402", key }`.
 
@@ -128,6 +148,7 @@ use super::{
     Account, Approvals, Clocks, ErrorBody, Kind, Minter, Request, cap_asset_key, forbidden,
     invalid, js_json, json_reply, not_authorized, not_moved, object, refusal, secret_reply, string,
 };
+use crate::payments_store::Own;
 use crate::rng::OsRng;
 
 /// The methods this module serves.
@@ -139,8 +160,24 @@ pub const METHODS: [&str; 3] = ["x402.authorize", "x402.settle", "x402.update"];
 pub const MAX_CLOCK_SKEW_S: u64 = 30;
 
 /// Reservations kept for `x402.settle`, the oldest dropped: a dropped
-/// one's charge stands (*inferred*: as a Safe approval's count).
+/// one's charge stands (*inferred*: as a Safe approval's count). Where the
+/// core writes the rows (design 0025, "x402's row"), the most open at once,
+/// those out on the device lane counted, and none is dropped.
 pub const MAX_RESERVATIONS: usize = 64;
+
+/// The four ends of a request whose answer main never saw
+/// (`intercept.js`): a `no-receipt` report's `reason`.
+const NO_RECEIPT_REASONS: [&str; 4] = [
+    "request reissued",
+    "tab destroyed",
+    "request failed",
+    "completed without response headers",
+];
+
+/// The longest `request_error` a report carries, in UTF-16 units
+/// (*inferred*, design 0025): the request's error text, as Chromium names
+/// it.
+const MAX_REQUEST_ERROR: usize = 256;
 
 /// The largest payload a device's reservation holds until its signature
 /// comes (*inferred*): one frame's. A real one is a few kilobytes, as it
@@ -178,6 +215,44 @@ struct Hold {
     at_s: u64,
 }
 
+/// What an x402 payment's history row says of it (design 0025, "x402's
+/// row"): every member the core's own, from what it built the payment from.
+struct Facts {
+    /// `detection.url`, and its origin, the cap's key.
+    url: String,
+    origin: String,
+    paid: x402::Paid,
+    /// The authorization's `from`.
+    from: [u8; 20],
+    /// Its nonce, as the header carries it.
+    nonce: Option<String>,
+}
+
+impl Facts {
+    /// The row `sent` writes: `no-receipt`, what the reference writes for a
+    /// header that went out and heard nothing, until main's report.
+    fn entry(&self) -> Value {
+        let mut metadata = serde_json::Map::new();
+        if let Some(nonce) = &self.nonce {
+            metadata.insert("authorizationNonce".into(), json!(nonce));
+        }
+        metadata.insert("awaitingReceipt".into(), json!(true));
+        json!({
+            "kind": "x402",
+            "url": self.url,
+            "origin": self.origin,
+            "chainId": self.paid.chain_id,
+            "asset": self.paid.asset,
+            "amount": self.paid.amount,
+            "fromAddress": fc_evm::checksum_address(&self.from),
+            "toAddress": fc_evm::checksum_address(&self.paid.pay_to),
+            "txHash": null,
+            "status": "no-receipt",
+            "metadata": metadata,
+        })
+    }
+}
+
 /// What a reservation holds: its charge, and a device's payment until its
 /// signature is checked.
 struct Reservation {
@@ -189,6 +264,8 @@ struct Reservation {
     /// it is `sent` only while that cap stands (`cap_changed`).
     by_cap: bool,
     device: Option<Box<Device>>,
+    /// What its row says.
+    facts: Box<Facts>,
 }
 
 /// A device's payment, waiting for its signature (core #392): the
@@ -261,6 +338,11 @@ pub(super) struct X402State {
     /// reservation's on the device lane among them.
     holds: BTreeMap<u64, Hold>,
     last_hold: u64,
+    /// The core writes the payments' rows (design 0025, Q35): no
+    /// reservation is dropped, and a new one waits for room.
+    rows: bool,
+    /// The reservations out with a Ledger's operation on the device lane.
+    on_lane: usize,
 }
 
 impl std::fmt::Debug for X402State {
@@ -320,14 +402,23 @@ impl X402State {
     }
 
     /// Keeps reservation `id`, the newest, dropping the oldest for room: a
-    /// dropped one's written charge stands, and its held one goes.
+    /// dropped one's written charge stands, and its held one goes. Where the
+    /// core writes the rows none is dropped: `x402.authorize` keeps the room
+    /// ([`X402State::open`]).
     fn keep(&mut self, id: Zeroizing<String>, reservation: Reservation) {
-        if self.reservations.len() == MAX_RESERVATIONS
+        if !self.rows
+            && self.reservations.len() >= MAX_RESERVATIONS
             && let Some((_, dropped)) = self.reservations.pop_front()
         {
             self.release(dropped.hold);
         }
         self.reservations.push_back((id, reservation));
+    }
+
+    /// The reservations open: kept, or out on the device lane (design 0025,
+    /// "x402's row").
+    fn open(&self) -> usize {
+        self.reservations.len().saturating_add(self.on_lane)
     }
 
     /// A Ledger payment's charge held: its number.
@@ -576,6 +667,127 @@ fn ledger_operation(
     .map_err(device_refusal)
 }
 
+/// `x402.settle { payment_id, receipt }` (design 0025, "x402's row"): main's
+/// report of the seller's answer, as `intercept.js`
+/// `paymentResponseLoggingHandler` and `finalizeAwaitingResponse` decide it,
+/// or a header main never attached (`unattached`). It finishes the row
+/// `payment_id`, in one transaction and only while it is an x402 row that
+/// still awaits its receipt: the status, the hash, and for a `no-receipt`
+/// with a reason the reference's `cleanupReason` and `requestError`; the
+/// marker goes. Any other row, or none, is `invalid_argument`, and nothing
+/// changes.
+fn x402_report(
+    own: Own<'_>,
+    fields: &serde_json::Map<String, Value>,
+    id: u64,
+) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
+    let row = fields["payment_id"]
+        .as_i64()
+        .filter(|row| *row > 0)
+        .ok_or_else(|| invalid("payment_id: expected a history row's id"))?;
+    let receipt = object(
+        &fields["receipt"],
+        &["status"],
+        &["tx_hash", "reason", "request_error"],
+    )?;
+    let status = string(receipt, "status")?;
+    let members: &[&str] = match status {
+        "settled" | "failed" => &["status", "tx_hash"],
+        "no-receipt" => &["status", "reason", "request_error"],
+        "unattached" => &["status"],
+        _ => {
+            return Err(invalid(
+                "receipt.status: expected settled, failed, no-receipt or unattached",
+            ));
+        }
+    };
+    if let Some(other) = receipt.keys().find(|key| !members.contains(&key.as_str())) {
+        return Err(invalid(format!(
+            "receipt.{}: not with {status}",
+            fc_evm::shortened(other)
+        )));
+    }
+    let tx_hash = receipt.get("tx_hash").map(report_hash).transpose()?;
+    if status == "settled" && tx_hash.is_none() {
+        return Err(invalid(
+            "receipt.tx_hash: a settled payment names its transaction",
+        ));
+    }
+    let reason = match receipt.get("reason") {
+        None => None,
+        Some(reason) => Some(
+            reason
+                .as_str()
+                .filter(|reason| NO_RECEIPT_REASONS.contains(reason))
+                .ok_or_else(|| invalid("receipt.reason: not one of main's four"))?,
+        ),
+    };
+    let request_error = match receipt.get("request_error") {
+        None => None,
+        Some(text) => Some(
+            text.as_str()
+                .filter(|text| !text.is_empty() && text.encode_utf16().count() <= MAX_REQUEST_ERROR)
+                .ok_or_else(|| {
+                    invalid("receipt.request_error: expected its text, of at most 256 characters")
+                })?,
+        ),
+    };
+    // As the reference writes them: a failed request names its error, and
+    // nothing else does.
+    if (reason == Some("request failed")) != request_error.is_some() {
+        return Err(invalid(
+            "receipt.request_error: with request failed, and only with it",
+        ));
+    }
+    let (status, cleanup) = match status {
+        "unattached" => ("failed", Some("not attached")),
+        status => (status, reason),
+    };
+    let finished = own.store.rewrite_own(
+        row,
+        |record| {
+            let waits = record["kind"] == "x402" && record["metadata"]["awaitingReceipt"] == true;
+            if !waits {
+                return None;
+            }
+            let mut metadata = record["metadata"].as_object().cloned().unwrap_or_default();
+            metadata.remove("awaitingReceipt");
+            if let Some(cleanup) = cleanup {
+                metadata.insert("cleanupReason".into(), json!(cleanup));
+            }
+            if let Some(text) = request_error {
+                metadata.insert("requestError".into(), json!(text));
+            }
+            let mut patch = json!({ "status": status, "metadata": metadata });
+            if let Some(hash) = &tx_hash {
+                patch["txHash"] = json!(hash);
+            }
+            Some(patch)
+        },
+        own.wall_ms,
+    )?;
+    match finished {
+        Some(_) => {
+            own.noted.changed = true;
+            json_reply(id, &json!({}))
+        }
+        None => Err(invalid(
+            "payment_id: no x402 payment that awaits its receipt",
+        )),
+    }
+}
+
+/// A report's `tx_hash`: 32 bytes in hex, as `intercept.js` `TX_HASH_RE`
+/// takes them, kept in lowercase.
+fn report_hash(value: &Value) -> Result<String, ErrorBody> {
+    value
+        .as_str()
+        .and_then(|text| text.strip_prefix("0x"))
+        .filter(|digits| digits.len() == 64 && digits.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|digits| format!("0x{}", digits.to_ascii_lowercase()))
+        .ok_or_else(|| invalid("receipt.tx_hash: expected 32 bytes in hex"))
+}
+
 /// A reply's JSON text, as it is.
 /// Whether request `id`'s reply carrying `result` fits one frame.
 fn fits_one_frame(id: u64, result: &Value) -> bool {
@@ -608,10 +820,17 @@ type TokenPaid = (Option<(Held, bool)>, Option<Value>, bool, bool);
 const CAPS_UNREAD: &str = "The x402 caps could not be read";
 
 impl Approvals {
+    /// Whether the core writes the x402 payments' rows, as the hello said
+    /// (design 0025, Q35): a desktop core that sends the payments.
+    pub fn set_x402_rows(&mut self, rows: bool) {
+        self.x402.rows = rows;
+    }
+
     /// `x402.authorize`, `x402.settle` and `x402.update`. A presented token
     /// is burnt however the request ends, as `sign.*` burns one. A Ledger
     /// payment's `x402.settle { typed_data }` goes on to the device lane
-    /// ([`X402Reply::Device`]).
+    /// ([`X402Reply::Device`]). `own`: the history, where the core writes
+    /// the rows (design 0025).
     pub fn x402_request(
         &mut self,
         state: &VaultState,
@@ -619,20 +838,25 @@ impl Approvals {
         method: &str,
         params: &Value,
         clocks: Clocks,
+        own: Option<Own<'_>>,
     ) -> Result<X402Reply, ErrorBody> {
         // Caps the OS failed to read at the hello are read again first, so
         // a cap that covers a payment is there to be charged.
         self.reread::<CapStore>();
+        let own = own.filter(|_| self.x402.rows);
+        if self.x402.rows && own.is_none() {
+            return Err(crate::vault::internal());
+        }
         match method {
             "x402.authorize" => {
                 let presented = super::presented_token(params, true);
-                let reply = self.x402_authorize(state, id, params, clocks);
+                let reply = self.x402_authorize(state, id, params, clocks, own);
                 if let Some(token) = presented {
                     self.tokens.discard(&token);
                 }
                 reply.map(X402Reply::Now)
             }
-            "x402.settle" => self.x402_settle(id, params, clocks),
+            "x402.settle" => self.x402_settle(id, params, clocks, own),
             "x402.update" => self.x402_update(id, params).map(X402Reply::Now),
             _ => Err(invalid("unknown method")),
         }
@@ -644,6 +868,7 @@ impl Approvals {
         id: u64,
         params: &Value,
         clocks: Clocks,
+        own: Option<Own<'_>>,
     ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
         let fields = object(
             params,
@@ -652,6 +877,20 @@ impl Approvals {
         )?;
         if !self.grants.moved(StoreKind::X402) {
             return Err(not_moved(StoreKind::X402));
+        }
+        // Where the core writes the rows (design 0025, "x402's row"): a
+        // payment whose row the history can't take, or past the open
+        // reservations' room, is refused before any token is spent or cap
+        // charged. An open one is never dropped, since its row would go with
+        // it.
+        if let Some(own) = &own {
+            own.store.moved()?;
+            if self.x402.open() >= MAX_RESERVATIONS {
+                return Err(ErrorBody::new(
+                    ErrorCode::Busy,
+                    "too many x402 payments are open",
+                ));
+            }
         }
         let account = super::account(fields.get("account"), "account")?;
         let device = fields.get("device").map(device_of).transpose()?;
@@ -856,6 +1095,13 @@ impl Approvals {
         let built = payment
             .build(&from, now_s.unwrap_or(wall_s), &nonce)
             .map_err(|e| invalid(e.to_string()))?;
+        let facts = Box::new(Facts {
+            url: string(detection, "url")?.to_owned(),
+            origin: origin.clone(),
+            paid: payment.paid(),
+            from,
+            nonce: built.nonce().map(str::to_owned),
+        });
         // A device's payment is held until its signature: one past a
         // frame's size isn't, before anything is charged.
         if key.is_none()
@@ -967,6 +1213,7 @@ impl Approvals {
                     held: held.map(|(held, _)| held),
                     hold,
                     by_cap,
+                    facts,
                     device: Some(Box::new(Device {
                         built,
                         address: from,
@@ -1006,6 +1253,7 @@ impl Approvals {
             hold: None,
             by_cap: matches!(authority, Authority::Cap),
             device: None,
+            facts,
         })?;
         let mut reply = json!({
             "payload": raw(payload)?,
@@ -1237,7 +1485,19 @@ impl Approvals {
         id: u64,
         params: &Value,
         clocks: Clocks,
+        own: Option<Own<'_>>,
     ) -> Result<X402Reply, ErrorBody> {
+        // Main's report of the seller's answer, which names the row (design
+        // 0025, "x402's row"); where main writes the rows, no such form.
+        if params.get("payment_id").is_some()
+            && let Some(own) = own
+        {
+            let fields = object(params, &["payment_id", "receipt"], &[])?;
+            if !self.grants.moved(StoreKind::X402) {
+                return Err(not_moved(StoreKind::X402));
+            }
+            return x402_report(own, fields, id).map(X402Reply::Now);
+        }
         let fields = object(
             params,
             &["reservation"],
@@ -1305,6 +1565,39 @@ impl Approvals {
                 "cap_changed",
                 "the cap this payment was charged to was revoked or granted again: withhold it",
             ));
+        }
+        // Where the core writes the rows (design 0025, "x402's row"), the
+        // row of a header about to go out is committed before the answer,
+        // and the answer names it: no header goes without one. One that
+        // can't be written withholds the header, and the charge goes back
+        // as `withheld` gives it, where its write can.
+        if let (false, Some(own)) = (withheld, own) {
+            let written = own.store.append_own(&taken.facts.entry(), own.wall_ms);
+            let row = written.and_then(|row| row["id"].as_i64().ok_or_else(crate::vault::internal));
+            return match row {
+                Ok(row) => {
+                    crate::testhooks::grant_write_hold("x402_row");
+                    own.noted.changed = true;
+                    json_reply(id, &json!({ "refunded": false, "payment_id": row }))
+                        .map(X402Reply::Now)
+                }
+                Err(error) => {
+                    crate::log::error(
+                        "an x402 payment's row couldn't be written: not sent",
+                        json!({ "code": error.code }),
+                    );
+                    let refunded = match taken.held {
+                        // A refund whose write fails leaves the charge.
+                        Some(held) => self.give_back(held).is_ok_and(|(refunded, _)| refunded),
+                        None => false,
+                    };
+                    Err(ErrorBody::new(
+                        ErrorCode::Storage,
+                        "The payment's history row could not be written: withhold it",
+                    )
+                    .with_data(json!({ "store": "payments", "refunded": refunded })))
+                }
+            };
         }
         let Some(held) = taken.held.filter(|_| withheld) else {
             return json_reply(id, &json!({ "refunded": false })).map(X402Reply::Now);
@@ -1445,10 +1738,14 @@ impl Approvals {
             return Err(crate::vault::internal());
         };
         match ledger_operation(self, account, &reservation, typed_data) {
-            Ok(operation) => Ok(X402Reply::Device(Box::new(LedgerPayment {
-                operation,
-                settling: Settling { id, reservation },
-            }))),
+            Ok(operation) => {
+                // Open while it is out: its room is kept for its return.
+                self.x402.on_lane += 1;
+                Ok(X402Reply::Device(Box::new(LedgerPayment {
+                    operation,
+                    settling: Settling { id, reservation },
+                })))
+            }
             Err(error) => Err(self.x402_spent(reservation, error)),
         }
     }
@@ -1490,6 +1787,7 @@ impl Approvals {
         clocks: Clocks,
     ) -> Result<Zeroizing<Vec<u8>>, ErrorBody> {
         self.reread::<CapStore>();
+        self.x402.on_lane = self.x402.on_lane.saturating_sub(1);
         let Settling {
             id: kept,
             mut reservation,

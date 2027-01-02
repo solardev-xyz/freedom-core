@@ -1766,6 +1766,15 @@ fn writes_rows(root: &Path, rows: &[Value]) {
     }
 }
 
+/// Gives the row `id` the hash `hash` and the metadata `metadata`, as
+/// another writer of the file would, beside the engine.
+fn rewrites_row(root: &Path, id: i64, hash: &Value, metadata: &Value) {
+    let history = rusqlite::Connection::open(root.join("userData/payment-history.sqlite")).unwrap();
+    let sql = "UPDATE payments SET tx_hash = ?1, metadata = ?2 WHERE id = ?3";
+    let params = rusqlite::params![hash.as_str().unwrap(), metadata.to_string(), id];
+    assert_eq!(history.execute(sql, params).unwrap(), 1);
+}
+
 /// The wall clock and the vault's at `at`.
 fn now_at(at: u64) {
     let clocks = [VAULT, WALL].map(|clock| std::env::var_os(clock).unwrap().into());
@@ -1968,11 +1977,11 @@ fn seen_long_ago(name: &str) -> Option<(MutexGuard<'static, ()>, tempfile::TempD
     Some((alone, root, days, row))
 }
 
-/// Main writes a row without an intent while the sweep's reads of it are
-/// out (design 0025, Q35: such rows are still main's to write): what they
-/// found is of the row as it was, so it writes nothing to the row as it is.
-/// The next sweep reads it afresh. Here main gives it another transaction
-/// and nonce. Desktop's alone ([`again_on_desktop`]).
+/// A row without an intent changes while the sweep's reads of it are out
+/// (another writer of the file: main writes no row under the switch, design
+/// 0025, Q35): what they found is of the row as it was, so it writes nothing
+/// to the row as it is. The next sweep reads it afresh. Here it gets another
+/// transaction and nonce. Desktop's alone ([`again_on_desktop`]).
 fn a_row_changed_while_it_is_read_is_left_alone() {
     let name = "again_on_desktop::a_row_changed_while_it_is_read_is_left_alone";
     let Some((_alone, root, mut days, row)) = seen_long_ago(name) else {
@@ -1981,11 +1990,7 @@ fn a_row_changed_while_it_is_read_is_left_alone() {
     answers_read(&mut days, &receipt_read(&row["tx_hash"], Some(Value::Null)));
     let other = json!(word("b2", 1));
     let metadata = json!({ "txFrom": WALLET, "txNonce": 10 });
-    let patch = json!({ "txHash": other, "metadata": metadata });
-    let updated = days
-        .payer
-        .call("payments.update", json!({ "id": 1, "patch": patch }));
-    assert_eq!(updated["result"]["payment"]["txHash"], other, "{updated}");
+    rewrites_row(root.path(), 1, &other, &metadata);
     answers_read(&mut days, &count_read("0x8"));
     answers_read(&mut days, &receipt_read(&row["tx_hash"], Some(Value::Null)));
     days.quiet();
@@ -2002,8 +2007,8 @@ fn a_row_changed_while_it_is_read_is_left_alone() {
     days.ends();
 }
 
-/// [`a_row_changed_while_it_is_read_is_left_alone`], where main takes only
-/// the sighting back. Desktop's alone ([`again_on_desktop`]).
+/// [`a_row_changed_while_it_is_read_is_left_alone`], where only the
+/// sighting is taken back. Desktop's alone ([`again_on_desktop`]).
 fn a_sighting_taken_back_while_it_is_read_stays_back() {
     let name = "again_on_desktop::a_sighting_taken_back_while_it_is_read_stays_back";
     let Some((_alone, root, mut days, row)) = seen_long_ago(name) else {
@@ -2011,9 +2016,9 @@ fn a_sighting_taken_back_while_it_is_read_stays_back() {
     };
     answers_read(&mut days, &receipt_read(&row["tx_hash"], Some(Value::Null)));
     answers_read(&mut days, &count_read("0x8"));
-    let unseen = json!({ "id": 1, "seen_at": null });
-    let cleared = days.payer.call("payments.set_dropped_seen", unseen);
-    assert!(cleared["result"].is_object(), "{cleared}");
+    let mut metadata: Value = serde_json::from_str(row["metadata"].as_str().unwrap()).unwrap();
+    metadata.as_object_mut().unwrap().remove("txDroppedSeenAt");
+    rewrites_row(root.path(), 1, &row["tx_hash"], &metadata);
     answers_read(&mut days, &receipt_read(&row["tx_hash"], Some(Value::Null)));
     days.quiet();
     let mut expected = parsed_metadata(row.clone());

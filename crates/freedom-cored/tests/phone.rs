@@ -127,8 +127,12 @@ impl Hooks {
 }
 
 /// One core, with main played: reads answered from `txs` (a hash missing
-/// is a transaction not visible).
+/// is a transaction not visible), and a receipt's from `receipts` (none
+/// where it is missing).
 struct World {
+    /// Its main declares `sends`: the core writes the phone's rows.
+    rows: bool,
+    receipts: BTreeMap<String, Value>,
     core: Core,
     root: PathBuf,
     hooks: Hooks,
@@ -169,6 +173,13 @@ impl World {
 
     /// With `moved` in the hello's `grant_moved`.
     fn spawn_moved(root: &Path, hooks: Hooks, moved: &[&'static str]) -> World {
+        World::spawn_as(root, hooks, moved, false)
+    }
+
+    /// With `moved` in the hello's `grant_moved`; with `rows`, a desktop
+    /// main that declares design 0025's `sends` and hands the core the
+    /// journal and the history, so the core writes the phone's rows.
+    fn spawn_as(root: &Path, hooks: Hooks, moved: &[&'static str], rows: bool) -> World {
         let env = [
             (
                 "FREEDOM_CORED_TEST_WALL_CLOCK",
@@ -195,8 +206,24 @@ impl World {
         core.grant_root = root.join("userData");
         core.grant_moved = moved.to_vec();
         std::fs::create_dir_all(&core.grant_root).unwrap();
-        assert_eq!(core.hello()["result"]["protocol"], 2);
+        if rows {
+            let hello = core.call_shell(
+                1,
+                "core.hello",
+                json!({
+                    "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                    "frames": ["stream"], "grant_root": core.grant_root,
+                    "grant_moved": moved, "store_moved": ["intents", "payments"],
+                    "sends": true,
+                }),
+            );
+            assert_eq!(hello["result"]["sends"], true, "{hello}");
+        } else {
+            assert_eq!(core.hello()["result"]["protocol"], 2);
+        }
         let mut world = World {
+            rows,
+            receipts: BTreeMap::new(),
             events: std::mem::take(&mut core.events),
             core,
             root: root.to_owned(),
@@ -230,11 +257,14 @@ impl World {
             root,
             hooks,
             txs,
+            rows,
+            receipts,
             ..
         } = self;
         drop(core);
-        let mut world = World::spawn_moved(&root, hooks, moved);
+        let mut world = World::spawn_as(&root, hooks, moved, rows);
         world.txs = txs;
+        world.receipts = receipts;
         world
     }
 
@@ -308,10 +338,21 @@ impl World {
     fn answer_read(&mut self, request: &Value, forced: Option<Value>) {
         let body: Value =
             serde_json::from_str(request["params"]["body"].as_str().unwrap()).unwrap();
-        assert_eq!(body["method"], "eth_getTransactionByHash", "{body}");
         let hash = body["params"][0].as_str().unwrap().to_owned();
-        let tx = forced.unwrap_or_else(|| self.txs.get(&hash).cloned().unwrap_or(Value::Null));
-        self.reads.push(hash);
+        let tx = match body["method"].as_str() {
+            // The payments' own receipt reads (design 0025), where the core
+            // writes the rows.
+            Some("eth_getTransactionReceipt") if self.rows => {
+                self.receipts.get(&hash).cloned().unwrap_or(Value::Null)
+            }
+            Some("eth_getTransactionByHash") => {
+                let tx =
+                    forced.unwrap_or_else(|| self.txs.get(&hash).cloned().unwrap_or(Value::Null));
+                self.reads.push(hash);
+                tx
+            }
+            _ => panic!("{body}"),
+        };
         let text = json!({ "jsonrpc": "2.0", "id": body["id"], "result": tx }).to_string();
         self.core.send(&json!({
             "type": "response", "id": request["id"],
@@ -2178,4 +2219,673 @@ fn a_records_file_the_os_wont_read_is_never_lost() {
     let mut want = vec![one[0].job.text(), job];
     want.sort();
     assert_eq!(recorded, want);
+}
+
+/// Design 0025's rows (DSK-6c, Q35): under a desktop main that declares
+/// `sends`, the core writes a phone payment's history row, from the job and
+/// the chain's read, ends it at its own check, and main writes none.
+#[cfg(feature = "testhooks")]
+mod rows {
+    use super::*;
+
+    const RECEIPT_STATUS_OK: &str = "0x1";
+
+    fn start(root: &Path) -> World {
+        World::spawn_as(root, Hooks::new(root), &[], true)
+    }
+
+    fn checksummed(address: &str) -> String {
+        fc_evm::checksum_address(&fc_evm::parse_address(address).unwrap())
+    }
+
+    /// An ERC-20 `transfer` of `amount` to `to`.
+    fn transfer(to: &str, amount: u64) -> String {
+        format!(
+            "0xa9059cbb{:0>64}{:064x}",
+            to.trim_start_matches("0x").to_lowercase(),
+            amount
+        )
+    }
+
+    fn receipt(hash: &str) -> Value {
+        json!({
+            "transactionHash": hash, "blockNumber": "0x79", "blockHash": format!("0x{}", "c0".repeat(32)),
+            "status": RECEIPT_STATUS_OK, "gasUsed": "0x5208", "effectiveGasPrice": "0x6fc23ac00",
+        })
+    }
+
+    /// The history, oldest first, as the chrome reads it.
+    fn history(world: &mut World) -> Vec<Value> {
+        let recent = world.call(&chrome(), "payments.get_recent", json!({}));
+        let mut rows = recent["result"]["payments"].as_array().unwrap().clone();
+        rows.sort_by_key(|row| row["id"].as_i64());
+        rows
+    }
+
+    /// Plays main until row `index` of the history is `status`, the vault's
+    /// clock, which the payments' receipt reads follow, going on 2 s at a
+    /// time.
+    fn waits_for(world: &mut World, index: usize, status: &str) -> Value {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let rows = history(world);
+            if rows.get(index).is_some_and(|row| row["status"] == status) {
+                return rows[index].clone();
+            }
+            assert!(Instant::now() < until, "{rows:?}");
+            let vault: u64 = std::fs::read_to_string(&world.hooks.vault)
+                .unwrap()
+                .parse()
+                .unwrap();
+            world.hooks.set_vault(vault + 2_000);
+            world.idle(Duration::from_millis(100));
+        }
+    }
+
+    /// Main's own payment job with `row`: the job's id.
+    fn shell_payment_with(world: &mut World, tx: Value, row: Value) -> String {
+        let params = json!({
+            "account": ACCOUNT, "address": address(), "method": "transaction",
+            "payload": { "tx": tx }, "target": TARGET, "row": row,
+        });
+        job_of(&world.call(&shell(), "phone.job", params))
+    }
+
+    fn no_phone_events(world: &World) {
+        let told = world
+            .events
+            .iter()
+            .filter(|e| e["event"] == "phone.checked" || e["event"] == "phone.lost");
+        assert_eq!(told.count(), 0, "{:?}", world.events);
+    }
+
+    /// A payment the chain shows at its answer: a `pending` row, the reply
+    /// naming it, then its receipt read at once (the vault's clock standing
+    /// still, before any sweep) and written as any pending row's.
+    /// The job's row names its kind, origin and main's display members;
+    /// the rest is the core's: the phone account, what the bytes pay, the
+    /// hash. Each write is told of with `send.changed`.
+    #[test]
+    fn a_verified_payment_gets_a_pending_row_and_its_receipt() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let row = json!({
+            "origin": "freedom-agent", "metadata": { "source": "agent", "assetSymbol": "xDAI" },
+        });
+        let job = shell_payment_with(&mut world, tx(), row);
+        world.txs.insert(hash(1), seen_tx());
+        world.receipts.insert(hash(1), receipt(&hash(1)));
+        let answer = world.result(&job, TARGET, hash(1).into());
+        assert_eq!(
+            answer["result"],
+            json!({ "outcome": "verified", "hash": hash(1), "payment_id": 1 })
+        );
+        let rows = history(&mut world);
+        assert_eq!(rows.len(), 1);
+        let written = &rows[0];
+        assert_eq!(written["status"], "pending");
+        assert_eq!(written["kind"], "wallet-send");
+        assert_eq!(written["chainId"], 100);
+        assert_eq!(written["txHash"], hash(1));
+        assert_eq!(written["fromAddress"], checksummed(&address()));
+        assert_eq!(written["toAddress"], checksummed(TO));
+        assert_eq!(written["asset"], Value::Null);
+        assert_eq!(written["amount"], "5");
+        assert_eq!(written["origin"], "freedom-agent");
+        assert_eq!(
+            written["metadata"],
+            json!({ "source": "agent", "assetSymbol": "xDAI" })
+        );
+        assert_eq!(written["createdAt"], WALL);
+        let until = Instant::now() + Duration::from_secs(10);
+        let confirmed = loop {
+            let row = history(&mut world).remove(0);
+            if row["status"] == "confirmed" {
+                break row;
+            }
+            assert!(Instant::now() < until, "{row}");
+            world.idle(Duration::from_millis(100));
+        };
+        assert_eq!(confirmed["gasUsed"], "21000");
+        assert!(world.events.iter().any(|e| e["event"] == "send.changed"));
+        no_phone_events(&world);
+    }
+
+    /// A page's payment the chain doesn't show yet: an `unverified` row
+    /// that keeps its job, a page's under its key, and what its ERC-20
+    /// transfer pays. The core's check ends each row in it where
+    /// `phone.checked` went to main: the same transaction `pending`, then
+    /// its receipt; another `wrong-transaction`, with what was seen; none
+    /// within its day `unknown`.
+    #[test]
+    fn an_unverified_payment_is_checked_in_its_row() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let data = transfer(OTHER, 7);
+        let paid = tx_with("0", &data);
+        let jobs: Vec<String> = (2..5u8)
+            .map(|n| {
+                let job = world.page_payment(paid.clone());
+                world.sent(&job, TARGET);
+                let answer = world.result(&job, TARGET, hash(n).into());
+                assert_eq!(
+                    answer["result"],
+                    json!({ "outcome": "unverified", "hash": hash(n), "payment_id": n - 1 })
+                );
+                job
+            })
+            .collect();
+        let rows = history(&mut world);
+        for (row, job) in rows.iter().zip(&jobs) {
+            assert_eq!(row["kind"], "dapp-send");
+            assert_eq!(row["origin"], SITE);
+            assert_eq!(row["asset"], checksummed(TO));
+            assert_eq!(row["toAddress"], checksummed(OTHER));
+            assert_eq!(row["amount"], "7");
+            assert_eq!(row["status"], "unverified");
+            assert_eq!(
+                row["metadata"],
+                json!({ "phoneCheck": { "state": "unverified", "job": job, "answeredAt": WALL } })
+            );
+        }
+        // Checked a second into the wall clock.
+        world.hooks.set_wall(WALL + 1_000);
+        world.txs.insert(hash(2), seen("0x0", &data));
+        let mut other = seen("0x0", &data);
+        other["to"] = OTHER.into();
+        world.txs.insert(hash(3), other.clone());
+        let verified = waits_for(&mut world, 0, "pending");
+        assert_eq!(
+            verified["metadata"]["phoneCheck"],
+            json!({ "state": "verified", "job": jobs[0], "answeredAt": WALL, "checkedAt": WALL + 1_000 })
+        );
+        let mismatch = waits_for(&mut world, 1, "wrong-transaction");
+        let check = &mismatch["metadata"]["phoneCheck"];
+        assert_eq!(check["state"], "mismatch");
+        assert_eq!(check["code"], "wrong_transaction");
+        assert_eq!(check["observed"]["to"], OTHER);
+        assert_eq!(check["checkedAt"], WALL + 1_000);
+        world.receipts.insert(hash(2), receipt(&hash(2)));
+        waits_for(&mut world, 0, "confirmed");
+        // The third's day runs out on the wall clock.
+        world.hooks.set_wall(WALL + DAY + 1);
+        let unknown = waits_for(&mut world, 2, "unknown");
+        assert_eq!(unknown["metadata"]["phoneCheck"]["state"], "unknown");
+        assert_eq!(
+            unknown["metadata"]["phoneCheck"]["checkedAt"],
+            WALL + DAY + 1
+        );
+        assert_eq!(history(&mut world)[1]["status"], "wrong-transaction");
+        no_phone_events(&world);
+    }
+
+    /// A record the core couldn't save: the row is `unknown` and keeps the
+    /// job with `durable: false`, and the core's check in memory ends it all
+    /// the same.
+    #[test]
+    fn an_unsaved_record_is_checked_in_its_row_all_the_same() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        world.hooks.fail("phone:write");
+        let job = world.page_payment(tx());
+        let answer = world.result(&job, TARGET, hash(1).into());
+        assert_eq!(
+            answer["result"],
+            json!({ "outcome": "unknown", "hash": hash(1), "durable": false, "payment_id": 1 })
+        );
+        let row = &history(&mut world)[0];
+        assert_eq!(row["status"], "unknown");
+        assert_eq!(
+            row["metadata"]["phoneCheck"],
+            json!({ "state": "unknown", "job": job, "answeredAt": WALL, "durable": false })
+        );
+        world.hooks.fail("");
+        world.txs.insert(hash(1), seen_tx());
+        let verified = waits_for(&mut world, 0, "pending");
+        assert_eq!(verified["metadata"]["phoneCheck"]["state"], "verified");
+        assert_eq!(verified["metadata"]["phoneCheck"]["durable"], false);
+        no_phone_events(&world);
+    }
+
+    /// A row the history can't take (another program holds the file): the
+    /// reply names none, and an `unverified` answer is told as `unknown`,
+    /// since no row would show its check. A verified one keeps its outcome.
+    #[test]
+    fn a_row_that_cant_be_written_is_told() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let first = world.page_payment(tx());
+        world.txs.insert(hash(1), seen_tx());
+        assert_eq!(
+            world.result(&first, TARGET, hash(1).into())["result"]["payment_id"],
+            1
+        );
+        let held = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let unseen = world.page_payment(tx());
+        let answer = world.result(&unseen, TARGET, hash(2).into());
+        assert_eq!(
+            answer["result"],
+            json!({ "outcome": "unknown", "hash": hash(2), "payment_id": null })
+        );
+        world.txs.insert(hash(3), seen_tx());
+        let seen_at_once = world.page_payment(tx());
+        let answer = world.result(&seen_at_once, TARGET, hash(3).into());
+        assert_eq!(
+            answer["result"],
+            json!({ "outcome": "verified", "hash": hash(3), "payment_id": null })
+        );
+        held.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(history(&mut world).len(), 1);
+    }
+
+    /// `phone.job`'s `row` is held to `send.start`'s bounds, before anything
+    /// is spent: a kind or an origin for a page's payment, whose row is the
+    /// page's; a kind that isn't one of main's two; an origin empty or past
+    /// 2,048; metadata that isn't an object, sets one of the core's members
+    /// or the `dropped` sweep's, or is past 4 KiB; another member; a row for
+    /// a signature. A page's display members go. Without `sends` there is no
+    /// `row`.
+    #[test]
+    fn a_jobs_row_is_bounded_as_a_sends() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let payload = json!({ "tx": tx() });
+        let page_job = |world: &mut World, row: Value| {
+            let token = world.token(&site(), "dapp-send", payload.clone(), true);
+            let authorization = json!({ "token": token, "kind": "dapp-send", "handle": HANDLE });
+            let params = json!({
+                "account": ACCOUNT, "address": address(), "method": "transaction",
+                "payload": payload, "target": TARGET, "authorization": authorization,
+                "row": row,
+            });
+            (world.call(&site(), "phone.job", params), authorization)
+        };
+        for row in [json!({ "kind": "dapp-send" }), json!({ "origin": SITE })] {
+            let (refused_job, authorization) = page_job(&mut world, row);
+            refused(&refused_job, "invalid_argument", None);
+            // Its token burnt all the same.
+            let again = world.job(&site(), "transaction", payload.clone(), Some(authorization));
+            refused(&again, "not_authorized", Some("unknown_token"));
+        }
+        let (opened, _) = page_job(&mut world, json!({ "metadata": { "note": "shown" } }));
+        let job = job_of(&opened);
+        world.result(&job, TARGET, hash(1).into());
+        assert_eq!(history(&mut world)[0]["metadata"]["note"], "shown");
+        let long = "o".repeat(2049);
+        let big = "b".repeat(4096);
+        let shell_job = |world: &mut World, row: Value| {
+            let params = json!({
+                "account": ACCOUNT, "address": address(), "method": "transaction",
+                "payload": { "tx": tx() }, "target": TARGET, "row": row,
+            });
+            world.call(&shell(), "phone.job", params)
+        };
+        for row in [
+            json!({ "kind": "safe-send" }),
+            json!({ "kind": "x402" }),
+            json!({ "origin": "" }),
+            json!({ "origin": long }),
+            json!({ "metadata": [] }),
+            json!({ "metadata": { "txFrom": address() } }),
+            json!({ "metadata": { "txNonce": 3 } }),
+            json!({ "metadata": { "txDroppedSeenAt": 1 } }),
+            json!({ "metadata": { "phoneCheck": {} } }),
+            json!({ "metadata": { "intentId": "payment-0" } }),
+            json!({ "metadata": { "note": big } }),
+            json!({ "status": "pending" }),
+            json!([]),
+        ] {
+            refused(
+                &shell_job(&mut world, row.clone()),
+                "invalid_argument",
+                None,
+            );
+        }
+        let origin = "o".repeat(2048);
+        let kept = shell_job(&mut world, json!({ "kind": "dapp-send", "origin": origin }));
+        let job = job_of(&kept);
+        world.result(&job, TARGET, hash(2).into());
+        let row = &history(&mut world)[1];
+        assert_eq!(
+            (&row["kind"], &row["origin"]),
+            (&json!("dapp-send"), &json!(origin))
+        );
+        let message = json!({
+            "account": ACCOUNT, "address": address(), "method": "message",
+            "payload": { "message": "0x68656c6c6f" }, "target": TARGET, "row": {},
+        });
+        refused(
+            &world.call(&shell(), "phone.job", message),
+            "invalid_argument",
+            None,
+        );
+        // Without `sends`, main's job names no row.
+        let root = tempfile::tempdir().unwrap();
+        let mut world = World::start(root.path());
+        let refused_row = shell_job(&mut world, json!({}));
+        refused(&refused_row, "invalid_argument", None);
+        assert!(
+            refused_row["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("row")
+        );
+    }
+
+    /// No row for an answer without a hash, for the phone's error, or for
+    /// a transaction the chain shows at once and that isn't the one
+    /// confirmed: main's bridge rejects each, and the reference writes none.
+    #[test]
+    fn no_row_without_a_payment_the_core_knows() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let job = world.page_payment(tx());
+        world.sent(&job, TARGET);
+        let answer = world.result(&job, TARGET, json!("0x1234"));
+        assert_eq!(answer["result"], json!({ "outcome": "unknown" }));
+        let job = world.page_payment(tx());
+        world.sent(&job, TARGET);
+        let answer = world.error(&job, TARGET, json!({ "rpc_code": 4001 }));
+        assert_eq!(outcome(&answer), "failed");
+        let job = world.page_payment(tx());
+        let mut other = seen_tx();
+        other["to"] = OTHER.into();
+        world.txs.insert(hash(1), other);
+        let answer = world.result(&job, TARGET, hash(1).into());
+        refused(&answer, "not_authorized", Some("wrong_transaction"));
+        assert!(history(&mut world).is_empty());
+    }
+
+    /// A check ends only a row that still waits on its job, whoever wrote
+    /// it: one main wrote before the switch is ended as one of the core's
+    /// own, and one no longer waiting is left as it is.
+    #[test]
+    fn a_check_ends_the_row_that_waits_on_its_job() {
+        let root = tempfile::tempdir().unwrap();
+        let recorded = records(2, WALL);
+        write_records(root.path(), &recorded);
+        let mut world = start(root.path());
+        // Main's rows of the two records, as `tx-recorder.js` wrote them;
+        // the second no longer waits (another writer took it).
+        let history_file = root.path().join("userData/payment-history.sqlite");
+        history(&mut world);
+        let file = rusqlite::Connection::open(&history_file).unwrap();
+        for (record, status) in recorded.iter().zip(["unverified", "unknown"]) {
+            let metadata = json!({ "phoneCheck": {
+                "state": "unverified", "job": record.job.text(), "answeredAt": WALL,
+            } });
+            file.execute(
+                "INSERT INTO payments (kind, chain_id, tx_hash, amount, status, created_at, metadata)
+                 VALUES ('dapp-send', 100, ?1, '5', ?2, ?3, ?4)",
+                rusqlite::params![fc_evm::to_hex(&record.hash), status, WALL as i64, metadata.to_string()],
+            )
+            .unwrap();
+        }
+        drop(file);
+        for record in &recorded {
+            world
+                .txs
+                .insert(fc_evm::to_hex(&record.hash), seen("0x5", "0xabcd"));
+        }
+        let verified = waits_for(&mut world, 0, "pending");
+        assert_eq!(verified["metadata"]["phoneCheck"]["state"], "verified");
+        world.wait(|world| world.recorded().is_empty());
+        world.idle(Duration::from_millis(200));
+        let left = &history(&mut world)[1];
+        assert_eq!(left["status"], "unknown");
+        assert_eq!(left["metadata"]["phoneCheck"]["state"], "unverified");
+        no_phone_events(&world);
+    }
+
+    /// A damaged file of records, where `phone.lost` went to main: every
+    /// `unverified` row ends `unknown` with `lost: true`, and no other.
+    #[test]
+    fn lost_records_end_every_unverified_row() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let first = world.page_payment(tx());
+        world.result(&first, TARGET, hash(1).into());
+        let second = world.page_payment(tx());
+        world.txs.insert(hash(2), seen_tx());
+        world.result(&second, TARGET, hash(2).into());
+        let World { core, hooks, .. } = world;
+        drop(core);
+        std::fs::write(root.path().join("userData").join(FILE), "not json").unwrap();
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        let lost = waits_for(&mut world, 0, "unknown");
+        assert_eq!(lost["metadata"]["phoneCheck"]["lost"], true);
+        assert_eq!(lost["metadata"]["phoneCheck"]["state"], "unknown");
+        assert_eq!(history(&mut world)[1]["status"], "pending");
+        no_phone_events(&world);
+    }
+
+    /// An otherwise idle profile: a row whose record is gone stays
+    /// `unverified` until a day and 10 minutes after its answer, across a
+    /// restart, then ends `unknown` on the core's own deadline. An earlier
+    /// build's row, with no job, ends at the start.
+    #[test]
+    fn an_unverified_row_ends_a_day_and_ten_minutes_after_its_answer() {
+        let root = tempfile::tempdir().unwrap();
+        let mut world = start(root.path());
+        let job = world.page_payment(tx());
+        assert_eq!(
+            outcome(&world.result(&job, TARGET, hash(1).into())),
+            "unverified"
+        );
+        let World { core, hooks, .. } = world;
+        drop(core);
+        std::fs::remove_file(root.path().join("userData").join(FILE)).unwrap();
+        let file = rusqlite::Connection::open(root.path().join("userData/payment-history.sqlite"))
+            .unwrap();
+        file.execute(
+            "INSERT INTO payments (kind, chain_id, amount, status, created_at) VALUES ('wallet-send', 100, '1', 'unverified', ?1)",
+            rusqlite::params![WALL as i64],
+        )
+        .unwrap();
+        drop(file);
+        hooks.set_wall(WALL + 3_600_000);
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        let earlier = waits_for(&mut world, 1, "unknown");
+        assert_eq!(earlier["metadata"]["phoneCheck"]["state"], "unknown");
+        assert_eq!(history(&mut world)[0]["status"], "unverified");
+        // A millisecond before, read at a start: it waits.
+        let World { core, hooks, .. } = world;
+        drop(core);
+        hooks.set_wall(WALL + DAY + 10 * 60_000 - 1);
+        let mut world = World::spawn_as(root.path(), hooks, &[], true);
+        world.idle(Duration::from_millis(500));
+        assert_eq!(history(&mut world)[0]["status"], "unverified");
+        world.hooks.set_wall(WALL + DAY + 10 * 60_000);
+        let ended = waits_for(&mut world, 0, "unknown");
+        assert_eq!(
+            ended["metadata"]["phoneCheck"],
+            json!({
+                "state": "unknown", "job": job, "answeredAt": WALL,
+                "checkedAt": WALL + DAY + 10 * 60_000,
+            })
+        );
+        no_phone_events(&world);
+    }
+
+    /// `vectors/sends-desktop.json`'s `phone`: the reference's history for
+    /// one case, as the core's store answers it, with the core's job in
+    /// JOB's place, and read under design 0025's differences: addresses
+    /// checksummed, and no `erc20Method`.
+    fn the_references(history: &Value, job: &str) -> Vec<Value> {
+        let text = history.to_string().replace(&"a1".repeat(16), job);
+        let mut rows: Vec<Value> = serde_json::from_str(&text).unwrap();
+        for row in &mut rows {
+            for member in ["fromAddress", "toAddress", "asset"] {
+                if let Some(address) = row[member].as_str() {
+                    row[member] = json!(checksummed(address));
+                }
+            }
+            if let Some(metadata) = row["metadata"].as_object_mut() {
+                metadata.remove("erc20Method");
+            }
+        }
+        rows
+    }
+
+    /// The chain's view of `tx`, sent by the phone, as the generator's
+    /// `shown` writes it.
+    fn shown(tx: &Value, changes: &Value) -> Value {
+        let value: u64 = tx["value"].as_str().unwrap().parse().unwrap();
+        let mut seen = json!({
+            "from": address(), "to": tx["to"], "value": format!("{value:#x}"),
+            "input": tx["data"], "chainId": "0x64", "nonce": "0x3", "gas": "0x5208",
+        });
+        for (member, value) in changes.as_object().into_iter().flatten() {
+            seen[member] = value.clone();
+        }
+        seen
+    }
+
+    /// Writes the reference's `rows` into the history, as main left them.
+    fn writes_rows(root: &Path, rows: &[Value]) {
+        let file =
+            rusqlite::Connection::open(root.join("userData/payment-history.sqlite")).unwrap();
+        for row in rows {
+            let text = |member: &str| row[member].as_str().map(str::to_owned);
+            file.execute(
+                "INSERT INTO payments (id, kind, chain_id, tx_hash, from_address, to_address, asset, amount,
+                 origin, url, status, created_at, confirmed_at, metadata)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                rusqlite::params![
+                    row["id"].as_i64(), text("kind"), row["chainId"].as_i64(), text("txHash"),
+                    text("fromAddress"), text("toAddress"), text("asset"), text("amount"),
+                    text("origin"), text("url"), text("status"), row["createdAt"].as_i64(),
+                    row["confirmedAt"].as_i64(),
+                    (!row["metadata"].is_null()).then(|| row["metadata"].to_string()),
+                ],
+            )
+            .unwrap();
+        }
+    }
+
+    /// Plays main until the history is `expected`.
+    fn history_is(world: &mut World, expected: &[Value], case: &str) {
+        let until = Instant::now() + Duration::from_secs(30);
+        loop {
+            let rows = history(world);
+            if rows == expected {
+                return;
+            }
+            assert!(Instant::now() < until, "{case}:\n{rows:#?}\n{expected:#?}");
+            let vault: u64 = std::fs::read_to_string(&world.hooks.vault)
+                .unwrap()
+                .parse()
+                .unwrap();
+            world.hooks.set_vault(vault + 2_000);
+            world.idle(Duration::from_millis(100));
+        }
+    }
+
+    /// Each case of `vectors/sends-desktop.json`'s `phone`, through the
+    /// core: the job main opens with its row, the phone's answer at the
+    /// case's clock, and each end as the core comes to it (its check of the
+    /// transaction the chain shows, the record's day, a damaged file of
+    /// records, the row's own deadline with the record gone, an earlier
+    /// build's row at a start). After each, the core's history is the
+    /// reference's, under the differences.
+    #[test]
+    fn the_phones_rows_are_the_references() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/sends-desktop.json");
+        let vectors: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let cases = vectors["phone"].as_array().unwrap();
+        assert_eq!(cases.len(), 8);
+        for case in cases {
+            let id = case["id"].as_str().unwrap();
+            assert_eq!(case["answeredAt"], WALL, "{id}");
+            let root = tempfile::tempdir().unwrap();
+            let mut world = start(root.path());
+            let tx = json!({
+                "type": 2, "chain_id": "100", "gas_limit": "90000", "to": case["tx"]["to"],
+                "value": case["tx"]["value"], "data": case["tx"]["data"],
+                "max_fee_per_gas": "30000000000", "max_priority_fee_per_gas": "2000000000",
+            });
+            let answer = &case["answer"];
+            let hash = format!("0x{}", "22".repeat(32));
+            let job = if answer["job"].is_null() {
+                // An earlier build's row, which no job of the core's made:
+                // the core finds it at its next start.
+                assert!(history(&mut world).is_empty());
+                writes_rows(root.path(), case["history"].as_array().unwrap());
+                String::new()
+            } else {
+                let job = match case["job"]["context"].as_str() {
+                    Some("page") => world.page_payment(tx.clone()),
+                    _ => match &case["job"]["row"] {
+                        Value::Null => world.shell_payment(tx.clone()),
+                        row => shell_payment_with(&mut world, tx.clone(), row.clone()),
+                    },
+                };
+                world.sent(&job, TARGET);
+                if answer["phoneCheck"] == "verified" {
+                    world
+                        .txs
+                        .insert(hash.clone(), shown(&case["tx"], &json!({})));
+                }
+                if answer["durable"] == false {
+                    world.hooks.fail("phone:write");
+                }
+                let reply = world.result(&job, TARGET, json!(hash));
+                world.hooks.fail("");
+                assert_eq!(
+                    reply["result"]["outcome"], case["recorded"]["phoneCheck"],
+                    "{id}: {reply}"
+                );
+                assert_eq!(
+                    reply["result"]["payment_id"], case["recorded"]["paymentId"],
+                    "{id}: {reply}"
+                );
+                let expected = the_references(&case["history"], &job);
+                assert_eq!(history(&mut world), expected, "{id}");
+                job
+            };
+            for step in case["steps"].as_array().unwrap() {
+                let at = WALL + step["at"].as_u64().unwrap();
+                let expected = the_references(&step["history"], &job);
+                match step["does"].as_str().unwrap() {
+                    "checked" => {
+                        world.hooks.set_wall(at);
+                        match step["outcome"].as_str().unwrap() {
+                            "verified" => {
+                                world
+                                    .txs
+                                    .insert(hash.clone(), shown(&case["tx"], &json!({})));
+                            }
+                            "mismatch" => {
+                                let seen = shown(&case["tx"], &step["seen"]);
+                                assert_eq!(
+                                    fc_approval::phone::Observed::of(&seen).to_json(),
+                                    step["data"]["transaction"],
+                                    "{id}"
+                                );
+                                world.txs.insert(hash.clone(), seen);
+                            }
+                            // The record's day runs out.
+                            _ => {}
+                        }
+                    }
+                    does => {
+                        let World { core, hooks, .. } = world;
+                        drop(core);
+                        let records = root.path().join("userData").join(FILE);
+                        match does {
+                            "lost" => std::fs::write(&records, "not json").unwrap(),
+                            "deadline" => std::fs::remove_file(&records).unwrap(),
+                            _ => {}
+                        }
+                        hooks.set_wall(at);
+                        world = World::spawn_as(root.path(), hooks, &[], true);
+                    }
+                }
+                history_is(&mut world, &expected, &format!("{id} {}", step["does"]));
+            }
+            no_phone_events(&world);
+        }
+    }
 }

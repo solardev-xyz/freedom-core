@@ -1756,3 +1756,595 @@ fn a_cap_held_at_the_hello_is_charged_once_it_reads() {
         }
     }
 }
+
+/// Design 0025's rows (DSK-6c, Q35): under a desktop main that declares
+/// `sends`, the core writes an x402 payment's history row, committed as it
+/// takes `sent` and before the header goes, from what it built the payment
+/// from; main's report of the seller's answer, which names the row, finishes
+/// it; and at most 64 payments are open.
+#[cfg(feature = "testhooks")]
+mod rows {
+    use super::*;
+
+    const NONCE: &str = "4e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f4e43454e4f";
+    const HASH: &str = "0x5f00b8a529a515f5873c2681143cdc725b238042cdfba5a2a4cac70cc41b2d31";
+
+    /// A core whose main declares `sends`, with `x402`, the journal and the
+    /// history moved, its vault unlocked, and the authorization's nonce
+    /// fixed; `env` more of its environment.
+    fn start(root: &Path, env: &[(&str, &str)]) -> (Core, u64) {
+        let mut all = vec![("FREEDOM_CORED_TEST_X402_NONCE", NONCE)];
+        all.extend_from_slice(env);
+        let mut core = spawn_env(
+            "serve",
+            &root.join("identity"),
+            &root.join("locks"),
+            &[],
+            &all,
+        );
+        std::fs::create_dir_all(&core.grant_root).unwrap();
+        let hello = core.call_shell(
+            1,
+            "core.hello",
+            json!({
+                "protocol": 2, "shell_version": "test", "auto_lock_ms": 900_000,
+                "frames": ["stream"], "grant_root": core.grant_root,
+                "grant_moved": ["x402"], "store_moved": ["intents", "payments"],
+                "sends": true,
+            }),
+        );
+        assert_eq!(hello["result"]["sends"], true, "{hello}");
+        let mut id = 10;
+        if root.join("identity").join("identity-vault.json").exists() {
+            let unlocked = call(
+                &mut core,
+                &mut id,
+                "vault.unlock",
+                json!({ "password_b64": STANDARD.encode("testpass1") }),
+            );
+            assert!(unlocked["result"].is_object(), "{unlocked}");
+            core.events.clear();
+        } else {
+            unlock(&mut core, &mut id);
+        }
+        (core, id)
+    }
+
+    /// A cap on the seller's USDC of `amount`, nothing spent.
+    fn with_cap(root: &Path, amount: &str) {
+        let now = now_s();
+        cap_file(
+            root,
+            json!({ "capAmount": amount, "spentAmount": "0", "createdAt": now - 100, "expiresAt": now + 3600 }),
+        );
+    }
+
+    /// The history, oldest first.
+    fn history(core: &mut Core, id: &mut u64) -> Vec<Value> {
+        let recent = call_as(
+            core,
+            id,
+            &json!({ "caller": "chrome" }),
+            "payments.get_recent",
+            json!({ "filters": { "limit": 500 } }),
+        );
+        let mut rows = result(&recent)["payments"].as_array().unwrap().clone();
+        rows.sort_by_key(|row| row["id"].as_i64());
+        rows
+    }
+
+    fn report(core: &mut Core, id: &mut u64, row: &Value, receipt: Value) -> Value {
+        call(
+            core,
+            id,
+            "x402.settle",
+            json!({ "payment_id": row, "receipt": receipt }),
+        )
+    }
+
+    /// A cap's payment from tab `tab`, sent: the reply to `sent`.
+    fn sent_by_cap(core: &mut Core, id: &mut u64, tab: u64, reqs: &Value) -> Value {
+        let detection = detection(tab, &format!("{SELLER}/a"));
+        let paid = pay_with_cap(core, id, &detection, reqs);
+        let reservation = result(&paid)["reservation"].as_str().unwrap().to_owned();
+        settle(core, id, &reservation, "sent")
+    }
+
+    /// What `sent` writes for the seller's USDC entry of `amount`, paid by
+    /// account 0 at `url`, under the fixed nonce.
+    fn row_sent(url: &str, amount: &str) -> Value {
+        json!({
+            "kind": "x402", "chainId": 8453, "txHash": null,
+            "fromAddress": ACCOUNT_0,
+            "toAddress": fc_evm::checksum_address(&fc_evm::parse_address(PAY_TO).unwrap()),
+            "asset": USDC.to_lowercase(), "amount": amount, "origin": SELLER, "url": url,
+            "status": "no-receipt",
+            "metadata": { "authorizationNonce": format!("0x{NONCE}"), "awaitingReceipt": true },
+        })
+    }
+
+    /// `row`'s members that `expected` names.
+    fn named(row: &Value, expected: &Value) -> Value {
+        let keys = expected.as_object().unwrap().keys();
+        Value::Object(keys.map(|key| (key.clone(), row[key].clone())).collect())
+    }
+
+    /// No header without a row: `sent` commits the payment's row
+    /// `no-receipt`, with its marker, before it answers, and answers its id;
+    /// `x402.authorize` writes none. Main's report finishes it, once: each
+    /// of its forms, as `intercept.js` decides them, and a header never
+    /// attached. Each write is told of with `send.changed`.
+    #[test]
+    fn a_payment_sent_has_its_row_and_main_reports_the_answer() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let (mut core, mut id) = start(root.path(), &[]);
+        let accept = entry(USDC, "10000");
+        let reqs = requirements(vec![accept.clone()]);
+        let tab = detection(1, &format!("{SELLER}/a"));
+        let paid = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+        let reservation = result(&paid)["reservation"].as_str().unwrap().to_owned();
+        assert!(history(&mut core, &mut id).is_empty());
+        core.events.clear();
+        let sent = settle(&mut core, &mut id, &reservation, "sent");
+        assert_eq!(
+            result(&sent),
+            &json!({ "refunded": false, "payment_id": 1 })
+        );
+        let rows = history(&mut core, &mut id);
+        let expected = row_sent(&format!("{SELLER}/a"), "10000");
+        assert_eq!(named(&rows[0], &expected), expected);
+        assert!(core.events.iter().any(|e| e["event"] == "send.changed"));
+        // Settled, with its hash; a second report changes nothing.
+        let settled = report(
+            &mut core,
+            &mut id,
+            &json!(1),
+            json!({ "status": "settled", "tx_hash": HASH }),
+        );
+        assert_eq!(result(&settled), &json!({}));
+        let row = &history(&mut core, &mut id)[0];
+        assert_eq!(
+            (&row["status"], &row["txHash"]),
+            (&json!("settled"), &json!(HASH))
+        );
+        assert_eq!(
+            row["metadata"],
+            json!({ "authorizationNonce": format!("0x{NONCE}") })
+        );
+        let again = report(&mut core, &mut id, &json!(1), json!({ "status": "failed" }));
+        refused(&again, "invalid_argument", None);
+        assert_eq!(&history(&mut core, &mut id)[0], row);
+        // Each other form, on a payment of its own.
+        let cases = [
+            (
+                json!({ "status": "failed", "tx_hash": HASH.to_uppercase().replace("0X", "0x") }),
+                "failed",
+                Some(HASH),
+                json!({}),
+            ),
+            (json!({ "status": "failed" }), "failed", None, json!({})),
+            (
+                json!({ "status": "no-receipt" }),
+                "no-receipt",
+                None,
+                json!({}),
+            ),
+            (
+                json!({ "status": "no-receipt", "reason": "request reissued" }),
+                "no-receipt",
+                None,
+                json!({ "cleanupReason": "request reissued" }),
+            ),
+            (
+                json!({ "status": "no-receipt", "reason": "tab destroyed" }),
+                "no-receipt",
+                None,
+                json!({ "cleanupReason": "tab destroyed" }),
+            ),
+            (
+                json!({ "status": "no-receipt", "reason": "request failed", "request_error": "net::ERR_FAILED" }),
+                "no-receipt",
+                None,
+                json!({ "cleanupReason": "request failed", "requestError": "net::ERR_FAILED" }),
+            ),
+            (
+                json!({ "status": "no-receipt", "reason": "completed without response headers" }),
+                "no-receipt",
+                None,
+                json!({ "cleanupReason": "completed without response headers" }),
+            ),
+            (
+                json!({ "status": "unattached" }),
+                "failed",
+                None,
+                json!({ "cleanupReason": "not attached" }),
+            ),
+        ];
+        for (n, (receipt, status, hash, more)) in cases.into_iter().enumerate() {
+            let row_id = json!(n + 2);
+            let sent = sent_by_cap(&mut core, &mut id, n as u64 + 2, &reqs);
+            assert_eq!(result(&sent)["payment_id"], row_id, "{receipt}");
+            let reported = report(&mut core, &mut id, &row_id, receipt.clone());
+            assert_eq!(result(&reported), &json!({}), "{receipt}");
+            let row = &history(&mut core, &mut id)[n + 1];
+            assert_eq!(row["status"], status, "{receipt}");
+            assert_eq!(
+                row["txHash"],
+                hash.map_or(Value::Null, |hash| json!(hash)),
+                "{receipt}"
+            );
+            let mut metadata = json!({ "authorizationNonce": format!("0x{NONCE}") });
+            metadata
+                .as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            assert_eq!(row["metadata"], metadata, "{receipt}");
+            assert!(row["confirmedAt"].is_number(), "{receipt}");
+        }
+        // A token's payment, whose header main now attaches only after this
+        // answer, has its row too; a withheld one none.
+        let t = token(&mut core, &mut id, 0, &tab, 0, &accept, None);
+        let by_token = pay_with_token(&mut core, &mut id, &t, 0, &tab, &reqs, 0, None);
+        let by_token = result(&by_token)["reservation"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            result(&settle(&mut core, &mut id, &by_token, "sent"))["payment_id"],
+            10
+        );
+        let withheld = sent_by_cap(&mut core, &mut id, 30, &reqs);
+        assert_eq!(result(&withheld)["payment_id"], 11);
+        let kept = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+        let kept = result(&kept)["reservation"].as_str().unwrap().to_owned();
+        assert_eq!(
+            result(&settle(&mut core, &mut id, &kept, "withheld"))["refunded"],
+            true
+        );
+        assert_eq!(history(&mut core, &mut id).len(), 11);
+        // A report names an x402 row that waits: no other.
+        refused(
+            &report(
+                &mut core,
+                &mut id,
+                &json!(99),
+                json!({ "status": "failed" }),
+            ),
+            "invalid_argument",
+            None,
+        );
+    }
+
+    /// A report is held to its bounds, and changes nothing otherwise.
+    #[test]
+    fn a_report_is_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let (mut core, mut id) = start(root.path(), &[]);
+        let reqs = requirements(vec![entry(USDC, "10000")]);
+        sent_by_cap(&mut core, &mut id, 1, &reqs);
+        let before = history(&mut core, &mut id);
+        let long = "e".repeat(257);
+        for params in [
+            json!({ "payment_id": 0, "receipt": { "status": "failed" } }),
+            json!({ "payment_id": -1, "receipt": { "status": "failed" } }),
+            json!({ "payment_id": 1.5, "receipt": { "status": "failed" } }),
+            json!({ "payment_id": "1", "receipt": { "status": "failed" } }),
+            json!({ "payment_id": 1 }),
+            json!({ "payment_id": 1, "receipt": {} }),
+            json!({ "payment_id": 1, "receipt": { "status": "pending" } }),
+            json!({ "payment_id": 1, "receipt": { "status": "settled" } }),
+            json!({ "payment_id": 1, "receipt": { "status": "settled", "tx_hash": &HASH[..65] } }),
+            json!({ "payment_id": 1, "receipt": { "status": "settled", "tx_hash": &HASH[2..] } }),
+            json!({ "payment_id": 1, "receipt": { "status": "settled", "tx_hash": HASH, "reason": "tab destroyed" } }),
+            json!({ "payment_id": 1, "receipt": { "status": "no-receipt", "reason": "gone" } }),
+            json!({ "payment_id": 1, "receipt": { "status": "no-receipt", "reason": "tab destroyed", "request_error": "x" } }),
+            json!({ "payment_id": 1, "receipt": { "status": "no-receipt", "reason": "request failed" } }),
+            json!({ "payment_id": 1, "receipt": { "status": "no-receipt", "reason": "request failed", "request_error": "" } }),
+            json!({ "payment_id": 1, "receipt": { "status": "no-receipt", "reason": "request failed", "request_error": long } }),
+            json!({ "payment_id": 1, "receipt": { "status": "no-receipt", "tx_hash": HASH } }),
+            json!({ "payment_id": 1, "receipt": { "status": "unattached", "tx_hash": HASH } }),
+            json!({ "payment_id": 1, "receipt": { "status": "failed", "more": 1 } }),
+            json!({ "payment_id": 1, "receipt": { "status": "failed" }, "reservation": "00" }),
+        ] {
+            let refused_report = call(&mut core, &mut id, "x402.settle", params.clone());
+            refused(&refused_report, "invalid_argument", None);
+            assert_eq!(history(&mut core, &mut id), before, "{params}");
+        }
+        let error = "e".repeat(256);
+        let receipt =
+            json!({ "status": "no-receipt", "reason": "request failed", "request_error": error });
+        assert_eq!(
+            result(&report(&mut core, &mut id, &json!(1), receipt)),
+            &json!({})
+        );
+    }
+
+    /// `vectors/sends-desktop.json`, whose `name` member.
+    fn vectors(name: &str) -> Vec<Value> {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vectors/sends-desktop.json");
+        let mut vectors: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        std::mem::take(vectors[name].as_array_mut().unwrap())
+    }
+
+    /// A row's members the reference names, read under design 0025's
+    /// differences: addresses checksummed.
+    fn under_differences(row: &Value) -> Value {
+        let mut row = row.clone();
+        for member in ["fromAddress", "toAddress"] {
+            if let Some(address) = row[member].as_str() {
+                row[member] = json!(fc_evm::checksum_address(
+                    &fc_evm::parse_address(address).unwrap()
+                ));
+            }
+        }
+        row
+    }
+
+    /// Account 0's token payment of `accept` at `url`, sent: the row's id.
+    fn sent_by_token(
+        core: &mut Core,
+        id: &mut u64,
+        n: u64,
+        accept: &Value,
+        reqs: &Value,
+        url: &str,
+    ) -> Value {
+        let tab = detection(n, url);
+        let t = token(core, id, 0, &tab, 0, accept, None);
+        let paid = pay_with_token(core, id, &t, 0, &tab, reqs, 0, None);
+        let reservation = result(&paid)["reservation"].as_str().unwrap().to_owned();
+        let sent = settle(core, id, &reservation, "sent");
+        result(&sent)["payment_id"].clone()
+    }
+
+    /// Each case of `vectors/sends-desktop.json`'s `x402`, through the core:
+    /// the payment sent, then main's report of what `intercept.js` saw (the
+    /// seller's answer, or which of its four ends came first). The row is
+    /// the one `appendX402PaymentRecord` hands the history, under the
+    /// differences, and without the marker once reported.
+    #[test]
+    fn the_x402_rows_are_the_references() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut core, mut id) = start(root.path(), &[]);
+        let cases = vectors("x402");
+        assert_eq!(cases.len(), 8);
+        for (n, case) in cases.iter().enumerate() {
+            let name = case["id"].as_str().unwrap();
+            let accept = &case["accept"];
+            let url = case["url"].as_str().unwrap();
+            let reqs = json!({
+                "x402Version": 2, "resource": { "url": url, "description": "An article" },
+                "accepts": [accept],
+            });
+            let row = sent_by_token(&mut core, &mut id, n as u64 + 1, accept, &reqs, url);
+            let end = &case["end"];
+            // Main's report, as `paymentResponseLoggingHandler` and
+            // `finalizeAwaitingResponse` decide it.
+            let expected = &case["row"];
+            let receipt = match expected["metadata"]["cleanupReason"].as_str() {
+                Some(reason) => {
+                    let mut receipt = json!({ "status": "no-receipt", "reason": reason });
+                    if let Some(error) = end["error"].as_str() {
+                        receipt["request_error"] = json!(error);
+                    }
+                    receipt
+                }
+                None => {
+                    let mut receipt = json!({ "status": expected["status"] });
+                    if let Some(hash) = expected["txHash"].as_str() {
+                        receipt["tx_hash"] = json!(hash);
+                    }
+                    receipt
+                }
+            };
+            let reported = report(&mut core, &mut id, &row, receipt);
+            assert_eq!(result(&reported), &json!({}), "{name}");
+            let rows = history(&mut core, &mut id);
+            let written = rows.iter().find(|written| written["id"] == row).unwrap();
+            let expected = under_differences(expected);
+            assert_eq!(named(written, &expected), expected, "{name}");
+        }
+    }
+
+    /// A V1 entry gets a row, where the reference's store refuses it
+    /// (`vectors/sends-desktop.json`'s `x402V1`, specified): its network's
+    /// chain, its USDC in lowercase and its `maxAmountRequired`, as the core
+    /// resolved them to pay it, on Base and on Ethereum; `sent` writes it
+    /// with its marker, taken off by the report.
+    #[test]
+    fn a_v1_payment_has_its_row() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut core, mut id) = start(root.path(), &[]);
+        for (n, case) in vectors("x402V1").iter().enumerate() {
+            let name = case["id"].as_str().unwrap();
+            let accept = &case["accept"];
+            let reqs = json!({ "x402Version": 1, "accepts": [accept] });
+            let url = case["url"].as_str().unwrap();
+            let row = sent_by_token(&mut core, &mut id, n as u64 + 1, accept, &reqs, url);
+            assert_eq!(row, n + 1, "{name}");
+            let mut expected = under_differences(&case["row"]);
+            let written = &history(&mut core, &mut id)[n];
+            let mut marked = expected.clone();
+            marked["metadata"]["awaitingReceipt"] = json!(true);
+            assert_eq!(named(written, &marked), marked, "{name}");
+            let reported = report(&mut core, &mut id, &row, json!({ "status": "no-receipt" }));
+            assert_eq!(result(&reported), &json!({}), "{name}");
+            let written = &history(&mut core, &mut id)[n];
+            expected["status"] = json!("no-receipt");
+            assert_eq!(named(written, &expected), expected, "{name}");
+        }
+    }
+
+    /// The core restarted between `x402.authorize` and `sent`: `sent` is
+    /// refused (main withholds the header) and no row is written. Restarted
+    /// between `sent` and the report: the row stays `no-receipt` with its
+    /// marker, and the report after the restart finishes it.
+    #[test]
+    fn a_restart_on_either_side_of_sent() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let (mut core, mut id) = start(root.path(), &[]);
+        let reqs = requirements(vec![entry(USDC, "10000")]);
+        let tab = detection(1, &format!("{SELLER}/a"));
+        let paid = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+        let before_sent = result(&paid)["reservation"].as_str().unwrap().to_owned();
+        assert_eq!(
+            result(&sent_by_cap(&mut core, &mut id, 2, &reqs))["payment_id"],
+            1
+        );
+        drop(core);
+        let (mut core, mut id) = start(root.path(), &[]);
+        refused(
+            &settle(&mut core, &mut id, &before_sent, "sent"),
+            "invalid_argument",
+            None,
+        );
+        let rows = history(&mut core, &mut id);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["status"], "no-receipt");
+        assert_eq!(rows[0]["metadata"]["awaitingReceipt"], true);
+        let settled = report(
+            &mut core,
+            &mut id,
+            &json!(1),
+            json!({ "status": "settled", "tx_hash": HASH }),
+        );
+        assert_eq!(result(&settled), &json!({}));
+        assert_eq!(history(&mut core, &mut id)[0]["status"], "settled");
+    }
+
+    /// The core ends after it committed the row and before its answer to
+    /// `sent` reached main: main withholds the header, with no row's id to
+    /// report, and the marked `no-receipt` row is there at the next start.
+    #[test]
+    fn a_row_committed_before_a_lost_answer_stays() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let hold = root.path().join("hold");
+        std::fs::write(&hold, "x402_row").unwrap();
+        let hold_env = hold.to_string_lossy().into_owned();
+        let (mut core, mut id) = start(
+            root.path(),
+            &[("FREEDOM_CORED_TEST_GRANT_WRITE_HOLD", &hold_env)],
+        );
+        let reqs = requirements(vec![entry(USDC, "10000")]);
+        let tab = detection(1, &format!("{SELLER}/a"));
+        let paid = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+        let reservation = result(&paid)["reservation"].as_str().unwrap().to_owned();
+        id += 1;
+        core.send(&json!({
+            "type": "request", "id": id, "method": "x402.settle", "context": shell(),
+            "params": { "reservation": reservation, "outcome": "sent" },
+        }));
+        let held = root.path().join("hold.held");
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !held.exists() {
+            assert!(std::time::Instant::now() < until, "sent never held");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(core);
+        std::fs::write(&hold, "").unwrap();
+        let (mut core, mut id) = start(root.path(), &[]);
+        let rows = history(&mut core, &mut id);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["status"], "no-receipt");
+        assert_eq!(rows[0]["metadata"]["awaitingReceipt"], true);
+        assert_eq!(spent(&core), "10000");
+    }
+
+    /// A row the history can't take refuses `sent` (`storage`): nothing is
+    /// paid, the reservation is spent, and its charge goes back to its cap.
+    /// Where the caps' file can't be written either, the charge stays, and
+    /// `refunded` says so.
+    #[test]
+    fn a_row_that_cant_be_written_refuses_sent() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000000");
+        let fail = root.path().join("fail");
+        std::fs::write(&fail, "").unwrap();
+        let fail_env = fail.to_string_lossy().into_owned();
+        let (mut core, mut id) = start(
+            root.path(),
+            &[("FREEDOM_CORED_TEST_GRANT_WRITE_FAIL", &fail_env)],
+        );
+        let reqs = requirements(vec![entry(USDC, "10000")]);
+        assert_eq!(
+            result(&sent_by_cap(&mut core, &mut id, 1, &reqs))["payment_id"],
+            1
+        );
+        let held =
+            rusqlite::Connection::open(core.grant_root.join("payment-history.sqlite")).unwrap();
+        held.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let refused_sent = sent_by_cap(&mut core, &mut id, 2, &reqs);
+        refused(&refused_sent, "storage", None);
+        assert_eq!(
+            refused_sent["error"]["data"]["refunded"], true,
+            "{refused_sent}"
+        );
+        assert_eq!(spent(&core), "10000");
+        // Both writes failing: the charge stays.
+        let tab = detection(3, &format!("{SELLER}/a"));
+        let paid = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+        let reservation = result(&paid)["reservation"].as_str().unwrap().to_owned();
+        std::fs::write(&fail, "x402:write").unwrap();
+        let refused_sent = settle(&mut core, &mut id, &reservation, "sent");
+        refused(&refused_sent, "storage", None);
+        assert_eq!(
+            refused_sent["error"]["data"]["refunded"], false,
+            "{refused_sent}"
+        );
+        std::fs::write(&fail, "").unwrap();
+        held.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(spent(&core), "20000");
+        assert_eq!(history(&mut core, &mut id).len(), 1);
+    }
+
+    /// 64 payments open at once, and a 65th refused (`busy`) before its cap
+    /// is charged; none is dropped for room. Once sent, a payment holds
+    /// nothing: 64 reports held back while 64 more payments go, each
+    /// finishing its row after.
+    #[test]
+    fn sixty_four_are_open_and_each_sent_finishes_its_row() {
+        let root = tempfile::tempdir().unwrap();
+        with_cap(root.path(), "1000");
+        let (mut core, mut id) = start(root.path(), &[]);
+        let reqs = requirements(vec![entry(USDC, "1")]);
+        let open: Vec<String> = (0..64)
+            .map(|n| {
+                let tab = detection(n + 1, &format!("{SELLER}/a"));
+                let paid = pay_with_cap(&mut core, &mut id, &tab, &reqs);
+                result(&paid)["reservation"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        assert_eq!(spent(&core), "64");
+        let tab = detection(100, &format!("{SELLER}/a"));
+        refused(&pay_with_cap(&mut core, &mut id, &tab, &reqs), "busy", None);
+        assert_eq!(spent(&core), "64");
+        for reservation in &open {
+            assert!(
+                result(&settle(&mut core, &mut id, reservation, "sent"))["payment_id"].is_number()
+            );
+        }
+        for n in 0..64 {
+            let sent = sent_by_cap(&mut core, &mut id, 200 + n, &reqs);
+            assert_eq!(result(&sent)["payment_id"], 65 + n);
+        }
+        for row in 1..=128 {
+            let reported = report(
+                &mut core,
+                &mut id,
+                &json!(row),
+                json!({ "status": "no-receipt" }),
+            );
+            assert_eq!(result(&reported), &json!({}), "{row}");
+        }
+        let rows = history(&mut core, &mut id);
+        assert_eq!(rows.len(), 128);
+        assert!(
+            rows.iter()
+                .all(|row| row["metadata"].get("awaitingReceipt").is_none())
+        );
+    }
+}

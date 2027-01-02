@@ -70,6 +70,57 @@ pub enum Sweep {
     Unseen,
 }
 
+/// What the core's own writes of the history outside a payment's step (a
+/// phone's rows and x402's, design 0025, "The phone's and x402's rows")
+/// leave for the payments to follow: the rows that wait for their receipt
+/// from now on, and whether anything changed, for `send.changed {}`.
+#[derive(Debug, Default)]
+pub struct Noted {
+    pub pending: Vec<PendingRow>,
+    pub changed: bool,
+}
+
+impl Noted {
+    /// Whether anything waits to be followed.
+    pub fn any(&self) -> bool {
+        self.changed || !self.pending.is_empty()
+    }
+}
+
+/// A row that waits for its receipt from now on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRow {
+    pub id: i64,
+    pub chain_id: u64,
+    pub hash: String,
+    pub created_at: u64,
+}
+
+impl PendingRow {
+    /// `row`'s, as the store answered it, if it names a transaction.
+    pub fn of(row: &serde_json::Value) -> Option<PendingRow> {
+        Some(PendingRow {
+            id: row["id"].as_i64()?,
+            chain_id: row["chainId"].as_u64()?,
+            hash: row["txHash"]
+                .as_str()
+                .filter(|hash| !hash.is_empty())?
+                .to_owned(),
+            created_at: row["createdAt"].as_u64().unwrap_or_default(),
+        })
+    }
+}
+
+/// The history, for the core's own writes of a phone's and x402's rows,
+/// on a desktop core that sends the payments (design 0025, Q35), and what
+/// they leave for the payments to follow; `wall_ms` is the wall clock's
+/// time, each row's.
+pub struct Own<'a> {
+    pub store: &'a mut Store,
+    pub noted: &'a mut Noted,
+    pub wall_ms: u64,
+}
+
 /// What the import did at the database's first open.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Legacy {
@@ -156,43 +207,15 @@ impl Store {
         .with_data(serde_json::json!({ "store": "payments" })))
     }
 
-    /// A `payments.*` request of the core's own: its result, as JSON text.
+    /// A `payments.*` request, main's or the core's own: its result, as
+    /// JSON text. Main's writes never reach here while the core sends the
+    /// payments (design 0025, Q35): the method table withdraws them.
     pub fn request(
         &mut self,
         method: &str,
         raw: Option<&str>,
         now_ms: u64,
         reply_room: usize,
-    ) -> Result<Box<RawValue>, ErrorBody> {
-        self.request_as(method, raw, now_ms, reply_room, false)
-    }
-
-    /// A `payments.*` request of main's. While the core sends the payments
-    /// (`sends`, design 0025, Q35) the rows of intents are the core's own:
-    /// a write that would name an intent is refused `forbidden` once its
-    /// reference checks pass and before the database is opened, and one to a
-    /// row that names an intent inside the write's own transaction
-    /// ([`Payments::set_intents_guarded`]). An open or a read that fails
-    /// fails the request, and nothing is written. Phone, x402 and older rows
-    /// name none, and go on as before.
-    pub fn mains_request(
-        &mut self,
-        method: &str,
-        raw: Option<&str>,
-        now_ms: u64,
-        reply_room: usize,
-        sends: bool,
-    ) -> Result<Box<RawValue>, ErrorBody> {
-        self.request_as(method, raw, now_ms, reply_room, sends)
-    }
-
-    fn request_as(
-        &mut self,
-        method: &str,
-        raw: Option<&str>,
-        now_ms: u64,
-        reply_room: usize,
-        guarded: bool,
     ) -> Result<Box<RawValue>, ErrorBody> {
         if !METHODS.contains(&method) {
             return Err(ErrorBody::new(ErrorCode::UnknownMethod, "Unknown method"));
@@ -216,15 +239,10 @@ impl Store {
         )]
         let now = now_ms as f64;
         Store::checked(method, arg)?;
-        // What the request itself gives is refused before anything opens.
-        if guarded && Store::would_name_an_intent(method, arg) {
-            return Err(Error::OfAnIntent.into());
-        }
         let payments = Store::opened(roots, &mut self.open, || now)?;
         // A write answers its record as `{"payment":…}`: the record may
         // take the reply's room less that wrapper, or the write rolls back.
         payments.set_row_room(reply_room.saturating_sub(r#"{"payment":}"#.len()));
-        payments.set_intents_guarded(guarded);
         let answer = |key: &str, value: &JsValue| format!("{{\"{key}\":{}}}", value.stringify());
         let text = match method {
             "payments.append" => answer("payment", &payments.append(arg("entry"), now)?),
@@ -326,9 +344,95 @@ impl Store {
         // As a write of the core's own through [`Store::request`].
         let room = fc_protocol::frame::MAX_PAYLOAD;
         payments.set_row_room(room.saturating_sub(r#"{"payment":}"#.len()));
-        payments.set_intents_guarded(false);
         let written = payments.sighting(&id, seen_at.as_ref(), still, now)?;
         Ok(!matches!(written, JsValue::Null))
+    }
+
+    /// The database for one of the core's own writes, or reads, at `now_ms`:
+    /// `not_moved` until the hello names `payments`, opened at its first
+    /// use. A record written takes at most one frame, as a read of it
+    /// answers it (#697).
+    fn own(&mut self, now_ms: u64) -> Result<(&mut Payments, f64), ErrorBody> {
+        self.moved()?;
+        let roots = self.roots.as_ref().ok_or_else(crate::vault::internal)?;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "Date.now(), a JS number of milliseconds"
+        )]
+        let now = now_ms as f64;
+        let payments = Store::opened(roots, &mut self.open, || now)?;
+        let room = fc_protocol::frame::MAX_PAYLOAD;
+        payments.set_row_room(room.saturating_sub(r#"{"payment":}"#.len()));
+        Ok((payments, now))
+    }
+
+    /// One of the core's own rows (design 0025, "The phone's and x402's
+    /// rows"), `entry` as `payments.append` takes it, written at `now_ms`:
+    /// the record written.
+    pub fn append_own(
+        &mut self,
+        entry: &serde_json::Value,
+        now_ms: u64,
+    ) -> Result<serde_json::Value, ErrorBody> {
+        let entry = js_of(entry)?;
+        let (payments, now) = self.own(now_ms)?;
+        serde_of(&payments.append(&entry, now)?)
+    }
+
+    /// The core's own write of the row `id` ([`Payments::rewrite`]):
+    /// `change` is given the record as the write's transaction reads it,
+    /// and answers the patch, or none. The record written, if one was.
+    pub fn rewrite_own(
+        &mut self,
+        id: i64,
+        change: impl FnOnce(&serde_json::Value) -> Option<serde_json::Value>,
+        now_ms: u64,
+    ) -> Result<Option<serde_json::Value>, ErrorBody> {
+        #[expect(clippy::cast_precision_loss, reason = "a row's id, a JS number")]
+        let id = JsValue::Number(id as f64);
+        let (payments, now) = self.own(now_ms)?;
+        let mut bad = false;
+        let written = payments.rewrite(&id, |record| patch_of(change, record, &mut bad), now)?;
+        if bad {
+            return Err(crate::vault::internal());
+        }
+        match written {
+            JsValue::Null => Ok(None),
+            written => serde_of(&written).map(Some),
+        }
+    }
+
+    /// The core's own writes of the rows `found` answers, in one
+    /// transaction ([`Payments::rewrite_found`]). The records written.
+    pub fn rewrite_found_own(
+        &mut self,
+        found: &codec::Statement,
+        mut change: impl FnMut(&serde_json::Value) -> Option<serde_json::Value>,
+        first: bool,
+        now_ms: u64,
+    ) -> Result<Vec<serde_json::Value>, ErrorBody> {
+        let (payments, now) = self.own(now_ms)?;
+        let mut bad = false;
+        let written = payments.rewrite_found(
+            found,
+            |record| patch_of(&mut change, record, &mut bad),
+            first,
+            now,
+        )?;
+        if bad {
+            return Err(crate::vault::internal());
+        }
+        written.iter().map(serde_of).collect()
+    }
+
+    /// The records `found` answers, for the core's own reads.
+    pub fn found_own(
+        &mut self,
+        found: &codec::Statement,
+        now_ms: u64,
+    ) -> Result<Vec<serde_json::Value>, ErrorBody> {
+        let (payments, _) = self.own(now_ms)?;
+        payments.found(found)?.iter().map(serde_of).collect()
     }
 
     /// The checks `method`'s reference function makes before its first
@@ -355,17 +459,6 @@ impl Store {
             _ => {}
         }
         Ok(())
-    }
-
-    /// Whether `method`'s own params would name an intent in the row it
-    /// writes: an `append`'s entry, an `update`'s patch (design 0025, Q35).
-    fn would_name_an_intent<'a>(method: &str, arg: impl Fn(&str) -> &'a JsValue) -> bool {
-        let given = match method {
-            "payments.append" => arg("entry"),
-            "payments.update" => arg("patch"),
-            _ => return false,
-        };
-        crate::payments::names_intent(given.get("metadata"))
     }
 
     /// The database, opened at the first request after the name, with
@@ -440,6 +533,37 @@ impl Store {
             );
         }
         Legacy::Imported(imported, renamed)
+    }
+}
+
+/// A JSON value as the store takes it, read as `JSON.parse` reads its text.
+fn js_of(value: &serde_json::Value) -> Result<JsValue, ErrorBody> {
+    fc_json::parse(&value.to_string()).map_err(|_| crate::vault::internal())
+}
+
+/// A record the store answered, as JSON.
+fn serde_of(record: &JsValue) -> Result<serde_json::Value, ErrorBody> {
+    serde_json::from_str(&record.stringify()).map_err(|_| crate::vault::internal())
+}
+
+/// `change`'s patch for `record`, as the store takes it; `bad` is set, and
+/// nothing patched, where either can't be read.
+fn patch_of(
+    change: impl FnOnce(&serde_json::Value) -> Option<serde_json::Value>,
+    record: &JsValue,
+    bad: &mut bool,
+) -> Option<JsValue> {
+    let Ok(record) = serde_of(record) else {
+        *bad = true;
+        return None;
+    };
+    let patch = change(&record)?;
+    match js_of(&patch) {
+        Ok(patch) => Some(patch),
+        Err(_) => {
+            *bad = true;
+            None
+        }
     }
 }
 
@@ -882,10 +1006,6 @@ impl From<Error> for ErrorBody {
                 ErrorBody::new(ErrorCode::TooLarge, "The answer is too large to send")
                     .with_data(serde_json::json!({ "reason": "reply_too_large" }))
             }
-            Error::OfAnIntent => ErrorBody::new(
-                ErrorCode::Forbidden,
-                "the core writes the rows of the payments it sends",
-            ),
         }
     }
 }

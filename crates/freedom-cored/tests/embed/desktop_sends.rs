@@ -24,8 +24,9 @@ const SENDS: [&str; 8] = [
 ];
 
 /// What the core does itself once it sends the payments: the journal's
-/// writes, and a transaction's signature (Q37).
-const WITHDRAWN: [&str; 10] = [
+/// writes, a transaction's signature (Q37), and the history's writes
+/// (Q35).
+const WITHDRAWN: [&str; 16] = [
     "intents.commit",
     "intents.handoff",
     "intents.outcome",
@@ -36,6 +37,12 @@ const WITHDRAWN: [&str; 10] = [
     "intents.withdraw_origin",
     "intents.compact",
     "sign.transaction",
+    "payments.append",
+    "payments.update",
+    "payments.mark_confirmed",
+    "payments.mark_failed",
+    "payments.mark_dropped",
+    "payments.set_dropped_seen",
 ];
 
 fn offers(hello: &Value, name: &str) -> bool {
@@ -105,10 +112,10 @@ fn the_switch_needs_mains_word_and_both_records() {
 }
 
 /// Under the switch the core refuses main what it now does itself: the
-/// journal's writes, a transaction's signature, and the rows of the payments
-/// it sends (Q35). What acts is main's alone; and a resend, a closing and a
-/// discarding spend the user's token, bound to the payment as the journal
-/// has it (Q33, Q32).
+/// journal's writes, a transaction's signature, and every row of the history
+/// (Q35), whose reads and the user's clearing stay main's. What acts is main's
+/// alone; and a resend, a closing and a discarding spend the user's token,
+/// bound to the payment as the journal has it (Q33, Q32).
 #[test]
 fn what_the_switch_refuses_main() {
     on_desktop(|| {
@@ -188,17 +195,15 @@ fn what_the_switch_refuses_main() {
         assert_eq!(again["result"]["outcome"], "sent", "{again}");
         let twice = payer.call("send.again", params);
         assert_eq!(code(&twice), "not_authorized", "{twice}");
-        // Main writes no row of a payment the core sends.
+        // Main writes no row, a payment's the core sends or any other; it
+        // reads them, and the user clears them.
         let rows = payer.history();
         let id = rows[0]["id"].clone();
         assert_eq!(rows[0]["metadata"]["intentId"], intent);
         for (method, params) in [
             (
                 "payments.append",
-                json!({ "entry": {
-                    "kind": "wallet-send", "chainId": 100, "amount": "1",
-                    "metadata": { "intentId": intent },
-                } }),
+                json!({ "entry": { "kind": "x402", "chainId": 100, "amount": "1" } }),
             ),
             (
                 "payments.update",
@@ -219,22 +224,16 @@ fn what_the_switch_refuses_main() {
             ),
         ] {
             let refused = payer.call(method, params);
-            assert_eq!(code(&refused), "forbidden", "{method}: {refused}");
+            assert_eq!(code(&refused), "unknown_method", "{method}: {refused}");
         }
         assert_eq!(payer.history(), rows);
-        // An x402 row, or a phone's, names no intent, and stays main's.
-        let entry = json!({ "kind": "x402", "chainId": 100, "amount": "1", "metadata": {} });
-        let x402 = payer.call("payments.append", json!({ "entry": entry }));
-        let x402 = x402["result"]["payment"]["id"].clone();
-        let patch = json!({ "status": "settled" });
-        let settled = payer.call("payments.update", json!({ "id": x402, "patch": patch }));
-        assert_eq!(
-            settled["result"]["payment"]["status"], "settled",
-            "{settled}"
-        );
-        let patch = json!({ "metadata": { "intentId": intent } });
-        let named = payer.call("payments.update", json!({ "id": x402, "patch": patch }));
-        assert_eq!(code(&named), "forbidden", "{named}");
+        let got = payer.call("payments.get_by_id", json!({ "id": id }));
+        assert_eq!(got["result"]["payment"], rows[0], "{got}");
+        let pending = payer.call("payments.pending", json!({}));
+        assert!(pending["result"]["payments"].is_array(), "{pending}");
+        let cleared = payer.shell.chrome("payments.clear", json!({}));
+        assert_eq!(cleared["result"]["removed"], 1, "{cleared}");
+        assert!(payer.history().is_empty());
         assert_eq!(payer.shell.close(), End::Closed);
     });
 }

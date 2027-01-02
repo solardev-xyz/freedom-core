@@ -183,9 +183,11 @@ impl Sends {
         self.receipts.sweep_in(now.steady, AFTER_START_MS);
     }
 
-    /// When something of this is due, by the vault's clock.
+    /// When something of this is due, by the vault's clock: now where a
+    /// phone's or x402's row was written outside a step (design 0025).
     pub(super) fn follow_due(&self, vault: &Vault) -> Option<u64> {
-        let next = [vault.tracker_due(), self.receipts.next()];
+        let noted = vault.history_noted().then(|| vault.approval_ms());
+        let next = [vault.tracker_due(), self.receipts.next(), noted];
         wakes(vault.in_front(), self.put_off, next)
     }
 
@@ -196,6 +198,21 @@ impl Sends {
         for intent in std::mem::take(&mut hold.notes.wrote) {
             hold.tracked(|tracker, records| tracker.changed(&intent, now, records));
         }
+        // A phone's row that is `pending` now is followed as one that went
+        // out (design 0025, "Following a payment"), and a row written
+        // outside a step is told of.
+        let noted = std::mem::take(hold.noted);
+        for row in noted.pending {
+            let row = Row {
+                id: row.id,
+                chain_id: row.chain_id,
+                hash: row.hash,
+                created_at: row.created_at,
+                unjournaled: None,
+            };
+            hold.notes.out.push(row);
+        }
+        hold.notes.changed |= noted.changed;
         for row in std::mem::take(&mut hold.notes.out) {
             self.receipts.watch(row, now.steady);
         }
@@ -714,7 +731,7 @@ impl Records for Hold<'_> {
 /// When the loop is to wake for what is due `next`. While the app is away
 /// nothing starts, so what is due must not wake it either. As it comes back,
 /// what a read brought meanwhile goes on at once.
-fn wakes(in_front: bool, put_off: bool, next: [Option<u64>; 2]) -> Option<u64> {
+fn wakes(in_front: bool, put_off: bool, next: [Option<u64>; 3]) -> Option<u64> {
     match (in_front, put_off) {
         (false, _) => None,
         (true, true) => Some(0),
@@ -781,11 +798,12 @@ mod tests {
 
     #[test]
     fn nothing_wakes_an_app_that_is_away() {
-        assert_eq!(wakes(false, false, [Some(1), Some(2)]), None);
-        assert_eq!(wakes(false, true, [Some(1), None]), None);
-        assert_eq!(wakes(true, true, [None, Some(9)]), Some(0));
-        assert_eq!(wakes(true, false, [Some(3), Some(2)]), Some(2));
-        assert_eq!(wakes(true, false, [None, None]), None);
+        assert_eq!(wakes(false, false, [Some(1), Some(2), None]), None);
+        assert_eq!(wakes(false, true, [Some(1), None, None]), None);
+        assert_eq!(wakes(true, true, [None, Some(9), None]), Some(0));
+        assert_eq!(wakes(true, false, [Some(3), Some(2), None]), Some(2));
+        assert_eq!(wakes(true, false, [Some(3), Some(2), Some(1)]), Some(1));
+        assert_eq!(wakes(true, false, [None, None, None]), None);
     }
 
     /// A sweep of many rows over slow nodes takes longer than the time to the

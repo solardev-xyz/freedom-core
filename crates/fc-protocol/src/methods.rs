@@ -108,7 +108,8 @@ pub enum UnderSends {
     /// ones main's alone.
     Served(Callers),
     /// Not served on desktop any more, as in an app: what the core now does
-    /// itself (the journal's writes, a transaction's signature).
+    /// itself (the journal's writes, a transaction's signature, the
+    /// history's writes).
     Withdrawn,
 }
 
@@ -625,13 +626,28 @@ pub const METHODS: &[Method] = &[
     // Design 0013, "Payment history" (PRF-5g-2): the chrome reads and
     // clears (`payments:get-recent`, `:get-count`, `:get-by-id`,
     // `:clear`, `x402:get-receipts`); the writes and the repoll's are
-    // main's own. `not_moved` until `payments` is in `store_moved`.
-    row("payments.append", SHELL, false, NOW).only(PROCESS),
-    row("payments.update", SHELL, false, NOW).only(PROCESS),
-    row("payments.mark_confirmed", SHELL, false, NOW).only(PROCESS),
-    row("payments.mark_failed", SHELL, false, NOW).only(PROCESS),
-    row("payments.mark_dropped", SHELL, false, NOW).only(PROCESS),
-    row("payments.set_dropped_seen", SHELL, false, NOW).only(PROCESS),
+    // main's own. `not_moved` until `payments` is in `store_moved`. Design
+    // 0025 (Q35): once main's hello took `sends`, the core writes every
+    // row, a phone's and x402's included, and main none; the reads and the
+    // user's clearing stay.
+    row("payments.append", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("payments.update", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("payments.mark_confirmed", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("payments.mark_failed", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("payments.mark_dropped", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
+    row("payments.set_dropped_seen", SHELL, false, NOW)
+        .only(PROCESS)
+        .withdrawn_by_sends(),
     row("payments.pending", SHELL, false, NOW).only(PROCESS),
     row("payments.get_recent", CS, false, NOW),
     row("payments.get_by_id", CS, false, NOW),
@@ -1949,9 +1965,10 @@ mod tests {
 
     /// Design 0025, "The switch": once main's hello took `sends`, a desktop
     /// core serves 0022's methods, `send.discard` among them (Q32), what
-    /// acts main's alone, and no longer the journal's writes or
-    /// `sign.transaction` (Q37); the journal's reads stay. Without it, and in
-    /// an app, every row is as it was.
+    /// acts main's alone, and no longer the journal's writes,
+    /// `sign.transaction` (Q37) or main's writes of the history (Q35); the
+    /// journal's and the history's reads stay, and the user's clearing of the
+    /// history. Without it, and in an app, every row is as it was.
     #[test]
     fn sends_gives_desktop_the_send_methods() {
         const CALLERS: [CallerKind; 3] = [CallerKind::Page, CallerKind::Chrome, CallerKind::Shell];
@@ -2030,6 +2047,12 @@ mod tests {
             withdrawn,
             [
                 "sign.transaction",
+                "payments.append",
+                "payments.update",
+                "payments.mark_confirmed",
+                "payments.mark_failed",
+                "payments.mark_dropped",
+                "payments.set_dropped_seen",
                 "intents.commit",
                 "intents.handoff",
                 "intents.outcome",
@@ -2052,8 +2075,9 @@ mod tests {
             "intents.held_page",
             "intents.fields",
             "intents.hashes",
-            "payments.append",
             "payments.get_recent",
+            "payments.pending",
+            "payments.clear",
             "sign.message",
             "sign.typed_data",
             "approval.issue",
