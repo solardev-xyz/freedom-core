@@ -23,6 +23,7 @@ const { ScriptedDevice, recordingTransport } = require('./ledger-device');
 const grammar = require('./ledger-grammar');
 const ledgerCases = require('./ledger-cases');
 const { buildGrammarFile, streamDeviations } = require('./ledger-grammar-file');
+const { buildSends, SENDS_FORMAT } = require('./ledger-sends');
 
 // The versions design 0016 pins, from the reference's lockfile; any other
 // install is refused before anything is built. hw-transport 6.36.0 is
@@ -493,6 +494,12 @@ async function buildLedger(checkout, meta, keysJson) {
   };
   const other = await x402OtherForms(env, bases);
   const grammarFile = buildGrammarFile(env, fullMeta, recorded, (form) => other[form]);
+  // Design 0025's Ledger sends (DSK-4), in a member of their own: the
+  // streams recorded from the same reference, the parents and the exchange
+  // specified (ledger-sends.js). The members above stay as LDG-1 to LDG-3
+  // count them.
+  grammarFile.formats = { ...grammarFile.formats, sends: SENDS_FORMAT };
+  grammarFile.sends = await buildSends(env, runCase);
   return { ledger, grammar: grammarFile };
 }
 
