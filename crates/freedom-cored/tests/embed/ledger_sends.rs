@@ -736,6 +736,21 @@ fn a_malformed_preparation_reply_ends_the_connection() {
         respond(&mut payer, &asked, json!({ "nonce": "7" }));
         assert_eq!(payer.shell.ended(), End::Closed);
         assert!(journal(root.path()).is_empty());
+        // Nor does `cancelled` with data, `null` included, answer the core's
+        // cancel (0016, "`shell.ledger_apdu`").
+        let (root, ..) = dirs();
+        let mut payer = ledger_payer(root.path());
+        let mut relay = Relay::new();
+        let send = starts(&mut payer, &mut relay, LEDGER, &coins(5));
+        relay.hold_prepare.insert(send);
+        held(&mut payer, &mut relay, send);
+        let asked = relay.held.remove(0);
+        payer.shell.send(&json!({ "type": "cancel", "id": send }));
+        let answer = answered(&mut payer, &mut relay, send);
+        assert_eq!(code(&answer), "cancelled", "{answer}");
+        let cancelled = json!({ "code": "cancelled", "message": "Cancelled", "data": null });
+        respond_error(&mut payer, &asked, cancelled);
+        assert_eq!(payer.shell.ended(), End::Closed);
     });
 }
 
@@ -1013,5 +1028,152 @@ fn a_ledger_payment_is_replaced_on_the_device() {
             .collect();
         assert_eq!(vias, [&json!("original"), &json!("replacement")]);
         assert_eq!(payer.shell.close(), End::Closed);
+    });
+}
+
+const SECOND: u64 = 1_000;
+const MINUTE: u64 = 60 * SECOND;
+
+/// The follow tests' wallet, whose clocks the test makes, with a vault and
+/// a Ledger record at [`LEGACY_PATH`] the core adds itself (the vault's
+/// own account has [`LIVE_PATH`]'s address): its index.
+fn clocked(days: &mut super::follow::Days) -> u32 {
+    days.payer.asks = Some(VecDeque::new());
+    let params = json!({ "address": address_at(LEGACY_PATH), "path": LEGACY_PATH });
+    let added = days.payer.call("accounts.add_ledger", params);
+    let index = added["result"]["wallet"]["index"].as_u64();
+    u32::try_from(index.unwrap_or_else(|| panic!("{added}"))).unwrap()
+}
+
+/// The chain the Ledger account's payments are on, as the follow tests'
+/// is for the vault's: up to `head`, final up to `finalized`, with `txs`.
+fn ledger_chain(days: &mut super::follow::Days, head: u64, finalized: u64, txs: Value) {
+    let gas = json!({ "gasUsed": "0x5208", "effectiveGasPrice": "0x6fc23ac00" });
+    let spec = json!({
+        "head": head, "finalized": finalized, "txs": txs,
+        "sender": address_at(LEGACY_PATH).to_lowercase(),
+        "patches": { "receipt": { "set": gas } },
+    });
+    days.payer.chain = Some(super::chain::Chain::new(&spec));
+}
+
+/// The payment ends while its replacement waits for the user on the device
+/// (design 0025, "A Ledger's send"): its receipt is final, the tracker
+/// settles it, and in the step of the device's signature `may` no longer
+/// offers the replacement. It is `SEND_NOT_OFFERED`, with nothing written
+/// or sent.
+#[test]
+fn a_replacement_whose_payment_ends_at_the_device_sends_nothing() {
+    on_desktop(|| {
+        let name = "ledger_sends::a_replacement_whose_payment_ends_at_the_device_sends_nothing";
+        let Some((_alone, root, mut days)) = super::follow::begin_as(name) else {
+            return;
+        };
+        let index = clocked(&mut days);
+        let address = address_at(LEGACY_PATH);
+        ledger_chain(&mut days, 400, 380, json!([]));
+        let mut relay = Relay::new();
+        days.payer.broadcasts = VecDeque::from([refuses(-32603, "busy")]);
+        let token = days.payer.confirms(index, &coins(5));
+        let payer = &mut days.payer;
+        let send = starts_with(payer, &mut relay, index, &address, &coins(5), &token);
+        let first = answered(payer, &mut relay, send);
+        let (intent, hash) = (&first["result"]["intent_id"], &first["result"]["hash"]);
+        assert!(intent.is_string() && hash.is_string(), "{first}");
+        days.quiet();
+        let fees = json!({
+            "max_fee_per_gas": (40 * GWEI).to_string(),
+            "max_priority_fee_per_gas": (3 * GWEI).to_string(),
+        });
+        let token = days.payer.issues(json!({
+            "kind": "intent-replace", "fee_ack": true,
+            "payload": { "intent_id": intent, "fees": fees },
+        }));
+        let mut pinned = with_nonce(&coins(5), 7);
+        pinned["max_fee_per_gas"] = fees["max_fee_per_gas"].clone();
+        pinned["max_priority_fee_per_gas"] = fees["max_priority_fee_per_gas"].clone();
+        let params = json!({ "intent_id": intent, "fees": fees, "token": token });
+        let replace = days.payer.shell.begin("shell", "send.replace", params);
+        relay.pinned.insert(
+            replace,
+            Pinned {
+                tx: pinned,
+                with_nonce: true,
+            },
+        );
+        relay.hold_apdu.insert(replace, 2);
+        held(&mut days.payer, &mut relay, replace);
+        // Mined and final while the user looks at the device.
+        let paid = json!([{ "hash": hash, "nonce": 7, "block": 401 }]);
+        ledger_chain(&mut days, 430, 420, paid);
+        days.pass(MINUTE);
+        days.until("the payment's end", |payer| {
+            payer.held_payments().is_empty()
+        });
+        let (lines, sent) = (journal(root.path()).len(), days.payer.sent().len());
+        relay.release(&mut days.payer, replace);
+        let answer = answered(&mut days.payer, &mut relay, replace);
+        assert_eq!(code(&answer), "invalid_argument", "{answer}");
+        assert_eq!(
+            answer["error"]["data"]["code"], "SEND_NOT_OFFERED",
+            "{answer}"
+        );
+        assert_eq!(journal(root.path()).len(), lines);
+        assert_eq!(days.payer.sent().len(), sent);
+        let commits = journal(root.path());
+        let commits = commits.iter().filter(|line| line["type"] == "commit");
+        assert_eq!(commits.count(), 1);
+        days.ends();
+    });
+}
+
+/// A token that dies while its send waits behind a Ledger's confirmation
+/// ends the wait then (design 0025, "Clocks"): `not_authorized` with
+/// `expired`, before the turn's two minutes, with nothing prepared, signed
+/// or written, and the nonce free.
+#[test]
+fn a_token_that_dies_in_the_queue_ends_the_wait() {
+    on_desktop(|| {
+        let name = "ledger_sends::a_token_that_dies_in_the_queue_ends_the_wait";
+        let Some((_alone, root, mut days)) = super::follow::begin_as(name) else {
+            return;
+        };
+        let index = clocked(&mut days);
+        let address = address_at(LEGACY_PATH);
+        let mut relay = Relay::new();
+        let old = days.payer.confirms(index, &coins(6));
+        days.time(90 * SECOND);
+        let token = days.payer.confirms(index, &coins(5));
+        let payer = &mut days.payer;
+        let first = starts_with(payer, &mut relay, index, &address, &coins(5), &token);
+        relay.hold_apdu.insert(first, 2);
+        held(payer, &mut relay, first);
+        let second = starts_with(payer, &mut relay, index, &address, &coins(6), &old);
+        // Still alive a second before its end.
+        days.time(29 * SECOND);
+        days.wake();
+        assert!(!days.payer.done.contains_key(&second));
+        days.time(SECOND);
+        days.wake();
+        let answer = answered(&mut days.payer, &mut relay, second);
+        assert_eq!(code(&answer), "not_authorized", "{answer}");
+        assert_eq!(answer["error"]["data"]["reason"], "expired", "{answer}");
+        assert_eq!(relay.preparations.len(), 1);
+        relay.release(&mut days.payer, first);
+        let answer = answered(&mut days.payer, &mut relay, first);
+        sent_at(&days.payer, &answer, 7);
+        let token = days.payer.confirms(index, &coins(6));
+        let payer = &mut days.payer;
+        let next = starts_with(payer, &mut relay, index, &address, &coins(6), &token);
+        let answer = answered(payer, &mut relay, next);
+        sent_at(&days.payer, &answer, 8);
+        assert_eq!(
+            kinds(root.path())
+                .iter()
+                .filter(|kind| *kind == "commit")
+                .count(),
+            2
+        );
+        days.ends();
     });
 }

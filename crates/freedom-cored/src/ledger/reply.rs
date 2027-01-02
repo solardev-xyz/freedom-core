@@ -336,7 +336,15 @@ fn read_error(text: &str) -> Result<Answered, Fault> {
     let raw: &RawValue = serde_json::from_str(text).map_err(|_| Fault::Error)?;
     let error = ErrorBody::from_raw(raw).map_err(|_| Fault::Error)?;
     match (error.code, error.data) {
-        (ErrorCode::Cancelled, None) => Ok(Answered::Cancelled),
+        // Without data, as written: `data: null` reads as none in the
+        // error's own parse, and is a member all the same.
+        (ErrorCode::Cancelled, None) => {
+            let written: WrittenData<'_> = serde_json::from_str(text).map_err(|_| Fault::Error)?;
+            match written.data {
+                None => Ok(Answered::Cancelled),
+                Some(_) => Err(Fault::Error),
+            }
+        }
         (ErrorCode::InvalidArgument, Some(_)) => {
             // Read again as written, so that a member repeated in `data`,
             // or `data` itself repeated, is refused (Codex, round 1 on #518).
@@ -674,8 +682,9 @@ mod tests {
             r#"{"code":"invalid_argument","message":"Invalid argument","data":{"rule":"parent","rule":"payload"}}"#,
             r#"{"code":"invalid_argument","message":"Invalid argument","data":{"rule":"payload","rule":"payload"}}"#,
             r#"{"code":"invalid_argument","message":"Invalid argument","data":{"rule":"parent"},"data":{"rule":"payload"}}"#,
-            // cancelled with data.
+            // cancelled with data, null included.
             r#"{"code":"cancelled","message":"Cancelled","data":{}}"#,
+            r#"{"code":"cancelled","message":"Cancelled","data":null}"#,
             r#"{"code":"cancelled","message":"Cancelled","data":{"rule":"ended"}}"#,
             // Main's other codes.
             r#"{"code":"internal","message":"Internal error"}"#,
@@ -764,6 +773,8 @@ mod tests {
             r#"{"code":"invalid_argument","message":"Invalid argument","data":{"rule":"nonce"}}"#,
             r#"{"code":"device_failed","message":"x","data":{"ledger":"LEDGER_BUSY"}}"#,
             r#"{"code":"deadline","message":"Deadline"}"#,
+            r#"{"code":"cancelled","message":"Cancelled","data":null}"#,
+            r#"{"code":"cancelled","message":"Cancelled","data":{}}"#,
         ] {
             assert_eq!(read_prepared(Err(text)), Err(Fault::Error), "{text}");
         }

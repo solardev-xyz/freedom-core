@@ -301,6 +301,12 @@ fn not_authorized(reason: &str, message: impl Into<String>) -> ErrorBody {
     ErrorBody::new(ErrorCode::NotAuthorized, message.into()).with_data(json!({ "reason": reason }))
 }
 
+/// A token that died before its spend, as the spend refuses it: `not_authorized`
+/// with `data.reason: "expired"`.
+pub(crate) fn token_expired() -> ErrorBody {
+    refusal(Refusal::Expired)
+}
+
 fn refusal(refusal: Refusal) -> ErrorBody {
     let reason = match &refusal {
         Refusal::NoToken => "no_token",
@@ -2232,6 +2238,12 @@ impl Approvals {
     /// address), or an `intent-replace`'s sender, the account whose
     /// transaction it replaces. None without a token, or for one that binds
     /// neither.
+    /// When the outstanding token `token` dies, on the vault's clock, if it
+    /// is outstanding (design 0025, "Clocks"). Nothing is spent.
+    pub(crate) fn token_expiry(&self, token: &str) -> Option<u64> {
+        self.tokens.expires_at(token)
+    }
+
     pub(crate) fn token_signer(&self, authorization: Option<&Value>) -> Option<[u8; 20]> {
         let token = authorization?.get("token")?.as_str()?;
         self.tokens.signer(token).or_else(|| {

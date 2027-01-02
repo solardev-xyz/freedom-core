@@ -216,6 +216,10 @@ pub struct Sends {
     asked: BTreeMap<u64, u64>,
     /// The requests whose `shell.ledger_prepare` waits for room, in order.
     queued: VecDeque<u64>,
+    /// When each request's presented token dies, by the vault's clock: until
+    /// its authorization is spent, the request ends then, whatever it waits
+    /// for (design 0025, "Clocks").
+    expiries: BTreeMap<u64, u64>,
 }
 
 /// The gate the core's requests to main go through, and the payments' share
@@ -294,7 +298,7 @@ struct Ledger {
 /// What a Ledger signs.
 enum Signs {
     /// A new payment, at `nonce`.
-    Start { start: Start, nonce: u64 },
+    Start { start: Box<Start>, nonce: u64 },
     /// The held payment `intent` again, at higher fees, under its
     /// `intent-replace` token.
     Replace {
@@ -315,7 +319,7 @@ impl Ledger {
 /// What a request does at its account's turn.
 enum Acted {
     /// It hands this over, and its broadcast starts.
-    Handed(Handed),
+    Handed(Box<Handed>),
     /// It is done: nothing goes out.
     Done,
     /// A Ledger signs it: the turn is kept until the device has.
@@ -509,6 +513,7 @@ impl Sends {
             },
             asked: BTreeMap::new(),
             queued: VecDeque::new(),
+            expiries: BTreeMap::new(),
         }
     }
 
@@ -698,6 +703,12 @@ impl Sends {
         if behind > MAX_WAITING {
             return Err(waiting());
         }
+        let expiry = work
+            .token()
+            .and_then(|token| hold.approvals.token_expiry(token));
+        if let Some(at) = expiry {
+            self.expiries.insert(id, at);
+        }
         self.open.insert(
             id,
             Open {
@@ -817,6 +828,21 @@ impl Sends {
                 self.open.insert(id, Open { context, step });
                 return;
             };
+            // Its token died while it waited (design 0025, "Clocks"): it
+            // ends as the spend would refuse it, and asks nothing.
+            if self
+                .expiries
+                .get(&id)
+                .is_some_and(|at| *at <= hold.clocks.vault_ms)
+            {
+                if let Some(token) = work.token() {
+                    hold.approvals.burn(token);
+                }
+                self.leave(account, id);
+                let expired = crate::approvals::token_expired().into();
+                outs.push(answer(id, &context, Err(expired), hold.desktop));
+                continue;
+            }
             if let Work::Start(start) = work {
                 // And again at its turn, before its count: a payment
                 // another request committed under the key meanwhile refuses
@@ -876,7 +902,7 @@ impl Sends {
                     hold.resend_spent(context, intent, hash.as_deref(), token)?;
                 }
                 hold.hand_over(intent, hash.as_deref(), None)
-                    .map(Acted::Handed)
+                    .map(|handed| Acted::Handed(Box::new(handed)))
             }
             Work::Replace {
                 intent,
@@ -888,7 +914,7 @@ impl Sends {
             }
             Work::SpeedUp(speed_up) => speed_up
                 .run(context, hold, &broadcasting)
-                .map(Acted::Handed),
+                .map(|handed| Acted::Handed(Box::new(handed))),
             Work::Discard { intent } => {
                 hold.offered(intent, &broadcasting, |may| may.discard)?;
                 hold.discard(intent)?;
@@ -1135,7 +1161,8 @@ impl Sends {
     pub fn next_wakeup(&self, vault: &Vault) -> Option<Instant> {
         let now = vault.approval_ms();
         let left = |until: u64| Duration::from_millis(until.saturating_sub(now));
-        let turn = self.waiting().map(|(_, until)| until).min();
+        let turn = self.waiting().map(|(_, until)| until);
+        let turn = turn.chain(self.unspent().map(|(_, at)| at)).min();
         // The vault's clock counts sleep, and the loop's wait may not.
         let turn = turn.map(|until| left(until).min(SUSPEND_CHECK));
         // This one needn't be so exact: `host.lifecycle` wakes the loop.
@@ -1155,14 +1182,36 @@ impl Sends {
     /// the payments that are due.
     pub fn tick(&mut self, vault: &mut Vault) -> Vec<Out> {
         let now = vault.approval_ms();
-        let due: Vec<u64> = self
+        let mut outs = Vec::new();
+        let open = &self.open;
+        self.expiries
+            .retain(|id, _| open.get(id).is_some_and(unspent));
+        // Those that waited for their turn too long first, before anything
+        // here passes a turn on: 0022's `send_waiting`, or `expired` where
+        // the token died before the turn's two minutes.
+        let due: Vec<(u64, bool)> = self
             .waiting()
             .filter(|(_, until)| *until <= now)
+            .map(|(id, until)| (id, self.expiries.get(&id).is_some_and(|at| *at < until)))
+            .collect();
+        for (id, died) in due {
+            let refusal = match died {
+                true => crate::approvals::token_expired().into(),
+                false => waiting(),
+            };
+            outs.extend(self.end(id, refusal, vault));
+        }
+        // Then a token that died before its authorization was spent: the
+        // request ends then, before anything is signed or written (design
+        // 0025, "Clocks").
+        let dead: Vec<u64> = self
+            .unspent()
+            .filter(|(_, at)| *at <= now)
             .map(|(id, _)| id)
             .collect();
-        let mut outs = Vec::new();
-        for id in due {
-            outs.extend(self.end(id, waiting(), vault));
+        for id in dead {
+            let expired = crate::approvals::token_expired().into();
+            outs.extend(self.end(id, expired, vault));
         }
         // A Ledger's preparation main didn't answer in time: its request is
         // cancelled, and nothing is signed (design 0025, "Methods").
@@ -1187,6 +1236,14 @@ impl Sends {
             Step::Turn { until, .. } => Some((*id, until)),
             _ => None,
         })
+    }
+
+    /// The requests whose presented token isn't spent yet, and when it dies.
+    fn unspent(&self) -> impl Iterator<Item = (u64, u64)> {
+        self.expiries
+            .iter()
+            .filter(|(id, _)| self.open.get(id).is_some_and(unspent))
+            .map(|(id, at)| (*id, *at))
     }
 
     /// The Ledger sends main is asked to prepare, and until when.
@@ -1230,7 +1287,10 @@ impl Sends {
             tx: at_nonce(&start.tx, nonce),
             index: start.index,
             expect: start.expect.clone(),
-            signs: Signs::Start { start, nonce },
+            signs: Signs::Start {
+                start: Box::new(start),
+                nonce,
+            },
         };
         self.prepare(id, context, account, ledger, until, hold, outs);
     }
@@ -1477,11 +1537,21 @@ impl Acted {
     /// made before this.
     fn handed(self) -> Result<Option<Handed>, Refusal> {
         match self {
-            Acted::Handed(handed) => Ok(Some(handed)),
+            Acted::Handed(handed) => Ok(Some(*handed)),
             Acted::Done => Ok(None),
             Acted::Device(_) => Err(crate::vault::internal().into()),
         }
     }
+}
+
+/// Whether `open`'s presented token is still to be spent: while it waits for
+/// its turn, its count or main's preparation. A vault key's is spent in the
+/// step of its count, a Ledger's as its signature is prepared.
+fn unspent(open: &Open) -> bool {
+    matches!(
+        open.step,
+        Step::Turn { .. } | Step::Count { .. } | Step::Prepare { .. }
+    )
 }
 
 /// `device_failed` with `LEDGER_UNKNOWN` (design 0025, "Methods"): main
@@ -2016,7 +2086,7 @@ impl Hold<'_> {
         let authorization = json!({ "token": token, "intent": { "id": intent } });
         let tx = record.transaction(payment, fees);
         self.resign(context, &record, index, tx, &authorization)
-            .map(Acted::Handed)
+            .map(|handed| Acted::Handed(Box::new(handed)))
     }
 
     /// `tx`, a replacement of the held payment `record` at its nonce,
@@ -2129,7 +2199,10 @@ impl Hold<'_> {
                 self.committed(context, account, start, *nonce, signed)
             }
             Signs::Replace { intent, .. } => {
-                self.offered(intent, broadcasting, |may| may.replace)?;
+                // A payment that has ended meanwhile, its receipt final, is
+                // one `may` offers nothing any more.
+                self.offered(intent, broadcasting, |may| may.replace)
+                    .map_err(ended_not_offered)?;
                 let record = self.record(intent)?;
                 self.replaced(intent, &record, signed)
             }
@@ -2405,6 +2478,17 @@ fn waiting() -> Refusal {
             "Another payment of this account is being sent",
         )),
         text: "Another transaction from this account is waiting for approval.".to_owned(),
+    }
+}
+
+/// `SEND_NOT_OFFERED` for a payment the journal no longer holds
+/// (`INTENT_NOT_HELD`: it has ended), where `may` was read before; the
+/// journal's other refusals as they are.
+fn ended_not_offered(error: ErrorBody) -> ErrorBody {
+    let code = error.data.as_ref().and_then(|data| data["code"].as_str());
+    match code {
+        Some("INTENT_NOT_HELD") => not_offered(),
+        _ => error,
     }
 }
 
