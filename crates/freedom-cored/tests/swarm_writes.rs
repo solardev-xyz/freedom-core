@@ -974,6 +974,128 @@ fn a_full_feed_store_refuses_the_record() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
 }
 
+/// `swarm.describe` of an update or entry through the binary (design
+/// 0015's amendment "A feed write's publisher before its prompt"), each in
+/// its case's world as main hands the request over, and then the request
+/// itself in that same world: a description that refuses is exactly the
+/// request's refusal; one that passes names the identity the write signs
+/// with and its key's owner, and the request goes through. A description
+/// asks main nothing. (A sign-in's description and request are
+/// `tests/swarm.rs`'s `a_sign_in_s_description_is_its_request_s_moment`.)
+#[test]
+fn a_feed_write_s_description_is_its_request_s_first_answer() {
+    use fc_swarm_provider::machine::Failure;
+    use fc_swarm_provider::value::Value as Typed;
+    let dir = tempfile::tempdir().unwrap();
+    let marker = marker_in(&dir);
+    let mut main = signing_main(&marker, &[]);
+    let vectors = Vectors::read();
+    let index = Index::new(&vectors.text).unwrap();
+    let keys_index = Index::new(&vectors.keys).unwrap();
+    let keys = logic::keys(&keys_index);
+    let mut vault = Vault { unlocked: true };
+    let owner = |key: &k256::ecdsa::SigningKey| fc_evm::checksum_address(&fc_evm::address_of(key));
+    let refused =
+        |message: &str, reason: &str| Outcome::Error(Failure::invalid_params(message, reason));
+    let cases = [
+        (
+            "write-feed-string",
+            Some(("bee-wallet".to_owned(), owner(&keys.bee))),
+            None,
+        ),
+        (
+            "update-feed-app-scoped",
+            Some(("app-scoped:0".to_owned(), owner(&keys.publishers[&0]))),
+            None,
+        ),
+        (
+            "update-feed-params-null",
+            None,
+            Some(refused("params is required", "invalid_params")),
+        ),
+        (
+            "write-feed-feed-not-found",
+            None,
+            Some(refused(
+                "Feed not found: news. Create it with createFeed first.",
+                "feed_not_found",
+            )),
+        ),
+        (
+            "update-feed-ethereum-wallet-feed",
+            None,
+            Some(Outcome::Error(Failure::internal(
+                fc_swarm_provider::stores::feeds::ETHEREUM_WALLET_UNAVAILABLE,
+            ))),
+        ),
+        (
+            "write-feed-locked",
+            None,
+            Some(Outcome::Error(Failure::internal("Vault is locked"))),
+        ),
+        (
+            "write-feed-empty-string",
+            None,
+            Some(refused(
+                "A feed entry needs at least 1 byte of data",
+                "payload_too_large",
+            )),
+        ),
+    ];
+    for (id, publisher, refusal) in cases {
+        let case = case_of(&index, id);
+        let mut script = set_up(&mut main, &mut vault, case, &keys, true);
+        let step = get(case, "steps").children().next().unwrap();
+        let origin = logic::js(get(case, "origin"));
+        let handoff = logic::handoff(step, &origin, &mut script.world).unwrap();
+        main_writes(
+            &mut main,
+            &mut vault,
+            &mut script,
+            case,
+            step,
+            handoff.key.as_str(),
+            true,
+        );
+        let request = prepare(&mut script, step, &handoff);
+        let name = handoff.name.clone().unwrap();
+        let described = format!(
+            r#"{{"method":{{"string":{}}},"params":{}}}"#,
+            serde_json::to_string(&name).unwrap(),
+            wire_typed(get(step, "params"))
+        );
+        let key = handoff.key.as_str().to_owned();
+        main.describe = true;
+        let description = main.play(&mut script, &page(&key), &described);
+        main.describe = false;
+        assert!(
+            description.calls.is_empty() && description.ready.is_empty(),
+            "{id}"
+        );
+        assert_eq!(description.rechecks, 0, "{id}: nothing asked of main");
+        let played = main.play(&mut script, &page(&key), &request);
+        match (publisher, refusal) {
+            (Some((identity, owner)), None) => {
+                let shown = Typed::object([
+                    ("identityId", Typed::str(&identity)),
+                    ("owner", Typed::str(&owner)),
+                ]);
+                assert_eq!(description.outcome, Outcome::Result(shown), "{id}");
+                assert!(
+                    matches!(played.outcome, Outcome::Result(_)),
+                    "{id}: {:?}",
+                    played.outcome
+                );
+            }
+            (None, Some(refusal)) => {
+                assert_eq!(description.outcome, refusal, "{id}");
+                assert_eq!(played.outcome, refusal, "{id}: the request's own refusal");
+            }
+            _ => unreachable!(),
+        }
+    }
+}
+
 /// A row left `uploading` when the core goes mid-upload is `failed` with
 /// `interrupted by app exit` once the next core opens the history (the
 /// reference's `sweepOrphans`).

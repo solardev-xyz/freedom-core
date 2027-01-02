@@ -37,6 +37,15 @@
 //!
 //! A feed entry is at most 10 MiB (deviation `feed-entry-bound`, question
 //! 3), refused with the params, where #1233 refuses it on browser main.
+//!
+//! **Before main's prompt** ([`Describe`], `swarm.describe` of either
+//! method; design 0015's amendment "A feed write's publisher before its
+//! prompt"): the same checks, by the same functions, in the same order, up
+//! to the owner against the feed's record, and then an empty entry's
+//! refusal; or, where all pass, the identity the write signs with and its
+//! key's owner. Left out: the feed grant, which the prompt gives; the
+//! node's readiness, which main asks itself; and what an approval decides
+//! (the rule's signer, the approved owner).
 
 use fc_json::{JsString, JsValue, number_to_string};
 use fc_swarm::PreparedChunk;
@@ -291,6 +300,11 @@ pub(crate) fn entry_params(params: &Value) -> Result<(JsString, Data, Option<f64
 /// the write, once its index is known, with nothing signed.
 const EMPTY_ENTRY: &str = "A feed entry needs at least 1 byte of data";
 
+/// The refusal of a feed entry of no bytes ([`EMPTY_ENTRY`]).
+fn empty_entry() -> Failure {
+    Failure::invalid_params(EMPTY_ENTRY, "payload_too_large")
+}
+
 /// What the params check (`swarm.describe`'s `check: "params"`) gives for a
 /// `writeFeedEntry`: its params' refusal, else an empty entry's, which its
 /// request gives at the write, once every check of the state before it has
@@ -298,7 +312,62 @@ const EMPTY_ENTRY: &str = "A feed entry needs at least 1 byte of data";
 pub(crate) fn check_entry(params: &Value) -> Result<(), Outcome> {
     let (_, data, _) = entry_params(params)?;
     if data.len() == 0 {
-        return Err(Failure::invalid_params(EMPTY_ENTRY, "payload_too_large").into());
+        return Err(empty_entry().into());
+    }
+    Ok(())
+}
+
+/// `handleUpdateFeed`'s feed, after its grant: the site's record of feed
+/// `name`, else `feed_not_found` in the update's words; and its manifest's
+/// `bzz://` URL.
+fn update_record<W: World>(
+    cx: &Cx<'_, W>,
+    name: &JsString,
+) -> Result<(JsValue, JsString), Outcome> {
+    let Some(feed) = cx.world.feeds().feed(cx.origin, name) else {
+        let message = crate::js::concat(&[&JsString::from("Feed not found: "), name]);
+        return Err(Failure::invalid_params(message, "feed_not_found").into());
+    };
+    let manifest = template(feed.get("manifestReference").unwrap_or(&UNDEFINED))
+        .map_err(|thrown| Failure::internal(thrown.message))?;
+    let bzz_url = JsString::from(format!("bzz://{manifest}"));
+    Ok((feed, bzz_url))
+}
+
+/// `handleWriteFeedEntry`'s feed, after its grant: the site's record of
+/// feed `name`, else `feed_not_found` in the entry's words.
+fn entry_record<W: World>(cx: &Cx<'_, W>, name: &JsString) -> Result<JsValue, Outcome> {
+    cx.world.feeds().feed(cx.origin, name).ok_or_else(|| {
+        let message = crate::js::concat(&[
+            &JsString::from("Feed not found: "),
+            name,
+            &JsString::from(". Create it with createFeed first."),
+        ]);
+        Failure::invalid_params(message, "feed_not_found").into()
+    })
+}
+
+/// The identity a write of `feed` signs with (`getFeedIdentity`: the one
+/// the feed was made under while the site still has it, else the active
+/// one), or #89's refusal of an Ethereum wallet identity.
+fn feed_signer<W: World>(cx: &Cx<'_, W>, feed: &JsValue) -> Result<Option<JsValue>, Failure> {
+    let identity = cx.world.feeds().feed_identity(cx.origin, feed);
+    unavailable(identity.as_ref())?;
+    Ok(identity)
+}
+
+/// A feed whose record names another owner than `owner`, the key its
+/// writes sign with (deviation `feed-other-owner`): refused whoever
+/// approved the write, since no reader of the feed would find it.
+fn recorded_as(
+    recorded: Option<[u8; 20]>,
+    owner: &[u8; 20],
+    name: &JsString,
+) -> Result<(), Failure> {
+    if recorded.is_some_and(|recorded| recorded != *owner) {
+        let message = "This feed belongs to another wallet: ";
+        let message = crate::js::concat(&[&JsString::from(message), name]);
+        return Err(Failure::invalid_params(message, "feed_owner_changed"));
     }
     Ok(())
 }
@@ -313,17 +382,10 @@ impl FeedWrite {
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
         let (name, reference, bytes) = update_params(params)?;
-        let feeds = cx.world.feeds();
-        if !feeds.has_feed_grant(cx.origin) {
+        if !cx.world.feeds().has_feed_grant(cx.origin) {
             return Err(feed_not_granted().into());
         }
-        let Some(feed) = feeds.feed(cx.origin, &name) else {
-            let message = crate::js::concat(&[&JsString::from("Feed not found: "), &name]);
-            return Err(Failure::invalid_params(message, "feed_not_found").into());
-        };
-        let manifest = template(feed.get("manifestReference").unwrap_or(&UNDEFINED))
-            .map_err(|thrown| Failure::internal(thrown.message))?;
-        let bzz_url = JsString::from(format!("bzz://{manifest}"));
+        let (feed, bzz_url) = update_record(cx, &name)?;
         let kind = Kind::Update {
             reference,
             bytes,
@@ -341,18 +403,10 @@ impl FeedWrite {
     ) -> Result<Self, Outcome> {
         permitted(cx)?;
         let (name, data, explicit) = entry_params(params)?;
-        let feeds = cx.world.feeds();
-        if !feeds.has_feed_grant(cx.origin) {
+        if !cx.world.feeds().has_feed_grant(cx.origin) {
             return Err(feed_not_granted().into());
         }
-        let Some(feed) = feeds.feed(cx.origin, &name) else {
-            let message = crate::js::concat(&[
-                &JsString::from("Feed not found: "),
-                &name,
-                &JsString::from(". Create it with createFeed first."),
-            ]);
-            return Err(Failure::invalid_params(message, "feed_not_found").into());
-        };
+        let feed = entry_record(cx, &name)?;
         Self::begin(
             cx,
             approval,
@@ -371,8 +425,7 @@ impl FeedWrite {
         name: JsString,
         feed: &JsValue,
     ) -> Result<Self, Outcome> {
-        let identity = cx.world.feeds().feed_identity(cx.origin, feed);
-        unavailable(identity.as_ref())?;
+        let identity = feed_signer(cx, feed)?;
         // The rule as the request comes, for the key the feed's identity
         // signs with (one that can't be resolved fails at its own place).
         let admitted = match (approval, signer_key(identity.as_ref())) {
@@ -423,10 +476,8 @@ impl FeedWrite {
                     Err(failure) => return fail(failure),
                 };
                 // Whoever approved it: no reader of the feed would find it.
-                if self.recorded.is_some_and(|owner| owner != self.owner) {
-                    let message = "This feed belongs to another wallet: ";
-                    let message = crate::js::concat(&[&JsString::from(message), &self.name]);
-                    return fail(Failure::invalid_params(message, "feed_owner_changed"));
+                if let Err(refused) = recorded_as(self.recorded, &self.owner, &self.name) {
+                    return fail(refused);
                 }
                 // The feed's own identity, which this write signs with:
                 // only for the owner the rule was on for as the request
@@ -766,8 +817,7 @@ impl FeedWrite {
             }
             Kind::Entry { data, .. } => {
                 if data.len() == 0 {
-                    let page = Failure::invalid_params(EMPTY_ENTRY, "payload_too_large");
-                    return self.end(cx, Err(Fail::mapped(EMPTY_ENTRY, page)));
+                    return self.end(cx, Err(Fail::mapped(EMPTY_ENTRY, empty_entry())));
                 }
                 match data {
                     Data::Inline(bytes) if bytes.len() <= fc_swarm::CHUNK_SIZE => bytes.clone(),
@@ -960,6 +1010,104 @@ impl FeedWrite {
             }
             Err(failure) => fail(failure),
         }
+    }
+}
+
+// --- swarm.describe ------------------------------------------------------------
+
+/// `swarm.describe` of a `swarm_updateFeed` or a `swarm_writeFeedEntry`
+/// (design 0015's amendment "A feed write's publisher before its prompt"):
+/// what the write would answer before any node call, with the grants the
+/// prompt gives, or the publisher main's prompt names. In the write's own
+/// order and by its own functions: the connection, the params, the feed's
+/// record, #89's refusal, the signer's key, its owner from the vault (a
+/// locked vault's refusal in the write's words) and the owner against the
+/// feed's record (`feed_owner_changed`); then an entry of no bytes, which
+/// the write refuses once its index is known. Left out: the feed grant,
+/// which main's prompt gives (the write checks it after the params); the
+/// node's readiness (after #89's refusal), which main asks itself and
+/// routes to its setup; and what the approval decides (the rule's signer,
+/// the approved owner), since main describes before it approves.
+///
+/// Where every check passes: `{ identityId, owner }`, the identity the
+/// write signs with (its `id`, or `null` where it has none) and its key's
+/// owner, checksummed as the identity reads give owners. The write signs
+/// as that owner while the feed, the site's identities and the seed stay
+/// as they are.
+///
+/// Parity is of these read-only checks only. The request's own order puts
+/// the rest among them: the connection, the params, the feed grant, the
+/// record (`feed_not_found`, before readiness), #89's refusal, readiness,
+/// the key, the owner and the owner against the record
+/// (`feed_owner_changed`, after readiness), the approval (the rule's
+/// `not_auto_approved`; `signer_changed` only against the `approved_owner`
+/// a user-approved write carries), then the history row, `/stamps`, the
+/// topic's turn and the index (a taken explicit index), then an empty
+/// entry's refusal, and at the signature the vault's own owner check
+/// (`signer_changed` again only against the approved owner). A feed,
+/// identity or seed changed in between is refused at its own place in
+/// that order.
+pub(crate) struct Describe {
+    name: JsString,
+    identity: Value,
+    key: SignKey,
+    recorded: Option<[u8; 20]>,
+    /// An entry of no bytes.
+    empty: bool,
+    owner: AskId,
+}
+
+impl Describe {
+    pub(crate) fn start<W: World>(
+        cx: &mut Cx<'_, W>,
+        method: &str,
+        params: &Value,
+    ) -> Result<Self, Outcome> {
+        permitted(cx)?;
+        let (name, feed, empty) = if method == "swarm_updateFeed" {
+            let (name, _, _) = update_params(params)?;
+            let (feed, _) = update_record(cx, &name)?;
+            (name, feed, false)
+        } else {
+            let (name, data, _) = entry_params(params)?;
+            let feed = entry_record(cx, &name)?;
+            (name, feed, data.len() == 0)
+        };
+        let identity = feed_signer(cx, &feed)?;
+        let key = signer_key(identity.as_ref())?;
+        let id = identity
+            .as_ref()
+            .and_then(|identity| identity.get("id"))
+            .filter(|id| id.truthy())
+            .map_or(Value::Null, Value::from_js);
+        Ok(Describe {
+            recorded: recorded_owner(&feed),
+            name,
+            identity: id,
+            key,
+            empty,
+            owner: cx.owner(key),
+        })
+    }
+
+    pub(crate) fn on<W: World>(&mut self, _cx: &mut Cx<'_, W>, id: AskId, event: Event) -> Step {
+        if id != self.owner {
+            return fail(Failure::internal_error());
+        }
+        let owner = match owner(self.key, event) {
+            Ok(owner) => owner,
+            Err(failure) => return fail(failure),
+        };
+        if let Err(refused) = recorded_as(self.recorded, &owner, &self.name) {
+            return fail(refused);
+        }
+        if self.empty {
+            return fail(empty_entry());
+        }
+        Step::Done(Outcome::Result(Value::object([
+            ("identityId", self.identity.clone()),
+            ("owner", Value::str(&fc_evm::checksum_address(&owner))),
+        ])))
     }
 }
 

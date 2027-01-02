@@ -1205,6 +1205,97 @@ fn a_large_act_read_is_a_read() {
     }
 }
 
+/// A sign-in's description (design 0015's amendment "A feed write's
+/// publisher before its prompt") and then its request, through the binary,
+/// in `sign-in-expiry`'s world: the description names the moment its expiry
+/// brings the refusal; the request on the case's clock signs as the
+/// reference's did; the same request at that moment gets exactly the
+/// description's refusal, before the vault or the node is asked.
+#[test]
+fn a_sign_in_s_description_is_its_request_s_moment() {
+    use fc_swarm_provider::machine::{Failure, Outcome};
+    use fc_swarm_provider::value::Value as Typed;
+    let text = logic::text_of("swarm.json");
+    let index = Index::new(&text).unwrap();
+    let keys_text = logic::text_of("keys.json");
+    let keys_index = Index::new(&keys_text).unwrap();
+    let keys = logic::keys(&keys_index);
+    let case = logic::get(index.root(), "methods")
+        .children()
+        .find(|c| logic::get(*c, "id").is_str("sign-in-expiry"))
+        .unwrap();
+    let mut main = swarm_world::main();
+    main.import_vault();
+    let origin = logic::js(logic::get(case, "origin"));
+    let mut script = Script {
+        world: logic::TestWorld::of(case),
+        node: logic::Node::of(case, &keys),
+        readiness: logic::publish_readiness(case),
+        subscribe_check: None,
+        mailbox: logic::mailbox(case),
+        subscription_id: SUBSCRIPTION_ID.to_owned(),
+        key: origin.clone(),
+        naming: None,
+        parts: std::collections::BTreeMap::new(),
+        write_node: None,
+        chain: None,
+    };
+    main.world(json!({
+        "reset": true,
+        "clock": script.world.now,
+        "grants": grants_json(&script.world),
+    }));
+    let step = logic::get(case, "steps").children().next().unwrap();
+    let handoff = logic::handoff(step, &origin, &mut script.world).unwrap();
+    main.world(json!({ "grants": grants_json(&script.world) }));
+    script.key = handoff.key.clone();
+    let params = wire_typed(logic::get(step, "params"));
+    let at = page(handoff.key.as_str());
+    // The description: the moment, and the refusal it brings.
+    main.describe = true;
+    let described = main.play(
+        &mut script,
+        &at,
+        &format!(r#"{{"method":{{"string":"swarm_signIn"}},"params":{params}}}"#),
+    );
+    main.describe = false;
+    let refusal = Failure::invalid_params("expirationTime is in the past", "invalid_params");
+    let ms = 1_767_312_000_000_u64;
+    assert_eq!(
+        described.outcome,
+        Outcome::Result(Typed::object([(
+            "expiry",
+            Typed::object([
+                ("ms", Typed::Number(ms as f64)),
+                ("refusal", refusal.value())
+            ])
+        )]))
+    );
+    assert!(described.calls.is_empty() && described.rechecks == 0);
+    assert!(script.world.now < ms);
+    // The request on the case's clock: signed, as the reference's was.
+    let approval = approval_of("swarm_signIn", step).unwrap();
+    let request = format!(
+        r#"{{"method":{{"string":"swarm_signIn"}},"params":{params},"approval":"{approval}"}}"#
+    );
+    let signed = main.play(&mut script, &at, &request);
+    logic::check_outcome(
+        "sign-in-expiry",
+        Want::Reference,
+        true,
+        case,
+        step,
+        &signed.outcome,
+    );
+    // The same request at the description's moment: its refusal, nothing
+    // asked of the node.
+    script.world.now = ms;
+    main.world(json!({ "clock": ms }));
+    let late = main.play(&mut script, &at, &request);
+    assert_eq!(late.outcome, Outcome::Error(refusal));
+    assert!(late.calls.is_empty() && late.ready.is_empty());
+}
+
 /// `swarm.describe`'s params check (`check: "params"`, design 0015's
 /// amendment "A request's params before its prompt") through the binary:
 /// each request's own refusal for its params, or `null`, at once. The site
