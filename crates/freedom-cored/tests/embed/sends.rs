@@ -1142,6 +1142,82 @@ fn a_payment_that_never_left_can_be_given_up() {
     assert_eq!(payer.shell.close(), End::Closed);
 }
 
+/// A discard compacts the journal, as the reference's void does, and
+/// compaction folds this run's finished tries into each payment's summary,
+/// where a refused one counts as out. What the others show stays as it was
+/// all the same: how each try of this run ended and why a node refused it,
+/// so no replacement is offered that wasn't, and a try that never leaves
+/// says no earlier one may be out (Codex's review of #801, A1).
+#[test]
+fn a_discard_keeps_how_the_others_ended() {
+    let _alone = alone();
+    let (root, ..) = dirs();
+    let mut payer = Payer::new(root.path());
+    for answer in [
+        refuses(-32000, "insufficient funds for gas * price + value"),
+        accepts(),
+        refuses(-32000, "transaction underpriced"),
+        unsent(),
+    ] {
+        payer.broadcasts = VecDeque::from([answer]);
+        payer.sends(&coins(5));
+    }
+    let shown = |held: &[Value]| -> Vec<Value> {
+        let members = ["intent_id", "attention", "may", "gap", "reason_class"];
+        let shown = |payment: &Value| json!(members.map(|name| payment.get(name)));
+        held.iter().map(shown).collect()
+    };
+    let before = payer.held_payments();
+    let told: Vec<(&Value, &Value)> = before
+        .iter()
+        .map(|payment| (&payment["attention"], &payment["may"]))
+        .collect();
+    assert_eq!(
+        json!(told),
+        json!([
+            ["refused", ["again"]],
+            ["sent", ["again"]],
+            ["refused", ["again", "replace"]],
+            ["not-sent", ["again", "discard"]],
+        ])
+    );
+    let last = json!({ "intent_id": before[3]["intent_id"] });
+    let given_up = payer.call("send.discard", last);
+    assert_eq!(given_up["result"], json!({}), "{given_up}");
+    // Compacted: the tries of this run are folded into the summaries.
+    let kinds = payer.kinds();
+    assert!(!kinds.iter().any(|kind| kind == "outcome"), "{kinds:?}");
+    let after = payer.held_payments();
+    assert_eq!(shown(&after), shown(&before[..3]));
+    // A replacement the refusal didn't offer still isn't, and nothing goes.
+    let refused = &before[0]["intent_id"];
+    let raised = json!({
+        "max_fee_per_gas": (78 * GWEI).to_string(),
+        "max_priority_fee_per_gas": (22 * GWEI / 10).to_string(),
+    });
+    let token = payer.issues(json!({
+        "kind": "intent-replace", "fee_ack": true,
+        "payload": { "intent_id": refused, "fees": raised },
+    }));
+    let sent = payer.sent().len();
+    let params = json!({ "intent_id": refused, "fees": raised, "token": token });
+    let replaced = payer.call("send.replace", params);
+    assert_eq!(
+        replaced["error"]["data"]["code"], "SEND_NOT_OFFERED",
+        "{replaced}"
+    );
+    assert_eq!(payer.sent().len(), sent);
+    // A try that never leaves: no earlier one may be out, and the payment
+    // stays refused, for the same reason.
+    payer.broadcasts = VecDeque::from([unsent()]);
+    let again = payer.call("send.again", json!({ "intent_id": refused }));
+    assert_eq!(reason(&again), json!(["not_sent", "provider"]));
+    assert_eq!(again["error"]["data"]["earlier_out"], false, "{again}");
+    let now = payer.held_payments();
+    assert_eq!(shown(&now[..1]), shown(&before[..1]));
+    assert_eq!(payer.shell.close(), End::Closed);
+}
+
 /// A cancel ends a payment that waits or that has no nonce yet, with its
 /// token, and does nothing to one that is on its way.
 #[test]
@@ -1755,6 +1831,11 @@ mod again_on_desktop {
     #[test]
     fn a_payment_that_never_left_can_be_given_up() {
         on_desktop(super::a_payment_that_never_left_can_be_given_up);
+    }
+
+    #[test]
+    fn a_discard_keeps_how_the_others_ended() {
+        on_desktop(super::a_discard_keeps_how_the_others_ended);
     }
 
     #[test]
