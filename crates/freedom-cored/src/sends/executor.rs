@@ -13,8 +13,10 @@
 //!   arrives, where `sendUnderKey` looks under the key's lock, and again at
 //!   the account's turn and in the step of the commit: a settlement only
 //!   frees a key, so nothing that settles while it waits lets it through.
-//! - **A site's SafeTx waits for its look** (DSK-5b): the token of one a
-//!   page proposed says so, and no `send.start` pays it here.
+//! - **Only the wallet's own SafeTx, until DSK-5b.** The token of an
+//!   execution says who proposed its SafeTx, as its entry records it. A
+//!   site's goes only with the site's look (DSK-5b); one proposed before
+//!   the entry recorded its source is proposed again from the wallet.
 //! - **A deployment's speed-up** is `send.replace { intent_id, tx, token }`,
 //!   a new `safe.deploy`'s send under its token, signed at the held
 //!   deployment's nonce: the deployment still held under the token's key
@@ -37,7 +39,7 @@ use super::{
     Account, Handed, Hold, MainsRow, Refusal, at_nonce, invalid, not_offered, object, text,
 };
 use crate::accounts::SignerKind;
-use fc_approval::Keyed;
+use fc_approval::{Keyed, Source};
 
 /// A Safe's execution's key, and its deployment's.
 const EXECUTION: &str = "safe-exec:";
@@ -71,13 +73,27 @@ pub fn key_kind(key: Option<&str>) -> Option<&'static str> {
 /// Whether a Safe step's `send.start` is taken now, and what its `row` may
 /// say: main's display members alone. Its kind is its key's. A site's
 /// SafeTx goes only with the site's look (`look`, `shell.send_look`),
-/// which this core doesn't take yet (DSK-5b): so a SafeTx a page proposed
-/// isn't paid here, and no row names an origin.
+/// which this core doesn't take yet (DSK-5b): so only a SafeTx the wallet
+/// proposed is paid here (`SAFE_SITE_LOOK` for a site's,
+/// `SAFE_PROPOSE_AGAIN` for one whose entry doesn't say who proposed it),
+/// and no row names an origin.
 pub fn admits(key: &Keyed, row: &MainsRow) -> Result<(), ErrorBody> {
-    if key.site {
-        return Err(invalid(
-            "look: a site's SafeTx goes only with the site's look, which this core doesn't take yet",
-        ));
+    match key.source {
+        Source::Wallet => {}
+        Source::Site => {
+            return Err(invalid(
+                "This transaction is a site's, and the wallet doesn't send a site's Safe \
+                 transaction yet. Nothing was sent.",
+            )
+            .with_data(json!({ "code": "SAFE_SITE_LOOK" })));
+        }
+        Source::Unrecorded => {
+            return Err(invalid(
+                "This transaction was proposed before the wallet recorded who proposed it. \
+                 Discard it and propose it again from the wallet. Nothing was sent.",
+            )
+            .with_data(json!({ "code": "SAFE_PROPOSE_AGAIN" })));
+        }
     }
     if row.kind.is_some() {
         return Err(invalid("row.kind: a Safe's payment has its key's kind"));

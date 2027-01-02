@@ -40,14 +40,18 @@
 //!   the core writes for the record's Safe and the recomputed hash, and
 //!   `safe.sign_owner` signs no other. The reference's readers ignore the
 //!   member, and its writers keep it (`{ ...current, signatures }`).
-//! - **A site's SafeTx** (design 0025, "A Safe's executor"): `safe.propose`
-//!   under a page marks the entry it writes with the page's key,
-//!   `coreSite` ([`SITE`], [`mark_site`]), beside the reference's
-//!   `display.site`, which main writes. Main's `safe_pending.set` can't set
-//!   it, and keeps the index's entry's only with its proposal mark. An
-//!   entry with either is [`Entry::site`]: until desktop sends a site's
-//!   SafeTx with the site's look (DSK-5b), no desktop `send.start` pays its
-//!   execution.
+//! - **Who proposed it** (design 0025, "A Safe's executor"): `safe.propose`
+//!   marks the entry it writes with its source, `coreSource` ([`SOURCE`],
+//!   [`mark_source`]): `"wallet"` for the wallet's own proposal, `{ site }`
+//!   with the page's key for a page's, after its proposal mark. Main's
+//!   `safe_pending.set` can't set it, and keeps the index's entry's only
+//!   with its proposal mark. A site the entry names by the reference's
+//!   `display.site` is kept through main's writes of the same SafeTx too.
+//!   [`Entry::source`] is the wallet only for an entry the core proposed
+//!   as the wallet's, with no site named; a site where either mark names
+//!   one; and unrecorded for any other, an entry proposed before the mark.
+//!   Until desktop sends a site's SafeTx with the site's look (DSK-5b), a
+//!   desktop `send.start` pays only the wallet's.
 
 use fc_evm::{checksum_address, parse_address, parse_bytes, to_hex};
 use fc_json::JsValue;
@@ -58,8 +62,12 @@ use fc_safe::{OwnerSignature, SafeTx, Signatures};
 /// The member that holds the core's proposal mark.
 pub const PROPOSAL: &str = "coreProposal";
 
-/// The member that holds the page's key a site's proposal came from.
-pub const SITE: &str = "coreSite";
+/// The member that holds who proposed the entry's SafeTx: `"wallet"`, or
+/// `{ site }` with the page's key.
+pub const SOURCE: &str = "coreSource";
+
+/// What [`SOURCE`] holds for the wallet's own proposal.
+const WALLET: &str = "wallet";
 
 /// Why an entry is set aside: nothing signs or executes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,9 +112,8 @@ pub struct Entry {
     /// It carries the core's mark for the record's Safe and this SafeTx:
     /// `safe.propose` wrote it ([`PROPOSAL`]).
     pub proposed: bool,
-    /// It is a site's SafeTx: the core's [`SITE`] mark, or the reference's
-    /// `display.site`, names a site.
-    pub site: bool,
+    /// Who proposed it, as the entry records it ([`SOURCE`]).
+    pub source: fc_approval::Source,
 }
 
 /// An entry as `safe-pending.json` holds it, read for the Safe at `safe`
@@ -152,17 +159,34 @@ pub fn read(entry: &JsValue, safe: &[u8; 20], owners: &[[u8; 20]]) -> Result<Ent
         refused,
         superseded: entry.get("superseded").is_some_and(JsValue::truthy),
         proposed: entry.get(PROPOSAL) == Some(&proposal(safe, &hash)),
-        site: is_site(entry),
+        source: source_of(entry, safe, &hash),
     })
 }
 
-/// Whether `entry` names a site: the core's [`SITE`] mark, or any value
-/// but `null` as the reference's `display.site` (`core-sends.js` `siteOf`).
-fn is_site(entry: &JsValue) -> bool {
-    let named = |value: Option<&JsValue>| {
-        value.is_some_and(|value| !matches!(value, JsValue::Null | JsValue::Undefined))
-    };
-    named(entry.get(SITE)) || named(entry.get("display").and_then(|display| display.get("site")))
+/// Who proposed `entry`'s SafeTx `hash` of the Safe at `safe`: a site where
+/// the core's [`SOURCE`] or the reference's `display.site` names one; the
+/// wallet where the core marked its own proposal of it; unrecorded
+/// otherwise.
+fn source_of(entry: &JsValue, safe: &[u8; 20], hash: &[u8; 32]) -> fc_approval::Source {
+    let marked = entry.get(SOURCE);
+    let site = marked.is_some_and(|source| matches!(source, JsValue::Object(_)));
+    if site || displayed_site(entry).is_some() {
+        return fc_approval::Source::Site;
+    }
+    let proposed = entry.get(PROPOSAL) == Some(&proposal(safe, hash));
+    match marked.and_then(JsValue::as_str) {
+        Some(WALLET) if proposed => fc_approval::Source::Wallet,
+        _ => fc_approval::Source::Unrecorded,
+    }
+}
+
+/// The site the reference's `display.site` names: any value but `null`
+/// (`core-sends.js` `siteOf`).
+fn displayed_site(entry: &JsValue) -> Option<&JsValue> {
+    let site = entry
+        .get("display")
+        .and_then(|display| display.get("site"))?;
+    (!matches!(site, JsValue::Null | JsValue::Undefined)).then_some(site)
 }
 
 /// `chainId` is Gnosis's.
@@ -237,10 +261,15 @@ pub fn mark(entry: &mut JsValue, safe: &[u8; 20], hash: &[u8; 32]) {
     entry.set(PROPOSAL, proposal(safe, hash));
 }
 
-/// A page's proposal marked with the page's key `site`, after its
-/// proposal mark ([`SITE`]).
-pub fn mark_site(entry: &mut JsValue, site: &str) {
-    entry.set(SITE, JsValue::string(site));
+/// `safe.propose`'s entry marked with its source, after its proposal
+/// mark ([`SOURCE`]): a page's, with the page's key `site`, or the
+/// wallet's own.
+pub fn mark_source(entry: &mut JsValue, site: Option<&str>) {
+    let source = match site {
+        Some(site) => JsValue::Object(vec![("site".into(), JsValue::string(site))]),
+        None => JsValue::string(WALLET),
+    };
+    entry.set(SOURCE, source);
 }
 
 /// The entry main's `safe_pending.set` writes, `entry` as given but the
@@ -250,10 +279,26 @@ pub fn mark_site(entry: &mut JsValue, site: &str) {
 /// the same Safe on Gnosis and recomputes to the same SafeTx. So main can
 /// add signatures, `display` or `superseded` to a proposed entry and keep
 /// its mark, but never mark one: a SafeTx or a Safe changed, or a mark
-/// copied from another entry, leaves it unmarked.
+/// copied from another entry, leaves it unmarked. [`SOURCE`] goes the same
+/// way, after the mark. And a site `current` names by `display.site` stays
+/// in the same SafeTx's entry, whatever `display` main sends: no write of
+/// main's takes a SafeTx from its site (design 0025, "A Safe's executor").
 pub fn from_main(mut entry: JsValue, current: Option<&JsValue>) -> JsValue {
     if let JsValue::Object(props) = &mut entry {
-        props.retain(|(key, _)| *key != PROPOSAL && *key != SITE);
+        props.retain(|(key, _)| *key != PROPOSAL && *key != SOURCE);
+    }
+    let same = current.and_then(|current| {
+        let of = identity(current)?;
+        (identity(&entry) == Some(of)).then_some(current)
+    });
+    if let Some(site) = same.and_then(displayed_site) {
+        let mut display = entry
+            .get("display")
+            .filter(|display| matches!(display, JsValue::Object(_)))
+            .cloned()
+            .unwrap_or_else(|| JsValue::Object(Vec::new()));
+        display.set("site", site.clone());
+        entry.set("display", display);
     }
     let kept = current.and_then(|current| {
         let (safe, hash) = identity(current)?;
@@ -263,9 +308,8 @@ pub fn from_main(mut entry: JsValue, current: Option<&JsValue>) -> JsValue {
     });
     if let Some(mark) = kept {
         entry.set(PROPOSAL, mark);
-        // A site's proposal stays the site's.
-        if let Some(site) = current.and_then(|current| current.get(SITE)) {
-            entry.set(SITE, site.clone());
+        if let Some(source) = current.and_then(|current| current.get(SOURCE)) {
+            entry.set(SOURCE, source.clone());
         }
     }
     entry

@@ -2169,8 +2169,8 @@ impl Approvals {
     /// the token: `sign.transaction` signs it only with a key of that
     /// address, so no other key pays (design 0016, "The executor"). `key`,
     /// the Safe step's intent key (`safe-exec:<chain>:<safeTxHash>` or
-    /// `safe-deploy:<chain>:<address>`) and whether its SafeTx is a site's,
-    /// is bound to it too: a desktop's `send.start` journals the payment it
+    /// `safe-deploy:<chain>:<address>`) and who asked for it, is bound to it
+    /// too: a desktop's `send.start` journals the payment it
     /// pays under that key, which no caller names (design 0025, "A Safe's
     /// executor").
     pub fn executor_token(

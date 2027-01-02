@@ -24,7 +24,7 @@ const KEY: &str = "safe-deploy:100:0x4444444444444444444444444444444444444444";
 fn keyed() -> fc_approval::Keyed {
     fc_approval::Keyed {
         key: KEY.to_owned(),
-        site: false,
+        source: fc_approval::Source::Wallet,
     }
 }
 

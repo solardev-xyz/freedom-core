@@ -1146,16 +1146,17 @@ impl Safes {
     /// no other key pays (design 0016, "The executor"). It binds the step's
     /// intent key too ([`intent_key`]): the execution of the SafeTx `hash`,
     /// or with none the Safe's deployment, which a desktop's `send.start`
-    /// journals its payment under, and whether that SafeTx is a site's
-    /// (`site`, [`entry::Entry::site`]), which no desktop `send.start` pays
-    /// until it takes the site's look (design 0025, "A Safe's executor").
+    /// journals its payment under, and who proposed its SafeTx (`source`,
+    /// [`entry::Entry::source`]; the wallet for a deployment): until a
+    /// desktop `send.start` takes a site's look, it pays only the wallet's
+    /// (design 0025, "A Safe's executor").
     #[allow(clippy::too_many_arguments)]
     fn send_reply(
         &mut self,
         id: u64,
         safe: &Safe,
         hash: Option<[u8; 32]>,
-        site: bool,
+        source: fc_approval::Source,
         payer: Payer,
         tx: &Value,
         ctx: &mut Ctx,
@@ -1169,7 +1170,7 @@ impl Safes {
         let account = payer.index;
         let key = fc_approval::Keyed {
             key: intent_key(&safe.address, hash.as_ref()),
-            site,
+            source,
         };
         let token = match ctx
             .approvals
@@ -2152,8 +2153,8 @@ impl Safes {
         if op.kind == (Kind::Execute { fee_ack: true })
             && let Some(tx) = self.offered(&op.safe, Some(entry.hash), executor.payer(), &data)
         {
-            let (hash, site) = (Some(entry.hash), entry.site);
-            return vec![self.send_reply(id, &op.safe, hash, site, executor.payer(), &tx, ctx)];
+            let (hash, source) = (Some(entry.hash), entry.source);
+            return vec![self.send_reply(id, &op.safe, hash, source, executor.payer(), &tx, ctx)];
         }
         let call = Priced::call(&executor.address, &op.safe.address, &data);
         op.work = Work::Exec {
@@ -2366,7 +2367,7 @@ impl Safes {
                 self.judge(
                     id,
                     &op.safe,
-                    (None, false),
+                    (None, fc_approval::Source::Wallet),
                     payer,
                     data,
                     tx,
@@ -2406,8 +2407,8 @@ impl Safes {
         priced: &Priced,
         ctx: &mut Ctx,
     ) -> Out {
-        let (safe, site) = match still(&op.safe, hash, ctx) {
-            Ok((safe, entry)) => (safe, entry.site),
+        let (safe, source) = match still(&op.safe, hash, ctx) {
+            Ok((safe, entry)) => (safe, entry.source),
             Err(error) => return failed(id, &error),
         };
         let Some(executor) = safe.executor.clone() else {
@@ -2420,7 +2421,7 @@ impl Safes {
         self.judge(
             id,
             &safe,
-            (Some(*hash), site),
+            (Some(*hash), source),
             payer,
             data,
             tx,
@@ -2435,14 +2436,14 @@ impl Safes {
     /// endpoint's evidence) gets `{ send }` with its token; any other is
     /// offered, `{ fee_check }` with the verdict, nothing minted, and kept
     /// for `fee_ack` to confirm (`hash`: the SafeTx it executes, and
-    /// whether it is a site's; `data` what it sends; `cost` what `tx` costs
+    /// who proposed it; `data` what it sends; `cost` what `tx` costs
     /// at most).
     #[allow(clippy::too_many_arguments)]
     fn judge(
         &mut self,
         id: u64,
         safe: &Safe,
-        (hash, site): (Option<[u8; 32]>, bool),
+        (hash, source): (Option<[u8; 32]>, fc_approval::Source),
         payer: Payer,
         data: &[u8],
         tx: Value,
@@ -2454,7 +2455,7 @@ impl Safes {
             .page_fee_check(&tx.to_string(), Some(false), ctx.clocks);
         let verdict: Value = serde_json::from_str(&verdict).unwrap_or(Value::Null);
         if verdict.get("autoApprove") == Some(&Value::Bool(true)) {
-            return self.send_reply(id, safe, hash, site, payer, &tx, ctx);
+            return self.send_reply(id, safe, hash, source, payer, &tx, ctx);
         }
         crate::log::info(
             "a Safe executor's fee needs the user's confirmation",
@@ -2521,7 +2522,15 @@ impl Safes {
             "a Safe executor's fee confirmed: its offer prepared",
             json!({}),
         );
-        vec![self.send_reply(id, &op.safe, None, false, executor.payer(), &tx, ctx)]
+        vec![self.send_reply(
+            id,
+            &op.safe,
+            None,
+            fc_approval::Source::Wallet,
+            executor.payer(),
+            &tx,
+            ctx,
+        )]
     }
 
     /// The offer `fee_ack` confirms: the one the Safe `safe`'s executor
@@ -2982,12 +2991,11 @@ fn proposed(
     // The core's mark: the spent `safe-send` authorized this SafeTx, for
     // `safe.sign_owner` to sign it later (design 0016, "Owner signatures").
     entry::mark(&mut written, &safe.address, &prepared.hash);
-    // A page's proposal is its site's, whatever `display` main gave: until
-    // desktop sends a site's SafeTx with its look, no `send.start` pays it
-    // (design 0025, "A Safe's executor").
-    if let Some(site) = site {
-        entry::mark_site(&mut written, site);
-    }
+    // Who proposed it: the page's site, whatever `display` main gave, or
+    // the wallet. Until desktop sends a site's SafeTx with its look, a
+    // `send.start` pays only the wallet's (design 0025, "A Safe's
+    // executor").
+    entry::mark_source(&mut written, site);
     let durable = ctx
         .pending
         .set_where(safe.index, written.clone(), |current| match current {

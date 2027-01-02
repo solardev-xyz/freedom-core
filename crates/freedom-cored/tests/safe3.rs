@@ -338,8 +338,8 @@ fn handle(n: u64) -> String {
 /// another handle, or another SafeTx the page prepared itself is a
 /// `mismatch`, the token burnt, so it never spends after. Spent as minted,
 /// the vault owner signs and the entry is the core's proposal, as the
-/// board's `proposed` says, and the site's (`coreSite`); an entry main's
-/// own path wrote isn't.
+/// board's `proposed` says, and the site's (`coreSource`); an entry
+/// main's own path wrote isn't.
 #[test]
 fn a_site_safe_send_under_the_field_binds_the_safe_tx_it_showed() {
     let (_root, mut core, flow) = start(true, Gnosis::Quorum, true);
@@ -449,7 +449,10 @@ fn a_site_safe_send_under_the_field_binds_the_safe_tx_it_showed() {
     );
     // And the site's, whatever `display` main gave (design 0025, "A Safe's
     // executor").
-    assert_eq!(file[SAFE.to_string()]["coreSite"], SITE);
+    assert_eq!(
+        file[SAFE.to_string()]["coreSource"],
+        json!({ "site": SITE })
+    );
     let reply = core.call(52, "safe.pending", json!({}));
     assert_eq!(reply["result"]["states"][0]["proposed"], true, "{reply}");
     // An entry main's own path wrote has no mark: not the core's.

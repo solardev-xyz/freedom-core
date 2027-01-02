@@ -104,8 +104,28 @@ fn safes(root: &Path, deployed: bool, pending: bool) -> Payer {
     safes_with(root, deployed, pending.then(|| flow_entry(&flow())))
 }
 
-/// The flow's pending entry, as the reference writes it at its start.
+/// The flow's pending entry, as the wallet's own proposal has the core
+/// write it: the reference's, with the core's marks, its proposal's and
+/// its source's (design 0025, "A Safe's executor").
 fn flow_entry(flow: &Value) -> Value {
+    let mut entry = flow["steps"][0]["pending"].clone();
+    entry["createdAt"] = json!(5);
+    proposed_by_the_wallet(&mut entry);
+    entry
+}
+
+/// `entry`, with the marks the core writes on the wallet's own proposal.
+fn proposed_by_the_wallet(entry: &mut Value) {
+    let safe = address(&entry["safeAddress"]);
+    entry["coreProposal"] = json!({
+        "chainId": 100, "safeAddress": fc_evm::checksum_address(&safe),
+        "safeTxHash": entry["safeTxHash"],
+    });
+    entry["coreSource"] = json!("wallet");
+}
+
+/// The flow's pending entry as the reference writes it, with no mark.
+fn references_entry(flow: &Value) -> Value {
     let mut entry = flow["steps"][0]["pending"].clone();
     entry["createdAt"] = json!(5);
     entry
@@ -770,12 +790,13 @@ fn a_held_execution_past_one_frame_is_found_by_its_summary() {
         .unwrap();
         let hash = safe_tx.hash(&safe).unwrap();
         let signature = fc_evm::sign_digest(&wallet_key(), &hash).unwrap();
-        let entry = json!({
+        let mut entry = json!({
             "chainId": 100, "safeAddress": fc_evm::checksum_address(&safe),
             "safeTxData": safe_tx.fields(), "safeTxHash": fc_evm::to_hex(&hash), "threshold": 1,
             "signatures": [{ "signer": WALLET, "data": fc_evm::to_hex(&signature) }],
             "createdAt": 5,
         });
+        proposed_by_the_wallet(&mut entry);
         let grants = root.path().join("userData");
         std::fs::create_dir_all(&grants).unwrap();
         std::fs::write(
@@ -883,33 +904,81 @@ fn a_held_key_refuses_a_start_as_it_arrives() {
     });
 }
 
-/// A site's SafeTx goes only with the site's look (DSK-5b): until then no
-/// desktop `send.start` pays one, whether the reference's board names its
-/// site (`display.site`) or the core marked a page's proposal (`coreSite`),
-/// its row saying nothing of a site. Refused, the token burnt, nothing
-/// signed (Codex's review of #794, A2).
+/// Until a desktop `send.start` takes a site's look (DSK-5b) it pays only
+/// a SafeTx the wallet proposed, as its entry records it:
+/// - a site's, whether the reference's board names its site
+///   (`display.site`) or the core marked a page's proposal (`coreSource`),
+///   is `SAFE_SITE_LOOK`;
+/// - one whose entry doesn't say who proposed it, the reference's or the
+///   core's from before the mark (a page's proposal then wrote no
+///   `display` either), is `SAFE_PROPOSE_AGAIN`.
+///
+/// Each is refused whatever its row says, the token burnt, nothing signed
+/// (Codex's review of #794, A2, B1).
 #[test]
-fn a_sites_safe_tx_waits_for_its_look() {
+fn only_the_wallets_own_safe_tx_is_paid() {
     on_desktop(|| {
         let _alone = alone();
         let flow = flow();
         let mut displayed = flow_entry(&flow);
         displayed["display"]["site"] = json!("https://app.example");
         let mut marked = flow_entry(&flow);
-        marked["coreProposal"] = json!({
-            "chainId": 100, "safeAddress": flow["safe"]["address"],
-            "safeTxHash": flow["steps"][0]["pending"]["safeTxHash"],
-        });
-        marked["coreSite"] = json!("https://app.example");
-        for (what, entry) in [("display.site", displayed), ("coreSite", marked)] {
+        marked["coreSource"] = json!({ "site": "https://app.example" });
+        let mut before = flow_entry(&flow);
+        before.as_object_mut().unwrap().shift_remove("coreSource");
+        before.as_object_mut().unwrap().shift_remove("display");
+        for (what, entry, refusal) in [
+            ("display.site", displayed, "SAFE_SITE_LOOK"),
+            ("a page's", marked, "SAFE_SITE_LOOK"),
+            (
+                "the reference's",
+                references_entry(&flow),
+                "SAFE_PROPOSE_AGAIN",
+            ),
+            ("the core's before the mark", before, "SAFE_PROPOSE_AGAIN"),
+        ] {
             let (root, ..) = dirs();
             let mut payer = safes_with(root.path(), true, Some(entry));
             let send = payer.prepared("safe.execute");
             let refused = payer.sends_safe(&send);
             assert_eq!(code(&refused), "invalid_argument", "{what}: {refused}");
+            assert_eq!(refused["error"]["data"]["code"], refusal, "{what}");
             let burnt = payer.sends_safe(&send);
             assert_eq!(code(&burnt), "not_authorized", "{what}: {burnt}");
             assert!(payer.journal().is_empty(), "{what}");
+            assert!(payer.given().is_empty(), "{what}");
+            assert_eq!(payer.shell.close(), End::Closed);
+        }
+    });
+}
+
+/// Main's `safe_pending.set` of the same SafeTx takes it from no site: an
+/// entry whose `display.site` names one stays a site's when main writes it
+/// again without it, and a page's proposal keeps its mark through main's
+/// signature more (Codex's review of #794, B2).
+#[test]
+fn mains_write_keeps_a_safe_tx_its_sites() {
+    on_desktop(|| {
+        let _alone = alone();
+        let flow = flow();
+        let mut displayed = flow_entry(&flow);
+        displayed["display"]["site"] = json!("https://app.example");
+        let mut marked = flow_entry(&flow);
+        marked["coreSource"] = json!({ "site": "https://app.example" });
+        for (what, entry) in [("display.site", displayed), ("a page's", marked)] {
+            let (root, ..) = dirs();
+            let mut payer = safes_with(root.path(), true, Some(entry.clone()));
+            let mut again = flow_entry(&flow);
+            again.as_object_mut().unwrap().shift_remove("coreSource");
+            again.as_object_mut().unwrap().shift_remove("coreProposal");
+            let set = payer.call("safe_pending.set", json!({ "index": SAFE, "entry": again }));
+            assert!(set["result"].is_object(), "{what}: {set}");
+            let send = payer.prepared("safe.execute");
+            let refused = payer.sends_safe(&send);
+            assert_eq!(
+                refused["error"]["data"]["code"], "SAFE_SITE_LOOK",
+                "{what}: {refused}"
+            );
             assert!(payer.given().is_empty(), "{what}");
             assert_eq!(payer.shell.close(), End::Closed);
         }

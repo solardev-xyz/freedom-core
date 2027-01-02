@@ -133,8 +133,20 @@ struct Entry {
 pub struct Keyed {
     /// Its intent key: a Safe step's execution or deployment.
     pub key: String,
-    /// Whether it is a site's: a SafeTx a page proposed.
-    pub site: bool,
+    /// Who asked for it, as the minter's records say.
+    pub source: Source,
+}
+
+/// Who asked for an operation a token pays, as the minter's records say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// The wallet itself: a Safe's deployment, or a SafeTx the wallet
+    /// proposed.
+    Wallet,
+    /// A site: a SafeTx a page proposed.
+    Site,
+    /// The records don't say: a SafeTx proposed before they did.
+    Unrecorded,
 }
 
 /// The outstanding tokens, oldest first.
@@ -550,7 +562,7 @@ mod tests {
         let plain = store.issue(&send, 0, &mut source).unwrap();
         let bound = Keyed {
             key: "safe-exec:100:0x5a".to_owned(),
-            site: true,
+            source: Source::Site,
         };
         assert!(store.bind_key(&keyed.token, bound.clone()));
         let (keyed, plain) = (keyed.token.to_text(), plain.token.to_text());
